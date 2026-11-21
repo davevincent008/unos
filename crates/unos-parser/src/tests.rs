@@ -1,0 +1,51 @@
+mod asi;
+mod booleans;
+mod debug_tree;
+mod diagnostics;
+mod early_errors;
+mod expressions;
+mod identifiers;
+mod js_wire;
+mod nulls;
+mod numbers;
+mod pending_support;
+mod programs;
+mod strings;
+mod typescript;
+mod wire;
+
+use crate::ast::{Ast, NodeData, NodeId, VariableKind};
+use crate::{Language, ParseError, ParseOptions, parse_with_options};
+use bumpalo::Bump;
+
+fn parse_js<'src, 'arena>(
+  source: &'src str,
+  arena: &'arena Bump,
+) -> Result<Ast<'src, 'arena>, ParseError> {
+  let options = ParseOptions {
+    language: Language::JavaScript,
+    ..ParseOptions::default()
+  };
+  parse_with_options(source, arena, options)
+}
+
+fn only_var_declarator(ast: &Ast<'_, '_>, statement: NodeId) -> (NodeId, Option<NodeId>) {
+  let NodeData::VariableDeclaration {
+    kind: VariableKind::Var,
+    declarations,
+  } = ast.data(statement)
+  else {
+    panic!("expected a var declaration");
+  };
+  let [declarator] = ast.children(declarations) else {
+    panic!("expected exactly one variable declarator");
+  };
+  let NodeData::VariableDeclarator {
+    binding,
+    initializer,
+  } = ast.data(*declarator)
+  else {
+    panic!("expected a variable declarator");
+  };
+  (binding, initializer)
+}

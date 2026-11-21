@@ -1,0 +1,340 @@
+use bumpalo::{
+  Bump,
+  collections::{String as ArenaString, Vec as ArenaVec},
+};
+
+pub use crate::ast_tree::NodeTree;
+
+/// 内部元数据保存的是当前节点的数组下标
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NodeId(pub(crate) u32);
+
+/// 左闭右开的字节位置下标的范围
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+  pub start: u32,
+  pub end: u32,
+}
+impl Span {
+  /// 用 `usize` 字节偏移构造范围。
+  ///
+  /// # Panics
+  ///
+  /// 任一偏移超过 `u32::MAX` 时 panic。
+  pub fn new(start: usize, end: usize) -> Self {
+    let offset = |value: usize| u32::try_from(value).expect("span offset must fit u32");
+    Self {
+      start: offset(start),
+      end: offset(end),
+    }
+  }
+
+  /// 解析器内部使用，不做范围检查。
+  ///
+  /// [`crate::parse_with_options`] 入口已拒绝超过 `u32::MAX` 字节的源码，
+  /// 源码内的偏移都放得进 `u32`，lexer 热路径因此不必为每个 token 多一次检查。
+  #[expect(
+    clippy::cast_possible_truncation,
+    reason = "parse_with_options rejects sources longer than u32::MAX bytes"
+  )]
+  pub(crate) fn from_source_offsets(start: usize, end: usize) -> Self {
+    debug_assert!(u32::try_from(end).is_ok(), "source offset must fit u32");
+    Self {
+      start: start as u32,
+      end: end as u32,
+    }
+  }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NodeRange {
+  pub(crate) start: u32,
+  pub(crate) len: u32,
+}
+
+/// 文本位置记录
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextRef {
+  /// 源码范围 [start, end)。比如源码里的 'hello'，Span指向引号之间的 hello
+  Source(Span),
+  /// 字符串池里的起始位置和长度
+  Pool { start: u32, len: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinaryOp {
+  Add,
+  Multiply,
+  Divide,
+  Exponentiate,
+}
+
+impl BinaryOp {
+  pub fn symbol(self) -> &'static str {
+    match self {
+      Self::Add => "+",
+      Self::Multiply => "*",
+      Self::Divide => "/",
+      Self::Exponentiate => "**",
+    }
+  }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnaryOp {
+  Plus,
+  Minus,
+}
+
+impl UnaryOp {
+  pub fn symbol(self) -> &'static str {
+    match self {
+      Self::Plus => "+",
+      Self::Minus => "-",
+    }
+  }
+}
+
+/// An increment or decrement operator and its position relative to the operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateOp {
+  PrefixIncrement,
+  PostfixIncrement,
+  PrefixDecrement,
+  PostfixDecrement,
+}
+
+/// A primitive keyword in a TypeScript type annotation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeywordTypeKind {
+  String,
+  Number,
+  Boolean,
+}
+
+/// The keyword that introduces a variable declaration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VariableKind {
+  /// A `var` declaration.
+  Var,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NodeData {
+  Program {
+    statements: NodeRange,
+  },
+  InterfaceDeclaration {
+    name: NodeId,
+    members: NodeRange,
+  },
+  PropertySignature {
+    name: NodeId,
+    ty: NodeId,
+  },
+  KeywordType {
+    kind: KeywordTypeKind,
+  },
+  FunctionDeclaration {
+    name: NodeId,
+    parameters: NodeRange,
+    body: NodeRange,
+  },
+  Identifier {
+    text: TextRef,
+  },
+  StringLiteral {
+    text: TextRef,
+  },
+  NumberLiteral {
+    value: f64,
+  },
+  BooleanLiteral {
+    value: bool,
+  },
+  NullLiteral,
+  VariableDeclaration {
+    kind: VariableKind,
+    declarations: NodeRange,
+  },
+  VariableDeclarator {
+    binding: NodeId,
+    initializer: Option<NodeId>,
+  },
+  BinaryExpression {
+    operator: BinaryOp,
+    left: NodeId,
+    right: NodeId,
+  },
+  ParenthesizedExpression {
+    expression: NodeId,
+  },
+  UnaryExpression {
+    operator: UnaryOp,
+    argument: NodeId,
+  },
+  UpdateExpression {
+    operator: UpdateOp,
+    argument: NodeId,
+  },
+  ReturnStatement {
+    argument: Option<NodeId>,
+  },
+}
+
+// 扁平 AST 的每个节点都存一份 NodeData，最大的变体决定所有节点的大小。
+// 新字段放不下时改用子节点或 extras 保存，不要放宽这条断言。
+const _: () = assert!(std::mem::size_of::<NodeData>() <= 24);
+
+/// Owns no source bytes. The caller must keep `source` and `arena` alive.
+/// `node_data[id]` and `node_spans[id]` refer to the same node.
+///
+/// AST 的深度没有上限：[`ParseOptions::max_nesting_depth`](crate::ParseOptions::max_nesting_depth)
+/// 只限制解析器自身的递归，`1 + 1 + …` 这样的左结合长链会形成同样深的左子树。
+/// 递归遍历 AST 的使用方须自行限制深度（参照 [`NodeTree::max_depth`]），或改用显式栈。
+#[derive(Debug)]
+pub struct Ast<'src, 'arena> {
+  /// 源码的引用
+  source: &'src str,
+  /// 节点的类型和内容，例如变量声明、二元表达式、字符串字面量
+  node_data: ArenaVec<'arena, NodeData>,
+  /// 该节点在源代码中的位置，`Span { start, end }` 是字节范围，`end` 不包含在内
+  node_spans: ArenaVec<'arena, Span>,
+  /// 存放长度不固定的子节点列表
+  /// 例如一个函数可能有多个参数；函数节点里不直接放一个独立的 Vec，而是保存：NodeRange { start, len }
+  /// 它指向 extras 中连续的一段，里面的每个 NodeId 再指向具体节点
+  /// NodeId: 例如 NodeId(3) 对应 node_data[3] 和 node_spans[3]
+  extras: ArenaVec<'arena, NodeId>,
+  /// 存放需要额外保存的 UTF-8 文本，比如经过转义解码的字符串
+  string_pool: ArenaString<'arena>,
+  /// 记录整棵树的根节点。解析完成前可以是 None；完成后设为根节点的 ID
+  root: Option<NodeId>,
+}
+
+impl<'src, 'arena> Ast<'src, 'arena> {
+  /// 按源码长度预留节点和子节点列表的容量。
+  ///
+  /// 这几个数组在同一个 arena 里交替增长，bumpalo 只能原地扩展最后一次分配，其余数组每次扩容
+  /// 都要另分配一块并复制，旧块要等 arena 释放才回收。预留容量减少了扩容次数。
+  ///
+  /// 估算值：每 4 字节源码一个节点、每 16 字节一个子节点编号。`bench_parse` 的四组输入每字节
+  /// 约有 0.22–0.42 个节点；预留后解析一次的 `Bump::allocated_bytes()` 从 33.6 MB 降到 16.0 MB
+  /// （`var a = b + c * d;` × 20 000）、从 16.8 MB 降到 9.0 MB 和 8.8 MB（转义名称、接口），
+  /// 解析耗时变化在 ±1% 的运行波动内。代价是注释多、节点稀疏的源码会多占内存：预留量约为每字节
+  /// 源码 8.25 字节（节点数据 24 字节加 Span 8 字节，按每 4 字节一个节点计；再加子节点编号）。
+  pub(crate) fn new(source: &'src str, arena: &'arena Bump) -> Self {
+    let nodes = source.len() / 4;
+    Self {
+      source,
+      node_data: ArenaVec::with_capacity_in(nodes, arena),
+      node_spans: ArenaVec::with_capacity_in(nodes, arena),
+      extras: ArenaVec::with_capacity_in(source.len() / 16, arena),
+      string_pool: ArenaString::new_in(arena),
+      root: None,
+    }
+  }
+  pub fn source(&self) -> &'src str {
+    self.source
+  }
+  /// 根节点 `Program` 的编号。
+  ///
+  /// # Panics
+  ///
+  /// 解析完成前调用会 panic；[`crate::parse`] 返回的 AST 总有根节点。
+  pub fn root(&self) -> NodeId {
+    self.root.expect("parse must have completed")
+  }
+  pub(crate) fn set_root(&mut self, id: NodeId) {
+    self.root = Some(id);
+  }
+  /// 节点总数。即使源码为空，解析结果也至少包含 `Program` 根节点。
+  pub fn node_count(&self) -> usize {
+    self.node_data.len()
+  }
+  /// 节点的类型和内容。
+  ///
+  /// # Panics
+  ///
+  /// `id` 不属于这棵 AST 时 panic。
+  pub fn data(&self, id: NodeId) -> NodeData {
+    self.node_data[id.0 as usize]
+  }
+  /// 节点在源码中的字节范围。
+  ///
+  /// # Panics
+  ///
+  /// `id` 不属于这棵 AST 时 panic。
+  pub fn span(&self, id: NodeId) -> Span {
+    self.node_spans[id.0 as usize]
+  }
+  /// `span` 覆盖的源码原文。
+  ///
+  /// # Panics
+  ///
+  /// `span` 越出源码或不落在 UTF-8 字符边界上时 panic。
+  pub fn source_text(&self, span: Span) -> &'src str {
+    &self.source[span.start as usize..span.end as usize]
+  }
+  /// 名称或字符串的文本：不含转义时是源码原文，含转义时是解码后的值。
+  ///
+  /// # Panics
+  ///
+  /// `reference` 不属于这棵 AST 时可能 panic。
+  pub fn text(&self, reference: TextRef) -> &str {
+    match reference {
+      TextRef::Source(span) => self.source_text(span),
+      TextRef::Pool { start, len } => {
+        let start = start as usize;
+        &self.string_pool[start..start + len as usize]
+      }
+    }
+  }
+  /// 一段子节点列表，例如 `Program` 的语句或函数的参数。
+  ///
+  /// # Panics
+  ///
+  /// `range` 不属于这棵 AST 时 panic。
+  pub fn children(&self, range: NodeRange) -> &[NodeId] {
+    let s = range.start as usize;
+    &self.extras[s..s + range.len as usize]
+  }
+
+  /// 添加节点数据、节点span信息
+  pub(crate) fn add_node(&mut self, data: NodeData, span: Span) -> NodeId {
+    let id = NodeId(u32::try_from(self.node_data.len()).expect("AST node count must fit u32"));
+    self.node_data.push(data);
+    self.node_spans.push(span);
+    id
+  }
+  /// Append a finished child list contiguously; never interleave nested lists.
+  pub(crate) fn add_children(&mut self, list: &[NodeId]) -> NodeRange {
+    let start = u32::try_from(self.extras.len()).expect("extras offset must fit u32");
+    let len = u32::try_from(list.len()).expect("extras length must fit u32");
+    self.extras.extend_from_slice(list);
+    NodeRange { start, len }
+  }
+  /// 把 `write` 追加到字符串池的文本作为一段池文本返回。
+  ///
+  /// 只用于含转义、需要解码的名称和字符串；其余文本直接引用源码。
+  pub(crate) fn intern_with(&mut self, write: impl FnOnce(&mut ArenaString<'arena>)) -> TextRef {
+    let offset = |value: usize| u32::try_from(value).expect("string pool must fit u32");
+    let start = self.string_pool.len();
+    write(&mut self.string_pool);
+    TextRef::Pool {
+      start: offset(start),
+      len: offset(self.string_pool.len() - start),
+    }
+  }
+  pub(crate) fn node_data(&self) -> &[NodeData] {
+    &self.node_data
+  }
+  pub(crate) fn node_spans(&self) -> &[Span] {
+    &self.node_spans
+  }
+  pub(crate) fn extras(&self) -> &[NodeId] {
+    &self.extras
+  }
+  pub(crate) fn pool(&self) -> &[u8] {
+    self.string_pool.as_bytes()
+  }
+}

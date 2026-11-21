@@ -1,0 +1,7 @@
+interface:
+  display_name: "Rust 循序渐进教学"
+  short_description: "先审视需求与设计，再给出可亲手完成最终功能的完整分阶段教程"
+  default_prompt: "使用 $rust-tutor，先弄清我的功能目标并审视设计，再一次性给出我能按顺序亲手完成的完整教程；不要直接修改项目代码。"
+
+policy:
+  allow_implicit_invocation: true

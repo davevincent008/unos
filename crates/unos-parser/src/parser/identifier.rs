@@ -1,0 +1,293 @@
+use super::{ParseError, ParseErrorKind, TokenKind};
+use bumpalo::collections::String as ArenaString;
+
+/// 由同一份词表生成 [`keyword_kind`] 和 [`is_keyword_kind`]，两者不会不同步。
+///
+/// 为了性能：未转义标识符在 lexer 中查一次关键字，名称校验时再查一次，查表是标识符解析
+/// 的热点。展开后的 `match` 让编译器先按长度分支，再把字节当整数与常量比较。本地 release
+/// 基准中，单次查找从遍历表的约 27 ns 降到约 3 ns；解析 2 万条 `var a = b + c * d;` 时，
+/// 普通名称和 Unicode 名称约快 40%，转义名称约快 26%。二分查找每步要调用一次 `memcmp`，
+/// 分支也难预测，实测与线性遍历持平。`is_keyword_kind` 展开成 `matches!`，不再遍历表。
+///
+/// 注意事项：
+/// - 增删关键字只改下面的 `reserved_words!` 调用；`TokenKind` 必须有同名变体，否则编译失败。
+/// - 只放 ES2026 的 ReservedWord（§12.7.2）。`validate_name` 的兜底分支把表中的词都当作保留字，
+///   只有 `await`、`yield` 由前面的分支按上下文处理。`async`、`of`、`get` 等可以当名字的词放进来
+///   会被误判为保留字；`let`、`static` 等仅在严格模式下保留的词靠分支顺序才不出错，也不要放进来。
+/// - 含转义的原文（如 `\u0069f`）须先解码再查，lexer 遇到转义直接产出 `Ident`。
+/// - 词与 kind 的对应由 lexer 测试 `reserved_word_tokens_match_exact_spellings` 独立校验。
+/// - 不要改回遍历表(迭代器)或者改用二分查找，性能不会比match好
+macro_rules! reserved_words {
+  ($($word:literal => $kind:ident),* $(,)?) => {
+    /// 查找关键字，`name` 须是不含转义的名称。
+    pub(super) fn keyword_kind(name: &str) -> Option<TokenKind> {
+      Some(match name {
+        $($word => TokenKind::$kind,)*
+        _ => return None,
+      })
+    }
+
+    /// `kind` 是否为关键字 token。
+    fn is_keyword_kind(kind: TokenKind) -> bool {
+      matches!(kind, $(TokenKind::$kind)|*)
+    }
+  };
+}
+
+reserved_words! {
+  "await" => Await,
+  "break" => Break,
+  "case" => Case,
+  "catch" => Catch,
+  "class" => Class,
+  "const" => Const,
+  "continue" => Continue,
+  "debugger" => Debugger,
+  "default" => Default,
+  "delete" => Delete,
+  "do" => Do,
+  "else" => Else,
+  "enum" => Enum,
+  "export" => Export,
+  "extends" => Extends,
+  "false" => False,
+  "finally" => Finally,
+  "for" => For,
+  "function" => Function,
+  "if" => If,
+  "import" => Import,
+  "in" => In,
+  "instanceof" => Instanceof,
+  "new" => New,
+  "null" => Null,
+  "return" => Return,
+  "super" => Super,
+  "switch" => Switch,
+  "this" => This,
+  "throw" => Throw,
+  "true" => True,
+  "try" => Try,
+  "typeof" => Typeof,
+  "var" => Var,
+  "void" => Void,
+  "while" => While,
+  "with" => With,
+  "yield" => Yield,
+}
+
+pub(super) fn is_name_token(kind: TokenKind) -> bool {
+  kind == TokenKind::Ident || is_keyword_kind(kind)
+}
+
+/// 当前字符是否可能是一个标识符的开头
+///
+/// 标识符支持 `\u0061` 这种  Unicode 转义序列
+pub(super) fn can_start_identifier(ch: char) -> bool {
+  // 比如："var \u0061 = 123;" 也是合法的，相当于 "var a = 123;"
+  // 比如："var \u0030 = 123;" Uncaught SyntaxError: Invalid or unexpected token
+  ch == '\\'
+    // 首字符可以作为标识符开头,尝试识别成标识符
+    || is_identifier_start(ch)
+}
+
+/// 能不能成为标识符的首字符
+pub(super) fn is_identifier_start(ch: char) -> bool {
+  // 美元符号 $ 或 _ 或 ASCII字符表
+  if ch.is_ascii() {
+    ch.is_ascii_alphabetic() || matches!(ch, '$' | '_')
+  } else {
+    // 某些unicode字符表，其实也包含了ascii，但是放在else中效率更高
+    unicode_id_start::is_id_start(ch)
+  }
+}
+
+/// 能不能成为标识符的一部分
+pub(super) fn is_identifier_part(ch: char) -> bool {
+  if ch.is_ascii() {
+    ch.is_ascii_alphanumeric() || matches!(ch, '$' | '_')
+  } else {
+    // `U+200C` 零宽非连接符
+    // `U+200D` 零宽连接符
+    matches!(ch, '\u{200C}' | '\u{200D}') || unicode_id_start::is_id_continue(ch)
+  }
+}
+
+/// cursor 指向反斜杠；成功后指向整个转义之后。
+pub(super) fn read_unicode_escape(source: &str, cursor: &mut usize) -> Result<char, ParseError> {
+  let start = *cursor;
+
+  let bytes = source.as_bytes();
+
+  debug_assert_eq!(bytes.get(start), Some(&b'\\'));
+
+  let mut i = start + 1;
+  if bytes.get(i) != Some(&b'u') {
+    return Err(ParseError {
+      offset: i,
+      kind: ParseErrorKind::ExpectedUnicodeEscape,
+    });
+  }
+
+  i += 1;
+  let mut value = 0_u32;
+
+  // 读取 Unicode 转义中的十六进制数字，算出对应的码点数值，并把 i 移到转义结束的位置
+  // \u{41}  → 0x41 → 65 → 'A'
+  // \u0041  → 0x41 → 65 → 'A'
+  // 已读过 \u
+  //     │
+  //     ├─ 下一个字节是 {
+  //     │     跳过 {
+  //     │     持续读取十六进制数字
+  //     │     遇到 } 结束，要求至少有一个数字
+  //     │
+  //     └─ 下一个字节不是 {
+  //           恰好读取四个十六进制数字
+  if bytes.get(i) == Some(&b'{') {
+    i += 1;
+    let digits_start = i;
+
+    loop {
+      match bytes.get(i).copied() {
+        // \u{41}  → i > digits_start，允许结束
+        // \u{}    → i == digits_start，不允许结束
+        Some(b'}') if i > digits_start => {
+          i += 1;
+          break;
+        }
+        // 遇到十六进制数字(0～9、a～f、A～F)
+        Some(byte) if byte.is_ascii_hexdigit() => {
+          // b'F' -> 15u32
+          let digit = char::from(byte).to_digit(16).unwrap();
+
+          value = value
+            // 乘以 16，成功返回 Some(v)，整数溢出返回 None
+            .checked_mul(16)
+            // 前一步为 Some(v) 才继续加法
+            .and_then(|v| v.checked_add(digit))
+            // 数值不超过 0x10FFFF(Unicode 码点的最大值) 才保留，否则变成 None
+            .filter(|&v| v <= 0x10FFFF)
+            .ok_or(ParseError {
+              offset: start,
+              kind: ParseErrorKind::InvalidIdentifierCodePoint,
+            })?;
+
+          i += 1;
+        }
+        _ => {
+          // 兜底错误
+          // \u{}     没有数字，结束符分支的守卫不成立
+          // \u{4G}   G 不是十六进制数字
+          // \u{41    到达输入末尾，get(i) 返回 None
+          return Err(ParseError {
+            offset: start,
+            kind: ParseErrorKind::InvalidBracedUnicodeEscape,
+          });
+        }
+      }
+    }
+  } else {
+    // 规则变成固定读取四位
+    let digits = bytes
+      // 取从 i 开始的四个字节，范围不包含右端点；不足四个就得到 None
+      .get(i..i + 4)
+      // 这四个字节全部是十六进制数字
+      .filter(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+      .ok_or(ParseError {
+        offset: i,
+        kind: ParseErrorKind::InvalidFourDigitUnicodeEscape,
+      })?;
+
+    for &byte in digits {
+      value = value * 16 + char::from(byte).to_digit(16).unwrap();
+    }
+
+    i += 4;
+  }
+
+  // 把数值转换成 Rust 的 char，这里会拒绝 0xD800..=0xDFFF 这样的代理码点
+  let ch = char::from_u32(value).ok_or(ParseError {
+    offset: start,
+    kind: ParseErrorKind::InvalidIdentifierCodePoint,
+  })?;
+
+  *cursor = i;
+  Ok(ch)
+}
+
+/// 把含转义的 IdentifierName 原文解码后追加到 `out`。
+///
+/// 只接收 lexer 已验证过的原文：转义在扫描 token 时已经校验，这里不会再失败。
+pub(super) fn decode_identifier_into(raw: &str, out: &mut ArenaString<'_>) {
+  let mut cursor = 0;
+  while let Some(ch) = raw[cursor..].chars().next() {
+    if ch == '\\' {
+      out.push(
+        read_unicode_escape(raw, &mut cursor).expect("the lexer validated identifier escapes"),
+      );
+    } else {
+      out.push(ch);
+      cursor += ch.len_utf8();
+    }
+  }
+}
+
+/// 标识符用途
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NameRole {
+  /// 作为属性名(不需要检查保留字)
+  IdentifierName,
+  /// 声明运行时绑定，例如变量、函数名或参数。
+  Binding,
+  /// 声明只引入类型的名称，例如接口名。允许使用 `eval` 或 `arguments`。
+  TypeBinding,
+  /// 引用一个变量(需要检查保留字)
+  Reference,
+}
+
+/// 当前位置的名称规则，由 parser 按语言、目标符号和所在函数计算。
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct NameContext {
+  /// 严格模式代码：TypeScript 模式或 Module。
+  pub(super) strict: bool,
+  /// `await` 不能用作名称：JavaScript 的 Module 全文，TypeScript 的 Module 顶层。
+  pub(super) await_reserved: bool,
+  /// `yield` 不能用作名称的 [Yield] 上下文（generator 函数体）。generator 尚未支持，目前总为 `false`。
+  pub(super) yield_reserved: bool,
+}
+
+pub(super) fn validate_name(
+  name: &str,
+  role: NameRole,
+  context: NameContext,
+) -> Result<(), ParseErrorKind> {
+  if role == NameRole::IdentifierName {
+    return Ok(());
+  }
+
+  let strict = context.strict;
+  let reserved = match name {
+    "await" => context.await_reserved,
+    "yield" => strict || context.yield_reserved,
+    "implements" | "interface" | "let" | "package" | "private" | "protected" | "public"
+    | "static" => strict,
+    _ => keyword_kind(name).is_some(),
+  };
+
+  if reserved {
+    return Err(ParseErrorKind::ReservedWordAsIdentifier {
+      name: name.to_owned(),
+    });
+  }
+
+  if strict && role == NameRole::Binding && matches!(name, "eval" | "arguments") {
+    return Err(ParseErrorKind::RestrictedBindingIdentifier {
+      name: name.to_owned(),
+    });
+  }
+
+  Ok(())
+}
+
+#[cfg(test)]
+mod tests;

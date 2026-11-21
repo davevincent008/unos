@@ -1,0 +1,19 @@
+default_job = "run"
+summary = false
+
+[jobs.run]
+command = ["cargo", "run", "--locked", "-p", "unos"]
+need_stdout = true
+allow_warnings = true
+
+[jobs.test]
+command = [
+  "cargo", "nextest", "run",
+  "--workspace", "--locked", "--no-tests", "fail",
+  "--show-progress", "none",
+  "--success-output", "immediate",
+  "--failure-output", "final",
+]
+need_stdout = true
+analyzer = "nextest"
+allow_warnings = true

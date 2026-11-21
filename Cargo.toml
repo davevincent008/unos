@@ -1,0 +1,23 @@
+[workspace]
+members = ["crates/unos-parser", "crates/unos"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+repository = "https://github.com/davevincent008/unos"
+publish = false
+
+[workspace.dependencies]
+unicode-id-start = "=1.5.0"
+bumpalo = { version = "3", features = ["collections"] }
+unos-parser = { path = "crates/unos-parser" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+cast_possible_truncation = "warn"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+struct_excessive_bools = "warn"

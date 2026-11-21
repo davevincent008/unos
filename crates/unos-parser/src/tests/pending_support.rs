@@ -1,0 +1,369 @@
+//! Valid ECMAScript forms that this parser does not yet support.
+//!
+//! These are active regressions for current diagnostics, not conformance passes.
+//! Every case must report `ParseErrorKind::Unsupported`: a valid input may never be
+//! reported as a syntax error. Move each case to positive syntax/value tests when its
+//! target stage lands.
+
+use super::parse_js;
+use crate::{ParseErrorKind, TokenKind, UnsupportedSyntax};
+use bumpalo::Bump;
+
+fn assert_current_error(source: &str, offset: usize, syntax: UnsupportedSyntax) {
+  let arena = Bump::new();
+  let Err(error) = parse_js(source, &arena) else {
+    panic!("pending support changed for {source:?}; promote this case to a positive test");
+  };
+  assert!(
+    !error.kind.is_syntax_error(),
+    "valid input {source:?} reported as a syntax error: {error}"
+  );
+  assert_eq!(
+    (error.offset, error.kind),
+    (offset, ParseErrorKind::Unsupported(syntax)),
+    "{source:?}"
+  );
+}
+
+/// `source` 中第一次出现 `needle` 的字节偏移。
+fn at(source: &str, needle: &str) -> usize {
+  source
+    .find(needle)
+    .unwrap_or_else(|| panic!("{needle:?} not in {source:?}"))
+}
+
+#[test]
+fn string_surrogate_escape() {
+  // Stage 3: JavaScript string values contain UTF-16 code units, including lone surrogates.
+  let prefix = "function f() { return ";
+  let source = format!(r"{prefix}'\uD800'; }}");
+  assert_current_error(
+    &source,
+    prefix.len() + 1,
+    UnsupportedSyntax::SurrogateEscape,
+  );
+}
+
+#[test]
+fn string_non_escape_character() {
+  // Stage 3: NonEscapeCharacter permits \q and produces the string value "q".
+  let prefix = "function f() { return ";
+  let source = format!(r"{prefix}'\q'; }}");
+  assert_current_error(&source, prefix.len() + 1, UnsupportedSyntax::Escape('q'));
+}
+
+#[test]
+fn string_braced_unicode_escape() {
+  // Stage 3: `\u{...}` is a valid string escape, not a malformed `\uXXXX`.
+  let prefix = "function f() { return ";
+  for literal in [r"'\u{41}'", r"'a\u{1F600}'"] {
+    let source = format!("{prefix}{literal}; }}");
+    assert_current_error(
+      &source,
+      prefix.len() + literal.find('\\').unwrap(),
+      UnsupportedSyntax::BracedUnicodeEscape,
+    );
+  }
+}
+
+#[test]
+fn string_line_continuation() {
+  // Stage 3: a backslash before a line terminator contributes nothing to the value.
+  let prefix = "function f() { return 'a";
+  for newline in ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}"] {
+    assert_current_error(
+      &format!("{prefix}\\{newline}b'; }}"),
+      prefix.len(),
+      UnsupportedSyntax::LineContinuation,
+    );
+  }
+}
+
+#[test]
+fn other_numeric_literal_forms() {
+  // ES2026 §12.9.3: decimals, exponents, BigInt, separators and radix prefixes.
+  let prefix = "var x = ";
+  for (literal, suffix) in [
+    ("1.5", "."),
+    ("1e3", "e"),
+    ("10n", "n"),
+    ("1_000", "_"),
+    ("0x1F", "x"),
+    ("0o17", "o"),
+    ("0b10", "b"),
+  ] {
+    let source = format!("{prefix}{literal};");
+    let syntax = if suffix == "." {
+      UnsupportedSyntax::Character('.')
+    } else {
+      UnsupportedSyntax::NumericLiteral
+    };
+    assert_current_error(&source, prefix.len() + at(literal, suffix), syntax);
+  }
+}
+
+#[test]
+fn equality_assignment_and_arrow_operators() {
+  // Not yet scheduled: these operators are valid after an identifier operand.
+  // The lexer keeps each one as a single longest-match token.
+  use TokenKind::{
+    Arrow, Equal, EqualEqual, EqualEqualEqual, MinusEqual, PlusEqual, SlashEqual, StarEqual,
+    StarStarEqual,
+  };
+  let prefix = "function f(a) { return ";
+  for (expression, operator) in [
+    ("a == 1", EqualEqual),
+    ("a === 1", EqualEqualEqual),
+    ("a = 1", Equal),
+    ("a += 1", PlusEqual),
+    ("a -= 1", MinusEqual),
+    ("a *= 1", StarEqual),
+    ("a /= 1", SlashEqual),
+    ("a **= 1", StarStarEqual),
+    ("a => a", Arrow),
+  ] {
+    assert_current_error(
+      &format!("{prefix}{expression}; }}"),
+      prefix.len() + 2,
+      UnsupportedSyntax::Operator(operator),
+    );
+  }
+}
+
+#[test]
+fn comma_expression_in_a_parenthesized_initializer() {
+  // ES2026 §13.16. Parentheses allow a comma expression inside one initializer.
+  let prefix = "var a = (1";
+  assert_current_error(
+    &format!("{prefix}, 2), b;"),
+    prefix.len(),
+    UnsupportedSyntax::ExpressionContinuation(TokenKind::Comma),
+  );
+}
+
+#[test]
+fn expression_continuations() {
+  // ES2026 §13.3 (calls), §13.10 (relational operators) and §13.16 (comma operator).
+  for (source, token, kind) in [
+    ("var a = b(c);", "(", TokenKind::LParen),
+    ("var a = b in c;", "in", TokenKind::In),
+    (
+      "var a = b instanceof c;",
+      "instanceof",
+      TokenKind::Instanceof,
+    ),
+    ("function f(a, b) { return a, b; }", ",", TokenKind::Comma),
+  ] {
+    let offset = source.rfind(token).unwrap();
+    assert_current_error(
+      source,
+      offset,
+      UnsupportedSyntax::ExpressionContinuation(kind),
+    );
+  }
+}
+
+#[test]
+fn expression_starts() {
+  // ES2026 §13.2 PrimaryExpression and §13.5 UnaryExpression. Each keyword or
+  // punctuator below starts a valid expression in a Script.
+  use TokenKind::{Delete, Function, Import, LBrace, New, Slash, SlashEqual, Typeof, Void};
+  let prefix = "var a = ";
+  for (expression, kind) in [
+    ("new B", New),
+    ("typeof b", Typeof),
+    ("void 0", Void),
+    ("delete b", Delete),
+    ("function () {}", Function),
+    ("import('m')", Import),
+    ("{}", LBrace),
+    ("/x/", Slash),
+    // ES2026 §12.9.5: RegularExpressionFirstChar may be `=`, so `/=/` is a regular expression.
+    ("/=/", SlashEqual),
+  ] {
+    assert_current_error(
+      &format!("{prefix}{expression};"),
+      prefix.len(),
+      UnsupportedSyntax::ExpressionStart(kind),
+    );
+  }
+  assert_current_error(
+    "var a = class {};",
+    prefix.len(),
+    UnsupportedSyntax::ExpressionStart(TokenKind::Class),
+  );
+  // ES2026 §12: the operand after a binary `/` is read with InputElementRegExp.
+  let source = "var a = b / /=/;";
+  assert_current_error(
+    source,
+    source.rfind("/=").unwrap(),
+    UnsupportedSyntax::ExpressionStart(SlashEqual),
+  );
+}
+
+#[test]
+fn arrow_functions() {
+  // ES2026 §15.3 ArrowFunction with an empty parameter list.
+  let source = "var a = () => 1;";
+  assert_current_error(source, at(source, ")"), UnsupportedSyntax::ArrowFunction);
+}
+
+#[test]
+fn generator_and_parameter_forms() {
+  // ES2026 §15.1 FormalParameters (trailing comma, initializers, patterns) and
+  // §15.5 GeneratorDeclaration.
+  for (source, needle, syntax) in [
+    (
+      "function* g() {}",
+      "*",
+      UnsupportedSyntax::GeneratorDeclaration,
+    ),
+    (
+      "function f(a,) {}",
+      ")",
+      UnsupportedSyntax::Parameter(TokenKind::RParen),
+    ),
+    (
+      "function f(a = 1) {}",
+      "=",
+      UnsupportedSyntax::Parameter(TokenKind::Equal),
+    ),
+    ("function f({a}) {}", "{", UnsupportedSyntax::BindingPattern),
+  ] {
+    assert_current_error(source, at(source, needle), syntax);
+  }
+}
+
+#[test]
+fn binding_patterns_in_var_declarations() {
+  // ES2026 §14.3.2: VariableDeclaration : BindingPattern Initializer.
+  assert_current_error("var {a} = b;", 4, UnsupportedSyntax::BindingPattern);
+  assert_current_error("var [a] = b;", 4, UnsupportedSyntax::Character('['));
+}
+
+#[test]
+fn assignment_in_an_initializer() {
+  // ES2026 §14.3.2 and §13.15. Initializer : = AssignmentExpression, which may itself be
+  // `LeftHandSideExpression AssignmentOperator AssignmentExpression`. `/=` is one
+  // DivPunctuator (§12.8); `var a = b /= c;` used to report ExpectedExpression at its `=`.
+  // Line breaks around `/=` do not insert a semicolon:
+  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/expressions/compound-assignment/div-whitespace.js
+  let prefix = "var a = b ";
+  for (suffix, operator) in [("= 1;", TokenKind::Equal), ("/= c;", TokenKind::SlashEqual)] {
+    assert_current_error(
+      &format!("{prefix}{suffix}"),
+      prefix.len(),
+      UnsupportedSyntax::Operator(operator),
+    );
+  }
+  let source = "var a = b\n/=\nc;";
+  assert_current_error(
+    source,
+    at(source, "/="),
+    UnsupportedSyntax::Operator(TokenKind::SlashEqual),
+  );
+}
+
+#[test]
+fn expression_statement_after_a_returned_line_break() {
+  // ES2026 §12.10.1 rule 3 and §12.10.2 (`return\na + b`): ASI makes the return
+  // argument-less and `1;` becomes an expression statement, which is not supported yet.
+  for gap in [
+    "\n",
+    "\r",
+    "\r\n",
+    "\u{2028}",
+    "\u{2029}",
+    "/*\r\n*/",
+    "//注释\u{2029}",
+  ] {
+    let prefix = format!("function f() {{ return{gap}");
+    assert_current_error(
+      &format!("{prefix}1; }}"),
+      prefix.len(),
+      UnsupportedSyntax::Statement,
+    );
+  }
+}
+
+#[test]
+fn update_statement_after_an_inserted_semicolon() {
+  // ES2026 §12.10.1 rule 3 and §13.4 (§12.10.2 `a = b\n++c`): ASI ends the declaration
+  // before `++` or `--`, which then starts an expression statement.
+  let prefix = "var x = a/*\n*/";
+  for suffix in ["++b;", "--b;"] {
+    assert_current_error(
+      &format!("{prefix}{suffix}"),
+      prefix.len(),
+      UnsupportedSyntax::TopLevelStatement,
+    );
+  }
+  let prefix = "function f(a) { var x = a\n";
+  assert_current_error(
+    &format!("{prefix}++a }}"),
+    prefix.len(),
+    UnsupportedSyntax::Statement,
+  );
+}
+
+#[test]
+fn continuations_after_a_line_break_do_not_insert_semicolons() {
+  // ES2026 §12.10.1 rule 1 applies only to a token that no production allows. §12.10.2:
+  // `a = b + c\n(d + e).print()` is a call, and `in`, `instanceof` and `,` likewise
+  // continue the expression on the next line.
+  for (source, token, kind) in [
+    ("var a = b\n(c);", "(", TokenKind::LParen),
+    ("var a = b\nin c;", "in", TokenKind::In),
+    (
+      "var a = b\ninstanceof c;",
+      "instanceof",
+      TokenKind::Instanceof,
+    ),
+    ("function f(a) { return a\n, a; }", ",", TokenKind::Comma),
+  ] {
+    assert_current_error(
+      source,
+      at(source, token),
+      UnsupportedSyntax::ExpressionContinuation(kind),
+    );
+  }
+}
+
+#[test]
+fn subtraction_expressions() {
+  // ES2026 §12 and §13.8. `a---b` lexes as `a -- - b`.
+  let prefix = "var x = ";
+  for (expression, offset) in [("1-2", 1), ("1 - -2", 2), ("a---b", 3), ("a - --b", 2)] {
+    assert_current_error(
+      &format!("{prefix}{expression};"),
+      prefix.len() + offset,
+      UnsupportedSyntax::Operator(TokenKind::Minus),
+    );
+  }
+}
+
+#[test]
+fn this_expression() {
+  // Stage 7: raw `this` is a primary expression, not an identifier reference.
+  // Escaped `this` and binding names spelled `this` remain invalid.
+  let prefix = "function f() { return ";
+  assert_current_error(
+    &format!("{prefix}this; }}"),
+    prefix.len(),
+    UnsupportedSyntax::ExpressionStart(TokenKind::This),
+  );
+}
+
+#[test]
+fn annex_b_leading_zero_literals() {
+  // Stage 19: valid only in the applicable non-strict Annex B context.
+  // The current JavaScript subset rejects these forms.
+  let prefix = "function f() { return ";
+  for literal in ["00", "0123", "08"] {
+    assert_current_error(
+      &format!("{prefix}{literal}; }}"),
+      prefix.len() + 1,
+      UnsupportedSyntax::LeadingZeroLiteral,
+    );
+  }
+}

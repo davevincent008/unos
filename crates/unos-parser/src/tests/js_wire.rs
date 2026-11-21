@@ -1,0 +1,629 @@
+use crate::ast::{NodeData, TextRef};
+use crate::parser::parse;
+use crate::wire::WireTag;
+use bumpalo::Bump;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const SOURCE: &str = "var x = +2 + (-3) * 8 / 2 ** 3 ** 2;";
+static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+  fn new() -> Self {
+    for _ in 0..1000 {
+      let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
+      let path =
+        std::env::temp_dir().join(format!("unos-js-wire-{}-{sequence}", std::process::id()));
+      match fs::create_dir(&path) {
+        Ok(()) => {
+          let directory = Self(path);
+          fs::create_dir(directory.0.join("out")).expect("create fixture output");
+          return directory;
+        }
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+        Err(error) => panic!("create temporary directory: {error}"),
+      }
+    }
+    panic!("could not reserve a unique temporary directory");
+  }
+
+  fn run_reader(&self, bytes: &[u8]) -> Output {
+    self.run_reader_with_source(bytes, SOURCE)
+  }
+
+  fn run_reader_with_source(&self, bytes: &[u8], source: &str) -> Output {
+    self.run_reader_with_args(bytes, source, &[])
+  }
+
+  fn run_reader_with_args(&self, bytes: &[u8], source: &str, args: &[&str]) -> Output {
+    fs::write(self.0.join("out/ast.bin"), bytes).expect("write AST fixture");
+    fs::write(self.0.join("out/source.js"), source).expect("write source fixture");
+    let reader = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../js/read.mjs");
+    Command::new("node")
+      .arg(reader)
+      .args(args)
+      .current_dir(&self.0)
+      .output()
+      .expect("Node.js must be installed and available as 'node'")
+  }
+}
+
+impl Drop for TempDir {
+  fn drop(&mut self) {
+    // 只清理由本测试成功创建的目录。
+    let _ = fs::remove_dir_all(&self.0);
+  }
+}
+
+fn fixture() -> (Vec<u8>, usize, usize, usize) {
+  let arena = Bump::new();
+  let ast = parse(SOURCE, &arena).unwrap();
+  let binary_id = ast
+    .node_data()
+    .iter()
+    .position(|data| matches!(data, NodeData::BinaryExpression { .. }))
+    .unwrap();
+  let unary_id = ast
+    .node_data()
+    .iter()
+    .position(|data| matches!(data, NodeData::UnaryExpression { .. }))
+    .unwrap();
+  let declaration_id = ast
+    .node_data()
+    .iter()
+    .position(|data| matches!(data, NodeData::VariableDeclaration { .. }))
+    .unwrap();
+  (
+    ast.to_wire_bytes().unwrap(),
+    24 + binary_id * 36,
+    24 + unary_id * 36,
+    24 + declaration_id * 36,
+  )
+}
+
+#[test]
+fn javascript_reads_arithmetic_tree_from_rust_wire() {
+  let (bytes, _, _, _) = fixture();
+  let directory = TempDir::new();
+  let output = directory.run_reader(&bytes);
+  assert!(
+    output.status.success(),
+    "JavaScript reader failed:\n{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+
+  let expected = concat!(
+    "Program\n",
+    "  VariableDeclaration(var)\n",
+    "    VariableDeclarator\n",
+    "      Identifier(\"x\")\n",
+    "      BinaryExpression(+)\n",
+    "        UnaryExpression(+)\n",
+    "          NumberLiteral(2)\n",
+    "        BinaryExpression(/)\n",
+    "          BinaryExpression(*)\n",
+    "            ParenthesizedExpression\n",
+    "              UnaryExpression(-)\n",
+    "                NumberLiteral(3)\n",
+    "            NumberLiteral(8)\n",
+    "          BinaryExpression(**)\n",
+    "            NumberLiteral(2)\n",
+    "            BinaryExpression(**)\n",
+    "              NumberLiteral(3)\n",
+    "              NumberLiteral(2)\n",
+  );
+  assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+}
+
+#[test]
+fn javascript_reads_prefix_and_postfix_updates_from_rust_wire() {
+  let source = "var b = ++a; var c = a++; var d = --a; var e = a--;";
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+  let directory = TempDir::new();
+  let output = directory.run_reader_with_source(&ast.to_wire_bytes().unwrap(), source);
+
+  assert!(
+    output.status.success(),
+    "JavaScript reader failed:\n{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    concat!(
+      "Program\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"b\")\n",
+      "      UpdateExpression(prefix ++)\n",
+      "        Identifier(\"a\")\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"c\")\n",
+      "      UpdateExpression(postfix ++)\n",
+      "        Identifier(\"a\")\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"d\")\n",
+      "      UpdateExpression(prefix --)\n",
+      "        Identifier(\"a\")\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"e\")\n",
+      "      UpdateExpression(postfix --)\n",
+      "        Identifier(\"a\")\n",
+    )
+  );
+}
+
+#[test]
+fn javascript_rejects_unknown_update_operator_codes() {
+  let source = "var b = ++a;";
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+  let update_id = ast
+    .node_data()
+    .iter()
+    .position(|data| matches!(data, NodeData::UpdateExpression { .. }))
+    .unwrap();
+  let mut bytes = ast.to_wire_bytes().unwrap();
+  let operator_offset = 24 + update_id * 36 + 16;
+  bytes[operator_offset..operator_offset + 4].copy_from_slice(&99_u32.to_le_bytes());
+
+  let directory = TempDir::new();
+  let output = directory.run_reader_with_source(&bytes, source);
+  assert!(!output.status.success());
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(stderr.contains("unknown update operator 99"), "{stderr}");
+}
+
+#[test]
+fn javascript_rejects_unknown_versions_and_invalid_records() {
+  let (bytes, binary_record, unary_record, declaration_record) = fixture();
+  let directory = TempDir::new();
+  let cases = [
+    (4, 0_u32, "unknown AST wire format"),
+    (4, 2, "unknown AST wire format"),
+    (binary_record + 20, 0, "unknown binary operator"),
+    (binary_record + 20, 99, "unknown binary operator"),
+    (unary_record + 16, 0, "unknown unary operator"),
+    (unary_record + 16, 99, "unknown unary operator"),
+    (binary_record, 99, "unknown tag 99"),
+    (
+      declaration_record + 12,
+      99,
+      "unknown variable declaration kind 99",
+    ),
+    (declaration_record + 16, u32::MAX, "invalid node list"),
+    (declaration_record + 20, u32::MAX, "invalid node list"),
+  ];
+  for (offset, value, expected_error) in cases {
+    let mut corrupted = bytes.clone();
+    corrupted[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    let output = directory.run_reader(&corrupted);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+      !output.status.success(),
+      "corrupted wire unexpectedly succeeded"
+    );
+    assert!(
+      stderr.contains(expected_error),
+      "expected {expected_error:?}, got:\n{stderr}"
+    );
+  }
+}
+
+#[test]
+fn javascript_rejects_out_of_range_initializer_ids() {
+  let source = "var x = 1;";
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+  let declarator_id = ast
+    .node_data()
+    .iter()
+    .position(|data| matches!(data, NodeData::VariableDeclarator { .. }))
+    .unwrap();
+  let mut bytes = ast.to_wire_bytes().unwrap();
+  // payload[1] is the initializer ID; the node count is the first invalid ID.
+  let initializer_offset = 24 + declarator_id * 36 + 16;
+  let invalid_id = u32::try_from(ast.node_count()).unwrap();
+  bytes[initializer_offset..initializer_offset + 4].copy_from_slice(&invalid_id.to_le_bytes());
+
+  let output = TempDir::new().run_reader_with_source(&bytes, source);
+  assert!(!output.status.success());
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(stderr.contains("invalid node id"), "{stderr}");
+}
+
+#[test]
+fn javascript_reads_return_without_argument() {
+  let source = "function f() { return; }";
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+  let output = TempDir::new().run_reader_with_source(&ast.to_wire_bytes().unwrap(), source);
+
+  assert!(
+    output.status.success(),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    concat!(
+      "Program\n",
+      "  FunctionDeclaration\n",
+      "    Identifier(\"f\")\n",
+      "    Parameters:\n",
+      "    Body:\n",
+      "      ReturnStatement\n",
+    )
+  );
+}
+
+#[test]
+fn javascript_reads_multiple_declarators_with_optional_initializers() {
+  let source = "var x, y = 1;";
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+  let output = TempDir::new().run_reader_with_source(&ast.to_wire_bytes().unwrap(), source);
+
+  assert!(
+    output.status.success(),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    concat!(
+      "Program\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"x\")\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"y\")\n",
+      "      NumberLiteral(1)\n",
+    )
+  );
+}
+
+#[test]
+fn javascript_reads_unicode_source_and_pool_names() {
+  let source = r"var 变量 = 1; var \u53D8\u91CF = 2; var 𐐀 = \u{10400};";
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+  let directory = TempDir::new();
+  let output = directory.run_reader_with_source(&ast.to_wire_bytes().unwrap(), source);
+
+  assert!(
+    output.status.success(),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    concat!(
+      "Program\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"变量\")\n",
+      "      NumberLiteral(1)\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"变量\")\n",
+      "      NumberLiteral(2)\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"𐐀\")\n",
+      "      Identifier(\"𐐀\")\n",
+    )
+  );
+}
+
+#[test]
+fn javascript_keeps_leading_bom_in_source_and_pool_strings() {
+  // 依据：ECMAScript 中字符串里的 U+FEFF 是普通字符，Rust 的 `Ast::text` 也会原样保留。
+  // WHATWG Encoding Standard 规定，TextDecoder 默认（ignoreBOM: false）每次调用
+  // decode() 都会丢掉开头的一个 U+FEFF。读取器按切片逐个解码，必须设置 ignoreBOM: true。
+  let source = concat!("var direct = '\u{FEFF}'; ", r"var escaped = '\uFEFF';");
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+
+  // 先确认两个字面量分别走源码引用和字符串池两条路径。
+  let texts: Vec<TextRef> = ast
+    .node_data()
+    .iter()
+    .filter_map(|data| match *data {
+      NodeData::StringLiteral { text } => Some(text),
+      _ => None,
+    })
+    .collect();
+  assert!(
+    matches!(texts.as_slice(), [TextRef::Source(_), TextRef::Pool { .. }]),
+    "{texts:?}"
+  );
+  for text in texts {
+    assert_eq!(ast.text(text), "\u{FEFF}");
+  }
+
+  let directory = TempDir::new();
+  let output = directory.run_reader_with_source(&ast.to_wire_bytes().unwrap(), source);
+
+  assert!(
+    output.status.success(),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    concat!(
+      "Program\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"direct\")\n",
+      "      StringLiteral(\"\u{FEFF}\")\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"escaped\")\n",
+      "      StringLiteral(\"\u{FEFF}\")\n",
+    )
+  );
+}
+
+#[test]
+fn javascript_reads_boolean_values_from_rust_wire() {
+  let source = "var yes = true; var no = false;";
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+  let directory = TempDir::new();
+  let output = directory.run_reader_with_source(&ast.to_wire_bytes().unwrap(), source);
+
+  assert!(
+    output.status.success(),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    concat!(
+      "Program\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"yes\")\n",
+      "      BooleanLiteral(true)\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"no\")\n",
+      "      BooleanLiteral(false)\n",
+    )
+  );
+}
+
+#[test]
+fn javascript_reads_typescript_interface_from_rust_wire() {
+  let arena = Bump::new();
+  let source = "interface Person { name: string }";
+  let options = crate::ParseOptions {
+    language: crate::Language::TypeScript,
+    ..Default::default()
+  };
+  let ast = crate::parse_with_options(source, &arena, options).unwrap();
+  let output = TempDir::new().run_reader_with_source(&ast.to_wire_bytes().unwrap(), source);
+  assert!(
+    output.status.success(),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    concat!(
+      "Program\n",
+      "  InterfaceDeclaration\n",
+      "    Identifier(\"Person\")\n",
+      "    PropertySignature\n",
+      "      Identifier(\"name\")\n",
+      "      KeywordType(string)\n",
+    )
+  );
+}
+
+#[test]
+fn javascript_truncates_deep_left_chains_and_prints_the_next_declaration() {
+  // 与 `Ast::tree()` 相同，左结合长链的左子树不受解析器嵌套上限约束；
+  // `walk` 沿子树递归，修复前 5,000 项就会让 Node.js 报调用栈溢出。
+  // 不传 `--max-depth` 时，读取器从第 `limit` 层起，每棵被省略的子树打印一行 `…`。
+  // read.mjs 无法引用 Rust 常量，这里用它核对两端的默认值一致。
+  let limit = crate::DEFAULT_TREE_DEPTH as usize;
+  let directory = TempDir::new();
+  // 链根在第 3 层：`limit - 3` 项恰好全部展开，再多一项，最深二元节点的两个子树被省略
+  for (terms, markers) in [(limit - 3, 0), (limit - 2, 2), (100_000, 2)] {
+    let source = format!("var x = 1{}; var y = 2;", "+1".repeat(terms - 1));
+    let arena = Bump::new();
+    let ast = parse(&source, &arena).unwrap();
+    let output = directory.run_reader_with_source(&ast.to_wire_bytes().unwrap(), &source);
+    assert!(
+      output.status.success(),
+      "terms = {terms}:\n{}",
+      String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let shown = (terms - 1).min(limit - 3);
+    assert_eq!(stdout.matches("BinaryExpression(+)").count(), shown);
+    let marker = format!("{}…", "  ".repeat(limit));
+    assert_eq!(
+      stdout.lines().filter(|line| *line == marker).count(),
+      markers
+    );
+    assert_eq!(stdout.matches('…').count(), markers);
+    assert!(
+      stdout.ends_with(concat!(
+        "  VariableDeclaration(var)\n",
+        "    VariableDeclarator\n",
+        "      Identifier(\"y\")\n",
+        "      NumberLiteral(2)\n",
+      )),
+      "terms = {terms}"
+    );
+  }
+}
+
+#[test]
+fn javascript_max_depth_flag_overrides_the_default() {
+  let source = "var x = 1 + 2;";
+  let arena = Bump::new();
+  let bytes = parse(source, &arena).unwrap().to_wire_bytes().unwrap();
+  let directory = TempDir::new();
+
+  // 根节点在第 0 层，从第 N 层起的每棵子树打印一行 `…`；两种写法都接受
+  let cases: [(&[&str], &str); 2] = [
+    (
+      &["--max-depth", "4"],
+      concat!(
+        "Program\n",
+        "  VariableDeclaration(var)\n",
+        "    VariableDeclarator\n",
+        "      Identifier(\"x\")\n",
+        "      BinaryExpression(+)\n",
+        "        …\n",
+        "        …\n",
+      ),
+    ),
+    (&["--max-depth=0"], "…\n"),
+  ];
+  for (args, expected) in cases {
+    let output = directory.run_reader_with_args(&bytes, source, args);
+    assert!(
+      output.status.success(),
+      "{args:?}:\n{}",
+      String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+      String::from_utf8(output.stdout).unwrap(),
+      expected,
+      "{args:?}"
+    );
+  }
+
+  // 只接受非负十进制整数
+  for value in ["-1", "1.5", "abc", ""] {
+    let flag = format!("--max-depth={value}");
+    let output = directory.run_reader_with_args(&bytes, source, &[&flag]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{flag} unexpectedly succeeded");
+    assert!(
+      stderr.contains(&format!("invalid --max-depth {value:?}")),
+      "{flag}:\n{stderr}"
+    );
+  }
+  // 分开写的负数由 parseArgs 当作缺少参数值拒绝，同样不会打印
+  let output = directory.run_reader_with_args(&bytes, source, &["--max-depth", "-1"]);
+  assert!(!output.status.success());
+  assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn javascript_reads_every_wire_tag() {
+  // Every node kind and every operator, keyword type and text origin in one AST, so a new
+  // WireTag cannot be added without extending this fixture and the JavaScript reader.
+  let source = concat!(
+    "interface Shape { name: string; sides: number; filled: boolean }\n",
+    r"var empty, nothing = null, yes = true, no = false, text = 'plain', escaped = '\u0041';",
+    "\nfunction area(width, height) {\n",
+    "  var scaled = +width * -height / 2 ** 3 + (width);\n",
+    "  return ++width + width++ + --height + height--;\n",
+    "}\n",
+  );
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+  let bytes = ast.to_wire_bytes().unwrap();
+
+  let nodes = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+  let tags: std::collections::BTreeSet<u32> = (0..nodes)
+    .map(|id| {
+      let record = 24 + id * 36;
+      u32::from_le_bytes(bytes[record..record + 4].try_into().unwrap())
+    })
+    .collect();
+  let all: std::collections::BTreeSet<u32> = WireTag::ALL.iter().map(|&tag| tag as u32).collect();
+  assert_eq!(tags, all, "the fixture must contain every wire tag");
+
+  let output = TempDir::new().run_reader_with_source(&bytes, source);
+  assert!(
+    output.status.success(),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    concat!(
+      "Program\n",
+      "  InterfaceDeclaration\n",
+      "    Identifier(\"Shape\")\n",
+      "    PropertySignature\n",
+      "      Identifier(\"name\")\n",
+      "      KeywordType(string)\n",
+      "    PropertySignature\n",
+      "      Identifier(\"sides\")\n",
+      "      KeywordType(number)\n",
+      "    PropertySignature\n",
+      "      Identifier(\"filled\")\n",
+      "      KeywordType(boolean)\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"empty\")\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"nothing\")\n",
+      "      NullLiteral\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"yes\")\n",
+      "      BooleanLiteral(true)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"no\")\n",
+      "      BooleanLiteral(false)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"text\")\n",
+      "      StringLiteral(\"plain\")\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"escaped\")\n",
+      "      StringLiteral(\"A\")\n",
+      "  FunctionDeclaration\n",
+      "    Identifier(\"area\")\n",
+      "    Parameters:\n",
+      "      Identifier(\"width\")\n",
+      "      Identifier(\"height\")\n",
+      "    Body:\n",
+      "      VariableDeclaration(var)\n",
+      "        VariableDeclarator\n",
+      "          Identifier(\"scaled\")\n",
+      "          BinaryExpression(+)\n",
+      "            BinaryExpression(/)\n",
+      "              BinaryExpression(*)\n",
+      "                UnaryExpression(+)\n",
+      "                  Identifier(\"width\")\n",
+      "                UnaryExpression(-)\n",
+      "                  Identifier(\"height\")\n",
+      "              BinaryExpression(**)\n",
+      "                NumberLiteral(2)\n",
+      "                NumberLiteral(3)\n",
+      "            ParenthesizedExpression\n",
+      "              Identifier(\"width\")\n",
+      "      ReturnStatement\n",
+      "        BinaryExpression(+)\n",
+      "          BinaryExpression(+)\n",
+      "            BinaryExpression(+)\n",
+      "              UpdateExpression(prefix ++)\n",
+      "                Identifier(\"width\")\n",
+      "              UpdateExpression(postfix ++)\n",
+      "                Identifier(\"width\")\n",
+      "            UpdateExpression(prefix --)\n",
+      "              Identifier(\"height\")\n",
+      "          UpdateExpression(postfix --)\n",
+      "            Identifier(\"height\")\n",
+    )
+  );
+}

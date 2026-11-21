@@ -1,0 +1,192 @@
+# unos
+
+[简体中文](README.zh-CN.md)
+
+[![CI](https://github.com/davevincent008/unos/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/davevincent008/unos/actions/workflows/ci.yml)
+
+A Rust lexer, parser, and AST experiment targeting JavaScript and TypeScript. The long-term goal is a complete JavaScript and TypeScript parser, including JSX/TSX and TypeScript declaration files, with performance comparable to [Yuku](https://yuku.fyi/parser/ast/). The parser supports the JavaScript subset below and top-level TypeScript interfaces with required primitive properties. No comparative benchmark has been run. Static Pratt parsing, a flat AST, and arena allocation are design choices, not evidence of a performance advantage.
+
+## Workspace and library
+
+The Cargo workspace contains two packages that share dependencies and a root lockfile:
+
+```text
+crates/
+  unos-parser/  # Library: AST, lexer, parser, diagnostics, wire encoding, tests
+  unos/         # Demo binary and AST printer
+js/read.mjs     # JavaScript wire reader
+```
+
+`unos-parser` exposes the `ast` module and re-exports `parse`, `parse_with_options`, `Language`, `ParseOptions`, `SourceType`, `ParseError`, `ParseErrorKind`, `UnsupportedSyntax`, `TokenKind`, `DEFAULT_MAX_NESTING_DEPTH`, and `DEFAULT_TREE_DEPTH` at the crate root. For example, the `unos` package can use the library like this:
+
+```rust
+use bumpalo::Bump;
+use unos_parser::{ast::NodeData, parse};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let source = "var answer = 2 + 3;";
+    let arena = Bump::new();
+    let ast = parse(source, &arena)?;
+
+    assert!(matches!(ast.data(ast.root()), NodeData::Program { .. }));
+    println!("{} nodes, {} wire bytes", ast.node_count(), ast.to_wire_bytes()?.len());
+    Ok(())
+}
+```
+
+The source and arena must outlive the AST. `Ast::node_count()` returns the number of AST nodes; even an empty source produces a `Program` root node. Both packages currently disable publishing to crates.io.
+
+`parse` and `ParseOptions::default()` select TypeScript mode and the Script goal. To use JavaScript mode, set `ParseOptions::language` to `Language::JavaScript` and call `parse_with_options`; set `ParseOptions::source_type` to `SourceType::Module` to parse Module code.
+
+## Run the demo and tests
+
+Install Rust through rustup and Node.js 26, with `node` available on `PATH`. `rust-toolchain.toml` pins Rust 1.99.0 and includes rustfmt, Clippy, rust-src, and rust-analyzer for formatting, linting, and editor support. Node.js is required for both the JavaScript reader and the Rust tests that exercise it. Run commands from the repository root:
+
+```sh
+cargo run --locked -p unos
+node js/read.mjs
+```
+
+Run `cargo run --locked -p unos --example ts_interface` to print the AST of `interface Person { name: string }`. TypeScript mode supports empty interfaces and interfaces with properties annotated with `string`, `number`, or `boolean`. Separate members with a semicolon, comma, or line break. As in TypeScript, `interface` starts a declaration only when an identifier follows on the same line. Other valid types report `Unsupported(UnsupportedSyntax::Type)`, while a missing type reports `ExpectedType`.
+
+The demo in `crates/unos/src/main.rs` parses a small program, prints its Rust AST, and writes `out/ast.bin` and `out/source.js`. `node js/read.mjs` reads those files and prints the same tree.
+
+Run all workspace tests, including documentation tests, with `cargo test --workspace --locked`. Alternatively, install nextest with `brew install cargo-nextest` on macOS, then run:
+
+```sh
+cargo nextest run --workspace --locked --no-tests fail
+cargo nextest run --workspace --locked --no-tests fail -E 'test(tests::expressions::)'
+cargo nextest run --workspace --locked --no-tests fail -E 'test(tests::strings::)'
+cargo nextest run --workspace --locked --no-tests fail -E 'test(parser::lexer::tests::)'
+```
+
+Nextest does not run documentation tests; run those separately with `cargo test --workspace --doc --locked`. If Bacon is installed, `bacon run` runs the demo and `bacon test` uses the repository's nextest job to rerun workspace tests while editing. Before and after changing a hot path, run `cargo run --release --locked -p unos --example bench_parse`; it reports parse and wire-encoding times and arena usage for fixed inputs.
+
+## Development checks and CI
+
+`.editorconfig` defines shared editor settings. Run these checks from the repository root:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+```
+
+The GitHub Actions CI workflow runs on pull requests targeting `main`, pushes to `main`, and manual dispatch. It runs workspace tests, including the Rust/JavaScript wire checks, on Linux, macOS, and Windows with Node.js 26. Ubuntu also checks formatting, treats Clippy and rustdoc warnings as errors, and runs the demo, the JavaScript reader, and the TypeScript interface example. The workflow caches Cargo builds and cancels superseded runs on the same branch. Automatic releases are not configured.
+
+## Current syntax support
+
+| Area | Supported subset |
+|---|---|
+| Program | Empty programs, top-level `var` declarations and named `function` declarations |
+| TypeScript interfaces | Top-level named interfaces whose properties have identifier names and `string`, `number`, or `boolean` annotations. Optional and `readonly` properties, properties without annotations, string-named properties, method signatures, other types, generics, `extends`, and interfaces inside functions are pending. |
+| Functions | Identifier parameters; bodies containing `var` declarations and `return` statements |
+| Statements | `var` with one or more comma-separated identifiers, each with an optional initializer, and `return;` or `return expression;` inside functions. Statement-ending semicolons may be omitted where automatic semicolon insertion applies. |
+| Primary expressions | Identifiers, strings, decimal integers, `null`, `true`, `false`, and parenthesized expressions |
+| Binary expressions | `+`, `*`, `/`, and `**` |
+| Unary expressions | Prefix `+` and `-` |
+| Update expressions | Prefix `++a` and `--a`, and postfix `a++` and `a--`, in variable initializers and return expressions |
+| Trivia | ECMAScript whitespace and line terminators, `//` line comments, `/*…*/` block comments, and a hashbang at the start of source; tokens retain preceding line-break information |
+
+For example, the parser accepts:
+
+```js
+var a = 1, b = ++a;
+var result;
+function scale(value) {
+  var factor = -(2 + 3);
+  return value * factor / 4;
+}
+```
+
+Expressions use a static Pratt parser with binding powers. `*` and `/` bind more tightly than `+`; these operators associate to the left. Exponentiation associates to the right: `2 ** 3 ** 2` means `2 ** (3 ** 2)`. Parentheses remain explicit `ParenthesizedExpression` nodes.
+
+An unparenthesized unary expression cannot be the left operand of `**`: `-2 ** 2` is rejected, while `(-2) ** 2`, `-(2 ** 2)`, and `2 ** -2` are accepted. Signs are unary AST nodes, not part of a numeric token.
+
+Both `++` and `--` produce `UpdateExpression` nodes. An update expression can serve as the left operand of `**`, as in `--a ** 2` and `a++ ** 2`. Postfix updates must follow their operand on the same line, counting line breaks inside comments. Prefix updates allow a line break before their operand. Within the current JavaScript subset, the operand must be an identifier, optionally parenthesized. TypeScript mode accepts syntactically valid forms such as `++1` and `1--` and leaves operand checks like TS2357 to the type checker. It rejects bare `eval` and `arguments` operands under the binder's strict-mode grammar rule.
+
+Binary subtraction is pending. The lexer recognizes adjacent `++` and `--` as complete tokens. With a space, `+ +2` and `- -2` use two unary operators. The lexer also keeps `==`, `===`, `=>`, `+=`, `-=`, `*=`, `/=`, and `**=` as single longest-match tokens. These operators, along with `=` after an expression operand, are reported as unsupported operators. At the start of an expression, `/` and `/=` begin a regular-expression literal (as in `/=/`); those literals are pending and are reported as unsupported expression starts.
+
+By default, expressions may nest at most `DEFAULT_MAX_NESTING_DEPTH` (256) levels. The outermost expression is one level, and each parenthesized group, operand of prefix `+`, `-`, `++`, or `--`, or right operand of `**` adds another. Postfix updates use the operand's level. Deeper input returns `NestingTooDeep` instead of exhausting the call stack; set `ParseOptions::max_nesting_depth` and pass the options to `parse_with_options` to change the limit. Left-associative chains such as `1 + 2 + 3` do not accumulate levels, so AST depth is not bounded by this limit: a long chain builds an equally deep left subtree. The debug printers therefore have a separate `DEFAULT_TREE_DEPTH` (256) limit and print `…` in place of deeper subtrees. Use `ast.tree().max_depth(n)` in Rust or `node js/read.mjs --max-depth N` to change that depth. Raising any of these limits requires a correspondingly larger stack.
+
+Whitespace and comments preserve source byte offsets. LF, CR, LS, and PS count as line terminators; CRLF is consumed as one sequence while retaining its two-byte source span. A line break inside a block comment contributes to the next token's line-break flag, including EOF. Block comments do not nest. Hashbang comments are accepted only at byte offset zero, with no preceding BOM or whitespace.
+
+Semicolons that end `var` and `return` statements may be omitted under ES2026 §12.10 automatic semicolon insertion: when the next token follows a line break, is `}`, or is the end of input, the statement ends at its last token, and its span excludes the inserted semicolon. A `(`, `,`, `in`, or `instanceof` after a line break continues the previous expression in the full grammar, so no semicolon is inserted and the continuation is reported as unsupported; `+`, `*`, `/`, and `**` continue the previous line as binary operators. No line break may separate `return` from its argument, including one inside a comment: a line break after `return` ends an argument-less return, and the next line starts a new statement. As in tsc, TypeScript mode does not treat `as` or `satisfies` after a line break as a type assertion. After semicolon insertion, an extra top-level `}` is a syntax error.
+
+Other pending syntax includes expression statements, calls and member access, nested function declarations, `let`/`const`, destructuring, the comma operator and other operators, control flow, and Module syntax. A top-level `return` is rejected as a syntax error with `ReturnOutsideFunction`. Annex B HTML-style comments are deferred to stage 19. This subset must not be treated as a complete JavaScript validator.
+
+## Literals and identifiers
+
+- **Numbers:** `0` or a nonzero digit followed by decimal digits. Values are stored as `f64`, while the node span preserves the original spelling. Floating-point rounding and overflow to positive infinity are allowed; values are not restricted to safe integers. Fractional forms, scientific notation, radix prefixes, numeric separators, BigInt, and leading-zero forms remain unsupported.
+- **Strings:** single or double quotes, raw UTF-8 text, and the escapes `\n`, `\r`, `\t`, `\\`, `\"`, `\'`, and four-digit `\uXXXX`. Surrogate escapes, `\u{...}`, other escape forms, and line continuations are not implemented; they produce unsupported-form diagnostics rather than malformed-escape errors. `\uXXXX` requires exactly four ASCII hexadecimal digits. The lexer validates every escape before returning the string token, so escape diagnostics point at the backslash and precede errors in later tokens. This is not full ECMAScript string support.
+- **Identifiers:** Unicode 18.0.0 `ID_Start`/`ID_Continue` properties with ECMAScript additions, using the exact dependency requirement `unicode-id-start = "=1.5.0"`. Raw Unicode names, `\uXXXX`, and `\u{...}` are supported and validated separately at initial and subsequent positions. Valid escaped spellings have the same identifier value as their raw counterparts. No Unicode normalization is performed; `é` and `e\u0301` remain different names.
+- **Keywords and literal names:** the complete ES2026 reserved-word table is recognized. Keyword syntax requires unescaped source spelling; identifier checks use decoded names. Thus `var if = 1;` and `var \u0069f = 1;` are rejected, and `\u0076ar` cannot act as the `var` keyword. `null`, `true`, and `false` still produce literal nodes in expression positions.
+- **Name contexts:** JavaScript Script code is non-strict. Module code (`SourceType::Module`) is strict and reserves `await` throughout, so strict-mode reserved words, `eval`/`arguments` bindings, `eval++`, and duplicate parameter names are rejected there. TypeScript mode rejects strict-mode reserved words in runtime bindings, references, and interface names. `eval` and `arguments` are valid interface names and produce a strict-mode error in runtime bindings. Properties may use reserved words as names, as in `interface I { package: number }`. In TypeScript Module code, as in tsc for files treated as ES modules (for example with `moduleDetection: force` or `.mts`), `await` is reserved only at the top level. Top-level `await` expressions, import/export declarations, strict-mode directives, member access, and async/generator syntax remain pending.
+
+Local tests cover literal values, source spans, selected malformed inputs, escaped text, and wire encoding. Stage 2 tests additionally cover whitespace and comment boundaries, preceding line-break flags, Unicode identifier characters and escapes, contextual name restrictions, and Unicode names passing through Rust encoding to the JavaScript reader. For `null`, tests also distinguish identifiers such as `nullable`, `null0`, and `Null`, and strings such as `"null"` and `"n\u0075ll"`. These local checks do not establish complete ECMAScript conformance or a Test262 pass rate.
+
+## Parser and AST layout
+
+The lexer scans UTF-8 source by byte offset and produces tokens on demand. The parser keeps one current token rather than collecting a complete token vector. Parsing returns `Result<Ast, ParseError>`; diagnostics contain a structured error kind and a byte offset. `ParseErrorKind::is_syntax_error()` separates definite syntax errors from implementation limits and `Unsupported(..)`: valid syntax outside the current subset reports `Unsupported`, which means the parser has not decided whether the input is valid. Conformance statistics must not count those rejections as correct rejections.
+
+The flat AST uses `NodeId` to index parallel `node_data` and `node_spans` arrays allocated in a bump arena. `NodeData` is a typed enum; it is not a separate column for every field of every node kind. Variable-length child lists live in `extras` and are addressed by `NodeRange`.
+
+Every node has an explicit half-open UTF-8 byte `Span { start, end }`. Unescaped identifiers and strings reference the original source; decoded text is stored in a UTF-8 string pool. The AST borrows both the source and the arena, which must remain alive while it is used. These offsets are byte offsets, not JavaScript UTF-16 string indices.
+
+## Wire format, version 1
+
+`Ast::to_wire_bytes()` writes an explicit little-endian protocol with magic `RYA1` and a separate version field of **1**. `js/read.mjs` requires version 1. Until the first crates.io release, the version stays at 1 even when the layout changes incompatibly, so rerun the Rust demo to regenerate `out/` after updating. After the release, incompatible changes will bump the version.
+
+```text
+24-byte header:
+  magic[4], version:u32, node_count:u32, extras_count:u32,
+  pool_bytes:u32, root_id:u32
+
+node_count records, 36 bytes each:
+  tag:u32, span_start:u32, span_end:u32, payload[6]:u32
+
+extras_count child IDs as u32
+UTF-8 string pool bytes
+```
+
+The original source is supplied separately. Text payloads use `[origin, start, byte_length]`, where origin `0` refers to the source and `1` to the string pool. Unused payload words are zero.
+
+| Tag | Node | Payload |
+|---|---|---|
+| 1 | `Program` | `[statements_start, statements_count]` |
+| 2 | `FunctionDeclaration` | `[name_id, parameters_start, parameters_count, body_start, body_count]` |
+| 3 | `Identifier` | `[origin, start, byte_length]` |
+| 4 | `StringLiteral` | `[origin, start, byte_length]`, excluding the quotes |
+| 5 | `VariableDeclaration` | `[kind, declarations_start, declarations_count]` with `1 = var` |
+| 6 | `BinaryExpression` | `[left_id, right_id, operator]`; `1 = +`, `2 = *`, `3 = /`, `4 = **` |
+| 7 | `ReturnStatement` | `[argument_id]` with `0xFFFFFFFF` for an absent argument |
+| 8 | `NumberLiteral` | The two `f64` bit words, low word first |
+| 9 | `NullLiteral` | All six words are zero |
+| 10 | `BooleanLiteral` | First word is `0` or `1` |
+| 11 | `ParenthesizedExpression` | `[expression_id]` |
+| 12 | `UnaryExpression` | `[argument_id, operator]`; `1 = +`, `2 = -` |
+| 13 | `InterfaceDeclaration` | `[name_id, members_start, members_count]` |
+| 14 | `PropertySignature` | `[name_id, type_id]` |
+| 15 | `KeywordType` | `1 = string`, `2 = number`, `3 = boolean` |
+| 16 | `UpdateExpression` | `[argument_id, operator]` with `1 = prefix ++`, `2 = postfix ++`, `3 = prefix --`, and `4 = postfix --` |
+| 17 | `VariableDeclarator` | `[binding_id, initializer_id]` with `0xFFFFFFFF` for an absent initializer |
+
+`WireTag` in the parser is the single source of tag numbers; tests check that this table and `js/read.mjs` cover every tag. The JavaScript reader traverses records with `DataView` and rejects unknown tags, declaration kinds, and operator codes encountered during traversal.
+
+## Conformance and pending work
+
+The first fixed JavaScript specification baseline is [ECMA-262, 17th edition (ES2026)](https://tc39.es/ecma262/2026/); the identifier Unicode data baseline is separately fixed to Unicode 18.0.0. The long-term JavaScript scope includes all applicable lexical rules, Script and Module grammar, and early errors within the parser's responsibility. Strict and non-strict modes must be validated separately; Annex B browser compatibility rules are tracked separately. JavaScript mode currently supports the subset above as non-strict Script code and as strict Module code. Directive prologues, import/export declarations, and full early-error validation remain pending.
+
+The TypeScript parser follows the Go implementation (TypeScript 7 and later) on [microsoft/TypeScript `main`](https://github.com/microsoft/TypeScript/tree/main/tsc). Grammar expectations follow the [Handbook](https://www.typescriptlang.org/docs/handbook/2/everyday-types.html#interfaces), the `tsc/internal` sources, and the compiler tests and baselines under `tsc/testdata`. JSX/TSX, declaration files, and additional TypeScript syntax remain future work. Type checking, inference, module resolution, and code generation are outside parser acceptance.
+
+Add minimal positive cases, boundaries, and applicable negative cases as each rule is implemented. Preserve minimal regressions for parser fixes, and classify valid syntax not yet implemented as pending support. Keep lexer, parser, and early-error tests separate, organized by syntax feature. Positive cases check relevant tokens, AST nodes, literal values, or source spans; negative cases check diagnostics for the intended rule. Distinguish syntax errors from type-only errors: a type mismatch alone must not cause parsing to fail. When adding AST nodes, review and adapt the wire format, reader, and related tests together.
+
+Validate language-mode boundaries separately from Script/Module and strict/non-strict contexts. For example, a type annotation must be rejected in JavaScript mode and represented in the AST in TypeScript mode. Add dedicated cases for JSX/generic ambiguities in TSX and for declaration-file rules. Track the applicable rules for JavaScript, TypeScript, JSX/TSX, and declaration files separately.
+
+For JavaScript, use ECMA-262 to determine expectations and Test262 to supplement cases. Current local negative tests extract intent from [test/language/literals/null/null-with-unicode.js](https://github.com/tc39/test262/blob/main/test/language/literals/null/null-with-unicode.js), using the supported `\uXXXX` form in minimal Rust cases. They do not execute the upstream fixture.
+
+For TypeScript and JSX/TSX, select parsing-related cases from the official [TypeScript compiler tests](https://github.com/microsoft/TypeScript/tree/main/tsc/testdata/tests/cases) on `main`, including declaration-file cases. Initially extract test intent into minimal Rust cases. Do not treat type-checking-only diagnostics as expected parse failures.
+
+Full Test262 fixture execution has not been run. Once raw fixtures can be processed, import upstream fixtures in batches (Test262 pinned to a specific commit, TypeScript recording the source `main` commit), retain upstream paths, source text, and licenses, and select language modes and related parsing contexts from fixture metadata. Track applicable rule coverage, applicable case pass rates, and pending support separately for JavaScript, TypeScript, JSX/TSX, and declaration files. Report Test262 and TypeScript compiler-test results separately; Test262 pass rates do not establish TypeScript coverage. Final conformance for each area requires applicable rules to be verified, applicable cases to pass, and pending items to reach zero; add local cases for upstream coverage gaps.
+
+Future performance comparisons must use equivalent inputs and work. Native parsing and AST construction should be measured separately from wire serialization, transfer, and any JavaScript object construction; a result from one path does not establish the speed of the other.

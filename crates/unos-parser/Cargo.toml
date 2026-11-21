@@ -1,0 +1,14 @@
+[package]
+name = "unos-parser"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "JavaScript and TypeScript parser with an arena-backed flat AST and binary wire format"
+
+[dependencies]
+bumpalo.workspace = true
+unicode-id-start.workspace = true
+
+[lints]
+workspace = true

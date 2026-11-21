@@ -1,0 +1,370 @@
+use super::token_kind::TokenKind;
+use std::fmt;
+
+/// 解析诊断的种类。
+///
+/// 变体分三类：
+/// - 实现上限：[`Self::SourceTooLarge`]、[`Self::NestingTooDeep`]。
+/// - 语法错误：输入确实违反 ECMAScript 规范或 TypeScript 的语法规则，包括早期错误。
+/// - 尚未支持：[`Self::Unsupported`]，输入用到了尚未实现的语法，解析器没有判断它是否合法。
+///
+/// 只有第二类的 [`Self::is_syntax_error`] 返回 `true`。统计一致性测试时，其余两类的拒绝
+/// 不能算作“正确拒绝”。
+#[derive(Debug, PartialEq, Eq)]
+pub enum ParseErrorKind {
+  /// 源码超过 `u32::MAX` 字节。
+  SourceTooLarge,
+  /// 表达式嵌套超过 [`ParseOptions::max_nesting_depth`](crate::ParseOptions::max_nesting_depth)；`limit` 是本次解析使用的上限。
+  NestingTooDeep { limit: u32 },
+
+  /// 块注释没有闭合。
+  UnterminatedBlockComment,
+  /// 不能开始任何 token 的字符，例如控制字符、不属于标识符或空白的 Unicode 字符，
+  /// 以及后面不是标识符的 `#`。
+  InvalidCharacter { character: char },
+  /// 标识符中的反斜杠后面不是 `u`。
+  ExpectedUnicodeEscape,
+  /// 标识符中的 `\u` 后面不是恰好四个十六进制数字。
+  InvalidFourDigitUnicodeEscape,
+  /// 标识符中的 `\u{...}` 格式错误。
+  InvalidBracedUnicodeEscape,
+  /// 标识符转义表示的码点超出范围或是代理码点。
+  InvalidIdentifierCodePoint,
+  /// 转义得到的字符不能作为标识符的首字符。
+  InvalidIdentifierStart { character: char },
+  /// 转义得到的字符不能出现在标识符中。
+  InvalidIdentifierPart { character: char },
+  /// 数字字面量后紧跟标识符字符，例如 `123abc`（ES2026 §12.9.3）。
+  IdentifierStartAfterNumericLiteral,
+  /// 字符串中的 `\u` 后面不足四位就遇到了引号、换行或源码末尾。
+  ShortUnicodeEscape,
+  /// 字符串中的 `\u` 后面出现了非十六进制字符。
+  InvalidUnicodeEscape,
+  /// 反斜杠位于源码末尾。
+  UnterminatedEscape,
+  /// 字符串中出现了 LF 或 CR。
+  NewlineInStringLiteral,
+  /// 字符串没有闭合。
+  UnterminatedString,
+
+  /// 当前位置只能是 `expected`，实际遇到了 `found`。
+  UnexpectedToken {
+    expected: TokenKind,
+    found: TokenKind,
+  },
+  /// 当前位置缺少表达式。
+  ExpectedExpression,
+  /// 当前位置缺少类型。
+  ExpectedType,
+  /// 接口属性后缺少分隔符。
+  ExpectedMemberSeparator,
+  /// 函数体在源码末尾仍未闭合。
+  UnterminatedFunctionBody,
+  /// `return` 出现在函数体之外。
+  ReturnOutsideFunction,
+  /// 未加括号的一元表达式作为 `**` 的左操作数。
+  UnaryBeforeExponentiation,
+  /// `++`、`--` 的操作数不是可以赋值的目标。
+  InvalidUpdateTarget,
+  /// 保留字用作名称。
+  ReservedWordAsIdentifier { name: String },
+  /// 严格模式代码中的参数重名。
+  DuplicateParameter { name: String },
+  /// 严格模式下用 `eval` 或 `arguments` 作绑定名。
+  RestrictedBindingIdentifier { name: String },
+  /// 严格模式下更新 `eval` 或 `arguments`。
+  RestrictedUpdateIdentifier { name: String },
+
+  /// 输入用到了尚未实现的语法，合法与否未知。
+  Unsupported(UnsupportedSyntax),
+}
+
+impl ParseErrorKind {
+  /// 是否确定输入违反了语法规则。
+  ///
+  /// 对实现上限和 [`Self::Unsupported`] 返回 `false`：这些拒绝不说明输入非法。
+  ///
+  /// ```
+  /// use bumpalo::Bump;
+  /// use unos_parser::parse;
+  ///
+  /// let arena = Bump::new();
+  /// // 合法但尚未支持的语法
+  /// assert!(!parse("var a = b.c;", &arena).unwrap_err().kind.is_syntax_error());
+  /// // 确定非法的输入
+  /// assert!(parse("var a = ;", &arena).unwrap_err().kind.is_syntax_error());
+  /// ```
+  #[must_use]
+  pub fn is_syntax_error(&self) -> bool {
+    !matches!(
+      self,
+      Self::SourceTooLarge | Self::NestingTooDeep { .. } | Self::Unsupported(_)
+    )
+  }
+}
+
+/// 解析器尚未实现、因而无法判断合法性的语法。
+///
+/// 支持对应语法后，相应变体会被移除：输入改为生成 AST，或报告确定的语法错误。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnsupportedSyntax {
+  /// 以该字符开头的 token 还不能扫描，例如 `[`、`.`、`?`、`@`、私有名称的 `#`。
+  Character(char),
+  /// 十进制整数以外的数字字面量：BigInt、指数、数字分隔符，以及 `0x`、`0o`、`0b` 前缀。
+  NumericLiteral,
+  /// 以 `0` 开头的多位数字，例如 `0123`、`08`（Annex B，严格模式下非法）。
+  LeadingZeroLiteral,
+  /// 字符串中表示代理码元的 `\uD800`–`\uDFFF` 转义。
+  SurrogateEscape,
+  /// 字符串中的 `\u{...}` 转义。
+  BracedUnicodeEscape,
+  /// 字符串中的续行：反斜杠后紧跟行终止符。
+  LineContinuation,
+  /// 字符串中的其他转义，例如 `\x41`、`\0`、`\q`。
+  Escape(char),
+
+  /// 顶层的其他语句，例如表达式语句、`let`、`if`。
+  TopLevelStatement,
+  /// 函数体内的其他语句。
+  Statement,
+  /// `function*` 生成器声明。
+  GeneratorDeclaration,
+  /// 解构绑定模式，例如 `var {a} = b`。
+  BindingPattern,
+  /// 参数列表中的其他形式，例如尾逗号、默认值、TypeScript 的 `this` 参数；字段是遇到的 token。
+  Parameter(TokenKind),
+
+  /// 尚未实现的运算符。
+  Operator(TokenKind),
+  /// 以该 token 开头的表达式，例如 `this`、`new`、对象字面量、正则字面量、模块顶层的 `await`。
+  ExpressionStart(TokenKind),
+  /// 表达式之后的该 token 可能延续表达式，例如调用的 `(`、逗号表达式、`in`、`instanceof`。
+  ExpressionContinuation(TokenKind),
+  /// 箭头函数。
+  ArrowFunction,
+  /// TypeScript 的 `as` 或 `satisfies` 表达式。
+  TypeAssertion,
+
+  /// TypeScript 的类型注解。
+  TypeAnnotation,
+  /// TypeScript 的函数重载签名。
+  FunctionOverload,
+  /// `string`、`number`、`boolean` 以外的类型。
+  Type,
+  /// 接口的 `extends` 子句。
+  InterfaceHeritage,
+  /// 接口中的其他成员形式，例如无类型注解的属性、方法签名、修饰符、字符串属性名；字段是遇到的 token。
+  TypeMember(TokenKind),
+  /// 条件类型 `A extends B ? C : D`。
+  ConditionalType,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ParseError {
+  /// 诊断位置在原始源码中的 UTF-8 字节偏移量，从 0 开始。
+  pub offset: usize,
+  pub kind: ParseErrorKind,
+}
+
+impl fmt::Display for ParseErrorKind {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::SourceTooLarge => f.write_str("source exceeds 4 GiB"),
+      Self::NestingTooDeep { limit } => {
+        write!(f, "nesting depth exceeds the parser limit of {limit}")
+      }
+      Self::UnterminatedBlockComment => f.write_str("unterminated block comment"),
+      Self::InvalidCharacter { character } => write!(f, "invalid character {character:?}"),
+      Self::ExpectedUnicodeEscape => f.write_str("expected a Unicode escape"),
+      Self::InvalidFourDigitUnicodeEscape => f.write_str("invalid 4-digit unicode escape"),
+      Self::InvalidBracedUnicodeEscape => f.write_str("invalid braced unicode escape"),
+      Self::InvalidIdentifierCodePoint => f.write_str("invalid identifier Unicode code point"),
+      Self::InvalidIdentifierStart { character } => {
+        write!(f, "{character:?} cannot start an identifier")
+      }
+      Self::InvalidIdentifierPart { character } => {
+        write!(f, "{character:?} cannot continue an identifier")
+      }
+      Self::IdentifierStartAfterNumericLiteral => {
+        f.write_str("a numeric literal cannot be immediately followed by an identifier")
+      }
+      Self::ShortUnicodeEscape => f.write_str("short unicode escape"),
+      Self::InvalidUnicodeEscape => f.write_str("invalid unicode escape"),
+      Self::UnterminatedEscape => f.write_str("unterminated escape"),
+      Self::NewlineInStringLiteral => f.write_str("newline in string literal"),
+      Self::UnterminatedString => f.write_str("unterminated string"),
+      Self::UnexpectedToken { expected, found } => {
+        write!(f, "expected {expected}, found {found}")
+      }
+      Self::ExpectedExpression => f.write_str("expected expression"),
+      Self::ExpectedType => f.write_str("expected a type"),
+      Self::ExpectedMemberSeparator => {
+        f.write_str("expected a semicolon, comma, line break, or closing brace after property")
+      }
+      Self::UnterminatedFunctionBody => f.write_str("unterminated function body"),
+      Self::ReturnOutsideFunction => f.write_str("return is only valid inside a function"),
+      Self::UnaryBeforeExponentiation => {
+        f.write_str("unparenthesized unary expression cannot be the left operand of **")
+      }
+      Self::InvalidUpdateTarget => f.write_str("invalid operand for update operator"),
+      Self::ReservedWordAsIdentifier { name } => {
+        write!(f, "reserved word '{name}' cannot be used as an identifier")
+      }
+      Self::DuplicateParameter { name } => {
+        write!(f, "duplicate parameter name '{name}' in strict code")
+      }
+      Self::RestrictedBindingIdentifier { name } => {
+        write!(f, "'{name}' cannot be a binding name in strict code")
+      }
+      Self::RestrictedUpdateIdentifier { name } => {
+        write!(f, "'{name}' cannot be updated in strict code")
+      }
+      Self::Unsupported(syntax) => syntax.fmt(f),
+    }
+  }
+}
+
+impl fmt::Display for UnsupportedSyntax {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::Character(character) => {
+        write!(
+          f,
+          "tokens starting with {character:?} are not supported yet"
+        )
+      }
+      Self::NumericLiteral => {
+        f.write_str("numeric literals other than decimal integers are not supported yet")
+      }
+      Self::LeadingZeroLiteral => {
+        f.write_str("leading-zero numeric literals are not supported yet")
+      }
+      Self::SurrogateEscape => f.write_str("surrogate escapes are not supported yet"),
+      Self::BracedUnicodeEscape => {
+        f.write_str("braced unicode escapes in strings are not supported yet")
+      }
+      Self::LineContinuation => f.write_str("line continuations in strings are not supported yet"),
+      Self::Escape(escape) => write!(f, "escape \\{escape} is not supported yet"),
+      Self::TopLevelStatement => f.write_str("this top-level statement is not supported yet"),
+      Self::Statement => f.write_str("only var and return statements are supported"),
+      Self::GeneratorDeclaration => f.write_str("generator declarations are not supported yet"),
+      Self::BindingPattern => f.write_str("destructuring patterns are not supported yet"),
+      Self::Parameter(found) => write!(f, "parameters with {found} are not supported yet"),
+      Self::Operator(operator) => write!(f, "operator {operator} is not supported yet"),
+      Self::ExpressionStart(found) => {
+        write!(f, "expressions starting with {found} are not supported yet")
+      }
+      Self::ExpressionContinuation(found) => {
+        write!(f, "{found} after an expression is not supported yet")
+      }
+      Self::ArrowFunction => f.write_str("arrow functions are not supported yet"),
+      Self::TypeAssertion => f.write_str("`as` and `satisfies` expressions are not supported yet"),
+      Self::TypeAnnotation => f.write_str("type annotations are not supported yet"),
+      Self::FunctionOverload => f.write_str("function overload signatures are not supported yet"),
+      Self::Type => f.write_str("type is not supported yet (only string, number, and boolean)"),
+      Self::InterfaceHeritage => f.write_str("interface extends clauses are not supported yet"),
+      Self::TypeMember(found) => {
+        write!(f, "interface members with {found} are not supported yet")
+      }
+      Self::ConditionalType => f.write_str("conditional types are not supported yet"),
+    }
+  }
+}
+
+impl fmt::Display for ParseError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "at byte {}: {}", self.offset, self.kind)
+  }
+}
+
+impl std::error::Error for ParseError {}
+
+#[cfg(test)]
+mod tests {
+  use super::{ParseError, ParseErrorKind, TokenKind, UnsupportedSyntax};
+
+  #[test]
+  fn formats_fixed_error_with_offset() {
+    let error = ParseError {
+      offset: 7,
+      kind: ParseErrorKind::ExpectedExpression,
+    };
+    assert_eq!(error.to_string(), "at byte 7: expected expression");
+  }
+
+  #[test]
+  fn formats_expected_and_found_tokens() {
+    let error = ParseError {
+      offset: 23,
+      kind: ParseErrorKind::UnexpectedToken {
+        expected: TokenKind::Semi,
+        found: TokenKind::RBrace,
+      },
+    };
+
+    assert_eq!(error.to_string(), "at byte 23: expected `;`, found `}`");
+  }
+
+  #[test]
+  fn formats_dynamic_details() {
+    let cases = [
+      (
+        ParseErrorKind::ReservedWordAsIdentifier {
+          name: "null".to_owned(),
+        },
+        "at byte 7: reserved word 'null' cannot be used as an identifier",
+      ),
+      (
+        ParseErrorKind::Unsupported(UnsupportedSyntax::Escape('q')),
+        r"at byte 7: escape \q is not supported yet",
+      ),
+      (
+        ParseErrorKind::Unsupported(UnsupportedSyntax::Character('@')),
+        "at byte 7: tokens starting with '@' are not supported yet",
+      ),
+      (
+        ParseErrorKind::Unsupported(UnsupportedSyntax::Operator(TokenKind::EqualEqual)),
+        "at byte 7: operator `==` is not supported yet",
+      ),
+      (
+        ParseErrorKind::InvalidCharacter { character: '\u{1}' },
+        r"at byte 7: invalid character '\u{1}'",
+      ),
+      (
+        ParseErrorKind::NestingTooDeep { limit: 3 },
+        "at byte 7: nesting depth exceeds the parser limit of 3",
+      ),
+    ];
+
+    for (kind, expected) in cases {
+      let error = ParseError { offset: 7, kind };
+      assert_eq!(error.to_string(), expected);
+    }
+  }
+
+  #[test]
+  fn only_definite_rule_violations_are_syntax_errors() {
+    for kind in [
+      ParseErrorKind::SourceTooLarge,
+      ParseErrorKind::NestingTooDeep { limit: 1 },
+      ParseErrorKind::Unsupported(UnsupportedSyntax::Statement),
+      ParseErrorKind::Unsupported(UnsupportedSyntax::Character('[')),
+    ] {
+      assert!(!kind.is_syntax_error(), "{kind:?}");
+    }
+    for kind in [
+      ParseErrorKind::ExpectedExpression,
+      ParseErrorKind::InvalidCharacter { character: '\u{1}' },
+      ParseErrorKind::IdentifierStartAfterNumericLiteral,
+      ParseErrorKind::UnexpectedToken {
+        expected: TokenKind::Semi,
+        found: TokenKind::Number,
+      },
+      ParseErrorKind::ReservedWordAsIdentifier {
+        name: "if".to_owned(),
+      },
+    ] {
+      assert!(kind.is_syntax_error(), "{kind:?}");
+    }
+  }
+}

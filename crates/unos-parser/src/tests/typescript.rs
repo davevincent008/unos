@@ -1,0 +1,488 @@
+use super::parse_js;
+use crate::ast::{Ast, KeywordTypeKind, NodeData, NodeId, UpdateOp};
+use crate::{
+  Language, ParseError, ParseErrorKind, ParseOptions, TokenKind, UnsupportedSyntax, parse,
+  parse_with_options,
+};
+use bumpalo::Bump;
+
+fn parse_ts<'src, 'arena>(
+  source: &'src str,
+  arena: &'arena Bump,
+) -> Result<Ast<'src, 'arena>, ParseError> {
+  let options = ParseOptions {
+    language: Language::TypeScript,
+    ..ParseOptions::default()
+  };
+  parse_with_options(source, arena, options)
+}
+
+fn statements<'a>(ast: &'a Ast<'_, '_>) -> &'a [NodeId] {
+  let NodeData::Program { statements } = ast.data(ast.root()) else {
+    panic!("expected Program");
+  };
+  ast.children(statements)
+}
+
+#[test]
+fn parses_typescript_interface_by_default() {
+  let arena = Bump::new();
+  let ast = parse("interface Person { name: string }", &arena).unwrap();
+  assert_eq!(ast.node_count(), 6);
+  assert_eq!(
+    format!("{:?}", ast.tree()),
+    concat!(
+      "Program { span: 0..33, statements: [InterfaceDeclaration { span: 0..33, ",
+      "name: Identifier { span: 10..16, text: \"Person\" }, members: [",
+      "PropertySignature { span: 19..31, name: Identifier { span: 19..23, text: \"name\" }, ",
+      "ty: KeywordType { span: 25..31, kind: String } }] }] }",
+    )
+  );
+}
+
+#[test]
+fn parses_primitive_properties_in_source_order() {
+  // Primitive members from the TypeScript main compiler fixture
+  // tsc/testdata/tests/cases/conformance/interfaces/interfaceDeclarations/interfaceWithPropertyOfEveryType.ts
+  let source = "interface Empty {} var string = 0; interface 人 { 姓名: string; age: number, default: boolean/*\n*/编号: number }";
+  let arena = Bump::new();
+  let ast = parse_ts(source, &arena).unwrap();
+  let &[empty, variable, person] = statements(&ast) else {
+    panic!("expected three declarations")
+  };
+  let NodeData::InterfaceDeclaration { members, .. } = ast.data(empty) else {
+    panic!("expected Empty")
+  };
+  assert!(ast.children(members).is_empty());
+  assert!(matches!(
+    ast.data(variable),
+    NodeData::VariableDeclaration { .. }
+  ));
+  let NodeData::InterfaceDeclaration { name, members } = ast.data(person) else {
+    panic!("expected 人")
+  };
+  assert_eq!(ast.source_text(ast.span(name)), "人");
+  let expected = [
+    ("姓名", "string", KeywordTypeKind::String, "姓名: string;"),
+    ("age", "number", KeywordTypeKind::Number, "age: number,"),
+    (
+      "default",
+      "boolean",
+      KeywordTypeKind::Boolean,
+      "default: boolean",
+    ),
+    ("编号", "number", KeywordTypeKind::Number, "编号: number"),
+  ];
+  let members = ast.children(members);
+  assert_eq!(members.len(), expected.len());
+  for (&id, (key, spelling, kind, signature)) in members.iter().zip(expected) {
+    let NodeData::PropertySignature { name, ty } = ast.data(id) else {
+      panic!("expected property {key}")
+    };
+    assert_eq!(ast.source_text(ast.span(id)), signature);
+    assert_eq!(ast.source_text(ast.span(name)), key);
+    assert_eq!(ast.source_text(ast.span(ty)), spelling);
+    assert_eq!(ast.data(ty), NodeData::KeywordType { kind });
+  }
+}
+
+#[test]
+fn recognizes_interface_only_in_typescript_declaration_context() {
+  // These inputs are invalid: JavaScript has no interface declarations, a reserved
+  // word after `interface` makes it an identifier expression followed by another
+  // statement on the same line, and TypeScript rejects escaped keywords (TS1260).
+  // The current diagnostic only shows that none of them parses as an interface.
+  let arena = Bump::new();
+  let source = "interface Person { name: string }";
+  for error in [
+    parse_js(source, &arena).unwrap_err(),
+    parse_ts("interface var {}", &arena).unwrap_err(),
+    parse_ts(r"interf\u0061ce Person {}", &arena).unwrap_err(),
+  ] {
+    assert_eq!(
+      error,
+      ParseError {
+        offset: 0,
+        kind: ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelStatement)
+      }
+    );
+  }
+}
+
+#[test]
+fn strict_identifier_rules_distinguish_interface_names() {
+  // TypeScript main: tsc/internal/binder/binder.go (bindWorker, checkContextualIdentifier,
+  // bindVariableDeclarationOrBindingElement) and tsc/internal/ast/utilities.go (IsIdentifierName).
+  // tsc/testdata/baselines/reference/compiler/strictModeReservedWord2.errors.txt
+  let arena = Bump::new();
+  for (source, expected_name) in [
+    ("interface eval { package: number }", "eval"),
+    ("interface arguments {}", "arguments"),
+  ] {
+    let ast = parse_ts(source, &arena).unwrap_or_else(|error| panic!("{source:?}: {error}"));
+    let &[declaration] = statements(&ast) else {
+      panic!("expected one statement for {source:?}");
+    };
+    let NodeData::InterfaceDeclaration { name, .. } = ast.data(declaration) else {
+      panic!("expected an interface for {source:?}");
+    };
+    assert_eq!(ast.source_text(ast.span(name)), expected_name, "{source:?}");
+  }
+
+  assert_eq!(
+    parse_ts("interface public {}", &arena).unwrap_err(),
+    ParseError {
+      offset: "interface ".len(),
+      kind: ParseErrorKind::ReservedWordAsIdentifier {
+        name: "public".to_owned(),
+      },
+    }
+  );
+
+  for name in ["eval", "arguments"] {
+    let source = format!("var {name} = 1;");
+    assert_eq!(
+      parse_ts(&source, &arena).unwrap_err(),
+      ParseError {
+        offset: "var ".len(),
+        kind: ParseErrorKind::RestrictedBindingIdentifier {
+          name: name.to_owned(),
+        },
+      },
+      "{source:?}"
+    );
+  }
+}
+
+#[test]
+fn reports_member_errors_at_the_offending_token_or_eof() {
+  use ParseErrorKind::{ExpectedMemberSeparator, ExpectedType, UnexpectedToken};
+  let arena = Bump::new();
+  for (prefix, suffix, kind) in [
+    ("interface 人 { 名: ", "}", ExpectedType),
+    ("interface I { a: ", "-}", ExpectedType),
+    ("interface I { a: ", "var }", ExpectedType),
+    (
+      "interface I { a: number ",
+      "b: string }",
+      ExpectedMemberSeparator,
+    ),
+    (
+      "interface I { a: string",
+      "",
+      UnexpectedToken {
+        expected: TokenKind::RBrace,
+        found: TokenKind::Eof,
+      },
+    ),
+    // A name token after the member name may be a modifier such as `readonly a`, so only
+    // tokens that cannot follow a member name are syntax errors.
+    (
+      "interface I { a ",
+      "1 }",
+      UnexpectedToken {
+        expected: TokenKind::Colon,
+        found: TokenKind::Number,
+      },
+    ),
+  ] {
+    let source = format!("{prefix}{suffix}");
+    let error = parse_ts(&source, &arena).unwrap_err();
+    assert_eq!((error.offset, error.kind), (prefix.len(), kind), "{source}");
+  }
+}
+
+#[test]
+fn parses_typescript_update_targets_validated_by_the_checker() {
+  // ES2026 §13.4.1 makes literal targets early errors in JavaScript. TypeScript main
+  // accepts the syntax in tsc/internal/parser/parser.go (parseUpdateExpression).
+  // The checker reports TS2357 in tsc/internal/checker/checker.go (checkReferenceExpression).
+  // tsc/testdata/baselines/reference/compiler/decrementAndIncrementOperators.errors.txt
+  // The binder checks direct identifiers in tsc/internal/binder/binder.go
+  // (checkStrictModeEvalOrArguments), so these parenthesized names parse as well.
+  for (left, right, operator, argument) in [
+    ("++", "2", UpdateOp::PrefixIncrement, "2"),
+    ("2", "++", UpdateOp::PostfixIncrement, "2"),
+    ("++", "(eval)", UpdateOp::PrefixIncrement, "(eval)"),
+    (
+      "(arguments)",
+      "++",
+      UpdateOp::PostfixIncrement,
+      "(arguments)",
+    ),
+    ("--", "1", UpdateOp::PrefixDecrement, "1"),
+    ("1", "--", UpdateOp::PostfixDecrement, "1"),
+    ("--", "(eval)", UpdateOp::PrefixDecrement, "(eval)"),
+    (
+      "(arguments)",
+      "--",
+      UpdateOp::PostfixDecrement,
+      "(arguments)",
+    ),
+  ] {
+    let source = format!("var x = {left}{right};");
+    let arena = Bump::new();
+    let ast = parse_ts(&source, &arena).unwrap();
+    let [statement] = statements(&ast) else {
+      panic!("expected one statement for {source:?}");
+    };
+    let (_, Some(initializer)) = super::only_var_declarator(&ast, *statement) else {
+      panic!("expected a variable initializer for {source:?}");
+    };
+    let NodeData::UpdateExpression {
+      operator: actual_operator,
+      argument: argument_id,
+    } = ast.data(initializer)
+    else {
+      panic!("expected an update expression for {source:?}");
+    };
+    assert_eq!(actual_operator, operator, "{source:?}");
+    assert_eq!(
+      ast.source_text(ast.span(argument_id)),
+      argument,
+      "{source:?}"
+    );
+  }
+}
+
+#[test]
+fn rejects_direct_eval_and_arguments_updates_in_typescript() {
+  // ES2026 §8.6.4 and §13.4.1. TypeScript main checks the decoded name in
+  // tsc/internal/binder/binder.go (checkStrictModeEvalOrArguments).
+  let arena = Bump::new();
+  for (prefix, raw, suffix, name) in [
+    ("var x = ++", "eval", ";", "eval"),
+    ("var x = ", "arguments", "++;", "arguments"),
+    ("var α = ++", r"\u0065val", ";", "eval"),
+    ("var α = ", r"argum\u0065nts", "++;", "arguments"),
+    ("var x = --", "eval", ";", "eval"),
+    ("var x = ", "arguments", "--;", "arguments"),
+    ("var α = --", r"\u0065val", ";", "eval"),
+    ("var α = ", r"argum\u0065nts", "--;", "arguments"),
+  ] {
+    let source = format!("{prefix}{raw}{suffix}");
+    assert_eq!(
+      parse_ts(&source, &arena).unwrap_err(),
+      ParseError {
+        offset: prefix.len(),
+        kind: ParseErrorKind::RestrictedUpdateIdentifier {
+          name: name.to_owned(),
+        },
+      },
+      "{source:?}",
+    );
+  }
+}
+
+#[test]
+fn rejects_extra_tokens_after_typescript_updates() {
+  // In ES2026 §13.4, the prefix operand is a UnaryExpression. TypeScript main
+  // consumes a LeftHandSideExpressionOrHigher in tsc/internal/parser/parser.go
+  // (parseUpdateExpression), leaving a second update token for the statement parser.
+  let arena = Bump::new();
+  for (prefix, suffix, found) in [
+    ("var x = ++a", "++;", TokenKind::PlusPlus),
+    ("var x = ++a", "--;", TokenKind::MinusMinus),
+    ("var x = --a", "++;", TokenKind::PlusPlus),
+    ("var x = --a", "--;", TokenKind::MinusMinus),
+    ("var x = 1--", "2;", TokenKind::Number),
+  ] {
+    let source = format!("{prefix}{suffix}");
+    assert_eq!(
+      parse_ts(&source, &arena).unwrap_err(),
+      ParseError {
+        offset: prefix.len(),
+        kind: ParseErrorKind::UnexpectedToken {
+          expected: TokenKind::Semi,
+          found,
+        },
+      },
+      "{source:?}",
+    );
+  }
+}
+
+fn assert_pending_ts(source: &str, offset: usize, syntax: UnsupportedSyntax) {
+  let arena = Bump::new();
+  let Err(error) = parse_ts(source, &arena) else {
+    panic!("pending support changed for {source:?}; promote this case to a positive test");
+  };
+  assert!(
+    !error.kind.is_syntax_error(),
+    "valid input {source:?} reported as a syntax error: {error}"
+  );
+  assert_eq!(
+    (error.offset, error.kind),
+    (offset, ParseErrorKind::Unsupported(syntax)),
+    "{source:?}"
+  );
+}
+
+#[test]
+fn pending_typescript_forms() {
+  // Valid TypeScript that this parser does not yet support. These are active
+  // regressions for current diagnostics, not conformance passes; promote each
+  // case to a positive test when its syntax lands.
+  use TokenKind::{Comma, Ident, LParen, Number, RBrace, Semi, SlashEqual, This};
+  use UnsupportedSyntax::{
+    Character, ConditionalType, ExpressionStart, FunctionOverload, InterfaceHeritage, Operator,
+    Parameter, Statement, TopLevelStatement, Type, TypeAnnotation, TypeAssertion, TypeMember,
+  };
+  for (source, offset, syntax) in [
+    // Without an identifier on the same line, `interface` is an identifier expression. TypeScript main:
+    // tsc/testdata/tests/cases/conformance/interfaces/interfaceDeclarations/asiPreventsParsingAsInterface01.ts
+    ("interface\nPerson {}", 0, TopLevelStatement),
+    ("interface/*\n*/Person {}", 0, TopLevelStatement),
+    ("interface = 1;", 0, TopLevelStatement),
+    ("interface;", 0, TopLevelStatement),
+    ("function f() { interface I {} }", 15, Statement),
+    // TypeScript main: tsc/internal/parser/parser.go (parseTypeMemberSemicolon,
+    // parsePropertyOrMethodSignature, parseSignatureMember).
+    ("interface I { a }", 16, TypeMember(RBrace)),
+    ("interface I { a; b: string }", 15, TypeMember(Semi)),
+    ("interface I { a, b: string }", 15, TypeMember(Comma)),
+    ("interface I { a\n b: string }", 17, TypeMember(Ident)),
+    ("interface I { a?: string }", 15, Character('?')),
+    ("interface I { readonly a: string }", 23, TypeMember(Ident)),
+    ("interface I { a(): void }", 15, TypeMember(LParen)),
+    ("interface I { (): void }", 14, TypeMember(LParen)),
+    (
+      "interface I { 'a': string }",
+      14,
+      TypeMember(TokenKind::String),
+    ),
+    ("interface I { 0: string }", 14, TypeMember(Number)),
+    ("interface I { a: Foo }", 17, Type),
+    ("interface I { a: 'x' }", 17, Type),
+    ("interface I { a: -1 }", 17, Type),
+    // `await` is an identifier outside await contexts (parser.go isIdentifier), so it starts a type reference.
+    ("interface I { a: await }", 17, Type),
+    // parser.go (parseType): a same-line `extends` starts a conditional type.
+    (
+      "interface I { a: string extends number ? 1 : 2 }",
+      24,
+      ConditionalType,
+    ),
+    ("interface I extends J {}", 12, InterfaceHeritage),
+    ("interface I<T> {}", 11, Character('<')),
+    // TypeScript main: tsc/internal/parser/parser.go (parseVariableDeclaration, parseTypeAnnotation,
+    // parseParameter, parseFunctionDeclaration, parseAsExpression, parseSatisfiesExpression).
+    ("var a: string;", 5, TypeAnnotation),
+    ("function f(a: string) {}", 12, TypeAnnotation),
+    ("function f(): void {}", 12, TypeAnnotation),
+    ("function f(this) {}", 11, Parameter(This)),
+    ("function f();", 12, FunctionOverload),
+    ("function f()\nfunction f() {}", 13, FunctionOverload),
+    ("function f()", 12, FunctionOverload),
+    ("var a = b as string;", 10, TypeAssertion),
+    ("var a = b satisfies string;", 10, TypeAssertion),
+    // parser.go (parseBinaryExpressionRest) stops before `as` after a line break, so ASI ends
+    // the declaration and `as(Foo)` is a call statement. TypeScript main:
+    // tsc/testdata/tests/cases/conformance/expressions/asOperator/asOperatorASI.ts
+    ("var y = 20\nas(Foo);", 11, TopLevelStatement),
+    ("var y = 20\nsatisfies(Foo);", 11, TopLevelStatement),
+    (
+      "var a = (b: string) => b;",
+      10,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    // tsc/internal/scanner/scanner.go (Scan) produces one SlashEqualsToken. parser.go takes it as a
+    // compound assignment (parseAssignmentExpressionOrHigherWorker) and rescans it as a regular
+    // expression at an expression start (parsePrimaryExpression, reScanSlashToken).
+    ("var a = b /= c;", 10, Operator(SlashEqual)),
+    ("var a = /=/;", 8, ExpressionStart(SlashEqual)),
+  ] {
+    assert_pending_ts(source, offset, syntax);
+  }
+}
+
+#[test]
+fn typescript_only_forms_are_syntax_errors_in_javascript() {
+  // getAdditionalJSSyntacticDiagnostics (tsc/internal/compiler/program.go) rejects type
+  // annotations in JavaScript files; ES2026 has no `:` after a binding or parameter.
+  use TokenKind::{Colon, Ident, LBrace, RParen, Semi};
+  for (source, offset, expected, found) in [
+    ("var a: string;", 5, Semi, Colon),
+    ("function f(a: string) {}", 12, RParen, Colon),
+    ("function f(): void {}", 12, LBrace, Colon),
+    ("function f();", 12, LBrace, Semi),
+    ("var a = (b: string);", 10, RParen, Colon),
+    ("var a = b as string;", 10, Semi, Ident),
+  ] {
+    let arena = Bump::new();
+    let error = parse_js(source, &arena).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+    assert_eq!(
+      (error.offset, error.kind),
+      (offset, ParseErrorKind::UnexpectedToken { expected, found }),
+      "{source:?}"
+    );
+  }
+}
+
+#[test]
+fn records_type_starts_that_typescript_rejects_later() {
+  // TypeScript main: tsc/internal/parser/parser.go (isStartOfType, isIdentifier) accepts both as
+  // the start of a type. The inputs are still invalid: checker.go (checkJSDocTypeIsInJsFile)
+  // reports TS8020 for a JSDoc `*` type in a .ts file, and binder.go (checkContextualIdentifier)
+  // rejects `yield` as a strict-mode reserved word. The current diagnostic only records that the
+  // type is not supported yet; it does not verify those rules.
+  let arena = Bump::new();
+  for source in ["interface I { a: * }", "interface I { a: yield }"] {
+    assert_eq!(
+      parse_ts(source, &arena).unwrap_err(),
+      ParseError {
+        offset: 17,
+        kind: ParseErrorKind::Unsupported(UnsupportedSyntax::Type)
+      },
+      "{source:?}"
+    );
+  }
+}
+
+#[test]
+fn inserts_semicolon_before_an_interface_on_the_next_line() {
+  // ES2026 §12.10.1 rule 1; TypeScript main: tsc/internal/parser/parser.go (parseSemicolon).
+  let source = "var a = 1\ninterface I {}";
+  let arena = Bump::new();
+  let ast = parse_ts(source, &arena).unwrap();
+  let &[declaration, interface] = statements(&ast) else {
+    panic!("expected two statements");
+  };
+  assert_eq!(ast.source_text(ast.span(declaration)), "var a = 1");
+  assert!(matches!(
+    ast.data(interface),
+    NodeData::InterfaceDeclaration { .. }
+  ));
+}
+
+#[test]
+fn type_assertion_operators_must_be_on_the_same_line() {
+  // TypeScript main: tsc/internal/parser/parser.go (parseBinaryExpressionRest) does not take
+  // `as` or `satisfies` after a line break, so `)` is expected (TS1005). In JavaScript the
+  // name cannot follow the operand either.
+  for (source, offset) in [
+    ("var a = (b\nas string);", 11),
+    ("var a = (b/*\n*/satisfies string);", 15),
+  ] {
+    for language in [Language::JavaScript, Language::TypeScript] {
+      let arena = Bump::new();
+      let options = ParseOptions {
+        language,
+        ..ParseOptions::default()
+      };
+      let error = parse_with_options(source, &arena, options).unwrap_err();
+      assert_eq!(
+        (error.offset, error.kind),
+        (
+          offset,
+          ParseErrorKind::UnexpectedToken {
+            expected: TokenKind::RParen,
+            found: TokenKind::Ident,
+          }
+        ),
+        "{language:?} {source:?}"
+      );
+    }
+  }
+}

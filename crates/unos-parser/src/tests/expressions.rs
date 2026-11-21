@@ -1,0 +1,562 @@
+use crate::ast::{Ast, NodeData, NodeId, Span, UpdateOp};
+use crate::parser::{Language, ParseErrorKind, ParseOptions, TokenKind, parse, parse_with_options};
+use bumpalo::Bump;
+
+const PREFIX: &str = "var x = ";
+
+fn initializer(ast: &Ast<'_, '_>) -> NodeId {
+  let NodeData::Program { statements } = ast.data(ast.root()) else {
+    panic!("program expected");
+  };
+  let [statement] = ast.children(statements) else {
+    panic!("one statement expected");
+  };
+  let (_, Some(initializer)) = super::only_var_declarator(ast, *statement) else {
+    panic!("variable initializer expected");
+  };
+  initializer
+}
+
+// 测试辅助函数，把树转换成容易检查的结构
+fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
+  match ast.data(id) {
+    NodeData::NumberLiteral { value } => value.to_string(),
+    NodeData::Identifier { text } => ast.text(text).to_owned(),
+    NodeData::BooleanLiteral { value } => value.to_string(),
+    NodeData::NullLiteral => "null".to_owned(),
+    NodeData::StringLiteral { text } => format!("{:?}", ast.text(text)),
+    NodeData::BinaryExpression {
+      operator,
+      left,
+      right,
+    } => {
+      format!(
+        "({} {} {})",
+        operator.symbol(),
+        shape(ast, left),
+        shape(ast, right)
+      )
+    }
+    NodeData::UnaryExpression { operator, argument } => {
+      format!("({} {})", operator.symbol(), shape(ast, argument))
+    }
+    NodeData::UpdateExpression { operator, argument } => {
+      let argument = shape(ast, argument);
+      match operator {
+        UpdateOp::PrefixIncrement => format!("(++ {argument})"),
+        UpdateOp::PostfixIncrement => format!("({argument} ++)"),
+        UpdateOp::PrefixDecrement => format!("(-- {argument})"),
+        UpdateOp::PostfixDecrement => format!("({argument} --)"),
+      }
+    }
+    NodeData::ParenthesizedExpression { expression } => {
+      format!("(group {})", shape(ast, expression))
+    }
+    other => panic!("unexpected expression: {other:?}"),
+  }
+}
+
+fn assert_shapes(cases: &[(&str, &str)]) {
+  assert_shapes_with_options(cases, ParseOptions::default());
+}
+
+fn assert_shapes_with_options(cases: &[(&str, &str)], options: ParseOptions) {
+  for &(expression, expected) in cases {
+    let source = format!("{PREFIX}{expression};");
+    let arena = Bump::new();
+    let ast = parse_with_options(&source, &arena, options).unwrap();
+    let id = initializer(&ast);
+    assert_eq!(shape(&ast, id), expected, "{expression:?}");
+    assert_eq!(
+      ast.span(id),
+      Span::new(PREFIX.len(), PREFIX.len() + expression.len()),
+      "{expression:?}"
+    );
+  }
+}
+
+#[test]
+fn parses_binary_precedence_and_associativity() {
+  assert_shapes(&[
+    ("1+2+3", "(+ (+ 1 2) 3)"),
+    ("1+2*3", "(+ 1 (* 2 3))"),
+    ("1*2+3", "(+ (* 1 2) 3)"),
+    ("8/4/2", "(/ (/ 8 4) 2)"),
+    ("8/2*3", "(* (/ 8 2) 3)"),
+    ("2**3**2", "(** 2 (** 3 2))"),
+    ("2*3**2", "(* 2 (** 3 2))"),
+    ("2**3*4", "(* (** 2 3) 4)"),
+    ("a+b*c", "(+ a (* b c))"),
+    ("null*true", "(* null true)"),
+    ("\"中\"*2", "(* \"中\" 2)"),
+  ]);
+}
+
+#[test]
+fn parses_groups_and_unary_expressions() {
+  assert_shapes(&[
+    ("(1)+2", "(+ (group 1) 2)"),
+    ("(1+2)*3", "(* (group (+ 1 2)) 3)"),
+    ("((1))", "(group (group 1))"),
+    ("-((1))", "(- (group (group 1)))"),
+    ("-2", "(- 2)"),
+    ("-2*3", "(* (- 2) 3)"),
+    ("1+-2", "(+ 1 (- 2))"),
+    ("+ +2", "(+ (+ 2))"),
+    ("- -2", "(- (- 2))"),
+    ("x + +y", "(+ x (+ y))"),
+    ("2**-2", "(** 2 (- 2))"),
+    ("2**+2", "(** 2 (+ 2))"),
+    ("(-2)**2", "(** (group (- 2)) 2)"),
+    ("-(2**2)", "(- (group (** 2 2)))"),
+    ("(2**3)**2", "(** (group (** 2 3)) 2)"),
+    ("2**(-2)**3", "(** 2 (** (group (- 2)) 3))"),
+  ]);
+}
+
+#[test]
+fn parses_prefix_and_postfix_updates_with_correct_precedence() {
+  // Release comparison with cb60986 on arm64, Rust 1.99.0. Build each library
+  // with `cargo build --release --locked -p unos-parser` and link the same Rust
+  // harness with `rustc --edition=2021 -O bench.rs -L dependency="$release/deps"
+  // --extern unos_parser="$release/libunos_parser.rlib" --extern bumpalo="$bumpalo_rlib" -o bench`.
+  // The harness parses "var a = b + c * d;\n".repeat(20_000) in a fresh arena,
+  // then times wire encoding separately. Each run warms up 5 times and samples
+  // 30 times. Median of three run medians (before → after): parse 4.097 → 4.075 ms,
+  // wire 0.575 → 0.576 ms.
+  // After adding --, the same comparison with c81aa5d measured
+  // parse 4.076 → 4.097 ms and wire 0.579 → 0.579 ms.
+  // ES2026 §8.6.4, §13.4, §13.5, §13.6, §13.8. TypeScript main equivalents:
+  // tsc/internal/parser/parser.go (parseUpdateExpression and parseUnaryExpressionOrHigher).
+  // tsc/testdata/tests/cases/compiler/prefixIncrementAsOperandOfPlusExpression.ts
+  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/expressions/postfix-increment/target-cover-id.js
+  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/expressions/postfix-decrement/target-cover-id.js
+  let cases = [
+    ("++a", "(++ a)"),
+    ("a++", "(a ++)"),
+    ("(a)++", "((group a) ++)"),
+    ("++((a))", "(++ (group (group a)))"),
+    (r"++\u{3B1}", "(++ α)"),
+    ("1+ ++a", "(+ 1 (++ a))"),
+    ("a+++2", "(+ (a ++) 2)"),
+    ("+ ++a", "(+ (++ a))"),
+    ("-a++", "(- (a ++))"),
+    ("++a**2", "(** (++ a) 2)"),
+    ("a++**2", "(** (a ++) 2)"),
+    ("2**++a", "(** 2 (++ a))"),
+    ("a/*注*/++", "(a ++)"),
+    ("++/*\n*/a", "(++ a)"),
+    ("--a", "(-- a)"),
+    ("a--", "(a --)"),
+    ("(a)--", "((group a) --)"),
+    ("--((a))", "(-- (group (group a)))"),
+    ("++a + b--", "(+ (++ a) (b --))"),
+    ("--a**b++", "(** (-- a) (b ++))"),
+    ("--a**2", "(** (-- a) 2)"),
+    ("a--**2", "(** (a --) 2)"),
+    ("2**--a", "(** 2 (-- a))"),
+    ("a--+b", "(+ (a --) b)"),
+    ("- --a", "(- (-- a))"),
+    ("-a--", "(- (a --))"),
+    ("a/*注*/--", "(a --)"),
+    ("--/*\n*/a", "(-- a)"),
+  ];
+  for language in [Language::JavaScript, Language::TypeScript] {
+    assert_shapes_with_options(
+      &cases,
+      ParseOptions {
+        language,
+        ..ParseOptions::default()
+      },
+    );
+  }
+}
+
+#[test]
+fn preserves_update_and_argument_byte_spans() {
+  for (prefix, argument, suffix, operator) in [
+    ("++ /*注*/ ", "((α))", "", UpdateOp::PrefixIncrement),
+    ("", "(β)", " /*注*/ ++", UpdateOp::PostfixIncrement),
+    ("-- /*注*/ ", "((α))", "", UpdateOp::PrefixDecrement),
+    ("", "(β)", " /*注*/ --", UpdateOp::PostfixDecrement),
+  ] {
+    let source = format!("{PREFIX}{prefix}{argument}{suffix};");
+    let arena = Bump::new();
+    let ast = parse(&source, &arena).unwrap();
+    let update = initializer(&ast);
+    let NodeData::UpdateExpression {
+      operator: actual_operator,
+      argument: argument_id,
+    } = ast.data(update)
+    else {
+      panic!("expected an update expression for {source:?}");
+    };
+    let argument_start = PREFIX.len() + prefix.len();
+    assert_eq!(actual_operator, operator, "{source:?}");
+    assert_eq!(ast.span(update), Span::new(PREFIX.len(), source.len() - 1));
+    assert_eq!(
+      ast.span(argument_id),
+      Span::new(argument_start, argument_start + argument.len()),
+    );
+  }
+}
+
+#[test]
+fn parses_updates_as_return_arguments() {
+  for (expression, expected) in [("++a", "(++ a)"), ("--a", "(-- a)"), ("a--", "(a --)")] {
+    let source = format!("function f(a) {{ return {expression}; }}");
+    let arena = Bump::new();
+    let ast = parse(&source, &arena).unwrap();
+    let NodeData::Program { statements } = ast.data(ast.root()) else {
+      panic!("expected a program");
+    };
+    let [function] = ast.children(statements) else {
+      panic!("expected one function");
+    };
+    let NodeData::FunctionDeclaration { body, .. } = ast.data(*function) else {
+      panic!("expected a function declaration");
+    };
+    let [statement] = ast.children(body) else {
+      panic!("expected one statement in the function body");
+    };
+    let NodeData::ReturnStatement {
+      argument: Some(argument),
+    } = ast.data(*statement)
+    else {
+      panic!("expected a return statement");
+    };
+    assert_eq!(shape(&ast, argument), expected, "{source:?}");
+    assert_eq!(
+      ast.source_text(ast.span(argument)),
+      expression,
+      "{source:?}"
+    );
+  }
+}
+
+#[test]
+fn preserves_group_unary_and_literal_spans() {
+  let source = format!("{PREFIX}(1)+2;");
+  let arena = Bump::new();
+  let ast = parse(&source, &arena).unwrap();
+  let root = initializer(&ast);
+  let NodeData::BinaryExpression { left, right, .. } = ast.data(root) else {
+    panic!("binary expression expected");
+  };
+  let NodeData::ParenthesizedExpression { expression: number } = ast.data(left) else {
+    panic!("group expected");
+  };
+  for (id, start, end) in [(root, 0, 5), (left, 0, 3), (number, 1, 2), (right, 4, 5)] {
+    assert_eq!(
+      ast.span(id),
+      Span::new(PREFIX.len() + start, PREFIX.len() + end)
+    );
+  }
+
+  type SpanCase<'a> = (&'a str, &'a [(usize, usize)], f64);
+  let cases: &[SpanCase<'_>] = &[
+    ("((1))", &[(0, 5), (1, 4), (2, 3)], 1.0),
+    ("-((1))", &[(0, 6), (1, 6), (2, 5), (3, 4)], 1.0),
+    ("-2", &[(0, 2), (1, 2)], 2.0),
+  ];
+  for &(expression, spans, value) in cases {
+    let source = format!("{PREFIX}{expression};");
+    let arena = Bump::new();
+    let ast = parse(&source, &arena).unwrap();
+    let mut id = initializer(&ast);
+    for (index, &(start, end)) in spans.iter().enumerate() {
+      assert_eq!(
+        ast.span(id),
+        Span::new(PREFIX.len() + start, PREFIX.len() + end),
+        "{expression:?}, node {index}"
+      );
+      if index + 1 < spans.len() {
+        id = match ast.data(id) {
+          NodeData::ParenthesizedExpression { expression } => expression,
+          NodeData::UnaryExpression { argument, .. } => argument,
+          other => panic!("wrapper expected, got {other:?}"),
+        };
+      }
+    }
+    assert_eq!(ast.data(id), NodeData::NumberLiteral { value });
+  }
+}
+
+fn assert_error(tail: &str, offset: usize, kind: ParseErrorKind) {
+  assert_error_with_options(ParseOptions::default(), tail, offset, kind);
+}
+
+fn assert_error_with_options(
+  options: ParseOptions,
+  tail: &str,
+  offset: usize,
+  kind: ParseErrorKind,
+) {
+  let source = format!("{PREFIX}{tail}");
+  let arena = Bump::new();
+  let Err(error) = parse_with_options(&source, &arena, options) else {
+    panic!("expected an error for {source:?}");
+  };
+  assert_eq!(error.offset, PREFIX.len() + offset, "{source:?}");
+  assert_eq!(error.kind, kind, "{source:?}");
+}
+
+#[test]
+fn reports_expression_errors_at_the_relevant_token() {
+  use ParseErrorKind::{ExpectedExpression, UnaryBeforeExponentiation, UnexpectedToken};
+  use TokenKind::{Eof, Number, RParen, Semi};
+
+  let close = |found| UnexpectedToken {
+    expected: RParen,
+    found,
+  };
+  let semi = |found| UnexpectedToken {
+    expected: Semi,
+    found,
+  };
+  for (tail, offset, kind) in [
+    (";", 0, ExpectedExpression),
+    ("1+;", 2, ExpectedExpression),
+    ("1*;", 2, ExpectedExpression),
+    ("1/;", 2, ExpectedExpression),
+    ("1**;", 3, ExpectedExpression),
+    ("2**-;", 4, ExpectedExpression),
+    // `()` may start an arrow function such as `() => 1`.
+    (
+      "();",
+      1,
+      ParseErrorKind::Unsupported(crate::UnsupportedSyntax::ArrowFunction),
+    ),
+    ("(;", 1, ExpectedExpression),
+    ("(1+);", 3, ExpectedExpression),
+    ("(1;", 2, close(Semi)),
+    ("1);", 1, semi(RParen)),
+    ("1 2;", 2, semi(Number)),
+    ("", 0, ExpectedExpression),
+    ("1+", 2, ExpectedExpression),
+    ("1**", 3, ExpectedExpression),
+    ("2**-", 4, ExpectedExpression),
+    ("(1", 2, close(Eof)),
+    ("-2**2;", 2, UnaryBeforeExponentiation),
+    ("+2**2;", 2, UnaryBeforeExponentiation),
+    ("2**-2**3;", 5, UnaryBeforeExponentiation),
+    ("(-2**2);", 3, UnaryBeforeExponentiation),
+    ("-(2)**2;", 4, UnaryBeforeExponentiation),
+    ("2***3;", 3, ExpectedExpression),
+    ("2 * *3;", 4, ExpectedExpression),
+    // Separated by a space, `/` is division and `=` cannot start its right operand.
+    ("1 / = 2;", 4, ExpectedExpression),
+  ] {
+    assert_error(tail, offset, kind);
+  }
+}
+
+#[test]
+fn postfix_updates_require_the_same_line() {
+  // ES2026 §12.3, §12.4 and §13.4. TypeScript main checks the same restriction
+  // in tsc/internal/parser/parser.go (parseUpdateExpression).
+  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/expressions/postfix-increment/line-terminator-line-feed.js
+  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/expressions/postfix-decrement/line-terminator-line-feed.js
+  for (gap, byte_len) in [
+    ("\n", 1),
+    ("\r", 1),
+    ("\r\n", 2),
+    ("\u{2028}", 3),
+    ("\u{2029}", 3),
+    ("/*\n*/", 5),
+    ("//注\n", 6),
+  ] {
+    for (spelling, found) in [("++", TokenKind::PlusPlus), ("--", TokenKind::MinusMinus)] {
+      let tail = format!("(a{gap}{spelling});");
+      for language in [Language::JavaScript, Language::TypeScript] {
+        assert_error_with_options(
+          ParseOptions {
+            language,
+            ..ParseOptions::default()
+          },
+          &tail,
+          2 + byte_len,
+          ParseErrorKind::UnexpectedToken {
+            expected: TokenKind::RParen,
+            found,
+          },
+        );
+      }
+    }
+  }
+}
+
+#[test]
+fn reports_update_grammar_errors() {
+  // ES2026 §13.4–§13.6. A postfix update consumes one operator. The ** grammar
+  // excludes an unparenthesized unary - expression on the left.
+  let extra_operator = |found| ParseErrorKind::UnexpectedToken {
+    expected: TokenKind::Semi,
+    found,
+  };
+  for language in [Language::JavaScript, Language::TypeScript] {
+    let options = ParseOptions {
+      language,
+      ..ParseOptions::default()
+    };
+    for (tail, offset, kind) in [
+      ("++;", 2, ParseErrorKind::ExpectedExpression),
+      ("--;", 2, ParseErrorKind::ExpectedExpression),
+      ("a++++;", 3, extra_operator(TokenKind::PlusPlus)),
+      ("a----;", 3, extra_operator(TokenKind::MinusMinus)),
+      ("a--++;", 3, extra_operator(TokenKind::PlusPlus)),
+      ("a++--;", 3, extra_operator(TokenKind::MinusMinus)),
+      ("-a++**2;", 4, ParseErrorKind::UnaryBeforeExponentiation),
+      ("-a--**2;", 4, ParseErrorKind::UnaryBeforeExponentiation),
+    ] {
+      assert_error_with_options(options, tail, offset, kind);
+    }
+  }
+}
+
+#[test]
+fn counts_only_prefix_updates_toward_nesting_depth() {
+  for language in [Language::JavaScript, Language::TypeScript] {
+    let options = ParseOptions {
+      language,
+      max_nesting_depth: 1,
+      ..ParseOptions::default()
+    };
+    let raised = ParseOptions {
+      max_nesting_depth: 2,
+      ..options
+    };
+    for (prefix, postfix) in [("++a;", "a++;"), ("--a;", "a--;")] {
+      let postfix_source = format!("{PREFIX}{postfix}");
+      assert!(parse_with_options(&postfix_source, &Bump::new(), options).is_ok());
+      assert_error_with_options(
+        options,
+        prefix,
+        2,
+        ParseErrorKind::NestingTooDeep { limit: 1 },
+      );
+      let prefix_source = format!("{PREFIX}{prefix}");
+      assert!(parse_with_options(&prefix_source, &Bump::new(), raised).is_ok());
+    }
+  }
+}
+
+#[test]
+fn records_unsupported_assignment_diagnostics_for_invalid_targets() {
+  use TokenKind::{Equal, PlusEqual, SlashEqual, StarStarEqual};
+
+  // These inputs are invalid assignment targets. The lexer keeps each
+  // compound operator as one token, and the current diagnostic stops at the
+  // unsupported operator rather than validating the target (ES2026 §13.15.1).
+  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/expressions/compound-assignment/div-non-simple.js
+  for (expression, offset, operator) in [
+    ("2**=3", 1, StarStarEqual),
+    ("1=2", 1, Equal),
+    ("1 += 2", 2, PlusEqual),
+    ("1 /= 1", 2, SlashEqual),
+  ] {
+    assert_error(
+      &format!("{expression};"),
+      offset,
+      ParseErrorKind::Unsupported(crate::UnsupportedSyntax::Operator(operator)),
+    );
+  }
+}
+
+#[test]
+fn limits_nesting_depth_instead_of_overflowing_the_stack() {
+  use crate::DEFAULT_MAX_NESTING_DEPTH;
+
+  // Pin the stack to the default spawned-thread size so this check covers
+  // debug builds without depending on the platform's main-thread stack.
+  std::thread::Builder::new()
+    .stack_size(2 * 1024 * 1024)
+    .spawn(|| {
+      let limit = DEFAULT_MAX_NESTING_DEPTH as usize;
+
+      // The initializer itself uses one level, so `limit - 1` groups fit.
+      let source = format!("{PREFIX}{};", nested_parens(limit - 1));
+      let arena = Bump::new();
+      assert!(parse(&source, &arena).is_ok());
+
+      // Inputs at and far beyond the limit report the same diagnostic; the
+      // deep ones used to abort the process with a stack overflow.
+      for depth in [limit, 200_000] {
+        assert_error(
+          &format!("{};", nested_parens(depth)),
+          limit,
+          ParseErrorKind::NestingTooDeep {
+            limit: DEFAULT_MAX_NESTING_DEPTH,
+          },
+        );
+        // Spaces keep adjacent signs from lexing as `--`.
+        assert_error(
+          &format!("{}1;", "- ".repeat(depth)),
+          2 * limit,
+          ParseErrorKind::NestingTooDeep {
+            limit: DEFAULT_MAX_NESTING_DEPTH,
+          },
+        );
+        assert_error(
+          &format!("2{};", "**2".repeat(depth)),
+          3 * limit,
+          ParseErrorKind::NestingTooDeep {
+            limit: DEFAULT_MAX_NESTING_DEPTH,
+          },
+        );
+      }
+    })
+    .unwrap()
+    .join()
+    .unwrap();
+}
+
+/// `depth` 层括号包住的 `1`
+fn nested_parens(depth: usize) -> String {
+  format!("{}1{}", "(".repeat(depth), ")".repeat(depth))
+}
+
+#[test]
+fn nesting_limit_is_configurable() {
+  use crate::DEFAULT_MAX_NESTING_DEPTH;
+  use ParseErrorKind::NestingTooDeep;
+
+  // 最外层表达式计一层，每个括号再加一层：上限 3 容得下两层括号
+  let options = ParseOptions {
+    max_nesting_depth: 3,
+    ..ParseOptions::default()
+  };
+  let source = format!("{PREFIX}{};", nested_parens(2));
+  assert!(parse_with_options(&source, &Bump::new(), options).is_ok());
+  let tail = format!("{};", nested_parens(3));
+  assert_error_with_options(options, &tail, 3, NestingTooDeep { limit: 3 });
+
+  // 上限 0 拒绝任何表达式，诊断指向表达式开头；不含表达式的程序不受影响
+  let zero = ParseOptions {
+    max_nesting_depth: 0,
+    ..ParseOptions::default()
+  };
+  assert_error_with_options(zero, "1;", 0, NestingTooDeep { limit: 0 });
+  assert!(parse_with_options("function f(a) {}", &Bump::new(), zero).is_ok());
+
+  // 调高上限后，默认配置下超限的输入可以解析。与默认上限的测试一样固定 2 MiB 线程栈
+  std::thread::Builder::new()
+    .stack_size(2 * 1024 * 1024)
+    .spawn(|| {
+      let limit = DEFAULT_MAX_NESTING_DEPTH as usize;
+      let tail = format!("{};", nested_parens(limit));
+      let too_deep = NestingTooDeep {
+        limit: DEFAULT_MAX_NESTING_DEPTH,
+      };
+      assert_error(&tail, limit, too_deep);
+      let raised = ParseOptions {
+        max_nesting_depth: DEFAULT_MAX_NESTING_DEPTH + 1,
+        ..ParseOptions::default()
+      };
+      let source = format!("{PREFIX}{tail}");
+      assert!(parse_with_options(&source, &Bump::new(), raised).is_ok());
+    })
+    .unwrap()
+    .join()
+    .unwrap();
+}

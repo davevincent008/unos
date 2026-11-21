@@ -1,0 +1,190 @@
+# unos
+
+[English](README.md)
+
+[![CI](https://github.com/davevincent008/unos/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/davevincent008/unos/actions/workflows/ci.yml)
+
+用 Rust 实现面向 JavaScript 与 TypeScript 的高性能词法分析器、语法解析器项目。长期目标是实现完整 JavaScript 与 TypeScript parser，包括 JSX/TSX 和 TypeScript 声明文件，性能对标 [Yuku](https://yuku.fyi/parser/ast/)。目前支持下述 JavaScript 子集，以及由必填基础类型属性组成的顶层 TypeScript 接口。尚未进行性能对比。静态 Pratt、扁平 AST 和 arena 分配是设计选择，不代表已经取得性能优势。
+
+## Workspace 和解析库
+
+Cargo workspace 包含两个包，共享依赖和根目录的锁文件：
+
+```text
+crates/
+  unos-parser/  # 解析库：AST、lexer、parser、诊断、wire 编码和测试
+  unos/         # 演示程序和 AST 打印器
+js/read.mjs     # JavaScript wire 读取器
+```
+
+`unos-parser` 公开 `ast` 模块，并在 crate 根部导出 `parse`、`parse_with_options`、`Language`、`ParseOptions`、`SourceType`、`ParseError`、`ParseErrorKind`、`UnsupportedSyntax`、`TokenKind`、`DEFAULT_MAX_NESTING_DEPTH` 和 `DEFAULT_TREE_DEPTH`。例如，`unos` 包可以这样使用解析库：
+
+```rust
+use bumpalo::Bump;
+use unos_parser::{ast::NodeData, parse};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let source = "var answer = 2 + 3;";
+    let arena = Bump::new();
+    let ast = parse(source, &arena)?;
+
+    assert!(matches!(ast.data(ast.root()), NodeData::Program { .. }));
+    println!("{} nodes, {} wire bytes", ast.node_count(), ast.to_wire_bytes()?.len());
+    Ok(())
+}
+```
+
+源码和 arena 必须在 AST 使用期间保持有效。`Ast::node_count()` 返回节点总数；即使源码为空，解析结果也包含一个 `Program` 根节点。目前两个包都禁止发布到 crates.io。
+
+`parse` 和 `ParseOptions::default()` 默认选择 TypeScript 模式和 Script 目标符号。若需使用 JavaScript 模式，将 `ParseOptions::language` 设为 `Language::JavaScript`，再调用 `parse_with_options`；将 `ParseOptions::source_type` 设为 `SourceType::Module` 可按 Module 代码解析。
+
+## 运行示例和测试
+
+需要通过 rustup 安装 Rust，并安装 Node.js 26，确保 `PATH` 中存在 `node`。`rust-toolchain.toml` 将 Rust 固定为 1.99.0，并包含 rustfmt、Clippy、rust-src 和 rust-analyzer，用于格式化、静态检查和编辑器支持。JavaScript 读取器以及调用该读取器的 Rust 测试都依赖 Node.js。在仓库根目录运行：
+
+```sh
+cargo run --locked -p unos
+node js/read.mjs
+```
+
+运行 `cargo run --locked -p unos --example ts_interface` 可查看 `interface Person { name: string }` 的 AST。TypeScript 模式可解析空接口，以及属性类型为 `string`、`number` 或 `boolean` 的接口。成员用分号、逗号或换行分隔。与 TypeScript 一致，`interface` 只有在同一行紧跟标识符时才开始声明。其他合法类型报告 `Unsupported(UnsupportedSyntax::Type)`，缺少类型时报告 `ExpectedType`。
+
+`crates/unos/src/main.rs` 中的示例解析一小段源码，打印 Rust AST，并写入 `out/ast.bin` 和 `out/source.js`。`node js/read.mjs` 读取这两个文件，打印相同的树结构。
+
+用 `cargo test --workspace --locked` 运行整个 workspace 的测试，包括文档测试。也可以在 macOS 上用 `brew install cargo-nextest` 安装 nextest，然后运行：
+
+```sh
+cargo nextest run --workspace --locked --no-tests fail
+cargo nextest run --workspace --locked --no-tests fail -E 'test(tests::expressions::)'
+cargo nextest run --workspace --locked --no-tests fail -E 'test(tests::strings::)'
+cargo nextest run --workspace --locked --no-tests fail -E 'test(parser::lexer::tests::)'
+```
+
+Nextest 不运行文档测试，需另行执行 `cargo test --workspace --doc --locked`。安装 Bacon 后，`bacon run` 运行演示程序，`bacon test` 调用仓库配置的 nextest 任务，在编辑时自动重跑 workspace 测试。修改热路径前后运行 `cargo run --release --locked -p unos --example bench_parse`，它在固定输入上报告解析耗时、wire 编码耗时和 arena 用量。
+
+## 开发检查和 CI
+
+在仓库根目录执行以下检查：
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+```
+
+GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发时运行。它使用 Node.js 26，在 Linux、macOS 和 Windows 上运行 workspace 测试，包括 Rust/JavaScript wire 验证。还会检查格式、将 Clippy 和 rustdoc 警告视为错误，并依次运行demo、JavaScript 读取器和 TypeScript 接口示例。工作流缓存 Cargo 构建结果，并取消同一分支上已被新运行取代的任务。目前没有配置自动发布。
+
+## 当前支持的语法
+
+| 范围       | 已支持的子集                                                                                            |
+|------------|---------------------------------------------------------------------------------------------------------|
+| Program    | 空程序、顶层 `var` 声明和具名 `function` 声明                                                           |
+| TypeScript 接口 | 顶层具名接口，属性以标识符命名，类型注解为 `string`、`number` 或 `boolean`。可选属性、`readonly` 属性、无类型注解的属性、字符串属性名、方法签名、其他类型、泛型、`extends` 和函数体内的接口待支持。 |
+| 函数       | 标识符参数；函数体内的 `var` 声明和 `return` 语句                                                       |
+| 语句       | `var` 支持一个或多个逗号分隔的标识符，各项的初始值可省略。函数体支持 `return;` 和 `return expression;`。语句末尾的分号可按自动分号插入省略。 |
+| 基本表达式 | 标识符、字符串、十进制整数、`null`、`true`、`false` 和括号表达式                                        |
+| 二元表达式 | `+`、`*`、`/`、`**`                                                                                     |
+| 一元表达式 | 前缀 `+` 和 `-`                                                                                         |
+| 更新表达式 | 变量初始化和返回表达式中的前置 `++a`、`--a` 和后置 `a++`、`a--` |
+| 空白与注释 | ECMAScript 空白和行终止符、`//` 行注释、`/*…*/` 块注释，以及源码起点的 hashbang；token 保留前方换行信息 |
+
+例如，当前 parser 可以解析：
+
+```js
+var a = 1, b = ++a;
+var result;
+function scale(value) {
+  var factor = -(2 + 3);
+  return value * factor / 4;
+}
+```
+
+表达式使用基于绑定强度的静态 Pratt parser。`*`、`/` 的优先级高于 `+`，这三个运算符均左结合。
+
+`++` 和 `--` 都生成 `UpdateExpression`，可以作为 `**` 的左操作数，例如 `--a ** 2` 和 `a++ ** 2`。后置更新运算符须与操作数在同一行，注释里的换行也算。前置更新运算符可以与操作数分行。在当前 JavaScript 子集里，操作数须为标识符，可以带括号。TypeScript 模式接受 `++1`、`1--` 这样的语法形式，TS2357 等操作数诊断由类型检查器负责。按 binder 的严格模式语法规则，TypeScript 模式拒绝直接以 `eval` 或 `arguments` 为操作数的更新表达式。
+
+二元减法待支持。Lexer 会将相邻的 `++`、`--` 识别为完整 token。加上空格后，`+ +2` 和 `- -2` 都使用两个一元运算符。Lexer 同样按最长匹配把 `==`、`===`、`=>`、`+=`、`-=`、`*=`、`/=`、`**=` 识别为完整 token。这些运算符以及出现在表达式操作数之后的 `=` 都报告为未支持的运算符。表达式开头的 `/` 和 `/=` 开始正则字面量（如 `/=/`），正则字面量待支持，报告为未支持的表达式开头。
+
+表达式默认最多嵌套 `DEFAULT_MAX_NESTING_DEPTH`（256）层。最外层表达式算一层，每个括号分组、前置 `+`、`-`、`++` 或 `--` 的操作数、`**` 的右操作数再各加一层。后置更新表达式沿用操作数所在的层数。更深的输入返回 `NestingTooDeep`，不会耗尽调用栈；设置 `ParseOptions::max_nesting_depth` 后传给 `parse_with_options` 可调整上限。左结合运算的长链（如 `1 + 2 + 3 + …`）不累计层数，所以 AST 深度不受这个上限约束：长链会形成同样深的左子树，因此调试打印另设 `DEFAULT_TREE_DEPTH`（256）层上限，更深的子树打印为 `…`；Rust 端用 `ast.tree().max_depth(n)`、JavaScript 端用 `node js/read.mjs --max-depth N` 调整层数。调高任何一项上限都需要相应更大的调用栈。
+
+空白与注释保留原始源码的字节位置。LF、CR、LS、PS 均作为行终止符；CRLF 一次消费，但源码范围仍占两个字节。块注释中的换行会计入下一枚 token 的换行标志，包括 EOF。块注释不嵌套。Hashbang 只允许出现在字节位置 0，前方不能有 BOM 或空白。
+
+`var` 和 `return` 语句末尾的分号可按 ES2026 §12.10 自动插入：下一个 token 位于换行之后、是 `}` 或源码末尾时，语句在最后一个 token 处结束，节点范围不含插入的分号。换行之后的 `(`、`,`、`in`、`instanceof` 在完整语法中会延续上一行的表达式，因此不插入分号，按尚未支持的表达式延续报告；`+`、`*`、`/`、`**` 照常作为二元运算符接上一行。`return` 与返回值之间不能换行，注释里的换行也算：`return` 后换行时语句不带返回值，下一行开始新的语句。TypeScript 模式与 tsc 一致，换行之后的 `as`、`satisfies` 不作为类型断言。插入分号之后，顶层多出的 `}` 报告语法错误。
+
+其他待支持语法包括表达式语句、调用与成员访问、嵌套函数声明、`let`/`const`、解构、逗号运算符等运算符、控制流和 Module 语法。顶层 `return` 作为语法错误报告 `ReturnOutsideFunction`。Annex B 的 HTML 风格注释留到阶段 19。当前子集不能作为完整的 JavaScript 合法性验证器使用。
+
+## 字面量和标识符
+
+- **数字：**支持 `0` 或非零数字开头的连续十进制数字。AST 使用 `f64` 保存数值，节点 Span 保留原始拼写。允许浮点舍入和溢出为正无穷，不限制为安全整数。小数、科学计数法、进制前缀、数字分隔符、BigInt 和前导零形式均待支持。
+- **字符串：**支持单引号或双引号、原始 UTF-8 文本，以及 `\n`、`\r`、`\t`、`\\`、`\"`、`\'` 和四位 `\uXXXX` 转义。尚未实现代理项转义、`\u{...}`、其他转义形式和续行；这些形式报告暂不支持，而不是报告转义格式错误。`\uXXXX` 必须恰好是四个 ASCII 十六进制数字。Lexer 在返回字符串 token 前校验全部转义，因此转义诊断指向反斜杠，并先于后续 token 的错误报告。这不是完整的 ECMAScript 字符串支持。
+- **标识符：**采用 Unicode 18.0.0 的 `ID_Start`/`ID_Continue` 属性及 ECMAScript 补充规则，依赖精确固定为 `unicode-id-start = "=1.5.0"`。支持原始 Unicode 名称、`\uXXXX` 和 `\u{...}` 转义，并分别验证首位和后续位置。合法转义与原始拼写得到相同名称值；不进行 Unicode 规范化，`é` 与 `e\u0301` 仍是不同名称。
+- **关键字和字面量名称：**识别 ES2026 的完整保留字表。关键字使用未经转义的源码拼写；名称位置按解码值校验。因此 `var if = 1;` 和 `var \u0069f = 1;` 均被拒绝，`\u0076ar` 不能充当 `var` 关键字。表达式位置的 `null`、`true`、`false` 仍生成字面量节点。
+- **名称上下文：**JavaScript 的 Script 代码是非严格代码；Module 代码（`SourceType::Module`）是严格模式代码，全文保留 `await`，因此其中的严格模式保留字、`eval`/`arguments` 绑定、`eval++` 和重复的参数名都会被拒绝。TypeScript 模式拒绝将严格模式保留字用作运行时绑定、引用或接口名。`eval` 和 `arguments` 可以用作接口名，用作运行时绑定时会报严格模式错误。属性名使用 `IdentifierName`，可以使用保留字，例如 `interface I { package: number }`。TypeScript 的 Module 代码与 tsc 处理 ES 模块文件（例如 `moduleDetection: force` 或 `.mts`）一致，只在顶层保留 `await`。顶层 `await` 表达式、import/export 声明、严格模式指令、成员访问及 async/generator 语法仍待支持。
+
+本地测试覆盖字面量值、源码范围、部分错误输入、转义文本和 wire 编码。阶段 2 额外覆盖空白与注释边界、前方换行标志、Unicode 标识符字符与转义、名称上下文限制，以及 Unicode 名称从 Rust 编码到 JavaScript 读取器的传输。`null` 的测试还区分 `nullable`、`null0`、`Null` 等标识符，以及 `"null"`、`"n\u0075ll"` 等字符串。这些本地检查不代表完整 ECMAScript 规范覆盖或 Test262 通过率。
+
+## Parser 和 AST 布局
+
+Lexer 按字节偏移扫描 UTF-8 源码，按需提供 token。Parser 只保留当前 token，不预先收集完整 token 数组。解析接口返回 `Result<Ast, ParseError>`，诊断包含结构化错误类型和字节偏移。`ParseErrorKind::is_syntax_error()` 区分确定的语法错误与实现上限、`Unsupported(..)`：当前子集之外的合法语法报告 `Unsupported`，表示解析器尚未判断输入是否合法。统计一致性测试时，这类拒绝不能计为正确拒绝。
+
+扁平 AST 使用 `NodeId` 索引 bump arena 中并行存放的 `node_data` 和 `node_spans` 数组。`NodeData` 是带类型的枚举，并不是把每种节点的所有字段都拆成独立列。可变长度的子节点列表存放在 `extras` 中，通过 `NodeRange` 定位。
+
+每个节点都有显式、左闭右开的 UTF-8 字节范围 `Span { start, end }`。不含转义的标识符和字符串引用原始源码，解码后的文本存入 UTF-8 字符串池。AST 借用源码和 arena，使用期间二者都必须保持有效。这些偏移是字节偏移，不是 JavaScript 的 UTF-16 字符串索引。
+
+## Wire 格式（版本 1）
+
+`Ast::to_wire_bytes()` 写入显式的小端协议，使用 magic `RYA1` 和独立的版本字段 **1**。`js/read.mjs` 要求版本 1。发布到 crates.io 之前，布局做不兼容修改时版本仍保持 1，更新代码后需重新运行 Rust 示例生成 `out/`；发布后，不兼容修改会递增版本。
+
+```text
+24 字节头部：
+  magic[4], version:u32, node_count:u32, extras_count:u32,
+  pool_bytes:u32, root_id:u32
+
+node_count 条记录，每条 36 字节：
+  tag:u32, span_start:u32, span_end:u32, payload[6]:u32
+
+extras_count 个 u32 子节点 ID
+UTF-8 字符串池字节
+```
+
+原始源码单独提供。文本 payload 使用 `[origin, start, byte_length]`，其中 origin 为 `0` 时引用源码，为 `1` 时引用字符串池。未使用的 payload 字均为零。
+
+| Tag | 节点 | Payload |
+|---|---|---|
+| 1 | `Program` | `[statements_start, statements_count]` |
+| 2 | `FunctionDeclaration` | `[name_id, parameters_start, parameters_count, body_start, body_count]` |
+| 3 | `Identifier` | `[origin, start, byte_length]` |
+| 4 | `StringLiteral` | `[origin, start, byte_length]`，不含两侧引号 |
+| 5 | `VariableDeclaration` | `[kind, declarations_start, declarations_count]`，其中 `1 = var` |
+| 6 | `BinaryExpression` | `[left_id, right_id, operator]`；`1 = +`、`2 = *`、`3 = /`、`4 = **` |
+| 7 | `ReturnStatement` | `[argument_id]`，其中 `0xFFFFFFFF` 表示省略返回值 |
+| 8 | `NumberLiteral` | `f64` 位模式拆成两个字，低 32 位在前 |
+| 9 | `NullLiteral` | 六个字均为零 |
+| 10 | `BooleanLiteral` | 第一个字为 `0` 或 `1` |
+| 11 | `ParenthesizedExpression` | `[expression_id]` |
+| 12 | `UnaryExpression` | `[argument_id, operator]`；`1 = +`、`2 = -` |
+| 13 | `InterfaceDeclaration` | `[name_id, members_start, members_count]` |
+| 14 | `PropertySignature` | `[name_id, type_id]` |
+| 15 | `KeywordType` | `1 = string`, `2 = number`, `3 = boolean` |
+| 16 | `UpdateExpression` | `[argument_id, operator]`，其中 `1 = 前置 ++`、`2 = 后置 ++`、`3 = 前置 --`、`4 = 后置 --` |
+| 17 | `VariableDeclarator` | `[binding_id, initializer_id]`，其中 `0xFFFFFFFF` 表示省略初始值 |
+
+tag 编号以解析库中的 `WireTag` 为唯一来源，测试会核对本表和 `js/read.mjs` 覆盖全部 tag。JavaScript 读取器通过 `DataView` 遍历记录，遇到未知节点 tag、声明种类或运算符编码会报错。
+
+## 规范验证和待支持项
+
+JavaScript 的首个固定规范基准是 [ECMA-262 第 17 版（ES2026）](https://tc39.es/ecma262/2026/)，标识符的 Unicode 数据基准独立固定为 Unicode 18.0.0。JavaScript 长期范围包括 parser 职责内的全部适用词法规则、Script 和 Module 语法及早期错误。严格与非严格模式分别验证，Annex B 的浏览器兼容规则单独跟踪。JavaScript 模式目前按非严格 Script 代码和严格 Module 代码支持上述子集，指令序言、import/export 声明和完整早期错误验证仍待实现。
+
+TypeScript parser 跟随 [microsoft/TypeScript `main`](https://github.com/microsoft/TypeScript/tree/main/tsc) 上的 Go 实现（TypeScript 7 起），语法预期参考[官方手册](https://www.typescriptlang.org/docs/handbook/2/everyday-types.html#interfaces)、`tsc/internal` 源码以及 `tsc/testdata` 中的编译器测试和基线。后续范围包括更多 TypeScript 语法、JSX/TSX 和声明文件。类型检查、类型推断、模块解析和代码生成超出 parser 的验收范围。
+
+每实现一条规则，补充最小正例、边界和适用反例。修复解析问题时保留最小复现；合法而项目尚未实现的语法记为待支持。Lexer、parser 和早期错误测试分开组织，每层再按语法功能划分。正例检查相关的 token、AST 节点、字面量值或源码范围，反例检查诊断是否命中目标规则。区分语法错误和纯类型错误，不能仅因类型不匹配而判定解析失败。新增 AST 节点时，同步检查并适配 wire 格式、读取端及相关测试。
+
+语言模式边界与 Script/Module、严格与非严格上下文分别验证。例如，类型注解在 JavaScript 模式下应被拒绝，在 TypeScript 模式下应在 AST 中表达。为 TSX 中 JSX 与泛型等歧义、声明文件规则添加专门用例，分别跟踪 JavaScript、TypeScript、JSX/TSX 和声明文件中的适用规则。
+
+JavaScript 用 ECMA-262 确定预期，用 Test262 补充用例。当前本地反例从 [test/language/literals/null/null-with-unicode.js](https://github.com/tc39/test262/blob/main/test/language/literals/null/null-with-unicode.js) 提取测试意图，使用已支持的 `\uXXXX` 形式手写最小 Rust 用例，并未执行上游 fixture。
+
+TypeScript 与 JSX/TSX 从 `main` 上的官方 [TypeScript 编译器测试](https://github.com/microsoft/TypeScript/tree/main/tsc/testdata/tests/cases)中筛选解析相关用例，包括声明文件用例。初期提取测试意图，手写最小 Rust 用例；不把纯类型检查诊断作为解析失败预期。
+
+尚未运行完整 Test262 fixture。能够处理原始 fixture 后，应逐批引入上游 fixture（Test262 按固定提交，TypeScript 记录来源 `main` 的提交号），保留上游路径、原文和许可，并按 fixture 元数据选择语言模式及相关解析上下文。分别跟踪 JavaScript、TypeScript、JSX/TSX 和声明文件的适用规则覆盖、适用用例通过率和待支持项。Test262 与 TypeScript 官方用例的结果分开统计，Test262 通过率不代表 TypeScript 覆盖。各项最终规范验收均要求适用规则有验证、适用用例全部通过、待支持项清零；上游测试的覆盖缺口用本地用例补齐。
+
+后续性能对比需统一输入和实际工作量。原生解析与 AST 构建，应与 wire 序列化、传输及可能的 JavaScript 对象构建分别衡量；一条路径的成绩不能代替另一条路径的速度。
