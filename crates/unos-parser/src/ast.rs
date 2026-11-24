@@ -299,6 +299,12 @@ impl<'src, 'arena> Ast<'src, 'arena> {
     &self.extras[s..s + range.len as usize]
   }
 
+  /// 最后加入的节点。只供诊断冷路径使用，由节点数算出，不另存字段。
+  pub(crate) fn last_node(&self) -> Option<NodeId> {
+    let index = self.node_data.len().checked_sub(1)?;
+    u32::try_from(index).ok().map(NodeId)
+  }
+
   /// 添加节点数据、节点span信息
   pub(crate) fn add_node(&mut self, data: NodeData, span: Span) -> NodeId {
     let id = NodeId(u32::try_from(self.node_data.len()).expect("AST node count must fit u32"));

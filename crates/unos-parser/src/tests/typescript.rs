@@ -386,6 +386,30 @@ fn pending_typescript_forms() {
       10,
       UnsupportedSyntax::ArrowFunction,
     ),
+    // parser.go (parsePrimaryExpression, nextTokenIsFunctionKeywordOnSameLine).
+    (
+      "var a = async function () {};",
+      14,
+      UnsupportedSyntax::AsyncFunction,
+    ),
+    // parser.go (tryParseAsyncSimpleArrowFunctionExpression, nextIsUnParenthesizedAsyncArrowFunction).
+    // The parameter is not parsed in an await context, so `await` is not definitely invalid.
+    (
+      "var a = async x => x;",
+      14,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    (
+      "var a = async as => as;",
+      14,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    (
+      "var a = async await => 1;",
+      14,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    ("var a = async as string;", 14, TypeAssertion),
     // tsc/internal/scanner/scanner.go (Scan) produces one SlashEqualsToken. parser.go takes it as a
     // compound assignment (parseAssignmentExpressionOrHigherWorker) and rescans it as a regular
     // expression at an expression start (parsePrimaryExpression, reScanSlashToken).

@@ -209,6 +209,69 @@ fn arrow_functions() {
 }
 
 #[test]
+fn async_function_expressions() {
+  // ES2026 §15.8 AsyncFunctionExpression and §15.6 AsyncGeneratorExpression are
+  // PrimaryExpressions (§13.2), so they may also be operands. `++async function(){}.x`
+  // has a member expression as its operand.
+  for source in [
+    "var a = async function () {};",
+    "var a = async function* () {};",
+    "var a = 1, b = async function f() {};",
+    "var a = async/* 注释 */function () {};",
+    "var a = (async function () {});",
+    "function f() { return async function () {}; }",
+    "var a = 1 + async function () {};",
+    "var a = -async function () {};",
+    "var a = ++async function () {}.x;",
+  ] {
+    assert_current_error(
+      source,
+      source.rfind("function").unwrap(),
+      UnsupportedSyntax::AsyncFunction,
+    );
+  }
+}
+
+#[test]
+fn async_function_after_a_deep_right_spine() {
+  let prefix = format!("var a = {}async ", "1 ** ".repeat(200));
+  assert_current_error(
+    &format!("{prefix}function () {{}};"),
+    prefix.len(),
+    UnsupportedSyntax::AsyncFunction,
+  );
+}
+
+#[test]
+fn async_arrow_functions() {
+  // ES2026 §15.9 AsyncArrowFunction with an AsyncArrowBindingIdentifier. `yield` is a
+  // valid binding name in non-strict code outside generators (§13.1.1).
+  for (prefix, suffix) in [
+    ("var a = async ", "x => x;"),
+    ("var a = 1, b = async ", "x => x;"),
+    ("var a = async/* 注释 */", "x/**/=> x;"),
+    ("var a = (async ", "x => x);"),
+    ("function f() { return async ", "x => x; }"),
+    ("var a = async ", "async => async;"),
+    ("var a = async ", "yield => 1;"),
+    ("var a = async ", r"\u0061 => 1;"),
+  ] {
+    assert_current_error(
+      &format!("{prefix}{suffix}"),
+      prefix.len(),
+      UnsupportedSyntax::ArrowFunction,
+    );
+  }
+  // CoverCallExpressionAndAsyncArrowHead still looks like a call.
+  let source = "var a = async (x) => x;";
+  assert_current_error(
+    source,
+    at(source, "("),
+    UnsupportedSyntax::ExpressionContinuation(TokenKind::LParen),
+  );
+}
+
+#[test]
 fn generator_and_parameter_forms() {
   // ES2026 §15.1 FormalParameters (trailing comma, initializers, patterns) and
   // §15.5 GeneratorDeclaration.
