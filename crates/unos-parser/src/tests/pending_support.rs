@@ -6,7 +6,10 @@
 //! target stage lands.
 
 use super::parse_js;
-use crate::{ParseErrorKind, TokenKind, UnsupportedSyntax};
+use crate::{
+  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax,
+  parse_with_options,
+};
 use bumpalo::Bump;
 
 fn assert_current_error(source: &str, offset: usize, syntax: UnsupportedSyntax) {
@@ -447,6 +450,58 @@ fn annex_b_leading_zero_literals() {
       &format!("{prefix}{literal}; }}"),
       prefix.len() + 1,
       UnsupportedSyntax::LeadingZeroLiteral,
+    );
+  }
+}
+
+#[test]
+fn annex_b_html_close_comments() {
+  // ES2026 Annex B.1.1 SingleLineHTMLCloseComment and MultiLineComment HTMLCloseComment.
+  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/comments/single-line-html-close.js
+  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/comments/multi-line-html-close.js
+  for source in [
+    "function f(\n--> c\n){}",
+    "var a\n-->x",
+    "var a = b\r\n  --> x",
+    "var a = 1/*\n*/--> x\n;",
+    "var a\n/* 1 */ /* 2 */-->",
+  ] {
+    assert_current_error(
+      source,
+      at(source, "-->"),
+      UnsupportedSyntax::HtmlLikeComment,
+    );
+  }
+  // Without a preceding line break, `-->` is `--` followed by `>`.
+  let source = "var a = b-->c;";
+  assert_current_error(source, at(source, ">"), UnsupportedSyntax::Character('>'));
+}
+
+#[test]
+fn html_close_comments_only_in_javascript_scripts() {
+  // ES2026 §12.4 and Annex B.1.1: not available when parsing Module code.
+  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/module-code/comment-single-line-html-close.js
+  // TypeScript main: tsc/internal/scanner/scanner.go (Scan) has no HTML-like comments.
+  let source = "function f(\n--> c\n){}";
+  for (language, source_type) in [
+    (Language::JavaScript, SourceType::Module),
+    (Language::TypeScript, SourceType::Script),
+    (Language::TypeScript, SourceType::Module),
+  ] {
+    let options = ParseOptions {
+      language,
+      source_type,
+      ..ParseOptions::default()
+    };
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, options).unwrap_err();
+    assert_eq!(error.offset, at(source, "--"));
+    assert_eq!(
+      error.kind,
+      ParseErrorKind::UnexpectedToken {
+        expected: TokenKind::Ident,
+        found: TokenKind::MinusMinus,
+      }
     );
   }
 }

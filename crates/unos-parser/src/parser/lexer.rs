@@ -25,6 +25,8 @@ pub(super) struct Token {
 pub(super) struct Lexer<'src> {
   source: &'src str,
   cursor: usize,
+  /// 是否识别 Annex B.1.1 的 HTML 风格注释：只用于 JavaScript Script
+  html_comments: bool,
 }
 
 fn is_line_terminator(ch: char) -> bool {
@@ -54,7 +56,16 @@ fn is_whitespace(ch: char) -> bool {
 
 impl<'src> Lexer<'src> {
   pub(super) fn new(source: &'src str) -> Self {
-    Self { source, cursor: 0 }
+    Self {
+      source,
+      cursor: 0,
+      html_comments: false,
+    }
+  }
+
+  pub(super) fn with_html_comments(mut self, enabled: bool) -> Self {
+    self.html_comments = enabled;
+    self
   }
 
   fn err(&self, kind: ParseErrorKind) -> ParseError {
@@ -332,7 +343,16 @@ impl<'src> Lexer<'src> {
         '+' if self.take_ascii(b'+') => TokenKind::PlusPlus,
         '+' if self.take_ascii(b'=') => TokenKind::PlusEqual,
         '+' => TokenKind::Plus,
-        '-' if self.take_ascii(b'-') => TokenKind::MinusMinus,
+        '-' if self.take_ascii(b'-') => {
+          // 行首的 `-->` 是注释（ES2026 Annex B.1.1），不是 `--` 和 `>`
+          if line_break_before && self.html_comments && self.peek() == Some('>') {
+            return Err(ParseError {
+              offset: start,
+              kind: ParseErrorKind::Unsupported(UnsupportedSyntax::HtmlLikeComment),
+            });
+          }
+          TokenKind::MinusMinus
+        }
         '-' if self.take_ascii(b'=') => TokenKind::MinusEqual,
         '-' => TokenKind::Minus,
         '*' if self.take_ascii(b'*') => {

@@ -127,7 +127,10 @@ pub fn parse_with_options<'src, 'arena>(
     });
   }
   let mut parser = Parser {
-    lexer: Lexer::new(source),
+    // ES2026 Annex B.1.1：Module 没有 HTML 风格注释；tsc 的 scanner 也不识别
+    lexer: Lexer::new(source).with_html_comments(
+      options.language == Language::JavaScript && options.source_type == SourceType::Script,
+    ),
     current_token: Token {
       kind: TokenKind::Eof,
       span: Span::from_source_offsets(0, 0),
