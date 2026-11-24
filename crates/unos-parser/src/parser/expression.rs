@@ -184,12 +184,13 @@ impl Parser<'_, '_> {
       if let NodeData::Identifier { text } = target {
         let name = self.ast.text(text);
         if matches!(name, "eval" | "arguments") {
-          return Err(ParseError {
-            offset: self.ast.span(argument).start as usize,
-            kind: ParseErrorKind::RestrictedUpdateIdentifier {
+          return Err(self.update_target_error(
+            argument,
+            self.ast.span(argument).start as usize,
+            ParseErrorKind::RestrictedUpdateIdentifier {
               name: name.to_owned(),
             },
-          });
+          ));
         }
       }
       return Ok(());
@@ -202,22 +203,46 @@ impl Parser<'_, '_> {
       target = self.ast.data(expression);
     }
     let NodeData::Identifier { text } = target else {
-      return Err(ParseError {
-        offset,
-        kind: ParseErrorKind::InvalidUpdateTarget,
-      });
+      return Err(self.update_target_error(argument, offset, ParseErrorKind::InvalidUpdateTarget));
     };
     // ES2026 §8.6.4: in strict mode code, `eval` and `arguments` are not simple targets.
     let name = self.ast.text(text);
     if self.name_context.strict && matches!(name, "eval" | "arguments") {
-      return Err(ParseError {
-        offset: self.ast.span(target_id).start as usize,
-        kind: ParseErrorKind::RestrictedUpdateIdentifier {
+      return Err(self.update_target_error(
+        argument,
+        self.ast.span(target_id).start as usize,
+        ParseErrorKind::RestrictedUpdateIdentifier {
           name: name.to_owned(),
         },
-      });
+      ));
     }
     Ok(())
+  }
+
+  /// 更新目标校验失败时的诊断；操作数后面还有 `(` 时操作数尚未解析完，报尚未支持。
+  ///
+  /// `++eval(1).x` 的操作数是整个成员表达式（ES2026 §13.3、§13.4），不是 `eval`。
+  /// 一元和更新表达式不能作被调用者，`++-1(0)` 中的 `(` 只延续内层的 `1`，仍是语法错误；
+  /// 括号包装的 `++(-1)(0).x` 合法，所以检查去括号之前的 `argument`。
+  ///
+  /// `.`、`[`、`?.` 和模板目前由 lexer 先报尚未支持；加入这些 token 时须同步扩展这里。
+  #[cold]
+  fn update_target_error(
+    &self,
+    argument: NodeId,
+    offset: usize,
+    kind: ParseErrorKind,
+  ) -> ParseError {
+    let token = self.current_token.kind;
+    if token == TokenKind::LParen
+      && !matches!(
+        self.ast.data(argument),
+        NodeData::UnaryExpression { .. } | NodeData::UpdateExpression { .. }
+      )
+    {
+      return self.unsupported(UnsupportedSyntax::ExpressionContinuation(token));
+    }
+    ParseError { kind, offset }
   }
 
   /// 从 `current` 开始解析一个基本表达式，返回其 AST 节点编号。

@@ -275,6 +275,30 @@ fn rejects_direct_eval_and_arguments_updates_in_typescript() {
 }
 
 #[test]
+fn typescript_update_operands_continued_by_a_call_are_unsupported() {
+  // ES2026 §13.3 and §13.4. In TypeScript main, parseUpdateExpression
+  // (tsc/internal/parser/parser.go) takes a LeftHandSideExpression, and the binder's
+  // checkStrictModeEvalOrArguments (tsc/internal/binder/binder.go) checks a direct identifier.
+  let arena = Bump::new();
+  for source in [
+    "var a = ++eval(1).x;",
+    "var a = --arguments(1).x;",
+    r"var a = ++eval(1).x;",
+  ] {
+    let error = parse_ts(source, &arena).unwrap_err();
+    assert!(!error.kind.is_syntax_error(), "{source:?}: {error}");
+    assert_eq!(
+      (error.offset, error.kind),
+      (
+        source.find("(1)").unwrap(),
+        ParseErrorKind::Unsupported(UnsupportedSyntax::ExpressionContinuation(TokenKind::LParen)),
+      ),
+      "{source:?}"
+    );
+  }
+}
+
+#[test]
 fn rejects_extra_tokens_after_typescript_updates() {
   // In ES2026 §13.4, the prefix operand is a UnaryExpression. TypeScript main
   // consumes a LeftHandSideExpressionOrHigher in tsc/internal/parser/parser.go

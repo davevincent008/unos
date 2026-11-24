@@ -406,6 +406,26 @@ fn subtraction_expressions() {
 }
 
 #[test]
+fn prefix_update_operands_continued_by_a_call() {
+  // ES2026 §13.3 and §13.4: the operand extends through the call, so `++"x"(0).y` updates a
+  // member expression. §12.10: a line break before `(` inserts no semicolon.
+  for source in [
+    "var a = ++\"x\"(0).y;",
+    "var a = ++(1)(0).x;",
+    "var a = --(1)(0).x;",
+    "var a = ++(-1)(0).x;",
+    "var a = ++(b++)(0).x;",
+    "var a = ++1\n(0).x;",
+  ] {
+    assert_current_error(
+      source,
+      at(source, "(0)"),
+      UnsupportedSyntax::ExpressionContinuation(TokenKind::LParen),
+    );
+  }
+}
+
+#[test]
 fn this_expression() {
   // Stage 7: raw `this` is a primary expression, not an identifier reference.
   // Escaped `this` and binding names spelled `this` remain invalid.

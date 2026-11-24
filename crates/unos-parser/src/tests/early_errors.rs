@@ -226,6 +226,10 @@ fn rejects_invalid_javascript_update_targets() {
     ("(a + b)--", 7),
     ("++a--", 0),
     ("--a++", 0),
+    // §13.4: `(` continues only the inner operand; the outer target is still not simple.
+    ("++-1(0)", 0),
+    ("++ ++a(0)", 0),
+    ("(++2)(0)", 1),
   ] {
     let prefix = "var x = ";
     let source = format!("{prefix}{expression};");
@@ -328,6 +332,29 @@ mod module_code {
       assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
       assert_eq!((error.offset, error.kind), (offset, kind), "{source:?}");
       assert_parses(source, script);
+    }
+  }
+
+  #[test]
+  fn module_update_operands_continued_by_a_call_are_unsupported() {
+    // ES2026 §8.6.4, §13.3 and §13.4: the target of `++eval(1).x` is a member expression, so
+    // the strict-mode restriction on `eval` and `arguments` does not apply.
+    let module = options(Language::JavaScript, SourceType::Module);
+    for source in [
+      "var a = ++eval(1).x;",
+      "var a = ++arguments(1).x;",
+      "var a = --(arguments)(1).x;",
+    ] {
+      let error = parse_error(source, module);
+      assert!(!error.kind.is_syntax_error(), "{source:?}: {error}");
+      assert_eq!(
+        (error.offset, error.kind),
+        (
+          source.find("(1)").unwrap(),
+          ParseErrorKind::Unsupported(UnsupportedSyntax::ExpressionContinuation(TokenKind::LParen)),
+        ),
+        "{source:?}"
+      );
     }
   }
 
