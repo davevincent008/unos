@@ -1,0 +1,98 @@
+# TODO：AST / lexer / parser 缺口
+
+本文件只做导航与排序，不是规范清单。当前支持的语法以 README 为准，待支持的具体输入以 pending 测试为准，规则出处写在测试注释里（见 `AGENTS.md`）。每完成一项就打勾（`[ ]` 改为 `[x]`），不删除该项，并把对应 pending 用例迁为正例。
+
+现状：能解析顶层 `var`、`function`、TS `interface`，函数体内的 `var`、`return`，以及字面量、标识符、括号、`+ * / **`、前缀 `+ -` 和 `++ --` 表达式。
+
+## P0 缺陷：合法输入被报成语法错误
+
+以下均已实测，`is_syntax_error()` 为 `true`，违反“合法但未实现须报 `Unsupported`”的约定。先改报 `Unsupported` 并补 pending 用例，功能实现后迁为正例。
+
+| | 输入 | 模式 | 当前诊断 |
+|---|---|---|---|
+| [ ] | `var a = async function () {};`、`var a = async x => x;` | 全部 | `UnexpectedToken`，`async` 被当作标识符 |
+| [ ] | `var f = (a): number => a;` | TS | `UnexpectedToken`，`)` 后的 `:` 未处理 |
+| [ ] | `var a = ++eval(1).x;`、`var a = ++arguments(0).x;` | TS、JS Module | `RestrictedUpdateIdentifier`，操作数未解析完就校验 |
+| [ ] | `var a = ++"x"(0).y;`、`var a = ++(1)(0).x;` | JS | `InvalidUpdateTarget`，原因同上 |
+| [ ] | `function f(` 换行 `--> c` 换行 `){}` | JS Script（Annex B） | `UnexpectedToken`，HTML 注释未识别 |
+
+待核对：TS `function f(public a) {}` 现报 `ReservedWordAsIdentifier`。须先查明 tsc 相应诊断的产生位置，再决定是否接受。
+
+## P1 基础设施
+
+各项随首个使用方落地，不提前空建。
+
+- [ ] AST 布局：`FunctionDeclaration` 载荷已用满 `NodeData` 的 24 字节；async、generator、类型参数、返回类型需改用子节点或 extras。wire 的 6 个 payload 字也有限
+- [ ] 子节点列表支持空位（数组 elision），更多节点支持可选子节点
+- [ ] 顶层与函数体共用 StatementList（目前是两套分派）
+- [ ] 名称与语法上下文：`in`、`yield`、`await`、`return`、strict、类、ambient；`yield_reserved` 目前恒为 `false`
+- [ ] cover grammar：对象/数组字面量与模式、括号表达式与箭头参数
+- [ ] 回溯检查点：lexer、当前 token、节点、extras、字符串池、`list_scratch`、上下文、深度；限定回溯范围
+- [ ] parser 驱动的重扫描：正则、模板续段、`>` 与 `>>`、JSX 文本
+- [ ] 嵌套深度覆盖语句、类型、模式和 JSX（目前只计表达式）
+- [ ] 早期错误所需的作用域、标签集和私有名称表
+- [ ] 语言选项增加 JSX、TSX 和声明文件
+
+## P2 Lexer
+
+- [ ] 标点：`.` `...` `?` `?.` `??` `[` `]` `!` `~` `%` `<` `>` `&` `|` `^` `@`，以及相等、关系、移位、逻辑和赋值组合
+- [ ] 数字：小数、指数、`0x`/`0o`/`0b`、数字分隔符、BigInt（先定值的表示）
+- [ ] 字符串：`\b` `\f` `\v` `\0` `\xHH`、NonEscapeCharacter、`\u{…}`、续行、代理项（UTF-8 池不能存孤立代理项，先定表示）
+- [ ] 模板字面量（cooked/raw）、正则字面量（含模式与 flags 的早期错误）、PrivateIdentifier
+- [ ] Annex B：前导零数字、八进制转义、HTML 注释
+
+## P3 JavaScript 表达式
+
+- [ ] 二元：减法、取模、相等、关系、`in`、`instanceof`、移位、位、逻辑、`??`，以及 `??` 的混用限制
+- [ ] 一元：`!` `~` `typeof` `void` `delete` `await`
+- [ ] 条件、逗号、赋值、复合赋值、逻辑赋值
+- [ ] 成员访问、可选链、调用、`new`、spread、带标签模板、`super`、`import()`、`import.meta`、`new.target`
+- [ ] `this`、数组、对象、函数、类、模板、正则
+- [ ] 箭头函数、async 函数、generator、`yield`
+
+## P4 JavaScript 语句、声明与 Module
+
+- [ ] 表达式语句、空语句、块语句、指令序言
+- [ ] `let`、`const`；`using`、`await using`（先核对是否属于 ES2026）
+- [ ] 解构绑定、参数默认值、rest、尾逗号
+- [ ] `if`、全部 `for` 形式、`while`、`do`、`switch`、`try`、`throw`、`break`、`continue`、标签、`with`、`debugger`
+- [ ] 嵌套函数、async 与 generator 声明
+- [ ] class：继承、方法、访问器、字段、私有成员、静态块
+- [ ] import/export、import attributes、top-level await
+- [ ] 早期错误：重复声明、标签与跳转、私有名、`super`、解构与赋值目标、`"use strict"` 与非简单参数
+- [ ] Annex B 的语句与函数声明规则
+
+## P5 TypeScript
+
+- [ ] 类型注解：变量、参数、返回值、字段；可选参数、`this` 参数、参数属性、重载签名
+- [ ] 基础类型：其余关键字、字面量、类型引用、限定名、数组、元组、联合、交叉、括号
+- [ ] 复合类型：函数/构造、对象、`keyof`、`typeof`、`unique`、`readonly`、索引访问、条件与 `infer`、映射、模板、`import()`、谓词与 `asserts`
+- [ ] interface：类型参数、`extends`、可选与只读属性、方法/调用/构造/索引签名、访问器、其余属性名；函数体内的接口
+- [ ] 类型参数与实参、`as`、`satisfies`、非空断言、尖括号断言、实例化表达式
+- [ ] `type`、`enum`、`namespace`/`module`、`declare`、`global`、`abstract`
+- [ ] class 修饰符、`implements`、索引签名、`accessor`、装饰器
+- [ ] `import type`、`export type`、`import =`、`export =`、`export as namespace`
+- [ ] binder 与 checker 产生的语法诊断；TS 专有语法在 JS 模式下拒绝
+
+## P6 JSX/TSX 与声明文件
+
+- [ ] 元素、Fragment、属性、spread、子节点、命名空间名、成员名、文本与实体
+- [ ] TSX 中泛型箭头函数、类型断言与 JSX 的歧义
+- [ ] `.d.ts` 的 ambient 规则与诊断
+
+## P7 验收
+
+- [ ] Test262 与 TS fixture 运行器（用 Rust，沿用现有 Cargo 工作流）
+- [ ] JavaScript、TypeScript、JSX/TSX、声明文件各自的规则覆盖与上游通过率
+- [ ] 热路径性能基线与对比
+
+## 建议顺序
+
+1. P0。
+2. AST 布局、StatementList，然后是标点、减法、相等、赋值、成员访问、调用。
+3. 表达式语句、块、`let`/`const`、控制流；同时补齐数字、字符串和模板。
+4. cover grammar、箭头函数、解构、class、Module。
+5. TypeScript 类型注解与类型语法，再到 TS 声明。
+6. JSX/TSX、声明文件、全量 fixture 验收。
+
+上游 fixture 可在各阶段能处理原始输入时逐批引入。不在范围内：类型检查、类型推断、模块解析、代码生成；诊断后继续解析的错误恢复也不是当前验收要求。
