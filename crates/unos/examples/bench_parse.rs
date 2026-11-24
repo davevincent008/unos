@@ -106,8 +106,13 @@ fn main() {
     },
     Workload {
       name: "functions-mjs",
-      source: functions,
+      source: functions.clone(),
       options: module,
+    },
+    Workload {
+      name: "functions-ts",
+      source: functions,
+      options: typescript,
     },
     Workload {
       name: "params-mjs",

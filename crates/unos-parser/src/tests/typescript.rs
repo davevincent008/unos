@@ -427,6 +427,14 @@ fn pending_typescript_forms() {
       UnsupportedSyntax::ArrowFunction,
     ),
     ("var f = (a)\n: number => a;", 12, TopLevelStatement),
+    // TS2369 comes from checkParameter (checker.go), not from a grammar check. TypeScript main:
+    // tsc/testdata/baselines/reference/compiler/ParameterList4.errors.txt
+    ("function F(public A) {}", 11, Parameter(Ident)),
+    ("function f(a, private b) {}", 14, Parameter(Ident)),
+    ("function f(protected a) {}", 11, Parameter(Ident)),
+    ("function f(readonly a) {}", 11, Parameter(Ident)),
+    ("function f(override a) {}", 11, Parameter(Ident)),
+    ("function f(public readonly a) {}", 11, Parameter(Ident)),
     // parser.go (parsePrimaryExpression, nextTokenIsFunctionKeywordOnSameLine).
     (
       "var a = async function () {};",
@@ -473,6 +481,8 @@ fn typescript_only_forms_are_syntax_errors_in_javascript() {
     ("function f();", 12, LBrace, Semi),
     ("var a = (b: string);", 10, RParen, Colon),
     ("var f = (a): number => a;", 11, Semi, Colon),
+    ("function f(public a) {}", 18, RParen, Ident),
+    ("function f(readonly a) {}", 20, RParen, Ident),
     ("var a = b as string;", 10, Semi, Ident),
   ] {
     let arena = Bump::new();
@@ -578,4 +588,32 @@ fn rejects_return_types_after_expressions_that_are_not_arrow_parameters() {
       "{source:?}"
     );
   }
+}
+
+#[test]
+fn rejects_invalid_parameter_modifiers() {
+  // TypeScript main: tsc/internal/parser/parser.go (nextTokenIsOnSameLineAndCanFollowModifier) and
+  // the grammar checks in tsc/internal/checker/grammarchecks.go (checkGrammarModifiers): repeated
+  // or misordered modifiers, `static`, and parameter properties with binding patterns.
+  for source in [
+    "function f(public) {}",
+    "function f(public\na) {}",
+    "function f(public public a) {}",
+    "function f(readonly public a) {}",
+    "function f(readonly\na) {}",
+    "function f(static a) {}",
+    "function f(public static a) {}",
+    "function f(public {a}) {}",
+    "function f(public [a]) {}",
+    "function f(public if) {}",
+    // Escaped spellings are not modifiers.
+    "function f(read\\u006fnly a) {}",
+  ] {
+    let arena = Bump::new();
+    let error = parse_ts(source, &arena).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+  }
+  // Without a following name, `readonly` and `override` are ordinary parameter names.
+  let arena = Bump::new();
+  assert!(parse_ts("function f(readonly, override) {}", &arena).is_ok());
 }

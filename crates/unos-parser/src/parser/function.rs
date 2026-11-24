@@ -1,4 +1,7 @@
-use super::{Language, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
+use super::{
+  Language, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
+  is_name_token, validate_name,
+};
 use crate::ast::{NodeData, NodeId, NodeRange, Span};
 
 /// 检查参数重名时，不超过这个长度的参数列表逐对比较，更长的列表改用排序。
@@ -155,7 +158,33 @@ impl Parser<'_, '_> {
       TokenKind::This if self.options.language == Language::TypeScript => {
         Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::This)))
       }
+      TokenKind::Ident
+        if self.options.language == Language::TypeScript && self.at_parameter_modifier() =>
+      {
+        Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::Ident)))
+      }
       _ => self.identifier(NameRole::Binding),
     }
+  }
+
+  /// 当前 token 是否为参数属性的修饰符，后面在同一行紧跟参数名或另一个修饰符。
+  ///
+  /// 构造函数之外的参数属性只有 checker.go 的 `checkParameter` 报告 TS2369，不是语法诊断。
+  /// 后面的名称必须能作绑定名：`public {a}`、`readonly public a` 等由 grammarchecks.go 报告
+  /// 语法诊断，仍按语法错误处理。含转义的名称不在这里解码，视为可以。
+  fn at_parameter_modifier(&self) -> bool {
+    if !matches!(
+      self.ast.source_text(self.current_token.span),
+      "public" | "private" | "protected" | "readonly" | "override"
+    ) {
+      return false;
+    }
+    self.peek_token().is_ok_and(|next| {
+      let name = self.ast.source_text(next.span);
+      !next.line_break_before
+        && is_name_token(next.kind)
+        && (next.contains_escape
+          || validate_name(name, NameRole::Binding, self.name_context).is_ok())
+    })
   }
 }

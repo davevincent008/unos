@@ -16,7 +16,7 @@
 | [x] | `var a = ++"x"(0).y;`、`var a = ++(1)(0).x;` | JS | `InvalidUpdateTarget`，原因同上 |
 | [x] | `function f(` 换行 `--> c` 换行 `){}` | JS Script（Annex B） | `UnexpectedToken`，HTML 注释未识别 |
 
-待核对：TS `function f(public a) {}` 现报 `ReservedWordAsIdentifier`。须先查明 tsc 相应诊断的产生位置，再决定是否接受。
+已核对：TS `function f(public a) {}` 的 TS2369 由 checker 的 `checkParameter` 报告，不是语法诊断；现报 `Unsupported`，待参数属性实现后接受。
 
 ## P1 基础设施
 
