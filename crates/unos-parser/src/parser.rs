@@ -265,6 +265,9 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     let typescript = self.options.language == Language::TypeScript;
     let syntax = if Self::continues_expression(token.kind) {
       Some(UnsupportedSyntax::ExpressionContinuation(token.kind))
+    } else if let Some(syntax) = self.async_expression() {
+      // 必须先于 `as`、`satisfies`：`async as => as` 是箭头函数。
+      Some(syntax)
     } else if typescript
       && !token.line_break_before
       && (self.at_contextual_keyword("as") || self.at_contextual_keyword("satisfies"))
@@ -283,6 +286,72 @@ impl<'src, 'arena> Parser<'src, 'arena> {
       },
       ParseErrorKind::Unsupported,
     ))
+  }
+
+  /// 刚解析完的表达式以未转义的 `async` 结尾、当前 token 使它成为尚未支持的 async 函数或
+  /// async 箭头函数时，返回对应的语法。
+  ///
+  /// 为了性能：`async` 在成功路径上就是普通标识符，`primary` 不为每个名称多做一次比较。只有
+  /// 表达式之后出现意外 token、解析必然中止时，才沿最后一个表达式的右边缘找回 `async`；循环
+  /// 步数不超过表达式嵌套上限，至多预读一个 token，没有回溯。
+  ///
+  /// - `async function`（ES2026 §15.6、§15.8）是 PrimaryExpression，可以作运算符的操作数。
+  /// - `async x =>`（ES2026 §15.9）是 AssignmentExpression，不能作运算符的操作数。
+  ///
+  /// TypeScript main `tsc/internal/parser/parser.go` 的 `nextTokenIsFunctionKeywordOnSameLine` 和
+  /// `nextIsUnParenthesizedAsyncArrowFunction` 有同样的换行限制。
+  #[cold]
+  fn async_expression(&self) -> Option<UnsupportedSyntax> {
+    let token = self.current_token;
+    if token.line_break_before || !is_name_token(token.kind) {
+      return None;
+    }
+    // 子节点先于父节点加入，因此最后一个节点是表达式的根；变量声明中是刚结束的声明项。
+    let mut id = self.ast.last_node()?;
+    debug_assert!(self.ast.span(id).end <= token.span.start);
+    if let NodeData::VariableDeclarator { initializer, .. } = self.ast.data(id) {
+      id = initializer?;
+    }
+    let mut operand = false;
+    let text = loop {
+      id = match self.ast.data(id) {
+        NodeData::Identifier { text } => break text,
+        NodeData::BinaryExpression { right, .. } => right,
+        NodeData::UnaryExpression { argument, .. }
+        | NodeData::UpdateExpression {
+          operator: UpdateOp::PrefixIncrement | UpdateOp::PrefixDecrement,
+          argument,
+        } => argument,
+        _ => return None,
+      };
+      operand = true;
+    };
+    // ES2026 §5.1.5：含转义的拼写不是 `async`，它的文本在字符串池中。
+    if !matches!(text, TextRef::Source(_)) || self.ast.text(text) != "async" {
+      return None;
+    }
+    if token.kind == TokenKind::Function {
+      return Some(UnsupportedSyntax::AsyncFunction);
+    }
+    if operand || !self.can_bind_async_arrow_parameter(token) {
+      return None;
+    }
+    let arrow = self.peek_token().ok()?;
+    (arrow.kind == TokenKind::Arrow && !arrow.line_break_before)
+      .then_some(UnsupportedSyntax::ArrowFunction)
+  }
+
+  /// `token` 能否作 `async x =>` 的参数名。含转义的名称不在这里解码，视为可以，
+  /// 这样只会把个别非法输入报成尚未支持。
+  fn can_bind_async_arrow_parameter(&self, token: Token) -> bool {
+    let context = NameContext {
+      // ES2026 §15.9：AsyncArrowBindingIdentifier 带 [+Await]。tsc 的
+      // tryParseAsyncSimpleArrowFunctionExpression 不在 await 上下文中解析参数，不能断定非法。
+      await_reserved: self.options.language == Language::JavaScript,
+      ..self.name_context
+    };
+    token.contains_escape
+      || validate_name(self.ast.source_text(token.span), NameRole::Binding, context).is_ok()
   }
 
   /// 预读下一个 token，不改变解析位置。Lexer 只有源码引用和游标，克隆没有堆分配。

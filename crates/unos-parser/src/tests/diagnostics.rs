@@ -1,5 +1,6 @@
 use crate::parser::{
-  Language, ParseErrorKind, ParseOptions, TokenKind, UnsupportedSyntax, parse, parse_with_options,
+  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax, parse,
+  parse_with_options,
 };
 use bumpalo::Bump;
 
@@ -143,6 +144,112 @@ fn rejects_reserved_keyword_expression_fragments() {
       ),
       "{source}: {error}"
     );
+  }
+}
+
+#[test]
+fn async_names_that_start_no_async_function_are_syntax_errors() {
+  // ES2026 §15.8 and §15.9: `async` must be an unescaped token (§5.1.5) in expression
+  // position, on the same line as what follows; an async arrow function is an
+  // AssignmentExpression, so it cannot be an operand. TypeScript main:
+  // tsc/internal/parser/parser.go (nextTokenIsFunctionKeywordOnSameLine,
+  // nextIsUnParenthesizedAsyncArrowFunction).
+  use TokenKind::{Function, Ident, RParen, Semi};
+  for language in [Language::JavaScript, Language::TypeScript] {
+    let options = ParseOptions {
+      language,
+      ..ParseOptions::default()
+    };
+    for (prefix, suffix, expected, found) in [
+      // 这里的 `async` 是绑定名
+      ("var async ", "function () {}", Semi, Function),
+      ("var async ", "x => x;", Semi, Ident),
+      ("var a = (async) ", "function () {};", Semi, Function),
+      ("var a = async++ ", "function () {};", Semi, Function),
+      (r"var a = \u0061sync ", "function () {};", Semi, Function),
+      (r"var a = \u0061sync ", "x => x;", Semi, Ident),
+      ("var a = async + 1 ", "function () {};", Semi, Function),
+      ("var a = b ", "function () {};", Semi, Function),
+      ("var a = async ", "b;", Semi, Ident),
+      ("var a = async ", "if => 1;", Semi, TokenKind::If),
+      ("var a = 1 + async ", "x => x;", Semi, Ident),
+      ("var a = -async ", "x => x;", Semi, Ident),
+      ("var a = async ", "x\n=> x;", Semi, Ident),
+      ("var a = (async\n", "function () {});", RParen, Function),
+      ("var a = (async\n", "x => x);", RParen, Ident),
+    ] {
+      assert_unexpected(prefix, suffix, options, expected, found);
+    }
+  }
+  // ES2026 §13.1.1 and §15.9: names that cannot be the parameter in this context.
+  let javascript = ParseOptions {
+    language: Language::JavaScript,
+    ..ParseOptions::default()
+  };
+  let module = ParseOptions {
+    source_type: SourceType::Module,
+    ..javascript
+  };
+  // TypeScript: binder.go (checkContextualIdentifier, checkStrictModeEvalOrArguments).
+  let typescript = ParseOptions::default();
+  for (options, name, found) in [
+    (javascript, "await", TokenKind::Await),
+    (module, "await", TokenKind::Await),
+    (module, "eval", Ident),
+    (module, "yield", TokenKind::Yield),
+    (typescript, "eval", Ident),
+    (typescript, "yield", TokenKind::Yield),
+  ] {
+    assert_unexpected(
+      "var a = async ",
+      &format!("{name} => 1;"),
+      options,
+      Semi,
+      found,
+    );
+  }
+}
+
+fn assert_unexpected(
+  prefix: &str,
+  suffix: &str,
+  options: ParseOptions,
+  expected: TokenKind,
+  found: TokenKind,
+) {
+  let source = format!("{prefix}{suffix}");
+  let arena = Bump::new();
+  let error = parse_with_options(&source, &arena, options).unwrap_err();
+  assert_eq!(
+    (error.offset, error.kind),
+    (
+      prefix.len(),
+      ParseErrorKind::UnexpectedToken { expected, found }
+    ),
+    "{source:?} {options:?}"
+  );
+}
+
+#[test]
+fn async_remains_an_identifier() {
+  // ES2026 §12.7.2: `async` is not a ReservedWord. A line break after it ends the
+  // declaration before `function` (§12.10.1).
+  for language in [Language::JavaScript, Language::TypeScript] {
+    let options = ParseOptions {
+      language,
+      ..ParseOptions::default()
+    };
+    for source in [
+      "var async = 1;",
+      "var a = async;",
+      "var a = async + 1;",
+      "var a = async\nfunction f() {}",
+      "function async(async) { return async }",
+    ] {
+      let arena = Bump::new();
+      let result = parse_with_options(source, &arena, options);
+      assert!(result.is_ok(), "{source:?}: {result:?}");
+    }
   }
 }
 

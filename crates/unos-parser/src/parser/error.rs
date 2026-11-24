@@ -140,8 +140,10 @@ pub enum UnsupportedSyntax {
   ExpressionStart(TokenKind),
   /// 表达式之后的该 token 可能延续表达式，例如调用的 `(`、逗号表达式、`in`、`instanceof`。
   ExpressionContinuation(TokenKind),
-  /// 箭头函数。
+  /// 箭头函数，包括 async 箭头函数。
   ArrowFunction,
+  /// `async function` 表达式，包括 async generator。
+  AsyncFunction,
   /// TypeScript 的 `as` 或 `satisfies` 表达式。
   TypeAssertion,
 
@@ -258,6 +260,7 @@ impl fmt::Display for UnsupportedSyntax {
         write!(f, "{found} after an expression is not supported yet")
       }
       Self::ArrowFunction => f.write_str("arrow functions are not supported yet"),
+      Self::AsyncFunction => f.write_str("async function expressions are not supported yet"),
       Self::TypeAssertion => f.write_str("`as` and `satisfies` expressions are not supported yet"),
       Self::TypeAnnotation => f.write_str("type annotations are not supported yet"),
       Self::FunctionOverload => f.write_str("function overload signatures are not supported yet"),

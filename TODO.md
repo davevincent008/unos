@@ -10,7 +10,7 @@
 
 | | 输入 | 模式 | 当前诊断 |
 |---|---|---|---|
-| [ ] | `var a = async function () {};`、`var a = async x => x;` | 全部 | `UnexpectedToken`，`async` 被当作标识符 |
+| [x] | `var a = async function () {};`、`var a = async x => x;` | 全部 | `UnexpectedToken`，`async` 被当作标识符 |
 | [ ] | `var f = (a): number => a;` | TS | `UnexpectedToken`，`)` 后的 `:` 未处理 |
 | [ ] | `var a = ++eval(1).x;`、`var a = ++arguments(0).x;` | TS、JS Module | `RestrictedUpdateIdentifier`，操作数未解析完就校验 |
 | [ ] | `var a = ++"x"(0).y;`、`var a = ++(1)(0).x;` | JS | `InvalidUpdateTarget`，原因同上 |
