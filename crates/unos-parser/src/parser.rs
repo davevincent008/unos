@@ -385,23 +385,7 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     // 再把顶层列表连续写入 AST。
     let top = self.list_scratch.len();
 
-    while self.current_token.kind != TokenKind::Eof {
-      let statement = match self.current_token.kind {
-        TokenKind::Function => self.function_declaration()?,
-        TokenKind::Ident if self.at_interface_declaration()? => self.interface_declaration()?,
-        TokenKind::Var => self.statement()?,
-        TokenKind::Return => return Err(self.error(ParseErrorKind::ReturnOutsideFunction)),
-        // `}` 不能开始任何语句，前面自动插入分号后仍是语法错误
-        TokenKind::RBrace => {
-          return Err(self.error(ParseErrorKind::UnexpectedToken {
-            expected: TokenKind::Eof,
-            found: TokenKind::RBrace,
-          }));
-        }
-        _ => return Err(self.unsupported(UnsupportedSyntax::TopLevelStatement)),
-      };
-      self.list_scratch.push(statement);
-    }
+    self.statement_list(TokenKind::Eof)?;
     let range = self.flush_list(top);
     let root = self.ast.add_node(
       NodeData::Program { statements: range },
@@ -494,13 +478,7 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     }
     self.expect(TokenKind::LBrace)?;
     // 参数列表已截断回 top，函数体从同一位置开始收集。
-    while self.current_token.kind != TokenKind::RBrace {
-      if self.current_token.kind == TokenKind::Eof {
-        return Err(self.error(ParseErrorKind::UnterminatedFunctionBody));
-      }
-      let statement = self.statement()?;
-      self.list_scratch.push(statement);
-    }
+    self.statement_list(TokenKind::RBrace)?;
     let end = self.expect(TokenKind::RBrace)?.end;
     let body = self.flush_list(top);
     Ok((parameters, body, end))
@@ -566,37 +544,63 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     }
   }
 
-  fn statement(&mut self) -> Result<NodeId, ParseError> {
+  /// 解析语句直到 `end`，逐条压入 `list_scratch`，不消费 `end`。
+  ///
+  /// 顶层以 `Eof` 结束，函数体以 `}` 结束；调用方记录 `top` 并负责 [`Self::flush_list`]。
+  fn statement_list(&mut self, end: TokenKind) -> Result<(), ParseError> {
+    while self.current_token.kind != end {
+      let statement = self.statement_list_item()?;
+      self.list_scratch.push(statement);
+    }
+    Ok(())
+  }
+
+  /// 解析一条语句或声明，顶层与函数体共用。
+  fn statement_list_item(&mut self) -> Result<NodeId, ParseError> {
     match self.current_token.kind {
       TokenKind::Var => self.variable_declaration(),
-      TokenKind::Return => {
-        let keyword = self.expect(TokenKind::Return)?;
-        let token = self.current_token;
-        // `return [no LineTerminator here] Expression` 是受限产生式：换行后不再解析返回值
-        let argument = if token.line_break_before
-          || matches!(
-            token.kind,
-            TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof
-          ) {
-          None
-        } else {
-          Some(self.expression()?)
-        };
-        let end = match self.statement_semicolon()? {
-          Some(end) => end,
-          None => argument.map_or(keyword.end, |id| self.ast.span(id).end),
-        };
-
-        Ok(self.ast.add_node(
-          NodeData::ReturnStatement { argument },
-          Span {
-            start: keyword.start,
-            end,
-          },
-        ))
+      TokenKind::Return if self.in_function => self.return_statement(),
+      TokenKind::Return => Err(self.error(ParseErrorKind::ReturnOutsideFunction)),
+      TokenKind::Function if !self.in_function => self.function_declaration(),
+      TokenKind::Ident if !self.in_function && self.at_interface_declaration()? => {
+        self.interface_declaration()
       }
-      _ => Err(self.unsupported(UnsupportedSyntax::Statement)),
+      TokenKind::Eof => Err(self.error(ParseErrorKind::UnterminatedFunctionBody)),
+      // `}` 不能开始任何语句，前面自动插入分号后仍是语法错误
+      TokenKind::RBrace => Err(self.error(ParseErrorKind::UnexpectedToken {
+        expected: TokenKind::Eof,
+        found: TokenKind::RBrace,
+      })),
+      _ if self.in_function => Err(self.unsupported(UnsupportedSyntax::Statement)),
+      _ => Err(self.unsupported(UnsupportedSyntax::TopLevelStatement)),
     }
+  }
+
+  fn return_statement(&mut self) -> Result<NodeId, ParseError> {
+    let keyword = self.expect(TokenKind::Return)?;
+    let token = self.current_token;
+    // `return [no LineTerminator here] Expression` 是受限产生式：换行后不再解析返回值
+    let argument = if token.line_break_before
+      || matches!(
+        token.kind,
+        TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof
+      ) {
+      None
+    } else {
+      Some(self.expression()?)
+    };
+    let end = match self.statement_semicolon()? {
+      Some(end) => end,
+      None => argument.map_or(keyword.end, |id| self.ast.span(id).end),
+    };
+
+    Ok(self.ast.add_node(
+      NodeData::ReturnStatement { argument },
+      Span {
+        start: keyword.start,
+        end,
+      },
+    ))
   }
 
   fn variable_declaration(&mut self) -> Result<NodeId, ParseError> {

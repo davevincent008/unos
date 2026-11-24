@@ -24,7 +24,7 @@
 
 - [ ] AST 布局：`FunctionDeclaration` 载荷已用满 `NodeData` 的 24 字节；async、generator、类型参数、返回类型需改用子节点或 extras。wire 的 6 个 payload 字也有限
 - [ ] 子节点列表支持空位（数组 elision），更多节点支持可选子节点
-- [ ] 顶层与函数体共用 StatementList（目前是两套分派）
+- [x] 顶层与函数体共用 StatementList
 - [ ] 名称与语法上下文：`in`、`yield`、`await`、`return`、strict、类、ambient；`yield_reserved` 目前恒为 `false`
 - [ ] cover grammar：对象/数组字面量与模式、括号表达式与箭头参数
 - [ ] 回溯检查点：lexer、当前 token、节点、extras、字符串池、`list_scratch`、上下文、深度；限定回溯范围
