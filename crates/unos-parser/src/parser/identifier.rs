@@ -91,6 +91,8 @@ pub(super) fn can_start_identifier(ch: char) -> bool {
 }
 
 /// 能不能成为标识符的首字符
+// lexer 逐字符调用；不加 inline 时是否内联取决于 codegen unit 的划分。
+#[inline]
 pub(super) fn is_identifier_start(ch: char) -> bool {
   // 美元符号 $ 或 _ 或 ASCII字符表
   if ch.is_ascii() {
@@ -102,6 +104,8 @@ pub(super) fn is_identifier_start(ch: char) -> bool {
 }
 
 /// 能不能成为标识符的一部分
+// lexer 逐字符调用；不加 inline 时是否内联取决于 codegen unit 的划分。
+#[inline]
 pub(super) fn is_identifier_part(ch: char) -> bool {
   if ch.is_ascii() {
     ch.is_ascii_alphanumeric() || matches!(ch, '$' | '_')
