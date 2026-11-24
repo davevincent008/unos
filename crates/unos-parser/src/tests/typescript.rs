@@ -410,6 +410,23 @@ fn pending_typescript_forms() {
       10,
       UnsupportedSyntax::ArrowFunction,
     ),
+    // parser.go (nextIsParenthesizedArrowFunctionExpression, parseParenthesizedArrowFunctionExpression).
+    (
+      "var f = (a): number => a;",
+      11,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    (
+      "var x, f = (a): number => a;",
+      14,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    (
+      "function g() { return (a): number => a; }",
+      25,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    ("var f = (a)\n: number => a;", 12, TopLevelStatement),
     // parser.go (parsePrimaryExpression, nextTokenIsFunctionKeywordOnSameLine).
     (
       "var a = async function () {};",
@@ -455,6 +472,7 @@ fn typescript_only_forms_are_syntax_errors_in_javascript() {
     ("function f(): void {}", 12, LBrace, Colon),
     ("function f();", 12, LBrace, Semi),
     ("var a = (b: string);", 10, RParen, Colon),
+    ("var f = (a): number => a;", 11, Semi, Colon),
     ("var a = b as string;", 10, Semi, Ident),
   ] {
     let arena = Bump::new();
@@ -532,5 +550,32 @@ fn type_assertion_operators_must_be_on_the_same_line() {
         "{language:?} {source:?}"
       );
     }
+  }
+}
+
+#[test]
+fn rejects_return_types_after_expressions_that_are_not_arrow_parameters() {
+  // TypeScript main: tsc/internal/parser/parser.go. nextIsParenthesizedArrowFunctionExpression
+  // requires an identifier and then `)`; an arrow function is not a binary or unary operand.
+  for source in [
+    "var f = 1 + (a): number => a;",
+    "var f = -(a): number => a;",
+    "var f = ((a)): number => a;",
+    "var f = (a + b): number => a;",
+    "var f = (1): number => a;",
+  ] {
+    let arena = Bump::new();
+    let error = parse_ts(source, &arena).unwrap_err();
+    assert_eq!(
+      (error.offset, error.kind),
+      (
+        source.find(':').unwrap(),
+        ParseErrorKind::UnexpectedToken {
+          expected: TokenKind::Semi,
+          found: TokenKind::Colon,
+        }
+      ),
+      "{source:?}"
+    );
   }
 }

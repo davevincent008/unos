@@ -374,6 +374,10 @@ impl Parser<'_, '_> {
     } else if typescript && expected == TokenKind::RParen && token.kind == TokenKind::Colon {
       // `(a: T) => …` 的参数类型注解。
       Some(UnsupportedSyntax::ArrowFunction)
+    } else if typescript && token.kind == TokenKind::Colon && self.after_parenthesized_identifier()
+    {
+      // `(a): T => …` 的返回类型注解。
+      Some(UnsupportedSyntax::ArrowFunction)
     } else {
       None
     };
@@ -384,6 +388,32 @@ impl Parser<'_, '_> {
       },
       ParseErrorKind::Unsupported,
     ))
+  }
+
+  /// 刚解析完的表达式；没有初始值的声明项返回 `None`。
+  fn last_expression(&self) -> Option<NodeId> {
+    // 子节点先于父节点加入，因此最后一个节点是表达式的根；变量声明中是刚结束的声明项。
+    let id = self.ast.last_node()?;
+    debug_assert!(self.ast.span(id).end <= self.current_token.span.start);
+    match self.ast.data(id) {
+      NodeData::VariableDeclarator { initializer, .. } => initializer,
+      _ => Some(id),
+    }
+  }
+
+  /// 刚解析完的表达式是否恰好是 `(标识符)`，即可能是箭头函数的参数列表。
+  ///
+  /// 箭头函数不能作运算符的操作数，所以只看表达式的根。对应 TypeScript main
+  /// `tsc/internal/parser/parser.go` 的 `nextIsParenthesizedArrowFunctionExpression`。
+  #[cold]
+  fn after_parenthesized_identifier(&self) -> bool {
+    let Some(id) = self.last_expression() else {
+      return false;
+    };
+    let NodeData::ParenthesizedExpression { expression } = self.ast.data(id) else {
+      return false;
+    };
+    matches!(self.ast.data(expression), NodeData::Identifier { .. })
   }
 
   /// 刚解析完的表达式以未转义的 `async` 结尾、当前 token 使它成为尚未支持的 async 函数或
@@ -404,12 +434,7 @@ impl Parser<'_, '_> {
     if token.line_break_before || !is_name_token(token.kind) {
       return None;
     }
-    // 子节点先于父节点加入，因此最后一个节点是表达式的根；变量声明中是刚结束的声明项。
-    let mut id = self.ast.last_node()?;
-    debug_assert!(self.ast.span(id).end <= token.span.start);
-    if let NodeData::VariableDeclarator { initializer, .. } = self.ast.data(id) {
-      id = initializer?;
-    }
+    let mut id = self.last_expression()?;
     let mut operand = false;
     let text = loop {
       id = match self.ast.data(id) {
