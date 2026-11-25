@@ -67,6 +67,20 @@ pub enum BinaryOp {
   Multiply,
   Divide,
   Exponentiate,
+  Subtract,
+  Remainder,
+  Equal,
+  NotEqual,
+  StrictEqual,
+  StrictNotEqual,
+  BitwiseAnd,
+  BitwiseXor,
+  BitwiseOr,
+  LogicalAnd,
+  LogicalOr,
+  NullishCoalesce,
+  In,
+  Instanceof,
 }
 
 impl BinaryOp {
@@ -76,6 +90,20 @@ impl BinaryOp {
       Self::Multiply => "*",
       Self::Divide => "/",
       Self::Exponentiate => "**",
+      Self::Subtract => "-",
+      Self::Remainder => "%",
+      Self::Equal => "==",
+      Self::NotEqual => "!=",
+      Self::StrictEqual => "===",
+      Self::StrictNotEqual => "!==",
+      Self::BitwiseAnd => "&",
+      Self::BitwiseXor => "^",
+      Self::BitwiseOr => "|",
+      Self::LogicalAnd => "&&",
+      Self::LogicalOr => "||",
+      Self::NullishCoalesce => "??",
+      Self::In => "in",
+      Self::Instanceof => "instanceof",
     }
   }
 }

@@ -379,6 +379,16 @@ fn pending_typescript_forms() {
     ("interface I { a: Foo }", 17, Type),
     ("interface I { a: 'x' }", 17, Type),
     ("interface I { a: -1 }", 17, Type),
+    // parser.go (parseUnionOrIntersectionType): leading operators are allowed, and a line break
+    // before `|` or `&` does not end the member.
+    ("interface I { a: string | number }", 24, Type),
+    ("interface I { a: string & number }", 24, Type),
+    ("interface I { a: string\n| number }", 24, Type),
+    ("interface I { a: string\n& number }", 24, Type),
+    ("interface I { a: | string }", 17, Type),
+    ("interface I { a: & string }", 17, Type),
+    // parser.go (parseNonArrayType) rescans `??` as a JSDoc prefix `?`.
+    ("interface I { a: ??string }", 17, Type),
     // `await` is an identifier outside await contexts (parser.go isIdentifier), so it starts a type reference.
     ("interface I { a: await }", 17, Type),
     // parser.go (parseType): a same-line `extends` starts a conditional type.

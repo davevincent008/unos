@@ -64,6 +64,14 @@ impl Parser<'_, '_> {
     }
     self.expect(TokenKind::Colon)?;
     let ty = self.ts_type()?;
+    // 联合与交叉类型；parser.go 的 parseUnionOrIntersectionType 不限制运算符前的换行，
+    // 所以必须先于换行判断
+    if matches!(
+      self.current_token.kind,
+      TokenKind::Pipe | TokenKind::Ampersand
+    ) {
+      return Err(self.unsupported(UnsupportedSyntax::Type));
+    }
     let type_end = self.ast.span(ty).end;
     let end = match self.current_token.kind {
       TokenKind::Comma | TokenKind::Semi => {
@@ -110,6 +118,9 @@ impl Parser<'_, '_> {
   /// 中 lexer 已能识别的部分：`*` 是 JSDoc 类型的开头，main 无条件接受；`await`、`yield` 按
   /// `isIdentifier` 处理，只在对应的保留上下文中不能开始类型。
   ///
+  /// `??` 不在 `isStartOfType` 中，但 `parseNonArrayType` 把它重新扫描成 JSDoc 的前缀 `?`，
+  /// 因此也按类型开头处理。
+  ///
   /// 简化：`(` 不做括号类型或函数类型的前瞻，一律视为类型开头。这样只会把个别缺少类型的输入
   /// 报成“尚未支持”，不会把合法类型报成语法错误。
   fn can_start_type(&self) -> Result<bool, ParseError> {
@@ -128,7 +139,10 @@ impl Parser<'_, '_> {
       | TokenKind::False
       | TokenKind::Function
       | TokenKind::Import
-      | TokenKind::Star => true,
+      | TokenKind::Star
+      | TokenKind::Pipe
+      | TokenKind::Ampersand
+      | TokenKind::QuestionQuestion => true,
       TokenKind::Await => !self.name_context.await_reserved,
       TokenKind::Yield => !self.name_context.yield_reserved,
       // 负数字面量类型，如 `-1`

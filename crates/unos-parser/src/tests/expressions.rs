@@ -92,6 +92,167 @@ fn parses_binary_precedence_and_associativity() {
   ]);
 }
 
+/// 在 JavaScript 与 TypeScript 模式下各检查一次。
+fn assert_shapes_in_both_languages(cases: &[(&str, &str)]) {
+  for language in [Language::JavaScript, Language::TypeScript] {
+    let options = ParseOptions {
+      language,
+      ..ParseOptions::default()
+    };
+    assert_shapes_with_options(cases, options);
+  }
+}
+
+#[test]
+fn parses_every_binary_operator_at_its_precedence() {
+  // ES2026 §13.6–§13.13; TypeScript main: tsc/internal/ast/precedence.go
+  // (GetBinaryOperatorPrecedence). Levels from loosest to tightest.
+  let levels: &[&[&str]] = &[
+    &["||"],
+    &["&&"],
+    &["|"],
+    &["^"],
+    &["&"],
+    &["==", "!=", "===", "!=="],
+    &["in", "instanceof"],
+    &["+", "-"],
+    &["*", "/", "%"],
+  ];
+  for (i, level) in levels.iter().enumerate() {
+    for first in *level {
+      for second in *level {
+        assert_shapes_in_both_languages(&[(
+          &format!("a {first} b {second} c"),
+          &format!("({second} ({first} a b) c)"),
+        )]);
+      }
+      for tighter in levels[i + 1..].iter().copied().flatten() {
+        assert_shapes_in_both_languages(&[
+          (
+            &format!("a {first} b {tighter} c"),
+            &format!("({first} a ({tighter} b c))"),
+          ),
+          (
+            &format!("a {tighter} b {first} c"),
+            &format!("({first} ({tighter} a b) c)"),
+          ),
+        ]);
+      }
+    }
+  }
+  assert_shapes_in_both_languages(&[
+    ("a ?? b ?? c", "(?? (?? a b) c)"),
+    ("a ?? b | c", "(?? a (| b c))"),
+    ("a % b ** c", "(% a (** b c))"),
+    ("-a % b", "(% (- a) b)"),
+    // ES2026 §12: longest match.
+    ("1-2", "(- 1 2)"),
+    ("1 - -2", "(- 1 (- 2))"),
+    ("a---b", "(- (a --) b)"),
+    ("a - --b", "(- a (-- b))"),
+    ("a!=b", "(!= a b)"),
+  ]);
+}
+
+#[test]
+fn preserves_new_binary_operator_spans_and_flat_chains() {
+  let source = "var x =  a /**/ instanceof  b ;";
+  let ast_arena = Bump::new();
+  let ast = parse(source, &ast_arena).unwrap();
+  let id = initializer(&ast);
+  assert_eq!(ast.source_text(ast.span(id)), "a /**/ instanceof  b");
+
+  // 左结合长链不累计嵌套层数
+  for operator in ["-", "&&", "??"] {
+    let source = format!("{PREFIX}a{};", format!(" {operator} a").repeat(5_000));
+    assert!(parse(&source, &Bump::new()).is_ok(), "{operator}");
+  }
+}
+
+#[test]
+fn rejects_mixed_nullish_coalescing() {
+  // ES2026 §13.13. Test262 at the pinned commit:
+  // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/expressions/coalesce
+  // (cannot-chain-head/tail-with-logical-and/or, chainable-if-parenthesis-covered-*).
+  // TypeScript main: tsc/internal/checker/checker.go (checkNullishCoalesceOperands, TS5076),
+  // tsc/testdata/baselines/reference/conformance/nullishCoalescingOperator5.errors.txt.
+  for (expression, offset) in [
+    ("a ?? b || c;", 0),
+    ("a || b ?? c;", 0),
+    ("a ?? b && c;", 5),
+    ("a && b ?? c;", 0),
+    ("(a && b ?? c);", 1),
+    ("d || a && b ?? c;", 0),
+    ("a ?? b ?? c || d;", 0),
+    ("a && b ?? c\nvar y;", 0),
+    ("a && b ?? c, y;", 0),
+  ] {
+    for language in [Language::JavaScript, Language::TypeScript] {
+      let options = ParseOptions {
+        language,
+        ..ParseOptions::default()
+      };
+      assert_error_with_options(
+        options,
+        expression,
+        offset,
+        ParseErrorKind::MixedNullishCoalescing,
+      );
+    }
+  }
+  assert_shapes_in_both_languages(&[
+    ("a ?? (b || c)", "(?? a (group (|| b c)))"),
+    ("(a ?? b) || c", "(|| (group (?? a b)) c)"),
+    ("(a || b) ?? c", "(?? (group (|| a b)) c)"),
+    ("a || (b ?? c)", "(|| a (group (?? b c)))"),
+    ("a ?? (b && c)", "(?? a (group (&& b c)))"),
+    ("(a ?? b) && c", "(&& (group (?? a b)) c)"),
+    ("(a && b) ?? c", "(?? (group (&& a b)) c)"),
+    ("a && (b ?? c)", "(&& a (group (?? b c)))"),
+  ]);
+}
+
+#[test]
+fn nullish_mixing_that_only_javascript_rejects() {
+  // ES2026 §13.13 rejects all of these. TypeScript main: checkNullishCoalesceOperands
+  // (tsc/internal/checker/checker.go) skips the operands of a `??` nested in another binary
+  // expression, and skips the right operand when the left one is a binary expression.
+  // 上游未找到对应基线；用 main 构建的 tsc 实测，下列形式均不报 TS5076。
+  let javascript = ParseOptions {
+    language: Language::JavaScript,
+    ..ParseOptions::default()
+  };
+  for (expression, shape, offset) in [
+    ("a && b ?? c ?? d", "(?? (?? (&& a b) c) d)", 0),
+    ("a || b ?? c ?? d", "(?? (?? (|| a b) c) d)", 0),
+    ("a ?? b && c ?? d", "(?? (?? a (&& b c)) d)", 5),
+    ("a ?? b ?? c && d", "(?? (?? a b) (&& c d))", 10),
+    ("a == b ?? c && d", "(?? (== a b) (&& c d))", 10),
+  ] {
+    assert_shapes(&[(expression, shape)]);
+    assert_error_with_options(
+      javascript,
+      &format!("{expression};"),
+      offset,
+      ParseErrorKind::MixedNullishCoalescing,
+    );
+  }
+  // 尚未支持的语法可能让 `??` 成为其他二元表达式的操作数（tsc 的赋值、逗号，或
+  // `a && b ?? c(d) ?? e`），TypeScript 模式不能断定非法。
+  for (expression, offset) in [
+    ("(a && b ?? c, d);", 12),
+    ("a && b ?? c(d) ?? e;", 11),
+    ("a && b ?? c as T ?? e;", 12),
+    ("a && b ?? c = d;", 12),
+  ] {
+    let source = format!("{PREFIX}{expression}");
+    let arena = Bump::new();
+    let error = parse(&source, &arena).unwrap_err();
+    assert!(!error.kind.is_syntax_error(), "{source:?}: {error}");
+    assert_eq!(error.offset, PREFIX.len() + offset, "{source:?}");
+  }
+}
+
 #[test]
 fn parses_groups_and_unary_expressions() {
   assert_shapes(&[
@@ -343,6 +504,10 @@ fn reports_expression_errors_at_the_relevant_token() {
     ("(-2**2);", 3, UnaryBeforeExponentiation),
     ("-(2)**2;", 4, UnaryBeforeExponentiation),
     ("2***3;", 3, ExpectedExpression),
+    ("a %;", 3, ExpectedExpression),
+    ("&& a;", 0, ExpectedExpression),
+    ("a || ?? b;", 5, ExpectedExpression),
+    ("a in;", 4, ExpectedExpression),
     ("2 * *3;", 4, ExpectedExpression),
     // Separated by a space, `/` is division and `=` cannot start its right operand.
     ("1 / = 2;", 4, ExpectedExpression),

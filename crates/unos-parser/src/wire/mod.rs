@@ -113,6 +113,20 @@ impl BinaryOp {
       Self::Multiply => 2,
       Self::Divide => 3,
       Self::Exponentiate => 4,
+      Self::Subtract => 5,
+      Self::Remainder => 6,
+      Self::Equal => 7,
+      Self::NotEqual => 8,
+      Self::StrictEqual => 9,
+      Self::StrictNotEqual => 10,
+      Self::BitwiseAnd => 11,
+      Self::BitwiseXor => 12,
+      Self::BitwiseOr => 13,
+      Self::LogicalAnd => 14,
+      Self::LogicalOr => 15,
+      Self::NullishCoalesce => 16,
+      Self::In => 17,
+      Self::Instanceof => 18,
     }
   }
 }

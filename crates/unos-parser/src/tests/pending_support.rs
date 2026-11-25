@@ -106,23 +106,29 @@ fn other_numeric_literal_forms() {
 }
 
 #[test]
-fn equality_assignment_and_arrow_operators() {
+fn assignment_and_arrow_operators() {
   // Not yet scheduled: these operators are valid after an identifier operand.
   // The lexer keeps each one as a single longest-match token.
   use TokenKind::{
-    Arrow, Equal, EqualEqual, EqualEqualEqual, MinusEqual, PlusEqual, SlashEqual, StarEqual,
+    AmpersandAmpersandEqual, AmpersandEqual, Arrow, CaretEqual, Equal, MinusEqual, PercentEqual,
+    PipeEqual, PipePipeEqual, PlusEqual, QuestionQuestionEqual, SlashEqual, StarEqual,
     StarStarEqual,
   };
   let prefix = "function f(a) { return ";
   for (expression, operator) in [
-    ("a == 1", EqualEqual),
-    ("a === 1", EqualEqualEqual),
     ("a = 1", Equal),
     ("a += 1", PlusEqual),
     ("a -= 1", MinusEqual),
     ("a *= 1", StarEqual),
     ("a /= 1", SlashEqual),
     ("a **= 1", StarStarEqual),
+    ("a %= 1", PercentEqual),
+    ("a &= 1", AmpersandEqual),
+    ("a ^= 1", CaretEqual),
+    ("a |= 1", PipeEqual),
+    ("a &&= 1", AmpersandAmpersandEqual),
+    ("a ||= 1", PipePipeEqual),
+    ("a ??= 1", QuestionQuestionEqual),
     ("a => a", Arrow),
   ] {
     assert_current_error(
@@ -146,15 +152,9 @@ fn comma_expression_in_a_parenthesized_initializer() {
 
 #[test]
 fn expression_continuations() {
-  // ES2026 §13.3 (calls), §13.10 (relational operators) and §13.16 (comma operator).
+  // ES2026 §13.3 (calls) and §13.16 (comma operator).
   for (source, token, kind) in [
     ("var a = b(c);", "(", TokenKind::LParen),
-    ("var a = b in c;", "in", TokenKind::In),
-    (
-      "var a = b instanceof c;",
-      "instanceof",
-      TokenKind::Instanceof,
-    ),
     ("function f(a, b) { return a, b; }", ",", TokenKind::Comma),
   ] {
     let offset = source.rfind(token).unwrap();
@@ -375,35 +375,16 @@ fn update_statement_after_an_inserted_semicolon() {
 #[test]
 fn continuations_after_a_line_break_do_not_insert_semicolons() {
   // ES2026 §12.10.1 rule 1 applies only to a token that no production allows. §12.10.2:
-  // `a = b + c\n(d + e).print()` is a call, and `in`, `instanceof` and `,` likewise
-  // continue the expression on the next line.
+  // `a = b + c\n(d + e).print()` is a call, and `,` likewise continues the expression on
+  // the next line.
   for (source, token, kind) in [
     ("var a = b\n(c);", "(", TokenKind::LParen),
-    ("var a = b\nin c;", "in", TokenKind::In),
-    (
-      "var a = b\ninstanceof c;",
-      "instanceof",
-      TokenKind::Instanceof,
-    ),
     ("function f(a) { return a\n, a; }", ",", TokenKind::Comma),
   ] {
     assert_current_error(
       source,
       at(source, token),
       UnsupportedSyntax::ExpressionContinuation(kind),
-    );
-  }
-}
-
-#[test]
-fn subtraction_expressions() {
-  // ES2026 §12 and §13.8. `a---b` lexes as `a -- - b`.
-  let prefix = "var x = ";
-  for (expression, offset) in [("1-2", 1), ("1 - -2", 2), ("a---b", 3), ("a - --b", 2)] {
-    assert_current_error(
-      &format!("{prefix}{expression};"),
-      prefix.len() + offset,
-      UnsupportedSyntax::Operator(TokenKind::Minus),
     );
   }
 }
@@ -502,6 +483,28 @@ fn html_close_comments_only_in_javascript_scripts() {
         expected: TokenKind::Ident,
         found: TokenKind::MinusMinus,
       }
+    );
+  }
+}
+
+#[test]
+fn relational_shift_conditional_and_unary_operators() {
+  // ES2026 §13.3, §13.5, §13.9, §13.10 and §13.14. `<` is ambiguous with type arguments in TypeScript and `>` needs
+  // rescanning there, so neither is scanned yet.
+  for (source, needle) in [
+    ("var a = b < c;", '<'),
+    ("var a = b >= c;", '>'),
+    ("var a = b << c;", '<'),
+    ("var a = b >>> c;", '>'),
+    ("var a = b ? c : d;", '?'),
+    ("var a = b?.c;", '?'),
+    ("var a = !b;", '!'),
+    ("var a = b && ~c;", '~'),
+  ] {
+    assert_current_error(
+      source,
+      source.find(needle).unwrap(),
+      UnsupportedSyntax::Character(needle),
     );
   }
 }

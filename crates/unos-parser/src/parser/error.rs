@@ -64,6 +64,8 @@ pub enum ParseErrorKind {
   ReturnOutsideFunction,
   /// 未加括号的一元表达式作为 `**` 的左操作数。
   UnaryBeforeExponentiation,
+  /// `??` 与 `||` 或 `&&` 混用而没有加括号；位置是冲突的操作数。
+  MixedNullishCoalescing,
   /// `++`、`--` 的操作数不是可以赋值的目标。
   InvalidUpdateTarget,
   /// 保留字用作名称。
@@ -140,7 +142,7 @@ pub enum UnsupportedSyntax {
   Operator(TokenKind),
   /// 以该 token 开头的表达式，例如 `this`、`new`、对象字面量、正则字面量、模块顶层的 `await`。
   ExpressionStart(TokenKind),
-  /// 表达式之后的该 token 可能延续表达式，例如调用的 `(`、逗号表达式、`in`、`instanceof`。
+  /// 表达式之后的该 token 可能延续表达式，例如调用的 `(`、逗号表达式。
   ExpressionContinuation(TokenKind),
   /// 箭头函数，包括 async 箭头函数。
   ArrowFunction,
@@ -209,6 +211,9 @@ impl fmt::Display for ParseErrorKind {
       Self::ReturnOutsideFunction => f.write_str("return is only valid inside a function"),
       Self::UnaryBeforeExponentiation => {
         f.write_str("unparenthesized unary expression cannot be the left operand of **")
+      }
+      Self::MixedNullishCoalescing => {
+        f.write_str("`??` cannot be mixed with `||` or `&&` without parentheses")
       }
       Self::InvalidUpdateTarget => f.write_str("invalid operand for update operator"),
       Self::ReservedWordAsIdentifier { name } => {

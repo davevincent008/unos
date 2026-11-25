@@ -4,6 +4,8 @@ use super::{
 };
 use crate::ast::{BinaryOp, NodeData, NodeId, Span, TextRef, UnaryOp, UpdateOp};
 
+/// 赋值表达式的下限，高于预留给逗号运算符的 1。
+const ASSIGNMENT_BINDING_POWER: u8 = 2;
 const PREFIX_BINDING_POWER: u8 = 40;
 
 impl Parser<'_, '_> {
@@ -12,21 +14,60 @@ impl Parser<'_, '_> {
   }
 
   /// ES2026 §13.15 AssignmentExpression，用于 `Initializer : = AssignmentExpression`。
-  /// 当前子集还没有逗号运算符，解析内容与 [`Self::expression`] 相同；单独入口保证
-  /// 加入逗号运算符后，初始值不会吞掉下一个声明项。
+  ///
+  /// 下限排除逗号运算符，初始值因此不会吞掉下一个声明项。
   pub(super) fn assignment_expression(&mut self) -> Result<NodeId, ParseError> {
-    self.expression_bp(0)
+    self.expression_bp(ASSIGNMENT_BINDING_POWER)
   }
 
   /// 静态函数，没有动态注册或堆分配
+  ///
+  /// 优先级见 ES2026 §13.6–§13.13 和 TypeScript main `tsc/internal/ast/precedence.go` 的
+  /// `GetBinaryOperatorPrecedence`。1、2 留给逗号，17、18 留给移位运算符。
   fn infix_binding_power(kind: TokenKind) -> Option<(BinaryOp, u8, u8)> {
-    match kind {
-      TokenKind::Plus => Some((BinaryOp::Add, 10, 11)),
-      TokenKind::Star => Some((BinaryOp::Multiply, 20, 21)),
-      TokenKind::Slash => Some((BinaryOp::Divide, 20, 21)),
-      TokenKind::StarStar => Some((BinaryOp::Exponentiate, 30, 30)),
-      _ => None,
-    }
+    Some(match kind {
+      // `??` 的右操作数按 tsc 解析到 `&&` 层，混用由 check_nullish_mixing 拒绝
+      TokenKind::PipePipe => (BinaryOp::LogicalOr, 3, 4),
+      TokenKind::QuestionQuestion => (BinaryOp::NullishCoalesce, 3, 4),
+      TokenKind::AmpersandAmpersand => (BinaryOp::LogicalAnd, 5, 6),
+      TokenKind::Pipe => (BinaryOp::BitwiseOr, 7, 8),
+      TokenKind::Caret => (BinaryOp::BitwiseXor, 9, 10),
+      TokenKind::Ampersand => (BinaryOp::BitwiseAnd, 11, 12),
+      TokenKind::EqualEqual => (BinaryOp::Equal, 13, 14),
+      TokenKind::BangEqual => (BinaryOp::NotEqual, 13, 14),
+      TokenKind::EqualEqualEqual => (BinaryOp::StrictEqual, 13, 14),
+      TokenKind::BangEqualEqual => (BinaryOp::StrictNotEqual, 13, 14),
+      TokenKind::In => (BinaryOp::In, 15, 16),
+      TokenKind::Instanceof => (BinaryOp::Instanceof, 15, 16),
+      TokenKind::Plus => (BinaryOp::Add, 19, 20),
+      TokenKind::Minus => (BinaryOp::Subtract, 19, 20),
+      TokenKind::Star => (BinaryOp::Multiply, 21, 22),
+      TokenKind::Slash => (BinaryOp::Divide, 21, 22),
+      TokenKind::Percent => (BinaryOp::Remainder, 21, 22),
+      TokenKind::StarStar => (BinaryOp::Exponentiate, 23, 23),
+      _ => return None,
+    })
+  }
+
+  /// 已切成 token、但尚未支持的赋值运算符和 `=>`。
+  fn is_unsupported_operator(kind: TokenKind) -> bool {
+    matches!(
+      kind,
+      TokenKind::Equal
+        | TokenKind::Arrow
+        | TokenKind::PlusEqual
+        | TokenKind::MinusEqual
+        | TokenKind::StarEqual
+        | TokenKind::SlashEqual
+        | TokenKind::PercentEqual
+        | TokenKind::StarStarEqual
+        | TokenKind::AmpersandEqual
+        | TokenKind::PipeEqual
+        | TokenKind::CaretEqual
+        | TokenKind::AmpersandAmpersandEqual
+        | TokenKind::PipePipeEqual
+        | TokenKind::QuestionQuestionEqual
+    )
   }
 
   fn expression_bp(&mut self, min_bp: u8) -> Result<NodeId, ParseError> {
@@ -51,23 +92,10 @@ impl Parser<'_, '_> {
     let mut left = self.prefix()?;
     loop {
       let kind = self.current_token.kind;
-      if matches!(
-        kind,
-        TokenKind::Minus
-          | TokenKind::Equal
-          | TokenKind::EqualEqual
-          | TokenKind::EqualEqualEqual
-          | TokenKind::Arrow
-          | TokenKind::PlusEqual
-          | TokenKind::MinusEqual
-          | TokenKind::StarEqual
-          | TokenKind::SlashEqual
-          | TokenKind::StarStarEqual
-      ) {
-        return Err(self.unsupported(UnsupportedSyntax::Operator(kind)));
-      }
-
       let Some((operator, left_bp, right_bp)) = Self::infix_binding_power(kind) else {
+        if Self::is_unsupported_operator(kind) {
+          return Err(self.unsupported(UnsupportedSyntax::Operator(kind)));
+        }
         break;
       };
       if left_bp < min_bp {
@@ -83,6 +111,9 @@ impl Parser<'_, '_> {
 
       self.advance()?;
       let right = self.expression_bp(right_bp)?;
+      if matches!(operator, BinaryOp::NullishCoalesce | BinaryOp::LogicalOr) {
+        self.check_nullish_mixing(operator, left, right, min_bp)?;
+      }
       let span = Span {
         start: self.ast.span(left).start,
         end: self.ast.span(right).end,
@@ -98,6 +129,67 @@ impl Parser<'_, '_> {
     }
 
     Ok(left)
+  }
+
+  /// 拒绝未加括号的 `??` 与 `||`、`&&` 混用，只在解析完 `??` 或 `||` 的右操作数之后调用。
+  ///
+  /// ES2026 §13.13：CoalesceExpression 和 LogicalORExpression 不能互为未加括号的操作数，
+  /// `??` 的操作数也不能是 `&&`。
+  ///
+  /// TypeScript main `tsc/internal/checker/checker.go` 的 `checkNullishCoalesceOperands`
+  /// （TS5076）比 ES2026 宽松：`??` 的父节点是二元表达式时，只在父运算符为 `||` 时报错；
+  /// 左操作数是二元表达式时不检查右操作数。父运算符就是当前 token。
+  fn check_nullish_mixing(
+    &self,
+    operator: BinaryOp,
+    left: NodeId,
+    right: NodeId,
+    min_bp: u8,
+  ) -> Result<(), ParseError> {
+    use BinaryOp::{LogicalAnd, LogicalOr, NullishCoalesce};
+    let binary = |id: NodeId| match self.ast.data(id) {
+      NodeData::BinaryExpression { operator, .. } => Some(operator),
+      _ => None,
+    };
+    let left_operator = binary(left);
+    let conflict = if operator == LogicalOr {
+      (left_operator == Some(NullishCoalesce)).then_some(left)
+    } else if self.options.language == Language::TypeScript && self.nullish_parent_unchecked(min_bp)
+    {
+      None
+    } else if matches!(left_operator, Some(LogicalOr | LogicalAnd)) {
+      Some(left)
+    } else if binary(right) == Some(LogicalAnd)
+      && (self.options.language == Language::JavaScript || left_operator.is_none())
+    {
+      Some(right)
+    } else {
+      None
+    };
+    match conflict {
+      Some(id) => Err(ParseError {
+        offset: self.ast.span(id).start as usize,
+        kind: ParseErrorKind::MixedNullishCoalescing,
+      }),
+      None => Ok(()),
+    }
+  }
+
+  /// 刚解析完的 `??` 在 tsc 中是否以其他二元表达式为父节点，或表达式还要由尚未支持的语法
+  /// 延续、因而不能断定。父运算符为 `||` 时返回 `true`，由 `||` 自己检查左操作数。
+  ///
+  /// tsc 把赋值和逗号也表示为二元表达式，这两项例外须一直保留；`min_bp` 低于赋值层时逗号
+  /// 才是运算符。`(`、`as`、`satisfies` 和 `async` 之后的名称只因尚未支持而例外：实现后它们会先被
+  /// 解析进右操作数，届时必须删除对应例外，否则会误接受 tsc 拒绝的输入。
+  fn nullish_parent_unchecked(&self, min_bp: u8) -> bool {
+    let token = self.current_token;
+    match token.kind {
+      TokenKind::PipePipe | TokenKind::QuestionQuestion | TokenKind::LParen => true,
+      TokenKind::Comma => min_bp < ASSIGNMENT_BINDING_POWER,
+      // 同一行的 `as`、`satisfies`，以及 `async` 之后的 `function` 或参数名
+      kind if is_name_token(kind) => !token.line_break_before,
+      kind => Self::is_unsupported_operator(kind),
+    }
   }
 
   fn prefix(&mut self) -> Result<NodeId, ParseError> {
@@ -344,13 +436,10 @@ impl Parser<'_, '_> {
     Ok(span)
   }
 
-  /// 完整语法中能接在表达式之后延续它、当前子集尚未支持的 token：调用的 `(`、
-  /// 逗号表达式和关系运算符。
+  /// 完整语法中能接在表达式之后延续它、当前子集尚未支持的 token：调用的 `(` 和
+  /// 逗号表达式。
   pub(super) fn continues_expression(kind: TokenKind) -> bool {
-    matches!(
-      kind,
-      TokenKind::LParen | TokenKind::Comma | TokenKind::In | TokenKind::Instanceof
-    )
+    matches!(kind, TokenKind::LParen | TokenKind::Comma)
   }
 
   /// 表达式之后没有遇到 `expected`。

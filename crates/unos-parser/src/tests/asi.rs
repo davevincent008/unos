@@ -193,6 +193,11 @@ fn does_not_insert_semicolons_before_tokens_that_continue_the_declaration() {
     ("var \nx \n,y = 1", 2),
     // ES2026 §12.10.3.1: a leading binary operator continues the expression.
     ("var a = 1\n+ 2\n* 3\n/ 4\n** 5", 1),
+    (
+      "var a = b\n- c\n% d\n== e\n!== f\n& g\n^ h\n| i\n&& j\n|| k",
+      1,
+    ),
+    ("var a = b\nin c\ninstanceof d\n?? e", 1),
   ] {
     for_each_mode(source, |ast| {
       let [statement] = statements(ast) else {

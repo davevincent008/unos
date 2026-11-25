@@ -83,7 +83,7 @@ The GitHub Actions CI workflow runs on pull requests targeting `main`, pushes to
 | Functions | Identifier parameters; bodies containing `var` declarations and `return` statements |
 | Statements | `var` with one or more comma-separated identifiers, each with an optional initializer, and `return;` or `return expression;` inside functions. Statement-ending semicolons may be omitted where automatic semicolon insertion applies. |
 | Primary expressions | Identifiers, strings, decimal integers, `null`, `true`, `false`, and parenthesized expressions |
-| Binary expressions | `+`, `*`, `/`, and `**` |
+| Binary expressions | `+`, `-`, `*`, `/`, `%`, `**`, `==`, `!=`, `===`, `!==`, `in`, `instanceof`, `&`, `^`, `\|`, `&&`, `\|\|`, `??` |
 | Unary expressions | Prefix `+` and `-` |
 | Update expressions | Prefix `++a` and `--a`, and postfix `a++` and `a--`, in variable initializers and return expressions |
 | Trivia | ECMAScript whitespace and line terminators, `//` line comments, `/*…*/` block comments, and a hashbang at the start of source; tokens retain preceding line-break information |
@@ -99,19 +99,19 @@ function scale(value) {
 }
 ```
 
-Expressions use a static Pratt parser with binding powers. `*` and `/` bind more tightly than `+`; these operators associate to the left. Exponentiation associates to the right: `2 ** 3 ** 2` means `2 ** (3 ** 2)`. Parentheses remain explicit `ParenthesizedExpression` nodes.
+Expressions use a static Pratt parser with binding powers. Binary operators other than `**` associate to the left. Mixing `??` with `||` or `&&` requires parentheses and otherwise reports `MixedNullishCoalescing`; like tsc, TypeScript mode accepts a few forms that ES2026 rejects, such as `a && b ?? c ?? d`. Exponentiation associates to the right: `2 ** 3 ** 2` means `2 ** (3 ** 2)`. Parentheses remain explicit `ParenthesizedExpression` nodes.
 
 An unparenthesized unary expression cannot be the left operand of `**`: `-2 ** 2` is rejected, while `(-2) ** 2`, `-(2 ** 2)`, and `2 ** -2` are accepted. Signs are unary AST nodes, not part of a numeric token.
 
 Both `++` and `--` produce `UpdateExpression` nodes. An update expression can serve as the left operand of `**`, as in `--a ** 2` and `a++ ** 2`. Postfix updates must follow their operand on the same line, counting line breaks inside comments. Prefix updates allow a line break before their operand. Within the current JavaScript subset, the operand must be an identifier, optionally parenthesized. TypeScript mode accepts syntactically valid forms such as `++1` and `1--` and leaves operand checks like TS2357 to the type checker. It rejects bare `eval` and `arguments` operands under the binder's strict-mode grammar rule.
 
-Binary subtraction is pending. The lexer recognizes adjacent `++` and `--` as complete tokens. With a space, `+ +2` and `- -2` use two unary operators. The lexer also keeps `==`, `===`, `=>`, `+=`, `-=`, `*=`, `/=`, and `**=` as single longest-match tokens. These operators, along with `=` after an expression operand, are reported as unsupported operators. At the start of an expression, `/` and `/=` begin a regular-expression literal (as in `/=/`); those literals are pending and are reported as unsupported expression starts.
+The lexer recognizes adjacent `++` and `--` as complete tokens. With a space, `+ +2` and `- -2` use two unary operators. The lexer also uses longest match for the other operators. After an expression operand, `=`, `=>`, and the compound assignments it can scan, such as `+=`, `&&=`, and `??=`, are reported as unsupported operators; relational comparison and shift operators are pending. At the start of an expression, `/` and `/=` begin a regular-expression literal (as in `/=/`); those literals are pending and are reported as unsupported expression starts.
 
 By default, expressions may nest at most `DEFAULT_MAX_NESTING_DEPTH` (256) levels. The outermost expression is one level, and each parenthesized group, operand of prefix `+`, `-`, `++`, or `--`, or right operand of `**` adds another. Postfix updates use the operand's level. Deeper input returns `NestingTooDeep` instead of exhausting the call stack; set `ParseOptions::max_nesting_depth` and pass the options to `parse_with_options` to change the limit. Left-associative chains such as `1 + 2 + 3` do not accumulate levels, so AST depth is not bounded by this limit: a long chain builds an equally deep left subtree. The debug printers therefore have a separate `DEFAULT_TREE_DEPTH` (256) limit and print `…` in place of deeper subtrees. Use `ast.tree().max_depth(n)` in Rust or `node js/read.mjs --max-depth N` to change that depth. Raising any of these limits requires a correspondingly larger stack.
 
 Whitespace and comments preserve source byte offsets. LF, CR, LS, and PS count as line terminators; CRLF is consumed as one sequence while retaining its two-byte source span. A line break inside a block comment contributes to the next token's line-break flag, including EOF. Block comments do not nest. Hashbang comments are accepted only at byte offset zero, with no preceding BOM or whitespace.
 
-Semicolons that end `var` and `return` statements may be omitted under ES2026 §12.10 automatic semicolon insertion: when the next token follows a line break, is `}`, or is the end of input, the statement ends at its last token, and its span excludes the inserted semicolon. A `(`, `,`, `in`, or `instanceof` after a line break continues the previous expression in the full grammar, so no semicolon is inserted and the continuation is reported as unsupported; `+`, `*`, `/`, and `**` continue the previous line as binary operators. No line break may separate `return` from its argument, including one inside a comment: a line break after `return` ends an argument-less return, and the next line starts a new statement. As in tsc, TypeScript mode does not treat `as` or `satisfies` after a line break as a type assertion. After semicolon insertion, an extra top-level `}` is a syntax error.
+Semicolons that end `var` and `return` statements may be omitted under ES2026 §12.10 automatic semicolon insertion: when the next token follows a line break, is `}`, or is the end of input, the statement ends at its last token, and its span excludes the inserted semicolon. A `(` or `,` after a line break continues the previous expression in the full grammar, so no semicolon is inserted and the continuation is reported as unsupported; supported binary operators continue the previous line. No line break may separate `return` from its argument, including one inside a comment: a line break after `return` ends an argument-less return, and the next line starts a new statement. As in tsc, TypeScript mode does not treat `as` or `satisfies` after a line break as a type assertion. After semicolon insertion, an extra top-level `}` is a syntax error.
 
 Other pending syntax includes expression statements, calls and member access, nested function declarations, `let`/`const`, destructuring, the comma operator and other operators, control flow, and Module syntax. A top-level `return` is rejected as a syntax error with `ReturnOutsideFunction`. Annex B HTML-style comments are deferred to stage 19. This subset must not be treated as a complete JavaScript validator.
 
@@ -158,7 +158,7 @@ The original source is supplied separately. Text payloads use `[origin, start, b
 | 3 | `Identifier` | `[origin, start, byte_length]` |
 | 4 | `StringLiteral` | `[origin, start, byte_length]`, excluding the quotes |
 | 5 | `VariableDeclaration` | `[kind, declarations_start, declarations_count]` with `1 = var` |
-| 6 | `BinaryExpression` | `[left_id, right_id, operator]`; `1 = +`, `2 = *`, `3 = /`, `4 = **` |
+| 6 | `BinaryExpression` | `[left_id, right_id, operator]`; `1 = +`, `2 = *`, `3 = /`, `4 = **`, `5 = -`, `6 = %`, `7 = ==`, `8 = !=`, `9 = ===`, `10 = !==`, `11 = &`, `12 = ^`, `13 = \|`, `14 = &&`, `15 = \|\|`, `16 = ??`, `17 = in`, `18 = instanceof` |
 | 7 | `ReturnStatement` | `[argument_id]` with `0xFFFFFFFF` for an absent argument |
 | 8 | `NumberLiteral` | The two `f64` bit words, low word first |
 | 9 | `NullLiteral` | All six words are zero |

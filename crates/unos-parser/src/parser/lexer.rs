@@ -39,7 +39,7 @@ fn is_line_terminator(ch: char) -> bool {
 /// 不是 token，但 TypeScript 用它写装饰器；lexer 不区分语言，统一按尚未支持处理。
 fn starts_unsupported_token(ch: char, next: Option<char>) -> bool {
   match ch {
-    '!' | '%' | '&' | '.' | '<' | '>' | '?' | '@' | '[' | ']' | '^' | '`' | '|' | '~' => true,
+    '!' | '.' | '<' | '>' | '?' | '@' | '[' | ']' | '`' | '~' => true,
     // PrivateIdentifier :: # IdentifierName（ES2026 §12.7）。源码起点的 hashbang 由 skip_trivia 处理。
     '#' => next.is_some_and(can_start_identifier),
     _ => false,
@@ -366,6 +366,43 @@ impl<'src> Lexer<'src> {
         '*' => TokenKind::Star,
         '/' if self.take_ascii(b'=') => TokenKind::SlashEqual,
         '/' => TokenKind::Slash,
+        '%' if self.take_ascii(b'=') => TokenKind::PercentEqual,
+        '%' => TokenKind::Percent,
+        '&' if self.take_ascii(b'&') => {
+          if self.take_ascii(b'=') {
+            TokenKind::AmpersandAmpersandEqual
+          } else {
+            TokenKind::AmpersandAmpersand
+          }
+        }
+        '&' if self.take_ascii(b'=') => TokenKind::AmpersandEqual,
+        '&' => TokenKind::Ampersand,
+        '|' if self.take_ascii(b'|') => {
+          if self.take_ascii(b'=') {
+            TokenKind::PipePipeEqual
+          } else {
+            TokenKind::PipePipe
+          }
+        }
+        '|' if self.take_ascii(b'=') => TokenKind::PipeEqual,
+        '|' => TokenKind::Pipe,
+        '^' if self.take_ascii(b'=') => TokenKind::CaretEqual,
+        '^' => TokenKind::Caret,
+        // 单独的 `!`、`?` 和 `?.` 尚未支持，落到最后的分支
+        '!' if self.take_ascii(b'=') => {
+          if self.take_ascii(b'=') {
+            TokenKind::BangEqualEqual
+          } else {
+            TokenKind::BangEqual
+          }
+        }
+        '?' if self.take_ascii(b'?') => {
+          if self.take_ascii(b'=') {
+            TokenKind::QuestionQuestionEqual
+          } else {
+            TokenKind::QuestionQuestion
+          }
+        }
         '0'..='9' => {
           self.scan_number(start, ch)?;
           TokenKind::Number

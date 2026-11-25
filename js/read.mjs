@@ -104,7 +104,26 @@ function text(id) {
     }
     throw new Error("unknown string origin");
 }
-const BINARY_OPERATORS = { 1: "+", 2: "*", 3: "/", 4: "**" };
+const BINARY_OPERATORS = {
+    1: "+",
+    2: "*",
+    3: "/",
+    4: "**",
+    5: "-",
+    6: "%",
+    7: "==",
+    8: "!=",
+    9: "===",
+    10: "!==",
+    11: "&",
+    12: "^",
+    13: "|",
+    14: "&&",
+    15: "||",
+    16: "??",
+    17: "in",
+    18: "instanceof",
+};
 const UNARY_OPERATORS = { 1: "+", 2: "-" };
 const UPDATE_OPERATORS = {
     1: "prefix ++",

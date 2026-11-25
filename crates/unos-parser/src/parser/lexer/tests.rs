@@ -198,7 +198,7 @@ fn reports_unsupported_token_starts() {
   // These characters start valid tokens in the full grammar: punctuators, template and private
   // names (ES2026 §12.7, §12.8), plus TypeScript decorators for `@`.
   for source in [
-    "!", "%", "&", ".", "<", ">", "?", "@", "[", "]", "^", "`", "|", "~", "#x", r"#\u0061",
+    "!", "! =", ".", "<", ">", "?", "?.", "?=", "? ?", "@", "[", "]", "`", "~", "#x", r"#\u0061",
   ] {
     let error = Lexer::new(source).next().unwrap_err();
     let character = source.chars().next().unwrap();
@@ -332,8 +332,11 @@ fn lexes_arithmetic_operators_with_spans() {
 #[test]
 fn operator_tokens_use_longest_match_without_crossing_spaces() {
   use TokenKind::{
-    Arrow, Equal, EqualEqual, EqualEqualEqual, Minus, MinusEqual, MinusMinus, Plus, PlusEqual,
-    PlusPlus, Slash, SlashEqual, Star, StarEqual, StarStar, StarStarEqual,
+    Ampersand, AmpersandAmpersand, AmpersandAmpersandEqual, AmpersandEqual, Arrow, BangEqual,
+    BangEqualEqual, Caret, CaretEqual, Equal, EqualEqual, EqualEqualEqual, Minus, MinusEqual,
+    MinusMinus, Percent, PercentEqual, Pipe, PipeEqual, PipePipe, PipePipeEqual, Plus, PlusEqual,
+    PlusPlus, QuestionQuestion, QuestionQuestionEqual, Slash, SlashEqual, Star, StarEqual,
+    StarStar, StarStarEqual,
   };
 
   // `/=` 是 DivPunctuator（ES2026 §12.8）。lexer 默认按 InputElementDiv 切分，`/=/` 也先得到 `/=`，
@@ -361,6 +364,23 @@ fn operator_tokens_use_longest_match_without_crossing_spaces() {
     ("/ =", &[(Slash, 0, 1), (Equal, 2, 3)]),
     ("/==", &[(SlashEqual, 0, 2), (Equal, 2, 3)]),
     ("/=/", &[(SlashEqual, 0, 2), (Slash, 2, 3)]),
+    ("%", &[(Percent, 0, 1)]),
+    ("%=", &[(PercentEqual, 0, 2)]),
+    ("&&&", &[(AmpersandAmpersand, 0, 2), (Ampersand, 2, 3)]),
+    ("&=", &[(AmpersandEqual, 0, 2)]),
+    ("&&=", &[(AmpersandAmpersandEqual, 0, 3)]),
+    ("& &=", &[(Ampersand, 0, 1), (AmpersandEqual, 2, 4)]),
+    ("|||", &[(PipePipe, 0, 2), (Pipe, 2, 3)]),
+    ("|=", &[(PipeEqual, 0, 2)]),
+    ("||=", &[(PipePipeEqual, 0, 3)]),
+    ("^^=", &[(Caret, 0, 1), (CaretEqual, 1, 3)]),
+    (
+      "????=",
+      &[(QuestionQuestion, 0, 2), (QuestionQuestionEqual, 2, 5)],
+    ),
+    ("!=", &[(BangEqual, 0, 2)]),
+    ("!==", &[(BangEqualEqual, 0, 3)]),
+    ("!===", &[(BangEqualEqual, 0, 3), (Equal, 3, 4)]),
   ];
 
   for &(source, expected) in cases {
