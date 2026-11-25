@@ -72,7 +72,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 ```
 
-GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发时运行。它使用 Node.js 26，在 Linux、macOS 和 Windows 上运行 workspace 测试，包括 Rust/JavaScript wire 验证。还会检查格式、将 Clippy 和 rustdoc 警告视为错误，并依次运行demo、JavaScript 读取器和 TypeScript 接口示例。工作流缓存 Cargo 构建结果，并取消同一分支上已被新运行取代的任务。目前没有配置自动发布。
+GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发时运行。它使用 Node.js 26，在 Linux 和 Windows 上运行 workspace 测试，包括 Rust/JavaScript wire 验证。还会检查格式、将 Clippy 和 rustdoc 警告视为错误，并依次运行demo、JavaScript 读取器和 TypeScript 接口示例。工作流缓存 Cargo 构建结果，并取消同一分支上已被新运行取代的任务。目前没有配置自动发布。
 
 ## 当前支持的语法
 
