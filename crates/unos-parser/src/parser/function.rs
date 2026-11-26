@@ -72,6 +72,10 @@ impl Parser<'_, '_> {
       TokenKind::Colon if typescript => {
         return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
       }
+      // 可选参数 `a?`（TypeScript main `parser.go` 的 `parseParameterEx` 读取 QuestionToken）
+      TokenKind::Question if typescript => {
+        return Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::Question)));
+      }
       _ => {}
     }
     self.expect(TokenKind::RParen)?;

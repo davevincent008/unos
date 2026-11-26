@@ -227,6 +227,33 @@ impl fmt::Debug for NodeTree<'_, '_, '_> {
         .field("span", &span)
         .field("body", &list(body))
         .finish(),
+      NodeData::AssignmentExpression {
+        operator,
+        left,
+        right,
+      } => f
+        .debug_struct("AssignmentExpression")
+        .field("span", &span)
+        .field("operator", &operator)
+        .field("left", &node(left))
+        .field("right", &node(right))
+        .finish(),
+      NodeData::ConditionalExpression {
+        test,
+        consequent,
+        alternate,
+      } => f
+        .debug_struct("ConditionalExpression")
+        .field("span", &span)
+        .field("test", &node(test))
+        .field("consequent", &node(consequent))
+        .field("alternate", &node(alternate))
+        .finish(),
+      NodeData::SequenceExpression { expressions } => f
+        .debug_struct("SequenceExpression")
+        .field("span", &span)
+        .field("expressions", &list(expressions))
+        .finish(),
     }
   }
 }

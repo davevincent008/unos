@@ -58,6 +58,9 @@ const TAG = Object.freeze({
     ExpressionStatement: 21,
     EmptyStatement: 22,
     BlockStatement: 23,
+    AssignmentExpression: 24,
+    ConditionalExpression: 25,
+    SequenceExpression: 26,
 });
 const NO_NODE = 0xffff_ffff;
 // ignoreBOM: true keeps a leading U+FEFF; by default every decode() call strips it as a BOM.
@@ -129,6 +132,21 @@ const BINARY_OPERATORS = {
     16: "??",
     17: "in",
     18: "instanceof",
+};
+const ASSIGNMENT_OPERATORS = {
+    1: "=",
+    2: "+=",
+    3: "-=",
+    4: "*=",
+    5: "/=",
+    6: "%=",
+    7: "**=",
+    8: "&=",
+    9: "|=",
+    10: "^=",
+    11: "&&=",
+    12: "||=",
+    13: "??=",
 };
 const UNARY_OPERATORS = { 1: "+", 2: "-" };
 const UPDATE_OPERATORS = {
@@ -289,6 +307,23 @@ function walk(id, depth = 0) {
             break;
         case TAG.BlockStatement:
             emit(pad + "BlockStatement");
+            walkList(id, 0, 1, depth + 1);
+            break;
+        case TAG.AssignmentExpression: {
+            const op = operatorName(ASSIGNMENT_OPERATORS, field(id, 2), "assignment");
+            emit(pad + `AssignmentExpression(${op})`);
+            walk(field(id, 0), depth + 1);
+            walk(field(id, 1), depth + 1);
+            break;
+        }
+        case TAG.ConditionalExpression:
+            emit(pad + "ConditionalExpression");
+            walk(field(id, 0), depth + 1);
+            walk(field(id, 1), depth + 1);
+            walk(field(id, 2), depth + 1);
+            break;
+        case TAG.SequenceExpression:
+            emit(pad + "SequenceExpression");
             walkList(id, 0, 1, depth + 1);
             break;
         default:

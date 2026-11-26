@@ -570,6 +570,32 @@ fn javascript_reads_every_binary_operator() {
 }
 
 #[test]
+fn javascript_reads_every_assignment_operator() {
+  let operators = [
+    "=", "+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=", "^=", "&&=", "||=", "??=",
+  ];
+  for (code, operator) in (1_u32..).zip(operators) {
+    let source = format!("a {operator} b;");
+    let arena = Bump::new();
+    let ast = parse(&source, &arena).unwrap();
+    let bytes = ast.to_wire_bytes().unwrap();
+    let nodes = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let record = (0..nodes)
+      .map(|id| 24 + id * 36)
+      .find(|&record| word(record) == WireTag::AssignmentExpression as u32)
+      .unwrap();
+    assert_eq!(word(record + 20), code, "{operator}");
+    let output = TempDir::new().run_reader_with_source(&bytes, &source);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+      stdout.contains(&format!("AssignmentExpression({operator})\n")),
+      "{stdout}"
+    );
+  }
+}
+
+#[test]
 fn javascript_reads_every_wire_tag() {
   // Every node kind and every operator, keyword type and text origin in one AST, so a new
   // WireTag cannot be added without extending this fixture and the JavaScript reader.
@@ -580,6 +606,7 @@ fn javascript_reads_every_wire_tag() {
     "  var scaled = +width * -height / 2 ** 3 + (width);\n",
     "  var call = width.max(height[0], 1);\n",
     "  { call(); ; }\n",
+    "  scaled = width ? height : 0, call += 1;\n",
     "  return ++width + width++ + --height + height--;\n",
     "}\n",
   );
@@ -675,6 +702,17 @@ fn javascript_reads_every_wire_tag() {
       "            Identifier(\"call\")\n",
       "            Arguments:\n",
       "        EmptyStatement\n",
+      "      ExpressionStatement\n",
+      "        SequenceExpression\n",
+      "          AssignmentExpression(=)\n",
+      "            Identifier(\"scaled\")\n",
+      "            ConditionalExpression\n",
+      "              Identifier(\"width\")\n",
+      "              Identifier(\"height\")\n",
+      "              NumberLiteral(0)\n",
+      "          AssignmentExpression(+=)\n",
+      "            Identifier(\"call\")\n",
+      "            NumberLiteral(1)\n",
       "      ReturnStatement\n",
       "        BinaryExpression(+)\n",
       "          BinaryExpression(+)\n",

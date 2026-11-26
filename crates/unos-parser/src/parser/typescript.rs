@@ -50,14 +50,19 @@ impl Parser<'_, '_> {
     }
     let name = self.identifier(NameRole::IdentifierName)?;
     let token = self.current_token;
-    // 没有类型注解的属性、方法签名、`readonly` 等修饰符后的名称，或靠换行分隔的下一个成员
+    // 没有类型注解的属性、方法签名、可选成员 `a?`、`readonly` 等修饰符后的名称，
+    // 或靠换行分隔的下一个成员
     if token.kind != TokenKind::Colon
       && token.kind != TokenKind::Eof
       && (token.line_break_before
         || is_name_token(token.kind)
         || matches!(
           token.kind,
-          TokenKind::RBrace | TokenKind::Semi | TokenKind::Comma | TokenKind::LParen
+          TokenKind::RBrace
+            | TokenKind::Semi
+            | TokenKind::Comma
+            | TokenKind::LParen
+            | TokenKind::Question
         ))
     {
       return Err(self.unsupported(UnsupportedSyntax::TypeMember(token.kind)));
@@ -152,6 +157,7 @@ impl Parser<'_, '_> {
       | TokenKind::Star
       | TokenKind::Pipe
       | TokenKind::Ampersand
+      | TokenKind::Question
       | TokenKind::QuestionQuestion => true,
       TokenKind::Await => !self.name_context.await_reserved,
       TokenKind::Yield => !self.name_context.yield_reserved,

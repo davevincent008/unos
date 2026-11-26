@@ -2,22 +2,37 @@ use super::{
   Language, NameContext, NameRole, ParseError, ParseErrorKind, Parser, SourceType, Token,
   TokenKind, UnsupportedSyntax, decode_string_into, is_name_token, validate_name,
 };
-use crate::ast::{BinaryOp, NodeData, NodeId, Span, TextRef, UnaryOp, UpdateOp};
+use crate::ast::{AssignmentOp, BinaryOp, NodeData, NodeId, Span, TextRef, UnaryOp, UpdateOp};
 
 /// 赋值表达式的下限，高于预留给逗号运算符的 1。
+///
+/// 下限不超过它时，二元运算链之后还可以接条件 `?:` 和赋值运算符；下限为 0 时还可以接逗号。
 const ASSIGNMENT_BINDING_POWER: u8 = 2;
 const PREFIX_BINDING_POWER: u8 = 40;
 
+/// ES2026 §8.6.4 AssignmentTargetType 在当前子集中的取值。
+enum AssignmentTargetType {
+  Simple,
+  /// 非严格代码中的调用（ES2026 §8.6.4 的 Normative Optional 规则，见 Annex B.3.9）：
+  /// 更新表达式、`=` 和复合赋值接受，求值时抛 ReferenceError；逻辑赋值不接受。
+  WebCompat,
+  /// 严格代码中的 `eval`、`arguments`；字段是剥去括号后的标识符。
+  RestrictedIdentifier(NodeId),
+  Invalid,
+}
+
 impl Parser<'_, '_> {
+  /// ES2026 §13.16 Expression，包括逗号表达式。
   pub(super) fn expression(&mut self) -> Result<NodeId, ParseError> {
-    self.expression_bp(0)
+    self.expression_bp(0, false)
   }
 
-  /// ES2026 §13.15 AssignmentExpression，用于 `Initializer : = AssignmentExpression`。
+  /// ES2026 §13.15 AssignmentExpression，用于 `Initializer : = AssignmentExpression`、实参和
+  /// 条件表达式的两个分支。
   ///
   /// 下限排除逗号运算符，初始值因此不会吞掉下一个声明项。
   pub(super) fn assignment_expression(&mut self) -> Result<NodeId, ParseError> {
-    self.expression_bp(ASSIGNMENT_BINDING_POWER)
+    self.expression_bp(ASSIGNMENT_BINDING_POWER, false)
   }
 
   /// 静态函数，没有动态注册或堆分配
@@ -49,29 +64,30 @@ impl Parser<'_, '_> {
     })
   }
 
-  /// 已切成 token、但尚未支持的赋值运算符和 `=>`。
-  fn is_unsupported_operator(kind: TokenKind) -> bool {
-    matches!(
-      kind,
-      TokenKind::Equal
-        | TokenKind::Arrow
-        | TokenKind::PlusEqual
-        | TokenKind::MinusEqual
-        | TokenKind::StarEqual
-        | TokenKind::SlashEqual
-        | TokenKind::PercentEqual
-        | TokenKind::StarStarEqual
-        | TokenKind::AmpersandEqual
-        | TokenKind::PipeEqual
-        | TokenKind::CaretEqual
-        | TokenKind::AmpersandAmpersandEqual
-        | TokenKind::PipePipeEqual
-        | TokenKind::QuestionQuestionEqual
-    )
+  /// 赋值运算符对应的 [`AssignmentOp`]（ES2026 §13.15 AssignmentOperator 与 `&&=`、`||=`、`??=`）。
+  fn assignment_operator(kind: TokenKind) -> Option<AssignmentOp> {
+    Some(match kind {
+      TokenKind::Equal => AssignmentOp::Assign,
+      TokenKind::PlusEqual => AssignmentOp::Add,
+      TokenKind::MinusEqual => AssignmentOp::Subtract,
+      TokenKind::StarEqual => AssignmentOp::Multiply,
+      TokenKind::SlashEqual => AssignmentOp::Divide,
+      TokenKind::PercentEqual => AssignmentOp::Remainder,
+      TokenKind::StarStarEqual => AssignmentOp::Exponentiate,
+      TokenKind::AmpersandEqual => AssignmentOp::BitwiseAnd,
+      TokenKind::PipeEqual => AssignmentOp::BitwiseOr,
+      TokenKind::CaretEqual => AssignmentOp::BitwiseXor,
+      TokenKind::AmpersandAmpersandEqual => AssignmentOp::LogicalAnd,
+      TokenKind::PipePipeEqual => AssignmentOp::LogicalOr,
+      TokenKind::QuestionQuestionEqual => AssignmentOp::NullishCoalesce,
+      _ => return None,
+    })
   }
 
-  fn expression_bp(&mut self, min_bp: u8) -> Result<NodeId, ParseError> {
-    self.with_nesting_depth(|parser| parser.binary_expression(min_bp))
+  /// `binary_parent`：本次调用的结果直接作 tsc 中 BinaryExpression 的操作数，即赋值的右侧
+  /// 和逗号表达式第一项之后的各项。只由 [`Self::nullish_parent_unchecked`] 读取。
+  fn expression_bp(&mut self, min_bp: u8, binary_parent: bool) -> Result<NodeId, ParseError> {
+    self.with_nesting_depth(|parser| parser.binary_expression(min_bp, binary_parent))
   }
 
   /// 在多一层嵌套的深度下运行 `parse`。表达式和块语句共用这一个计数器，
@@ -90,15 +106,20 @@ impl Parser<'_, '_> {
     result
   }
 
-  fn binary_expression(&mut self, min_bp: u8) -> Result<NodeId, ParseError> {
+  fn binary_expression(&mut self, min_bp: u8, binary_parent: bool) -> Result<NodeId, ParseError> {
     let mut left = self.prefix()?;
     loop {
       let kind = self.current_token.kind;
       let Some((operator, left_bp, right_bp)) = Self::infix_binding_power(kind) else {
-        if Self::is_unsupported_operator(kind) {
+        // 二元运算链到此结束。条件、赋值和逗号的优先级都低于全部二元运算符，
+        // 只在这个分支里判断，不增加二元运算链的开销。
+        if kind == TokenKind::Arrow {
           return Err(self.unsupported(UnsupportedSyntax::Operator(kind)));
         }
-        break;
+        if min_bp > ASSIGNMENT_BINDING_POWER {
+          break;
+        }
+        return self.low_precedence_rest(left, min_bp);
       };
       if left_bp < min_bp {
         break;
@@ -112,9 +133,9 @@ impl Parser<'_, '_> {
       }
 
       self.advance()?;
-      let right = self.expression_bp(right_bp)?;
+      let right = self.expression_bp(right_bp, false)?;
       if matches!(operator, BinaryOp::NullishCoalesce | BinaryOp::LogicalOr) {
-        self.check_nullish_mixing(operator, left, right, min_bp)?;
+        self.check_nullish_mixing(operator, left, right, min_bp, binary_parent)?;
       }
       let span = Span {
         start: self.ast.span(left).start,
@@ -133,20 +154,126 @@ impl Parser<'_, '_> {
     Ok(left)
   }
 
+  /// 二元运算链 `left` 之后的条件、赋值（下限不超过赋值层时）和逗号（下限为 0 时）。
+  ///
+  /// 赋值和条件的右侧按 AssignmentExpression 解析，会吞掉其后的条件和赋值，因此两者至多
+  /// 出现一个；之后只可能再接逗号。
+  fn low_precedence_rest(&mut self, left: NodeId, min_bp: u8) -> Result<NodeId, ParseError> {
+    let kind = self.current_token.kind;
+    let mut expression = if let Some(operator) = Self::assignment_operator(kind) {
+      self.assignment(operator, left)?
+    } else if kind == TokenKind::Question {
+      self.conditional(left)?
+    } else {
+      left
+    };
+    if min_bp == 0 && self.current_token.kind == TokenKind::Comma {
+      expression = self.sequence(expression)?;
+    }
+    Ok(expression)
+  }
+
+  /// `left operator AssignmentExpression`（ES2026 §13.15），右结合。
+  ///
+  /// 当前 token 是赋值运算符。左侧须是 LeftHandSideExpression：`a + b = c`、`++a = 1`、
+  /// `a++ = 1` 在两种模式下都是语法错误（tsc 的 `parseAssignmentExpressionOrHigher` 只在
+  /// `isLeftHandSideExpression` 时接赋值，否则报 TS1005）。
+  fn assignment(&mut self, operator: AssignmentOp, left: NodeId) -> Result<NodeId, ParseError> {
+    self.validate_assignment_target(operator, left)?;
+    self.advance()?;
+    let right = self.expression_bp(ASSIGNMENT_BINDING_POWER, true)?;
+    let span = Span {
+      start: self.ast.span(left).start,
+      end: self.ast.span(right).end,
+    };
+    Ok(self.ast.add_node(
+      NodeData::AssignmentExpression {
+        operator,
+        left,
+        right,
+      },
+      span,
+    ))
+  }
+
+  /// `test ? AssignmentExpression : AssignmentExpression`（ES2026 §13.14）。当前 token 是 `?`。
+  fn conditional(&mut self, test: NodeId) -> Result<NodeId, ParseError> {
+    self.expect(TokenKind::Question)?;
+    // TypeScript main `parser.go` 的 `isParenthesizedArrowFunctionExpressionWorker`：
+    // `(a?:`、`(a?,`、`(a?=`、`(a?)` 一定是带可选参数的箭头函数。这里看不到 `(`，只要求
+    // 条件是单个标识符；`a ? : b` 这类非法输入因此也报尚未支持。JavaScript 没有可选参数。
+    if self.options.language == Language::TypeScript
+      && matches!(
+        self.current_token.kind,
+        TokenKind::Colon | TokenKind::Comma | TokenKind::Equal | TokenKind::RParen
+      )
+      && matches!(self.ast.data(test), NodeData::Identifier { .. })
+    {
+      return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
+    }
+    let consequent = self.assignment_expression()?;
+    self.expect_after_expression(TokenKind::Colon)?;
+    let alternate = self.assignment_expression()?;
+    let span = Span {
+      start: self.ast.span(test).start,
+      end: self.ast.span(alternate).end,
+    };
+    Ok(self.ast.add_node(
+      NodeData::ConditionalExpression {
+        test,
+        consequent,
+        alternate,
+      },
+      span,
+    ))
+  }
+
+  /// `first , AssignmentExpression , …`（ES2026 §13.16）。当前 token 是 `,`。
+  ///
+  /// 各项收集到 `list_scratch`，在同一层循环里接上：长逗号链不累计嵌套层数，也不形成深树。
+  fn sequence(&mut self, first: NodeId) -> Result<NodeId, ParseError> {
+    let top = self.list_scratch.len();
+    self.list_scratch.push(first);
+    let mut last = first;
+    while self.current_token.kind == TokenKind::Comma {
+      self.advance()?;
+      // `(a, b,) => …`：ES2026 §15.3 CoverParenthesizedExpressionAndArrowParameterList 允许
+      // `( Expression , )`，它只能是箭头函数的参数列表。当前子集中只有括号表达式会在逗号
+      // 之后遇到 `)`（实参列表自己处理逗号）。
+      if self.current_token.kind == TokenKind::RParen {
+        self.list_scratch.truncate(top);
+        return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
+      }
+      last = self.expression_bp(ASSIGNMENT_BINDING_POWER, true)?;
+      self.list_scratch.push(last);
+    }
+    let span = Span {
+      start: self.ast.span(first).start,
+      end: self.ast.span(last).end,
+    };
+    let expressions = self.flush_list(top);
+    Ok(
+      self
+        .ast
+        .add_node(NodeData::SequenceExpression { expressions }, span),
+    )
+  }
+
   /// 拒绝未加括号的 `??` 与 `||`、`&&` 混用，只在解析完 `??` 或 `||` 的右操作数之后调用。
   ///
   /// ES2026 §13.13：CoalesceExpression 和 LogicalORExpression 不能互为未加括号的操作数，
   /// `??` 的操作数也不能是 `&&`。
   ///
   /// TypeScript main `tsc/internal/checker/checker.go` 的 `checkNullishCoalesceOperands`
-  /// （TS5076）比 ES2026 宽松：`??` 的父节点是二元表达式时，只在父运算符为 `||` 时报错；
-  /// 左操作数是二元表达式时不检查右操作数。父运算符就是当前 token。
+  /// （TS5076，核对时 `main` 为 `e0fce98e`）比 ES2026 宽松：`??` 的父节点是二元表达式时，
+  /// 只在父运算符为 `||` 时报错；左操作数是二元表达式时不检查右操作数。
   fn check_nullish_mixing(
     &self,
     operator: BinaryOp,
     left: NodeId,
     right: NodeId,
     min_bp: u8,
+    binary_parent: bool,
   ) -> Result<(), ParseError> {
     use BinaryOp::{LogicalAnd, LogicalOr, NullishCoalesce};
     let binary = |id: NodeId| match self.ast.data(id) {
@@ -156,7 +283,8 @@ impl Parser<'_, '_> {
     let left_operator = binary(left);
     let conflict = if operator == LogicalOr {
       (left_operator == Some(NullishCoalesce)).then_some(left)
-    } else if self.options.language == Language::TypeScript && self.nullish_parent_unchecked(min_bp)
+    } else if self.options.language == Language::TypeScript
+      && self.nullish_parent_unchecked(min_bp, binary_parent)
     {
       None
     } else if matches!(left_operator, Some(LogicalOr | LogicalAnd)) {
@@ -180,17 +308,24 @@ impl Parser<'_, '_> {
   /// 刚解析完的 `??` 在 tsc 中是否以其他二元表达式为父节点，或表达式还要由尚未支持的语法
   /// 延续、因而不能断定。父运算符为 `||` 时返回 `true`，由 `||` 自己检查左操作数。
   ///
-  /// tsc 把赋值和逗号也表示为二元表达式，这两项例外须一直保留；`min_bp` 低于赋值层时逗号
-  /// 才是运算符。`as`、`satisfies` 和 `async` 之后的名称只因尚未支持而例外：实现后它们会先被
-  /// 解析进右操作数，届时必须删除对应例外，否则会误接受 tsc 拒绝的输入。
-  fn nullish_parent_unchecked(&self, min_bp: u8) -> bool {
+  /// tsc 把赋值和逗号也表示为二元表达式：`x = a && b ?? c` 和 `a && b ?? c, d` 不报 TS5076，
+  /// `var x = a && b ?? c` 和 `x = (a && b ?? c)` 报。`??` 的优先级低于其余二元运算符，只能
+  /// 在下限不超过赋值层的调用里形成，成为该调用结果的根，或被其后的 `?`、`||`、`??`、`,`
+  /// 包住：`?` 使父节点成为条件表达式，必须检查；其余情况由 `binary_parent` 和当前 token 判断。
+  ///
+  /// `as`、`satisfies` 和 `async` 之后的名称只因尚未支持而例外：实现后它们会先被解析进右操作数，
+  /// 届时必须删除对应例外，否则会误接受 tsc 拒绝的输入。
+  fn nullish_parent_unchecked(&self, min_bp: u8, binary_parent: bool) -> bool {
     let token = self.current_token;
     match token.kind {
       TokenKind::PipePipe | TokenKind::QuestionQuestion => true,
-      TokenKind::Comma => min_bp < ASSIGNMENT_BINDING_POWER,
+      TokenKind::Question => false,
+      TokenKind::Comma => binary_parent || min_bp < ASSIGNMENT_BINDING_POWER,
+      // `a && b ?? c = d` 的左侧不是 LeftHandSideExpression，随后会报语法错误。
+      kind if Self::assignment_operator(kind).is_some() => true,
       // 同一行的 `as`、`satisfies`，以及 `async` 之后的 `function` 或参数名
-      kind if is_name_token(kind) => !token.line_break_before,
-      kind => Self::is_unsupported_operator(kind),
+      kind if is_name_token(kind) && !token.line_break_before => true,
+      _ => binary_parent,
     }
   }
 
@@ -221,7 +356,7 @@ impl Parser<'_, '_> {
   fn unary(&mut self, operator: UnaryOp) -> Result<NodeId, ParseError> {
     let start = self.current_token.span.start;
     self.advance()?;
-    let argument = self.expression_bp(PREFIX_BINDING_POWER)?;
+    let argument = self.expression_bp(PREFIX_BINDING_POWER, false)?;
     let span = Span {
       start,
       end: self.ast.span(argument).end,
@@ -237,7 +372,7 @@ impl Parser<'_, '_> {
     let operator_span = self.current_token.span;
     self.advance()?;
     let argument = match self.options.language {
-      Language::JavaScript => self.expression_bp(PREFIX_BINDING_POWER)?,
+      Language::JavaScript => self.expression_bp(PREFIX_BINDING_POWER, false)?,
       // TypeScript main `parser.go` 的 `parseUpdateExpression` 在这里只解析 LeftHandSideExpression。
       Language::TypeScript => self.with_nesting_depth(Self::left_hand_side)?,
     };
@@ -270,51 +405,131 @@ impl Parser<'_, '_> {
   }
 
   fn validate_update_target(&self, argument: NodeId, offset: usize) -> Result<(), ParseError> {
-    let restricted = |id: NodeId, name: &str| ParseError {
-      offset: self.ast.span(id).start as usize,
-      kind: ParseErrorKind::RestrictedUpdateIdentifier {
-        name: name.to_owned(),
-      },
-    };
-    let mut target = self.ast.data(argument);
     if self.options.language == Language::TypeScript {
       // binder.go 的 checkStrictModeEvalOrArguments 只检查直接作操作数的标识符；
       // 调用、字面量等操作数的 TS2357 由 checker 的类型检查报告，不是语法诊断。
-      if let NodeData::Identifier { text } = target {
-        let name = self.ast.text(text);
-        if matches!(name, "eval" | "arguments") {
-          return Err(restricted(argument, name));
-        }
-      }
-      return Ok(());
+      return match self.restricted_identifier(argument) {
+        Some(name) => Err(self.restricted_target(
+          argument,
+          ParseErrorKind::RestrictedUpdateIdentifier { name },
+        )),
+        None => Ok(()),
+      };
     }
+    match self.assignment_target_type(argument) {
+      // 更新表达式接受 web-compat，求值时抛 ReferenceError。
+      // Test262 `2e58f87d` 的 test/language/expressions/assignmenttargettype/direct-callexpression-in-{prefix,postfix}-update.js
+      // 带 onlyStrict；test/annexB/language/expressions/assignmenttargettype/callexpression-in-{prefix,postfix}-update.js
+      // 要求非严格代码接受。
+      AssignmentTargetType::Simple | AssignmentTargetType::WebCompat => Ok(()),
+      AssignmentTargetType::RestrictedIdentifier(id) => {
+        let name = self.restricted_identifier(id).unwrap_or_default();
+        Err(self.restricted_target(id, ParseErrorKind::RestrictedUpdateIdentifier { name }))
+      }
+      AssignmentTargetType::Invalid => Err(ParseError {
+        offset,
+        kind: ParseErrorKind::InvalidUpdateTarget,
+      }),
+    }
+  }
 
-    // ES2026 §8.6.4: parentheses preserve the inner assignment target type.
-    let mut target_id = argument;
+  /// 赋值运算符左侧的检查（ES2026 §13.15.1）。错误位置是左侧的起点。
+  ///
+  /// - 两种模式：左侧不是 LeftHandSideExpression 时报 InvalidAssignmentTarget。
+  /// - JavaScript：AssignmentTargetType 须为 simple；`=` 和复合赋值另外接受 web-compat，
+  ///   逻辑赋值不接受。Test262 `2e58f87d` 的
+  ///   test/annexB/language/expressions/assignmenttargettype/callexpression{,-in-compound-assignment}.js
+  ///   要求非严格代码接受 `f() = g()`、`f() += g()`；
+  ///   test/language/expressions/assignmenttargettype/direct-callexpression{,-in-compound-assignment}.js
+  ///   带 onlyStrict，direct-callexpression-in-logical-assignment.js 不限严格性，都要求拒绝。
+  /// - TypeScript：binder.go 的 `checkStrictModeBinaryExpression` 只对直接作左侧的 `eval`、
+  ///   `arguments` 报 TS1100；`1 = 2`、`f() = 1`、`(a + b) = 1` 的 TS2364 由 checker 的
+  ///   `checkReferenceExpression` 报告，不是语法诊断。
+  fn validate_assignment_target(
+    &self,
+    operator: AssignmentOp,
+    left: NodeId,
+  ) -> Result<(), ParseError> {
+    let invalid = || ParseError {
+      offset: self.ast.span(left).start as usize,
+      kind: ParseErrorKind::InvalidAssignmentTarget,
+    };
+    if matches!(
+      self.ast.data(left),
+      NodeData::UnaryExpression { .. }
+        | NodeData::UpdateExpression { .. }
+        | NodeData::BinaryExpression { .. }
+        | NodeData::AssignmentExpression { .. }
+        | NodeData::ConditionalExpression { .. }
+        | NodeData::SequenceExpression { .. }
+    ) {
+      return Err(invalid());
+    }
+    if self.options.language == Language::TypeScript {
+      return match self.restricted_identifier(left) {
+        Some(name) => Err(self.restricted_target(
+          left,
+          ParseErrorKind::RestrictedAssignmentIdentifier { name },
+        )),
+        None => Ok(()),
+      };
+    }
+    match self.assignment_target_type(left) {
+      AssignmentTargetType::Simple => Ok(()),
+      AssignmentTargetType::WebCompat if !operator.is_logical() => Ok(()),
+      AssignmentTargetType::RestrictedIdentifier(id) => {
+        let name = self.restricted_identifier(id).unwrap_or_default();
+        Err(self.restricted_target(id, ParseErrorKind::RestrictedAssignmentIdentifier { name }))
+      }
+      AssignmentTargetType::WebCompat | AssignmentTargetType::Invalid => Err(invalid()),
+    }
+  }
+
+  /// ES2026 §8.6.4 AssignmentTargetType，只用于 JavaScript 模式。括号保留内部表达式的取值。
+  fn assignment_target_type(&self, id: NodeId) -> AssignmentTargetType {
+    let mut target_id = id;
+    let mut target = self.ast.data(id);
     while let NodeData::ParenthesizedExpression { expression } = target {
       target_id = expression;
       target = self.ast.data(expression);
     }
     match target {
-      // ES2026 §8.6.4: in strict mode code, `eval` and `arguments` are not simple targets.
+      // 严格模式代码中 `eval`、`arguments` 不是 simple。
+      NodeData::Identifier { .. } => {
+        if self.name_context.strict && self.restricted_identifier(target_id).is_some() {
+          AssignmentTargetType::RestrictedIdentifier(target_id)
+        } else {
+          AssignmentTargetType::Simple
+        }
+      }
+      NodeData::StaticMemberExpression { .. } | NodeData::ComputedMemberExpression { .. } => {
+        AssignmentTargetType::Simple
+      }
+      // Normative Optional 规则（Annex B.3.9）：浏览器宿主中非严格代码的调用是 web-compat，
+      // 严格代码中是 invalid。
+      NodeData::CallExpression { .. } if !self.name_context.strict => {
+        AssignmentTargetType::WebCompat
+      }
+      _ => AssignmentTargetType::Invalid,
+    }
+  }
+
+  /// `id` 是名为 `eval` 或 `arguments` 的标识符时返回该名称；按解码后的值比较。
+  fn restricted_identifier(&self, id: NodeId) -> Option<String> {
+    match self.ast.data(id) {
       NodeData::Identifier { text } => {
         let name = self.ast.text(text);
-        if self.name_context.strict && matches!(name, "eval" | "arguments") {
-          return Err(restricted(target_id, name));
-        }
-        Ok(())
+        matches!(name, "eval" | "arguments").then(|| name.to_owned())
       }
-      NodeData::StaticMemberExpression { .. } | NodeData::ComputedMemberExpression { .. } => Ok(()),
-      // ES2026 §8.6.4 的 Normative Optional 规则：浏览器宿主中非严格代码的调用是 web-compat，
-      // 更新表达式接受它，求值时抛 ReferenceError。严格代码中是 invalid。
-      // Test262 `2e58f87d` 的 test/language/expressions/assignmenttargettype/direct-callexpression-in-{prefix,postfix}-update.js
-      // 带 onlyStrict；test/annexB/language/expressions/assignmenttargettype/callexpression-in-{prefix,postfix}-update.js
-      // 要求非严格代码接受。
-      NodeData::CallExpression { .. } if !self.name_context.strict => Ok(()),
-      _ => Err(ParseError {
-        offset,
-        kind: ParseErrorKind::InvalidUpdateTarget,
-      }),
+      _ => None,
+    }
+  }
+
+  #[cold]
+  fn restricted_target(&self, id: NodeId, kind: ParseErrorKind) -> ParseError {
+    ParseError {
+      offset: self.ast.span(id).start as usize,
+      kind,
     }
   }
 
@@ -331,6 +546,11 @@ impl Parser<'_, '_> {
         TokenKind::Dot => self.static_member(expression)?,
         TokenKind::LBracket => self.computed_member(expression)?,
         TokenKind::LParen => self.call(expression)?,
+        // 可选链（ES2026 §13.3 OptionalExpression）。必须在这里报告：操作数解析完之后才校验
+        // 更新和赋值目标，否则 TS 的 `++eval?.x` 会先报 TS1100。
+        TokenKind::QuestionDot => {
+          return Err(self.unsupported(UnsupportedSyntax::Operator(TokenKind::QuestionDot)));
+        }
         _ => return Ok(expression),
       };
     }
@@ -574,14 +794,6 @@ impl Parser<'_, '_> {
     Ok(span)
   }
 
-  /// 完整语法中能接在表达式之后延续它、当前子集尚未支持的 token：逗号表达式的 `,`。
-  ///
-  /// 调用的 `(`、成员访问的 `.` 和 `[` 已由 [`Self::left_hand_side`] 消费；它们出现在这里时
-  /// 前面是不能延续的表达式（如 `a++(b)`），不在此列。
-  pub(super) fn continues_expression(kind: TokenKind) -> bool {
-    kind == TokenKind::Comma
-  }
-
   /// 表达式之后没有遇到 `expected`。
   ///
   /// 当前子集只认识一部分能接在表达式后面的 token。完整语法中可能延续表达式的 token
@@ -590,9 +802,7 @@ impl Parser<'_, '_> {
   pub(super) fn unexpected_after_expression(&self, expected: TokenKind) -> ParseError {
     let token = self.current_token;
     let typescript = self.options.language == Language::TypeScript;
-    let syntax = if Self::continues_expression(token.kind) {
-      Some(UnsupportedSyntax::ExpressionContinuation(token.kind))
-    } else if let Some(syntax) = self.async_expression() {
+    let syntax = if let Some(syntax) = self.async_expression() {
       // 必须先于 `as`、`satisfies`：`async as => as` 是箭头函数。
       Some(syntax)
     } else if typescript
@@ -601,11 +811,10 @@ impl Parser<'_, '_> {
     {
       Some(UnsupportedSyntax::TypeAssertion)
     } else if typescript && expected == TokenKind::RParen && token.kind == TokenKind::Colon {
-      // `(a: T) => …` 的参数类型注解。
+      // `(a: T) => …`、`(a, b: T) => …` 的参数类型注解。
       Some(UnsupportedSyntax::ArrowFunction)
-    } else if typescript && token.kind == TokenKind::Colon && self.after_parenthesized_identifier()
-    {
-      // `(a): T => …`、`async (a): T => …` 的返回类型注解。
+    } else if typescript && token.kind == TokenKind::Colon && self.after_arrow_parameters() {
+      // `(a): T => …`、`(a, b = 1): T => …`、`async (a): T => …` 的返回类型注解。
       Some(UnsupportedSyntax::ArrowFunction)
     } else {
       None
@@ -619,31 +828,59 @@ impl Parser<'_, '_> {
     ))
   }
 
-  /// 刚解析完的表达式；没有初始值的声明项返回 `None`。
+  /// 刚解析完的表达式中最后一个 AssignmentExpression 位置上的子表达式；没有初始值的声明项
+  /// 返回 `None`。
+  ///
+  /// 子节点先于父节点加入，因此最后一个节点是表达式的根；变量声明中是刚结束的声明项。
+  /// 再沿右边缘进入赋值的右侧、条件的 `alternate` 和逗号表达式的最后一项：这些位置都能
+  /// 放箭头函数，`x = async y => y`、`a, (b): T => b` 都合法。
   fn last_expression(&self) -> Option<NodeId> {
-    // 子节点先于父节点加入，因此最后一个节点是表达式的根；变量声明中是刚结束的声明项。
     let id = self.ast.last_node()?;
     debug_assert!(self.ast.span(id).end <= self.current_token.span.start);
-    match self.ast.data(id) {
-      NodeData::VariableDeclarator { initializer, .. } => initializer,
-      _ => Some(id),
+    let mut id = match self.ast.data(id) {
+      NodeData::VariableDeclarator { initializer, .. } => initializer?,
+      _ => id,
+    };
+    loop {
+      id = match self.ast.data(id) {
+        NodeData::AssignmentExpression { right, .. } => right,
+        NodeData::ConditionalExpression { alternate, .. } => alternate,
+        NodeData::SequenceExpression { expressions } => *self.ast.children(expressions).last()?,
+        _ => return Some(id),
+      };
     }
   }
 
-  /// 刚解析完的表达式是否可能是箭头函数的参数列表：恰好是 `(标识符)`，或以未转义的 `async`
-  /// 为被调用者的调用 `async(…)`（ES2026 §15.9 CoverCallExpressionAndAsyncArrowHead）。
+  /// 刚解析完的表达式是否可能是箭头函数的参数列表：括号内是一个参数或逗号分隔的多个参数，
+  /// 或以未转义的 `async` 为被调用者的调用 `async(…)`（ES2026 §15.9
+  /// CoverCallExpressionAndAsyncArrowHead）。参数是标识符，或带默认值的标识符 `a = 1`。
   ///
-  /// 箭头函数不能作运算符的操作数，所以只看表达式的根。对应 TypeScript main
-  /// `tsc/internal/parser/parser.go` 的 `nextIsParenthesizedArrowFunctionExpression`。
+  /// 箭头函数不能作运算符的操作数，所以只看 [`Self::last_expression`]。对应 TypeScript main
+  /// `tsc/internal/parser/parser.go` 的 `isParenthesizedArrowFunctionExpressionWorker`：`(a,`、
+  /// `(a=`、`(a)` 开头时按箭头函数试探解析。
   #[cold]
-  fn after_parenthesized_identifier(&self) -> bool {
+  fn after_arrow_parameters(&self) -> bool {
     let Some(id) = self.last_expression() else {
       return false;
     };
+    let parameter = |id: NodeId| match self.ast.data(id) {
+      NodeData::Identifier { .. } => true,
+      NodeData::AssignmentExpression {
+        operator: AssignmentOp::Assign,
+        left,
+        ..
+      } => matches!(self.ast.data(left), NodeData::Identifier { .. }),
+      _ => false,
+    };
     match self.ast.data(id) {
-      NodeData::ParenthesizedExpression { expression } => {
-        matches!(self.ast.data(expression), NodeData::Identifier { .. })
-      }
+      NodeData::ParenthesizedExpression { expression } => match self.ast.data(expression) {
+        NodeData::SequenceExpression { expressions } => self
+          .ast
+          .children(expressions)
+          .iter()
+          .all(|&id| parameter(id)),
+        _ => parameter(expression),
+      },
       NodeData::CallExpression { callee, .. } => self.is_async_identifier(callee),
       _ => false,
     }

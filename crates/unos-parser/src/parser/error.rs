@@ -70,6 +70,9 @@ pub enum ParseErrorKind {
   MixedNullishCoalescing,
   /// `++`、`--` 的操作数不是可以赋值的目标。
   InvalidUpdateTarget,
+  /// 赋值运算符的左侧不是可以赋值的目标，或根本不是 LeftHandSideExpression
+  /// （如 `1 = 2`、`a + b = c`）；位置是左侧的起点。
+  InvalidAssignmentTarget,
   /// 保留字用作名称。
   ReservedWordAsIdentifier { name: String },
   /// 严格模式代码中的参数重名。
@@ -78,6 +81,8 @@ pub enum ParseErrorKind {
   RestrictedBindingIdentifier { name: String },
   /// 严格模式下更新 `eval` 或 `arguments`。
   RestrictedUpdateIdentifier { name: String },
+  /// 严格模式下给 `eval` 或 `arguments` 赋值。
+  RestrictedAssignmentIdentifier { name: String },
 
   /// 输入用到了尚未实现的语法，合法与否未知。
   Unsupported(UnsupportedSyntax),
@@ -112,7 +117,7 @@ impl ParseErrorKind {
 /// 支持对应语法后，相应变体会被移除：输入改为生成 AST，或报告确定的语法错误。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnsupportedSyntax {
-  /// 以该字符开头的 token 还不能扫描，例如 `...`、`?`、`@`、私有名称的 `#`。
+  /// 以该字符开头的 token 还不能扫描，例如 `...`、`!`、`@`、私有名称的 `#`。
   Character(char),
   /// 十进制整数以外的数字字面量：小数、BigInt、指数、数字分隔符，以及 `0x`、`0o`、`0b` 前缀。
   NumericLiteral,
@@ -151,8 +156,6 @@ pub enum UnsupportedSyntax {
   Operator(TokenKind),
   /// 以该 token 开头的表达式，例如 `this`、`new`、对象字面量、正则字面量、模块顶层的 `await`。
   ExpressionStart(TokenKind),
-  /// 表达式之后的该 token 可能延续表达式，例如逗号表达式的 `,`。
-  ExpressionContinuation(TokenKind),
   /// 箭头函数，包括 async 箭头函数。
   ArrowFunction,
   /// `async function` 表达式，包括 async generator。
@@ -226,6 +229,7 @@ impl fmt::Display for ParseErrorKind {
         f.write_str("`??` cannot be mixed with `||` or `&&` without parentheses")
       }
       Self::InvalidUpdateTarget => f.write_str("invalid operand for update operator"),
+      Self::InvalidAssignmentTarget => f.write_str("invalid left-hand side in assignment"),
       Self::ReservedWordAsIdentifier { name } => {
         write!(f, "reserved word '{name}' cannot be used as an identifier")
       }
@@ -237,6 +241,9 @@ impl fmt::Display for ParseErrorKind {
       }
       Self::RestrictedUpdateIdentifier { name } => {
         write!(f, "'{name}' cannot be updated in strict code")
+      }
+      Self::RestrictedAssignmentIdentifier { name } => {
+        write!(f, "'{name}' cannot be assigned in strict code")
       }
       Self::Unsupported(syntax) => syntax.fmt(f),
     }
@@ -278,9 +285,6 @@ impl fmt::Display for UnsupportedSyntax {
       Self::Operator(operator) => write!(f, "operator {operator} is not supported yet"),
       Self::ExpressionStart(found) => {
         write!(f, "expressions starting with {found} are not supported yet")
-      }
-      Self::ExpressionContinuation(found) => {
-        write!(f, "{found} after an expression is not supported yet")
       }
       Self::ArrowFunction => f.write_str("arrow functions are not supported yet"),
       Self::AsyncFunction => f.write_str("async function expressions are not supported yet"),
@@ -374,7 +378,7 @@ mod tests {
       ParseErrorKind::SourceTooLarge,
       ParseErrorKind::NestingTooDeep { limit: 1 },
       ParseErrorKind::Unsupported(UnsupportedSyntax::Statement),
-      ParseErrorKind::Unsupported(UnsupportedSyntax::Character('?')),
+      ParseErrorKind::Unsupported(UnsupportedSyntax::Character('@')),
     ] {
       assert!(!kind.is_syntax_error(), "{kind:?}");
     }

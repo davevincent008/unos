@@ -15,7 +15,8 @@ mod tests;
 
 pub(crate) use self::wire_tag::WireTag;
 use crate::ast::{
-  Ast, BinaryOp, KeywordTypeKind, NodeData, NodeId, TextRef, UnaryOp, UpdateOp, VariableKind,
+  AssignmentOp, Ast, BinaryOp, KeywordTypeKind, NodeData, NodeId, TextRef, UnaryOp, UpdateOp,
+  VariableKind,
 };
 use std::collections::TryReserveError;
 use std::error::Error;
@@ -127,6 +128,26 @@ impl BinaryOp {
       Self::NullishCoalesce => 16,
       Self::In => 17,
       Self::Instanceof => 18,
+    }
+  }
+}
+
+impl AssignmentOp {
+  const fn wire_code(self) -> u32 {
+    match self {
+      Self::Assign => 1,
+      Self::Add => 2,
+      Self::Subtract => 3,
+      Self::Multiply => 4,
+      Self::Divide => 5,
+      Self::Remainder => 6,
+      Self::Exponentiate => 7,
+      Self::BitwiseAnd => 8,
+      Self::BitwiseOr => 9,
+      Self::BitwiseXor => 10,
+      Self::LogicalAnd => 11,
+      Self::LogicalOr => 12,
+      Self::NullishCoalesce => 13,
     }
   }
 }
@@ -332,6 +353,31 @@ impl<'src, 'arena> Ast<'src, 'arena> {
           fields[0] = body.start;
           fields[1] = body.len;
           WireTag::BlockStatement
+        }
+        NodeData::AssignmentExpression {
+          operator,
+          left,
+          right,
+        } => {
+          fields[0] = left.0;
+          fields[1] = right.0;
+          fields[2] = operator.wire_code();
+          WireTag::AssignmentExpression
+        }
+        NodeData::ConditionalExpression {
+          test,
+          consequent,
+          alternate,
+        } => {
+          fields[0] = test.0;
+          fields[1] = consequent.0;
+          fields[2] = alternate.0;
+          WireTag::ConditionalExpression
+        }
+        NodeData::SequenceExpression { expressions } => {
+          fields[0] = expressions.start;
+          fields[1] = expressions.len;
+          WireTag::SequenceExpression
         }
       };
 

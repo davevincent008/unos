@@ -197,9 +197,7 @@ fn lexes_boolean_tokens() {
 fn reports_unsupported_token_starts() {
   // These characters start valid tokens in the full grammar: punctuators, template and private
   // names (ES2026 §12.7, §12.8), plus TypeScript decorators for `@`.
-  for source in [
-    "!", "! =", "...", "<", ">", "?", "?.", "?=", "? ?", "@", "`", "~", "#x", r"#\u0061",
-  ] {
+  for source in ["!", "! =", "...", "<", ">", "@", "`", "~", "#x", r"#\u0061"] {
     let error = Lexer::new(source).next().unwrap_err();
     let character = source.chars().next().unwrap();
     assert_eq!(
@@ -335,9 +333,10 @@ fn operator_tokens_use_longest_match_without_crossing_spaces() {
     Ampersand, AmpersandAmpersand, AmpersandAmpersandEqual, AmpersandEqual, Arrow, BangEqual,
     BangEqualEqual, Caret, CaretEqual, Equal, EqualEqual, EqualEqualEqual, Minus, MinusEqual,
     MinusMinus, Percent, PercentEqual, Pipe, PipeEqual, PipePipe, PipePipeEqual, Plus, PlusEqual,
-    PlusPlus, QuestionQuestion, QuestionQuestionEqual, Slash, SlashEqual, Star, StarEqual,
-    StarStar, StarStarEqual,
+    PlusPlus, Question, QuestionDot, QuestionQuestion, QuestionQuestionEqual, Slash, SlashEqual,
+    Star, StarEqual, StarStar, StarStarEqual,
   };
+  use TokenKind::{Dot, Ident};
 
   // `/=` 是 DivPunctuator（ES2026 §12.8）。lexer 默认按 InputElementDiv 切分，`/=/` 也先得到 `/=`，
   // 表达式开头是否改按正则字面量扫描由 parser 决定。
@@ -378,6 +377,13 @@ fn operator_tokens_use_longest_match_without_crossing_spaces() {
       "????=",
       &[(QuestionQuestion, 0, 2), (QuestionQuestionEqual, 2, 5)],
     ),
+    // ES2026 §12.8 OptionalChainingPunctuator :: `?.` [lookahead ∉ DecimalDigit]
+    ("?", &[(Question, 0, 1)]),
+    ("?.", &[(QuestionDot, 0, 2)]),
+    ("? .", &[(Question, 0, 1), (Dot, 2, 3)]),
+    ("?.a", &[(QuestionDot, 0, 2), (Ident, 2, 3)]),
+    ("???", &[(QuestionQuestion, 0, 2), (Question, 2, 3)]),
+    ("??.", &[(QuestionQuestion, 0, 2), (Dot, 2, 3)]),
     ("!=", &[(BangEqual, 0, 2)]),
     ("!==", &[(BangEqualEqual, 0, 3)]),
     ("!===", &[(BangEqualEqual, 0, 3), (Equal, 3, 4)]),
@@ -558,4 +564,22 @@ fn dots_that_belong_to_decimal_literals_are_unsupported() {
       "{source:?}"
     );
   }
+}
+
+#[test]
+fn question_before_decimal_digit_is_not_optional_chaining() {
+  // ES2026 §12.8：`?.` 之后是十进制数字时只切出 `?`，`.5` 属于后面的数字字面量。
+  // 小数尚未支持，因此在 `.` 处报 NumericLiteral，而不是切出 `?.`。
+  let mut lexer = Lexer::new("?.5");
+  let question = lexer.next().unwrap();
+  assert_eq!(
+    (question.kind, question.span),
+    (TokenKind::Question, Span::new(0, 1))
+  );
+  let error = lexer.next().unwrap_err();
+  assert_eq!(error.offset, 1);
+  assert_eq!(
+    error.kind,
+    ParseErrorKind::Unsupported(UnsupportedSyntax::NumericLiteral)
+  );
 }

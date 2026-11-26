@@ -39,7 +39,7 @@ fn is_line_terminator(ch: char) -> bool {
 /// 不是 token，但 TypeScript 用它写装饰器；lexer 不区分语言，统一按尚未支持处理。
 fn starts_unsupported_token(ch: char, next: Option<char>) -> bool {
   match ch {
-    '!' | '<' | '>' | '?' | '@' | '`' | '~' => true,
+    '!' | '<' | '>' | '@' | '`' | '~' => true,
     // PrivateIdentifier :: # IdentifierName（ES2026 §12.7）。源码起点的 hashbang 由 skip_trivia 处理。
     '#' => next.is_some_and(can_start_identifier),
     _ => false,
@@ -412,7 +412,7 @@ impl<'src> Lexer<'src> {
         '|' => TokenKind::Pipe,
         '^' if self.take_ascii(b'=') => TokenKind::CaretEqual,
         '^' => TokenKind::Caret,
-        // 单独的 `!`、`?` 和 `?.` 尚未支持，落到最后的分支
+        // 单独的 `!` 尚未支持，落到最后的分支
         '!' if self.take_ascii(b'=') => {
           if self.take_ascii(b'=') {
             TokenKind::BangEqualEqual
@@ -427,6 +427,20 @@ impl<'src> Lexer<'src> {
             TokenKind::QuestionQuestion
           }
         }
+        // ES2026 §12.8 OptionalChainingPunctuator :: `?.` [lookahead ∉ DecimalDigit]：
+        // `a?.5:1` 是条件表达式 `a ? .5 : 1`。
+        '?'
+          if self.source.as_bytes().get(self.cursor) == Some(&b'.')
+            && !self
+              .source
+              .as_bytes()
+              .get(self.cursor + 1)
+              .is_some_and(u8::is_ascii_digit) =>
+        {
+          self.cursor += 1;
+          TokenKind::QuestionDot
+        }
+        '?' => TokenKind::Question,
         '0'..='9' => {
           self.scan_number(start, ch)?;
           TokenKind::Number

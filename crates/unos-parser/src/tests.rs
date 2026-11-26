@@ -1,4 +1,5 @@
 mod asi;
+mod assignments;
 mod booleans;
 mod debug_tree;
 mod diagnostics;

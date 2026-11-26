@@ -48,4 +48,7 @@ wire_tags! {
   ExpressionStatement = 21,
   EmptyStatement = 22,
   BlockStatement = 23,
+  AssignmentExpression = 24,
+  ConditionalExpression = 25,
+  SequenceExpression = 26,
 }

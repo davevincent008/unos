@@ -348,17 +348,15 @@ impl Parser<'_, '_> {
   /// （ES2026 §12.10.1 规则 1、2），不消费 token，返回 `None`；插入的分号不占源码，
   /// 调用方以语句最后一个 token 的结束位置作为语句结尾。
   ///
-  /// 当前子集能延续表达式的 token 已经被表达式解析消费。换行后的 token 若在完整语法中
-  /// 仍能延续表达式（见 [`Self::continues_expression`]），它不是 offending token，不插入分号。
+  /// 能延续表达式的 token（运算符、`?`、`,`、赋值运算符等）已经被表达式解析消费；
+  /// 尚未支持的延续由表达式解析或 lexer 报告，不会到达这里。
   fn statement_semicolon(&mut self) -> Result<Option<u32>, ParseError> {
     let token = self.current_token;
     if token.kind == TokenKind::Semi {
       self.advance()?;
       return Ok(Some(token.span.end));
     }
-    if matches!(token.kind, TokenKind::RBrace | TokenKind::Eof)
-      || (token.line_break_before && !Self::continues_expression(token.kind))
-    {
+    if matches!(token.kind, TokenKind::RBrace | TokenKind::Eof) || token.line_break_before {
       return Ok(None);
     }
     Err(self.unexpected_after_expression(TokenKind::Semi))

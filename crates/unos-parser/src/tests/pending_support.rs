@@ -106,63 +106,6 @@ fn other_numeric_literal_forms() {
 }
 
 #[test]
-fn assignment_and_arrow_operators() {
-  // Not yet scheduled: these operators are valid after an identifier operand.
-  // The lexer keeps each one as a single longest-match token.
-  use TokenKind::{
-    AmpersandAmpersandEqual, AmpersandEqual, Arrow, CaretEqual, Equal, MinusEqual, PercentEqual,
-    PipeEqual, PipePipeEqual, PlusEqual, QuestionQuestionEqual, SlashEqual, StarEqual,
-    StarStarEqual,
-  };
-  let prefix = "function f(a) { return ";
-  for (expression, operator) in [
-    ("a = 1", Equal),
-    ("a += 1", PlusEqual),
-    ("a -= 1", MinusEqual),
-    ("a *= 1", StarEqual),
-    ("a /= 1", SlashEqual),
-    ("a **= 1", StarStarEqual),
-    ("a %= 1", PercentEqual),
-    ("a &= 1", AmpersandEqual),
-    ("a ^= 1", CaretEqual),
-    ("a |= 1", PipeEqual),
-    ("a &&= 1", AmpersandAmpersandEqual),
-    ("a ||= 1", PipePipeEqual),
-    ("a ??= 1", QuestionQuestionEqual),
-    ("a => a", Arrow),
-  ] {
-    assert_current_error(
-      &format!("{prefix}{expression}; }}"),
-      prefix.len() + 2,
-      UnsupportedSyntax::Operator(operator),
-    );
-  }
-}
-
-#[test]
-fn comma_expression_in_a_parenthesized_initializer() {
-  // ES2026 §13.16. Parentheses allow a comma expression inside one initializer.
-  let prefix = "var a = (1";
-  assert_current_error(
-    &format!("{prefix}, 2), b;"),
-    prefix.len(),
-    UnsupportedSyntax::ExpressionContinuation(TokenKind::Comma),
-  );
-}
-
-#[test]
-fn comma_expressions() {
-  // ES2026 §13.16 comma operator; commas inside Arguments separate arguments instead.
-  for source in ["function f(a, b) { return a, b; }", "var a = b[c, d];"] {
-    assert_current_error(
-      source,
-      source.rfind(',').unwrap(),
-      UnsupportedSyntax::ExpressionContinuation(TokenKind::Comma),
-    );
-  }
-}
-
-#[test]
 fn expression_starts() {
   // ES2026 §13.2 PrimaryExpression and §13.5 UnaryExpression. Each keyword or
   // punctuator below starts a valid expression in a Script.
@@ -205,6 +148,13 @@ fn arrow_functions() {
   // ES2026 §15.3 ArrowFunction with an empty parameter list.
   let source = "var a = () => 1;";
   assert_current_error(source, at(source, ")"), UnsupportedSyntax::ArrowFunction);
+  // A single identifier parameter: `=>` follows a complete operand.
+  let source = "function f(a) { return a => a; }";
+  assert_current_error(
+    source,
+    at(source, "=>"),
+    UnsupportedSyntax::Operator(TokenKind::Arrow),
+  );
 }
 
 #[test]
@@ -305,42 +255,6 @@ fn binding_patterns_in_var_declarations() {
 }
 
 #[test]
-fn assignment_in_an_initializer() {
-  // ES2026 §14.3.2 and §13.15. Initializer : = AssignmentExpression, which may itself be
-  // `LeftHandSideExpression AssignmentOperator AssignmentExpression`. `/=` is one
-  // DivPunctuator (§12.8); `var a = b /= c;` used to report ExpectedExpression at its `=`.
-  // Line breaks around `/=` do not insert a semicolon:
-  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/expressions/compound-assignment/div-whitespace.js
-  let prefix = "var a = b ";
-  for (suffix, operator) in [("= 1;", TokenKind::Equal), ("/= c;", TokenKind::SlashEqual)] {
-    assert_current_error(
-      &format!("{prefix}{suffix}"),
-      prefix.len(),
-      UnsupportedSyntax::Operator(operator),
-    );
-  }
-  let source = "var a = b\n/=\nc;";
-  assert_current_error(
-    source,
-    at(source, "/="),
-    UnsupportedSyntax::Operator(TokenKind::SlashEqual),
-  );
-}
-
-#[test]
-fn continuations_after_a_line_break_do_not_insert_semicolons() {
-  // ES2026 §12.10.1 rule 1 applies only to a token that no production allows. A `,` on the
-  // next line continues the expression (calls after a line break are covered by the
-  // member and call tests).
-  let source = "function f(a) { return a\n, a; }";
-  assert_current_error(
-    source,
-    at(source, ","),
-    UnsupportedSyntax::ExpressionContinuation(TokenKind::Comma),
-  );
-}
-
-#[test]
 fn this_expression() {
   // Stage 7: raw `this` is a primary expression, not an identifier reference.
   // Escaped `this` and binding names spelled `this` remain invalid.
@@ -419,16 +333,14 @@ fn html_close_comments_only_in_javascript_scripts() {
 }
 
 #[test]
-fn relational_shift_conditional_and_unary_operators() {
-  // ES2026 §13.3, §13.5, §13.9, §13.10 and §13.14. `<` is ambiguous with type arguments in TypeScript and `>` needs
+fn relational_shift_and_unary_operators() {
+  // ES2026 §13.5, §13.9 and §13.10. `<` is ambiguous with type arguments in TypeScript and `>` needs
   // rescanning there, so neither is scanned yet.
   for (source, needle) in [
     ("var a = b < c;", '<'),
     ("var a = b >= c;", '>'),
     ("var a = b << c;", '<'),
     ("var a = b >>> c;", '>'),
-    ("var a = b ? c : d;", '?'),
-    ("var a = b?.c;", '?'),
     ("var a = !b;", '!'),
     ("var a = b && ~c;", '~'),
   ] {
@@ -458,7 +370,11 @@ fn bracket_and_spread_forms_next_to_member_access() {
     ),
     ("function f([a]) {}", "[", UnsupportedSyntax::BindingPattern),
     ("var a = f(...b);", "...", UnsupportedSyntax::Character('.')),
-    ("var a = b?.c;", "?", UnsupportedSyntax::Character('?')),
+    (
+      "var a = b?.c;",
+      "?.",
+      UnsupportedSyntax::Operator(TokenKind::QuestionDot),
+    ),
     ("var a = b.#c;", "#", UnsupportedSyntax::Character('#')),
     // ASI ends the second line before `[d]`, which starts an array destructuring assignment.
     (

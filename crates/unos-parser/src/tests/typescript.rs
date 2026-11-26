@@ -432,8 +432,8 @@ fn pending_typescript_forms() {
   // case to a positive test when its syntax lands.
   use TokenKind::{Comma, Ident, LParen, Number, RBrace, Semi, SlashEqual, This};
   use UnsupportedSyntax::{
-    Character, ConditionalType, ExpressionStart, FunctionOverload, InterfaceHeritage, Operator,
-    Parameter, Statement, TopLevelStatement, Type, TypeAnnotation, TypeAssertion, TypeMember,
+    Character, ConditionalType, ExpressionStart, FunctionOverload, InterfaceHeritage, Parameter,
+    Statement, TopLevelStatement, Type, TypeAnnotation, TypeAssertion, TypeMember,
   };
   for (source, offset, syntax) in [
     // Interfaces inside function bodies and blocks.
@@ -455,7 +455,11 @@ fn pending_typescript_forms() {
     ("interface I { a; b: string }", 15, TypeMember(Semi)),
     ("interface I { a, b: string }", 15, TypeMember(Comma)),
     ("interface I { a\n b: string }", 17, TypeMember(Ident)),
-    ("interface I { a?: string }", 15, Character('?')),
+    (
+      "interface I { a?: string }",
+      15,
+      TypeMember(TokenKind::Question),
+    ),
     ("interface I { readonly a: string }", 23, TypeMember(Ident)),
     ("interface I { a(): void }", 15, TypeMember(LParen)),
     ("interface I { (): void }", 14, TypeMember(LParen)),
@@ -634,10 +638,9 @@ fn pending_typescript_forms() {
       UnsupportedSyntax::ArrowFunction,
     ),
     ("var a = async as string;", 14, TypeAssertion),
-    // tsc/internal/scanner/scanner.go (Scan) produces one SlashEqualsToken. parser.go takes it as a
-    // compound assignment (parseAssignmentExpressionOrHigherWorker) and rescans it as a regular
-    // expression at an expression start (parsePrimaryExpression, reScanSlashToken).
-    ("var a = b /= c;", 10, Operator(SlashEqual)),
+    // tsc/internal/scanner/scanner.go (Scan) produces one SlashEqualsToken. parser.go rescans it as a
+    // regular expression at an expression start (parsePrimaryExpression, reScanSlashToken); after an
+    // operand it is a compound assignment (assignments.rs).
     ("var a = /=/;", 8, ExpressionStart(SlashEqual)),
   ] {
     assert_pending_ts(source, offset, syntax);

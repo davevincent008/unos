@@ -134,6 +134,11 @@ fn main() {
       source: "{ f(a); { g(b) } ; }\n".repeat(20_000),
       options: javascript,
     },
+    Workload {
+      name: "assign-js",
+      source: "a = b ? c : d, e.f += g;\n".repeat(20_000),
+      options: javascript,
+    },
   ];
 
   for workload in &workloads {

@@ -123,6 +123,52 @@ impl UnaryOp {
   }
 }
 
+/// 赋值运算符（ES2026 §13.15 AssignmentOperator 与逻辑赋值）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssignmentOp {
+  Assign,
+  Add,
+  Subtract,
+  Multiply,
+  Divide,
+  Remainder,
+  Exponentiate,
+  BitwiseAnd,
+  BitwiseOr,
+  BitwiseXor,
+  LogicalAnd,
+  LogicalOr,
+  NullishCoalesce,
+}
+
+impl AssignmentOp {
+  pub fn symbol(self) -> &'static str {
+    match self {
+      Self::Assign => "=",
+      Self::Add => "+=",
+      Self::Subtract => "-=",
+      Self::Multiply => "*=",
+      Self::Divide => "/=",
+      Self::Remainder => "%=",
+      Self::Exponentiate => "**=",
+      Self::BitwiseAnd => "&=",
+      Self::BitwiseOr => "|=",
+      Self::BitwiseXor => "^=",
+      Self::LogicalAnd => "&&=",
+      Self::LogicalOr => "||=",
+      Self::NullishCoalesce => "??=",
+    }
+  }
+
+  /// `&&=`、`||=`、`??=`：左侧必须是 simple，不适用 web-compat（ES2026 §13.15.1）。
+  pub fn is_logical(self) -> bool {
+    matches!(
+      self,
+      Self::LogicalAnd | Self::LogicalOr | Self::NullishCoalesce
+    )
+  }
+}
+
 /// An increment or decrement operator and its position relative to the operand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateOp {
@@ -232,6 +278,23 @@ pub enum NodeData {
   /// `{ body }`（ES2026 §14.2）
   BlockStatement {
     body: NodeRange,
+  },
+  /// `left operator right`（ES2026 §13.15）。`left` 是简单赋值目标：标识符、成员访问，
+  /// 或非严格代码中 `=`、复合赋值左侧的调用；可以带括号。
+  AssignmentExpression {
+    operator: AssignmentOp,
+    left: NodeId,
+    right: NodeId,
+  },
+  /// `test ? consequent : alternate`（ES2026 §13.14）
+  ConditionalExpression {
+    test: NodeId,
+    consequent: NodeId,
+    alternate: NodeId,
+  },
+  /// `a, b, …`（ES2026 §13.16），至少两项，按源码顺序扁平存放。
+  SequenceExpression {
+    expressions: NodeRange,
   },
 }
 

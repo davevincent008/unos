@@ -67,6 +67,35 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
       text.push(')');
       text
     }
+    NodeData::AssignmentExpression {
+      operator,
+      left,
+      right,
+    } => format!(
+      "({} {} {})",
+      operator.symbol(),
+      shape(ast, left),
+      shape(ast, right)
+    ),
+    NodeData::ConditionalExpression {
+      test,
+      consequent,
+      alternate,
+    } => format!(
+      "(? {} {} {})",
+      shape(ast, test),
+      shape(ast, consequent),
+      shape(ast, alternate)
+    ),
+    NodeData::SequenceExpression { expressions } => {
+      let mut text = "(,".to_owned();
+      for &expression in ast.children(expressions) {
+        text.push(' ');
+        text.push_str(&shape(ast, expression));
+      }
+      text.push(')');
+      text
+    }
     other => panic!("unexpected expression: {other:?}"),
   }
 }
@@ -254,19 +283,22 @@ fn nullish_mixing_that_only_javascript_rejects() {
       ParseErrorKind::MixedNullishCoalescing,
     );
   }
-  // 尚未支持的语法可能让 `??` 成为其他二元表达式的操作数（tsc 的赋值、逗号，或
-  // `as` 表达式），TypeScript 模式不能断定非法。
-  for (expression, offset) in [
-    ("(a && b ?? c, d);", 12),
-    ("a && b ?? c as T ?? e;", 12),
-    ("a && b ?? c = d;", 12),
-  ] {
-    let source = format!("{PREFIX}{expression}");
-    let arena = Bump::new();
-    let error = parse(&source, &arena).unwrap_err();
-    assert!(!error.kind.is_syntax_error(), "{source:?}: {error}");
-    assert_eq!(error.offset, PREFIX.len() + offset, "{source:?}");
-  }
+  // tsc 中逗号是二元表达式：括号里的 `a && b ?? c, d` 不报 TS5076。
+  let source = format!("{PREFIX}(a && b ?? c, d);");
+  let arena = Bump::new();
+  parse(&source, &arena).unwrap();
+  // `a && b ?? c = d` 的左侧不是 LeftHandSideExpression，两种模式都是语法错误。
+  assert_error(
+    "a && b ?? c = d;",
+    0,
+    ParseErrorKind::InvalidAssignmentTarget,
+  );
+  // 尚未支持的 `as` 表达式可能让 `??` 成为其他二元表达式的操作数，TypeScript 模式不能断定非法。
+  let source = format!("{PREFIX}a && b ?? c as T ?? e;");
+  let arena = Bump::new();
+  let error = parse(&source, &arena).unwrap_err();
+  assert!(!error.kind.is_syntax_error(), "{source:?}: {error}");
+  assert_eq!(error.offset, PREFIX.len() + 12, "{source:?}");
 }
 
 #[test]
@@ -623,24 +655,29 @@ fn counts_only_prefix_updates_toward_nesting_depth() {
 }
 
 #[test]
-fn records_unsupported_assignment_diagnostics_for_invalid_targets() {
-  use TokenKind::{Equal, PlusEqual, SlashEqual, StarStarEqual};
-
-  // These inputs are invalid assignment targets. The lexer keeps each
-  // compound operator as one token, and the current diagnostic stops at the
-  // unsupported operator rather than validating the target (ES2026 §13.15.1).
+fn literal_assignment_targets_are_rejected_only_in_javascript() {
+  // ES2026 §13.15.1：字面量的 AssignmentTargetType 是 invalid；`2**=3` 中 `**=` 是一个 token。
+  // TypeScript 中这些是 checker 的 TS2364，不是语法诊断（见 assignments.rs）。
   // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/expressions/compound-assignment/div-non-simple.js
-  for (expression, offset, operator) in [
-    ("2**=3", 1, StarStarEqual),
-    ("1=2", 1, Equal),
-    ("1 += 2", 2, PlusEqual),
-    ("1 /= 1", 2, SlashEqual),
-  ] {
-    assert_error(
-      &format!("{expression};"),
-      offset,
-      ParseErrorKind::Unsupported(crate::UnsupportedSyntax::Operator(operator)),
+  let javascript = ParseOptions {
+    language: Language::JavaScript,
+    ..ParseOptions::default()
+  };
+  let typescript = ParseOptions {
+    language: Language::TypeScript,
+    ..ParseOptions::default()
+  };
+  for expression in ["2**=3", "1=2", "1 += 2", "1 /= 1"] {
+    let tail = format!("{expression};");
+    assert_error_with_options(
+      javascript,
+      &tail,
+      0,
+      ParseErrorKind::InvalidAssignmentTarget,
     );
+    let source = format!("{PREFIX}{tail}");
+    let arena = Bump::new();
+    parse_with_options(&source, &arena, typescript).unwrap();
   }
 }
 
