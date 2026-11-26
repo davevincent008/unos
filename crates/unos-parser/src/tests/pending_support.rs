@@ -298,9 +298,20 @@ fn annex_b_html_close_comments() {
       UnsupportedSyntax::HtmlLikeComment,
     );
   }
-  // Without a preceding line break, `-->` is `--` followed by `>`.
-  let source = "var a = b-->c;";
-  assert_current_error(source, at(source, ">"), UnsupportedSyntax::Character('>'));
+  // Without a preceding line break, `-->` is `--` followed by `>`; relational_and_shift.rs parses it.
+}
+
+#[test]
+fn annex_b_html_open_comments() {
+  // ES2026 Annex B.1.1 SingleLineHTMLOpenComment: `<!--` anywhere in Script code.
+  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/comments/single-line-html-open.js
+  for source in ["var a = 1; <!-- x", "var a = b <!-- c\n;", "<!--\nvar a;"] {
+    assert_current_error(
+      source,
+      at(source, "<!--"),
+      UnsupportedSyntax::HtmlLikeComment,
+    );
+  }
 }
 
 #[test]
@@ -333,17 +344,9 @@ fn html_close_comments_only_in_javascript_scripts() {
 }
 
 #[test]
-fn relational_shift_and_unary_operators() {
-  // ES2026 §13.5, §13.9 and §13.10. `<` is ambiguous with type arguments in TypeScript and `>` needs
-  // rescanning there, so neither is scanned yet.
-  for (source, needle) in [
-    ("var a = b < c;", '<'),
-    ("var a = b >= c;", '>'),
-    ("var a = b << c;", '<'),
-    ("var a = b >>> c;", '>'),
-    ("var a = !b;", '!'),
-    ("var a = b && ~c;", '~'),
-  ] {
+fn logical_not_and_bitwise_not_operators() {
+  // ES2026 §13.5 UnaryExpression: `!` and `~` are not scanned yet.
+  for (source, needle) in [("var a = !b;", '!'), ("var a = b && ~c;", '~')] {
     assert_current_error(
       source,
       source.find(needle).unwrap(),

@@ -38,7 +38,9 @@ impl Parser<'_, '_> {
   /// 静态函数，没有动态注册或堆分配
   ///
   /// 优先级见 ES2026 §13.6–§13.13 和 TypeScript main `tsc/internal/ast/precedence.go` 的
-  /// `GetBinaryOperatorPrecedence`。1、2 留给逗号，17、18 留给移位运算符。
+  /// `GetBinaryOperatorPrecedence`。1、2 留给逗号。
+  ///
+  /// `>=`、`>>`、`>>>` 只有在 [`Self::binary_expression`] 重新扫描 `>` 之后才会出现。
   fn infix_binding_power(kind: TokenKind) -> Option<(BinaryOp, u8, u8)> {
     Some(match kind {
       // `??` 的右操作数按 tsc 解析到 `&&` 层，混用由 check_nullish_mixing 拒绝
@@ -54,6 +56,14 @@ impl Parser<'_, '_> {
       TokenKind::BangEqualEqual => (BinaryOp::StrictNotEqual, 13, 14),
       TokenKind::In => (BinaryOp::In, 15, 16),
       TokenKind::Instanceof => (BinaryOp::Instanceof, 15, 16),
+      // ES2026 §13.10 RelationalExpression 与 §13.9 ShiftExpression
+      TokenKind::Less => (BinaryOp::LessThan, 15, 16),
+      TokenKind::Greater => (BinaryOp::GreaterThan, 15, 16),
+      TokenKind::LessEqual => (BinaryOp::LessThanEqual, 15, 16),
+      TokenKind::GreaterEqual => (BinaryOp::GreaterThanEqual, 15, 16),
+      TokenKind::LessLess => (BinaryOp::LeftShift, 17, 18),
+      TokenKind::GreaterGreater => (BinaryOp::SignedRightShift, 17, 18),
+      TokenKind::GreaterGreaterGreater => (BinaryOp::UnsignedRightShift, 17, 18),
       TokenKind::Plus => (BinaryOp::Add, 19, 20),
       TokenKind::Minus => (BinaryOp::Subtract, 19, 20),
       TokenKind::Star => (BinaryOp::Multiply, 21, 22),
@@ -80,6 +90,9 @@ impl Parser<'_, '_> {
       TokenKind::AmpersandAmpersandEqual => AssignmentOp::LogicalAnd,
       TokenKind::PipePipeEqual => AssignmentOp::LogicalOr,
       TokenKind::QuestionQuestionEqual => AssignmentOp::NullishCoalesce,
+      TokenKind::LessLessEqual => AssignmentOp::LeftShift,
+      TokenKind::GreaterGreaterEqual => AssignmentOp::SignedRightShift,
+      TokenKind::GreaterGreaterGreaterEqual => AssignmentOp::UnsignedRightShift,
       _ => return None,
     })
   }
@@ -109,6 +122,12 @@ impl Parser<'_, '_> {
   fn binary_expression(&mut self, min_bp: u8, binary_parent: bool) -> Result<NodeId, ParseError> {
     let mut left = self.prefix()?;
     loop {
+      // 运算符位置的 `>` 与紧随的 `>`、`=` 合并（tsc parser.go `parseBinaryExpressionRest` 先调用
+      // `reScanGreaterThanToken`）。合并结果也可能是 `>>=`、`>>>=`，由下面的赋值分支处理。
+      // 已合并的 token 不再是 `Greater`，所以同一个 token 不会重复扫描。
+      if self.current_token.kind == TokenKind::Greater {
+        self.current_token = self.lexer.rescan_greater_than(self.current_token);
+      }
       let kind = self.current_token.kind;
       let Some((operator, left_bp, right_bp)) = Self::infix_binding_power(kind) else {
         // 二元运算链到此结束。条件、赋值和逗号的优先级都低于全部二元运算符，
@@ -551,6 +570,14 @@ impl Parser<'_, '_> {
         TokenKind::QuestionDot => {
           return Err(self.unsupported(UnsupportedSyntax::Operator(TokenKind::QuestionDot)));
         }
+        // TypeScript 的类型实参 `f<T>(x)`、`a<T>`：tsc 在这里试探 `tryParseTypeArgumentsInExpression`。
+        // 先判断语言，JavaScript 的 `<` 不做额外工作。
+        TokenKind::Less | TokenKind::LessLess
+          if self.options.language == Language::TypeScript
+            && self.may_start_type_arguments_in_expression() =>
+        {
+          return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
+        }
         _ => return Ok(expression),
       };
     }
@@ -761,6 +788,12 @@ impl Parser<'_, '_> {
       | TokenKind::LBracket
       | TokenKind::Slash
       | TokenKind::SlashEqual) => Err(self.unsupported(UnsupportedSyntax::ExpressionStart(kind))),
+      // TypeScript 的尖括号类型断言 `<T>x` 和泛型箭头函数 `<T>(x) => x`（parser.go 的
+      // `parseSimpleUnaryExpression`、`isParenthesizedArrowFunctionExpressionWorker`）。JavaScript
+      // 中 `<` 不能开始表达式；JSX 还没有语言选项。
+      TokenKind::Less if self.options.language == Language::TypeScript => {
+        Err(self.unsupported(UnsupportedSyntax::ExpressionStart(TokenKind::Less)))
+      }
       // 这个分支必须位于 True、`False`、`Null` 字面量分支之后，否则普通字面量会被送进名称校验
       kind if is_name_token(kind) => self.identifier(NameRole::Reference),
       _ => Err(self.error(ParseErrorKind::ExpectedExpression)),

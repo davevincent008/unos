@@ -63,6 +63,8 @@ fn main() {
   let functions = "function f(a, b, c) { return a; }\n".repeat(20_000);
   let parameters: Vec<String> = (0..20_000).map(|i| format!("p{i}")).collect();
   let many_parameters = format!("function f({}) {{ return p0; }}\n", parameters.join(", "));
+  // TypeScript 中每个 `<`、`<<` 都要经类型实参前瞻；与同一输入的 JavaScript 对照。
+  let relational = "a = i < n ? x << 2 : y >>> 1, b >= c;\n".repeat(20_000);
   let workloads = [
     Workload {
       name: "arithmetic-js",
@@ -138,6 +140,16 @@ fn main() {
       name: "assign-js",
       source: "a = b ? c : d, e.f += g;\n".repeat(20_000),
       options: javascript,
+    },
+    Workload {
+      name: "relational-js",
+      source: relational.clone(),
+      options: javascript,
+    },
+    Workload {
+      name: "relational-ts",
+      source: relational,
+      options: typescript,
     },
   ];
 

@@ -12,6 +12,7 @@ mod nulls;
 mod numbers;
 mod pending_support;
 mod programs;
+mod relational_and_shift;
 mod statements;
 mod strings;
 mod typescript;

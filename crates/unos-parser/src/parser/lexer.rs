@@ -39,7 +39,7 @@ fn is_line_terminator(ch: char) -> bool {
 /// 不是 token，但 TypeScript 用它写装饰器；lexer 不区分语言，统一按尚未支持处理。
 fn starts_unsupported_token(ch: char, next: Option<char>) -> bool {
   match ch {
-    '!' | '<' | '>' | '@' | '`' | '~' => true,
+    '!' | '@' | '`' | '~' => true,
     // PrivateIdentifier :: # IdentifierName（ES2026 §12.7）。源码起点的 hashbang 由 skip_trivia 处理。
     '#' => next.is_some_and(can_start_identifier),
     _ => false,
@@ -441,6 +441,25 @@ impl<'src> Lexer<'src> {
           TokenKind::QuestionDot
         }
         '?' => TokenKind::Question,
+        '<' if self.take_ascii(b'<') => {
+          if self.take_ascii(b'=') {
+            TokenKind::LessLessEqual
+          } else {
+            TokenKind::LessLess
+          }
+        }
+        '<' if self.take_ascii(b'=') => TokenKind::LessEqual,
+        // ES2026 Annex B.1.1 SingleLineHTMLOpenComment：Script 中任意位置的 `<!--` 开始注释。
+        // 最长匹配先取 `<<`，所以 `a<<!--b` 是 `<<` 后接 `!`、`--`。
+        '<' if self.html_comments && self.source[self.cursor..].starts_with("!--") => {
+          return Err(ParseError {
+            offset: start,
+            kind: ParseErrorKind::Unsupported(UnsupportedSyntax::HtmlLikeComment),
+          });
+        }
+        '<' => TokenKind::Less,
+        // `>=`、`>>` 等由 parser 驱动重新扫描，见 `rescan_greater_than`。
+        '>' => TokenKind::Greater,
         '0'..='9' => {
           self.scan_number(start, ch)?;
           TokenKind::Number
@@ -470,5 +489,43 @@ impl<'src> Lexer<'src> {
       line_break_before,
       contains_escape,
     })
+  }
+
+  /// 游标处的字节，不跳过空白或注释。到达末尾时返回 `None`。
+  pub(super) fn peek_byte(&self) -> Option<u8> {
+    self.source.as_bytes().get(self.cursor).copied()
+  }
+
+  /// 把刚扫描出的单个 `>` 与紧随其后的 `>`、`=` 合并成 `>=`、`>>`、`>>=`、`>>>`、`>>>=`，
+  /// 对应 TypeScript main `tsc/internal/scanner/scanner.go` 的 `ReScanGreaterThanToken`。
+  ///
+  /// 只由 parser 在二元运算符位置调用：类型实参和类型参数的 `>` 不能合并（`a<b<c>>`）。
+  /// `token` 必须是最近一次 [`Self::next`] 的结果，游标正好在它之后；中间有空白或注释时不合并，
+  /// `a > = b`、`a >/**/> b` 不是复合运算符（ES2026 §12.8 的 Punctuator 是单个 token）。
+  pub(super) fn rescan_greater_than(&mut self, token: Token) -> Token {
+    debug_assert_eq!(token.kind, TokenKind::Greater);
+    debug_assert_eq!(token.span.end as usize, self.cursor);
+    let kind = if self.take_ascii(b'>') {
+      if self.take_ascii(b'>') {
+        if self.take_ascii(b'=') {
+          TokenKind::GreaterGreaterGreaterEqual
+        } else {
+          TokenKind::GreaterGreaterGreater
+        }
+      } else if self.take_ascii(b'=') {
+        TokenKind::GreaterGreaterEqual
+      } else {
+        TokenKind::GreaterGreater
+      }
+    } else if self.take_ascii(b'=') {
+      TokenKind::GreaterEqual
+    } else {
+      return token;
+    };
+    Token {
+      kind,
+      span: Span::from_source_offsets(token.span.start as usize, self.cursor),
+      ..token
+    }
   }
 }

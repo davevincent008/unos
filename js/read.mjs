@@ -132,6 +132,13 @@ const BINARY_OPERATORS = {
     16: "??",
     17: "in",
     18: "instanceof",
+    19: "<",
+    20: ">",
+    21: "<=",
+    22: ">=",
+    23: "<<",
+    24: ">>",
+    25: ">>>",
 };
 const ASSIGNMENT_OPERATORS = {
     1: "=",
@@ -147,6 +154,9 @@ const ASSIGNMENT_OPERATORS = {
     11: "&&=",
     12: "||=",
     13: "??=",
+    14: "<<=",
+    15: ">>=",
+    16: ">>>=",
 };
 const UNARY_OPERATORS = { 1: "+", 2: "-" };
 const UPDATE_OPERATORS = {

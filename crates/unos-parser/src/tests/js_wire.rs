@@ -547,6 +547,13 @@ fn javascript_reads_every_binary_operator() {
     "??",
     "in",
     "instanceof",
+    "<",
+    ">",
+    "<=",
+    ">=",
+    "<<",
+    ">>",
+    ">>>",
   ];
   for (code, operator) in (1_u32..).zip(operators) {
     let source = format!("var x = a {operator} b;");
@@ -572,7 +579,8 @@ fn javascript_reads_every_binary_operator() {
 #[test]
 fn javascript_reads_every_assignment_operator() {
   let operators = [
-    "=", "+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=", "^=", "&&=", "||=", "??=",
+    "=", "+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=", "^=", "&&=", "||=", "??=", "<<=", ">>=",
+    ">>>=",
   ];
   for (code, operator) in (1_u32..).zip(operators) {
     let source = format!("a {operator} b;");

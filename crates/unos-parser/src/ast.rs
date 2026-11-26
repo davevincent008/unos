@@ -82,6 +82,13 @@ pub enum BinaryOp {
   NullishCoalesce,
   In,
   Instanceof,
+  LessThan,
+  GreaterThan,
+  LessThanEqual,
+  GreaterThanEqual,
+  LeftShift,
+  SignedRightShift,
+  UnsignedRightShift,
 }
 
 impl BinaryOp {
@@ -105,6 +112,13 @@ impl BinaryOp {
       Self::NullishCoalesce => "??",
       Self::In => "in",
       Self::Instanceof => "instanceof",
+      Self::LessThan => "<",
+      Self::GreaterThan => ">",
+      Self::LessThanEqual => "<=",
+      Self::GreaterThanEqual => ">=",
+      Self::LeftShift => "<<",
+      Self::SignedRightShift => ">>",
+      Self::UnsignedRightShift => ">>>",
     }
   }
 }
@@ -140,6 +154,9 @@ pub enum AssignmentOp {
   LogicalAnd,
   LogicalOr,
   NullishCoalesce,
+  LeftShift,
+  SignedRightShift,
+  UnsignedRightShift,
 }
 
 impl AssignmentOp {
@@ -158,6 +175,9 @@ impl AssignmentOp {
       Self::LogicalAnd => "&&=",
       Self::LogicalOr => "||=",
       Self::NullishCoalesce => "??=",
+      Self::LeftShift => "<<=",
+      Self::SignedRightShift => ">>=",
+      Self::UnsignedRightShift => ">>>=",
     }
   }
 

@@ -128,6 +128,13 @@ impl BinaryOp {
       Self::NullishCoalesce => 16,
       Self::In => 17,
       Self::Instanceof => 18,
+      Self::LessThan => 19,
+      Self::GreaterThan => 20,
+      Self::LessThanEqual => 21,
+      Self::GreaterThanEqual => 22,
+      Self::LeftShift => 23,
+      Self::SignedRightShift => 24,
+      Self::UnsignedRightShift => 25,
     }
   }
 }
@@ -148,6 +155,9 @@ impl AssignmentOp {
       Self::LogicalAnd => 11,
       Self::LogicalOr => 12,
       Self::NullishCoalesce => 13,
+      Self::LeftShift => 14,
+      Self::SignedRightShift => 15,
+      Self::UnsignedRightShift => 16,
     }
   }
 }

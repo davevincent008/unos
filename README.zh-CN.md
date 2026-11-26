@@ -83,11 +83,11 @@ GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发�
 | 函数       | 标识符参数；函数体内的语句和 `return` 语句。嵌套函数声明待支持。                                         |
 | 语句       | `var` 支持一个或多个逗号分隔的标识符，各项的初始值可省略。表达式语句、空语句 `;` 和块语句 `{ … }`，块可以嵌套。函数体支持 `return;` 和 `return expression;`。语句末尾的分号可按自动分号插入省略。指令序言中的其他指令按表达式语句解析；非严格代码中的 `"use strict"` 指令报告未支持。`let`、标签语句和块内的函数声明待支持。 |
 | 基本表达式 | 标识符、字符串、十进制整数、`null`、`true`、`false` 和括号表达式                                        |
-| 二元表达式 | `+`、`-`、`*`、`/`、`%`、`**`、`==`、`!=`、`===`、`!==`、`in`、`instanceof`、`&`、`^`、`\|`、`&&`、`\|\|`、`??` |
+| 二元表达式 | `+`、`-`、`*`、`/`、`%`、`**`、`<<`、`>>`、`>>>`、`<`、`>`、`<=`、`>=`、`in`、`instanceof`、`==`、`!=`、`===`、`!==`、`&`、`^`、`\|`、`&&`、`\|\|`、`??` |
 | 成员访问与调用 | `a.b`（属性名可以是保留字）、`a[b]` 和 `f(a, b)`（可带尾逗号），可以任意链式组合。可选链、`new`、`super`、展开实参和类型实参待支持。 |
 | 一元表达式 | 前缀 `+` 和 `-`                                                                                         |
 | 更新表达式 | 前置 `++a`、`--a` 和后置 `a++`、`a--` |
-| 赋值、条件与逗号 | `=`，复合赋值 `+=` `-=` `*=` `/=` `%=` `**=` `&=` `\|=` `^=`，逻辑赋值 `&&=` `\|\|=` `??=`，`a ? b : c`，以及逗号表达式 `a, b`。解构赋值待支持。 |
+| 赋值、条件与逗号 | `=`，复合赋值 `+=` `-=` `*=` `/=` `%=` `**=` `<<=` `>>=` `>>>=` `&=` `\|=` `^=`，逻辑赋值 `&&=` `\|\|=` `??=`，`a ? b : c`，以及逗号表达式 `a, b`。解构赋值待支持。 |
 | 空白与注释 | ECMAScript 空白和行终止符、`//` 行注释、`/*…*/` 块注释，以及源码起点的 hashbang；token 保留前方换行信息 |
 
 例如，当前 parser 可以解析：
@@ -105,11 +105,13 @@ result = a ? scale(a++) : 0, a += 1;
 
 表达式使用基于绑定强度的静态 Pratt parser。除 `**` 外，二元运算符均左结合。`??` 与 `||`、`&&` 混用须加括号，否则报告 `MixedNullishCoalescing`；TypeScript 模式与 tsc 一致，接受 `a && b ?? c ?? d` 等 ES2026 拒绝的少数形式。
 
+TypeScript 模式下，操作数之后的 `<`、`<<` 可能开始类型实参，例如 `f<T>(x)`。parser 仿照 tsc 的 `tryParseTypeArgumentsInExpression`，用有界的 token 前瞻判断，不回溯。`i < n`、`a < b > c`、`a < b ? c : d`、`x << 1` 等输入解析为比较或移位；tsc 会读成类型实参、或前瞻无法排除类型实参的输入报告 `Unsupported(TypeArguments)`。JavaScript 模式下 `<` 一律是运算符。
+
 赋值和条件运算符的绑定强度低于全部二元运算符，均右结合；逗号表达式存为一个扁平的 `SequenceExpression`。两种模式下赋值的左侧都须是 LeftHandSideExpression，`a + b = c`、`++a = 1` 是语法错误。JavaScript 模式还要求左侧是简单目标（标识符或成员表达式，可以带括号），否则报告 `InvalidAssignmentTarget`；严格代码中给 `eval`、`arguments` 赋值报告 `RestrictedAssignmentIdentifier`。`f() = 1`、`f() += 1` 这样的调用只在非严格的 Script 代码中按 ES2026 §8.6.4 的 web-compat 规则接受，逻辑赋值一律拒绝。TypeScript 模式把 TS2364 等目标诊断留给类型检查器，只拒绝直接以 `eval`、`arguments` 为目标的赋值。TypeScript 模式与 tsc 一致：`??` 直接作赋值或逗号的操作数时不检查混用，例如 `x = a && b ?? c`。
 
 `++` 和 `--` 都生成 `UpdateExpression`，可以作为 `**` 的左操作数，例如 `--a ** 2` 和 `a++ ** 2`。后置更新运算符须与操作数在同一行，注释里的换行也算。前置更新运算符可以与操作数分行。在当前 JavaScript 子集里，操作数须为标识符或成员表达式，可以带括号。`f()++` 这样的调用只在非严格的 Script 代码中按 ES2026 §8.6.4 的 web-compat 规则接受，严格代码拒绝。TypeScript 模式接受 `++1`、`1--` 这样的语法形式，TS2357 等操作数诊断由类型检查器负责。按 binder 的严格模式语法规则，TypeScript 模式拒绝直接以 `eval` 或 `arguments` 为操作数的更新表达式。
 
-Lexer 会将相邻的 `++`、`--` 识别为完整 token。加上空格后，`+ +2` 和 `- -2` 都使用两个一元运算符。Lexer 同样按最长匹配识别其他运算符。`?.` 只在后面不是十进制数字时才是可选链 token，`a?.5:1` 是条件表达式。出现在表达式操作数之后的 `=>` 和可选链 `?.` 报告为未支持的运算符；关系比较和移位运算符待支持。表达式开头的 `/` 和 `/=` 开始正则字面量（如 `/=/`），正则字面量待支持，报告为未支持的表达式开头。
+Lexer 会将相邻的 `++`、`--` 识别为完整 token。加上空格后，`+ +2` 和 `- -2` 都使用两个一元运算符。Lexer 同样按最长匹配识别其他运算符。`?.` 只在后面不是十进制数字时才是可选链 token，`a?.5:1` 是条件表达式。出现在表达式操作数之后的 `=>` 和可选链 `?.` 报告为未支持的运算符。Lexer 与 tsc 的 scanner 一样，总是把 `>` 扫描成单个 token；在运算符位置，parser 把它与紧随其后的 `>`、`=` 重新扫描成 `>=`、`>>`、`>>>`、`>>=` 或 `>>>=`，因此 `a > = b` 是语法错误。表达式开头的 `/` 和 `/=` 开始正则字面量（如 `/=/`），正则字面量待支持，报告为未支持的表达式开头。
 
 表达式和块语句默认最多嵌套 `DEFAULT_MAX_NESTING_DEPTH`（256）层。最外层表达式算一层，每个括号分组、前置 `+`、`-`、`++` 或 `--` 的操作数、`**` 的右操作数、计算成员的索引和每个调用实参再各加一层；每个块语句也加一层，块内的表达式在块的层数上继续累计。后置更新表达式和成员访问、调用链沿用操作数所在的层数。更深的输入返回 `NestingTooDeep`，不会耗尽调用栈；设置 `ParseOptions::max_nesting_depth` 后传给 `parse_with_options` 可调整上限。左结合运算的长链（如 `1 + 2 + 3 + …`）不累计层数，所以 AST 深度不受这个上限约束：长链会形成同样深的左子树，因此调试打印另设 `DEFAULT_TREE_DEPTH`（256）层上限，更深的子树打印为 `…`；Rust 端用 `ast.tree().max_depth(n)`、JavaScript 端用 `node js/read.mjs --max-depth N` 调整层数。调高任何一项上限都需要相应更大的调用栈。
 
@@ -117,7 +119,7 @@ Lexer 会将相邻的 `++`、`--` 识别为完整 token。加上空格后，`+ +
 
 `var`、`return` 和表达式语句末尾的分号可按 ES2026 §12.10 自动插入：下一个 token 位于换行之后、是 `}` 或源码末尾时，语句在最后一个 token 处结束，节点范围不含插入的分号。换行之后的 `(`、`[`、`.` 作为调用或成员访问延续上一行的表达式，后置更新表达式之后除外，它不能再被延续。换行之后已支持的二元、赋值、条件运算符和 `,` 照常接上一行。TypeScript 模式与 tsc 的 `parseRightSideOfDot` 一致：`.` 之后换行、且下一行的属性名后面在同一行紧跟另一个名称时（如 `a.\nb in c`）报错。`return` 与返回值之间不能换行，注释里的换行也算：`return` 后换行时语句不带返回值，下一行开始新的语句。TypeScript 模式与 tsc 一致，换行之后的 `as`、`satisfies` 不作为类型断言。插入分号之后，顶层多出的 `}` 报告语法错误。
 
-其他待支持语法包括嵌套函数声明、`let`/`const`、解构、其余运算符、控制流和 Module 语法。语句开头的 `using`、`await using`，以及 TypeScript 的 `type`、`declare`、`namespace`、`module`、`abstract`、`global` 在同一行接名称时开始声明，报告未支持。顶层 `return` 作为语法错误报告 `ReturnOutsideFunction`。Annex B 的 HTML 风格注释留到阶段 19。当前子集不能作为完整的 JavaScript 合法性验证器使用。
+其他待支持语法包括嵌套函数声明、`let`/`const`、解构、其余运算符、控制流和 Module 语法。语句开头的 `using`、`await using`，以及 TypeScript 的 `type`、`declare`、`namespace`、`module`、`abstract`、`global` 在同一行接名称时开始声明，报告未支持。顶层 `return` 作为语法错误报告 `ReturnOutsideFunction`。Annex B 的 HTML 风格注释（Script 中任意位置的 `<!--` 和行首的 `-->`）报告未支持。当前子集不能作为完整的 JavaScript 合法性验证器使用。
 
 ## 字面量和标识符
 
@@ -162,7 +164,7 @@ UTF-8 字符串池字节
 | 3 | `Identifier` | `[origin, start, byte_length]` |
 | 4 | `StringLiteral` | `[origin, start, byte_length]`，不含两侧引号 |
 | 5 | `VariableDeclaration` | `[kind, declarations_start, declarations_count]`，其中 `1 = var` |
-| 6 | `BinaryExpression` | `[left_id, right_id, operator]`；`1 = +`、`2 = *`、`3 = /`、`4 = **`、`5 = -`、`6 = %`、`7 = ==`、`8 = !=`、`9 = ===`、`10 = !==`、`11 = &`、`12 = ^`、`13 = \|`、`14 = &&`、`15 = \|\|`、`16 = ??`、`17 = in`、`18 = instanceof` |
+| 6 | `BinaryExpression` | `[left_id, right_id, operator]`；`1 = +`、`2 = *`、`3 = /`、`4 = **`、`5 = -`、`6 = %`、`7 = ==`、`8 = !=`、`9 = ===`、`10 = !==`、`11 = &`、`12 = ^`、`13 = \|`、`14 = &&`、`15 = \|\|`、`16 = ??`、`17 = in`、`18 = instanceof`、`19 = <`、`20 = >`、`21 = <=`、`22 = >=`、`23 = <<`、`24 = >>`、`25 = >>>` |
 | 7 | `ReturnStatement` | `[argument_id]`，其中 `0xFFFFFFFF` 表示省略返回值 |
 | 8 | `NumberLiteral` | `f64` 位模式拆成两个字，低 32 位在前 |
 | 9 | `NullLiteral` | 六个字均为零 |
@@ -180,7 +182,7 @@ UTF-8 字符串池字节
 | 21 | `ExpressionStatement` | `[expression_id]`；指令也用这个节点表示 |
 | 22 | `EmptyStatement` | 六个字均为零 |
 | 23 | `BlockStatement` | `[body_start, body_count]` |
-| 24 | `AssignmentExpression` | `[left_id, right_id, operator]`；`1 = =`、`2 = +=`、`3 = -=`、`4 = *=`、`5 = /=`、`6 = %=`、`7 = **=`、`8 = &=`、`9 = \|=`、`10 = ^=`、`11 = &&=`、`12 = \|\|=`、`13 = ??=` |
+| 24 | `AssignmentExpression` | `[left_id, right_id, operator]`；`1 = =`、`2 = +=`、`3 = -=`、`4 = *=`、`5 = /=`、`6 = %=`、`7 = **=`、`8 = &=`、`9 = \|=`、`10 = ^=`、`11 = &&=`、`12 = \|\|=`、`13 = ??=`、`14 = <<=`、`15 = >>=`、`16 = >>>=` |
 | 25 | `ConditionalExpression` | `[test_id, consequent_id, alternate_id]` |
 | 26 | `SequenceExpression` | `[expressions_start, expressions_count]`，至少两项 |
 

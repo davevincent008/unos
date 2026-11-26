@@ -197,7 +197,7 @@ fn lexes_boolean_tokens() {
 fn reports_unsupported_token_starts() {
   // These characters start valid tokens in the full grammar: punctuators, template and private
   // names (ES2026 §12.7, §12.8), plus TypeScript decorators for `@`.
-  for source in ["!", "! =", "...", "<", ">", "@", "`", "~", "#x", r"#\u0061"] {
+  for source in ["!", "! =", "...", "@", "`", "~", "#x", r"#\u0061"] {
     let error = Lexer::new(source).next().unwrap_err();
     let character = source.chars().next().unwrap();
     assert_eq!(
@@ -405,6 +405,115 @@ fn operator_tokens_use_longest_match_without_crossing_spaces() {
       (TokenKind::Eof, Span::new(source.len(), source.len()))
     );
   }
+}
+
+#[test]
+fn lexes_angle_brackets_and_leaves_greater_than_for_rescanning() {
+  use TokenKind::{Equal, Greater, Less, LessEqual, LessLess, LessLessEqual};
+
+  // ES2026 §12.8 Punctuator：`<` 按最长匹配切分。`>` 一族只扫描成单个 `>`，复合运算符由 parser
+  // 在运算符位置重新扫描（TypeScript main tsc/internal/scanner/scanner.go 的 Scan 与
+  // ReScanGreaterThanToken），这样类型实参的 `a<b<c>>` 不会被切成 `>>`。
+  let cases: &[LexerCase<'_>] = &[
+    ("<", &[(Less, 0, 1)]),
+    ("<=", &[(LessEqual, 0, 2)]),
+    ("<<", &[(LessLess, 0, 2)]),
+    ("<<=", &[(LessLessEqual, 0, 3)]),
+    ("<<<", &[(LessLess, 0, 2), (Less, 2, 3)]),
+    ("< <", &[(Less, 0, 1), (Less, 2, 3)]),
+    ("<==", &[(LessEqual, 0, 2), (Equal, 2, 3)]),
+    (">", &[(Greater, 0, 1)]),
+    (">=", &[(Greater, 0, 1), (Equal, 1, 2)]),
+    (
+      ">>>=",
+      &[
+        (Greater, 0, 1),
+        (Greater, 1, 2),
+        (Greater, 2, 3),
+        (Equal, 3, 4),
+      ],
+    ),
+  ];
+  for &(source, expected) in cases {
+    let mut lexer = Lexer::new(source);
+    for &(kind, start, end) in expected {
+      let token = lexer.next().unwrap();
+      assert_eq!(
+        (token.kind, token.span),
+        (kind, Span::new(start, end)),
+        "{source:?}"
+      );
+    }
+    assert_eq!(lexer.next().unwrap().kind, TokenKind::Eof, "{source:?}");
+  }
+}
+
+#[test]
+fn rescans_greater_than_only_across_adjacent_characters() {
+  use TokenKind::{
+    Equal, Greater, GreaterEqual, GreaterGreater, GreaterGreaterEqual, GreaterGreaterGreater,
+    GreaterGreaterGreaterEqual, Ident,
+  };
+
+  // ES2026 §12.8：`>=`、`>>`、`>>=`、`>>>`、`>>>=` 是单个 Punctuator，中间不能有空白或注释。
+  let cases: &[(&str, TokenKind, usize, TokenKind)] = &[
+    (">a", Greater, 1, Ident),
+    (">=a", GreaterEqual, 2, Ident),
+    (">>a", GreaterGreater, 2, Ident),
+    (">>=a", GreaterGreaterEqual, 3, Ident),
+    (">>>a", GreaterGreaterGreater, 3, Ident),
+    (">>>=a", GreaterGreaterGreaterEqual, 4, Ident),
+    (">>>>", GreaterGreaterGreater, 3, Greater),
+    (">>>==", GreaterGreaterGreaterEqual, 4, Equal),
+    ("> =", Greater, 1, Equal),
+    ("> >", Greater, 1, Greater),
+    (">/**/=", Greater, 1, Equal),
+  ];
+  for &(source, kind, end, next) in cases {
+    let mut lexer = Lexer::new(source);
+    let greater = lexer.next().unwrap();
+    let token = lexer.rescan_greater_than(greater);
+    assert_eq!(
+      (token.kind, token.span),
+      (kind, Span::new(0, end)),
+      "{source:?}"
+    );
+    assert_eq!(lexer.next().unwrap().kind, next, "{source:?}");
+  }
+}
+
+#[test]
+fn html_open_comment_is_only_recognized_in_scripts() {
+  use TokenKind::{Less, LessLess};
+
+  // ES2026 Annex B.1.1 SingleLineHTMLOpenComment：Script 中任意位置的 `<!--`，不要求位于行首。
+  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/comments/single-line-html-open.js
+  for (source, offset) in [("<!--", 0), ("a <!-- b", 2), ("a\n<!--", 2)] {
+    let mut lexer = Lexer::new(source).with_html_comments(true);
+    let error = loop {
+      match lexer.next() {
+        Ok(_) => {}
+        Err(error) => break error,
+      }
+    };
+    assert_eq!(
+      (error.offset, error.kind),
+      (
+        offset,
+        ParseErrorKind::Unsupported(UnsupportedSyntax::HtmlLikeComment)
+      ),
+      "{source:?}"
+    );
+  }
+  // 最长匹配先取 `<<`：`<<!--` 不含注释。Module 和 TypeScript 中 `<!--` 是 `<` 后接 `!`（尚未支持）。
+  let mut lexer = Lexer::new("<<!--").with_html_comments(true);
+  assert_eq!(lexer.next().unwrap().kind, LessLess);
+  let mut lexer = Lexer::new("<!--");
+  assert_eq!(lexer.next().unwrap().kind, Less);
+  assert_eq!(
+    lexer.next().unwrap_err().kind,
+    ParseErrorKind::Unsupported(UnsupportedSyntax::Character('!'))
+  );
 }
 
 #[test]

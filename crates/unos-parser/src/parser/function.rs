@@ -20,6 +20,10 @@ impl Parser<'_, '_> {
     }
     // 函数名属于外层作用域，按外层的名称规则校验；参数和函数体在函数内的规则下解析。
     let name = self.identifier(NameRole::Binding)?;
+    // parser.go 的 `parseFunctionDeclaration` 调用 `parseTypeParameters`。
+    if self.current_token.kind == TokenKind::Less && self.options.language == Language::TypeScript {
+      return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
+    }
     let (parameters, body, end) = self.in_function(Self::parameters_and_body)?;
     Ok(self.ast.add_node(
       NodeData::FunctionDeclaration {

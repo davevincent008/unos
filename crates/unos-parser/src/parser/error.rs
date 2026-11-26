@@ -123,7 +123,7 @@ pub enum UnsupportedSyntax {
   NumericLiteral,
   /// 以 `0` 开头的多位数字，例如 `0123`、`08`（Annex B，严格模式下非法）。
   LeadingZeroLiteral,
-  /// Annex B 的 HTML 风格注释，目前只识别行首的 `-->`。
+  /// Annex B 的 HTML 风格注释：Script 中的 `<!--`，以及行首的 `-->`。
   HtmlLikeComment,
   /// 字符串中表示代理码元的 `\uD800`–`\uDFFF` 转义。
   SurrogateEscape,
@@ -175,6 +175,10 @@ pub enum UnsupportedSyntax {
   TypeMember(TokenKind),
   /// 条件类型 `A extends B ? C : D`。
   ConditionalType,
+  /// TypeScript 表达式中的类型实参，如 `f<T>(x)`、`a<T>`；包括有界前瞻无法排除类型实参的 `<`。
+  TypeArguments,
+  /// TypeScript 的类型参数列表，如 `interface I<T>`、`function f<T>()`。
+  TypeParameters,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -297,6 +301,8 @@ impl fmt::Display for UnsupportedSyntax {
         write!(f, "interface members with {found} are not supported yet")
       }
       Self::ConditionalType => f.write_str("conditional types are not supported yet"),
+      Self::TypeArguments => f.write_str("type arguments are not supported yet"),
+      Self::TypeParameters => f.write_str("type parameters are not supported yet"),
     }
   }
 }

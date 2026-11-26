@@ -430,10 +430,10 @@ fn pending_typescript_forms() {
   // Valid TypeScript that this parser does not yet support. These are active
   // regressions for current diagnostics, not conformance passes; promote each
   // case to a positive test when its syntax lands.
-  use TokenKind::{Comma, Ident, LParen, Number, RBrace, Semi, SlashEqual, This};
+  use TokenKind::{Comma, Ident, LParen, Less, Number, RBrace, Semi, SlashEqual, This};
   use UnsupportedSyntax::{
-    Character, ConditionalType, ExpressionStart, FunctionOverload, InterfaceHeritage, Parameter,
-    Statement, TopLevelStatement, Type, TypeAnnotation, TypeAssertion, TypeMember,
+    ConditionalType, ExpressionStart, FunctionOverload, InterfaceHeritage, Parameter, Statement,
+    TopLevelStatement, Type, TypeAnnotation, TypeAssertion, TypeMember, TypeParameters,
   };
   for (source, offset, syntax) in [
     // Interfaces inside function bodies and blocks.
@@ -508,7 +508,17 @@ fn pending_typescript_forms() {
       ConditionalType,
     ),
     ("interface I extends J {}", 12, InterfaceHeritage),
-    ("interface I<T> {}", 11, Character('<')),
+    // parser.go (parseInterfaceDeclaration, parseFunctionDeclaration): type parameter lists.
+    ("interface I<T> {}", 11, TypeParameters),
+    ("function f<T>() {}", 10, TypeParameters),
+    // parser.go (parseTypeReference, isStartOfType): type arguments and generic function types.
+    ("interface I { a: Array<string> }", 17, Type),
+    ("interface I { a: <T>() => T }", 17, Type),
+    // parser.go (parseSimpleUnaryExpression, isParenthesizedArrowFunctionExpressionWorker):
+    // angle-bracket assertions and generic arrow functions.
+    ("var a = <T>b;", 8, ExpressionStart(Less)),
+    ("var a = <T>(b) => b;", 8, ExpressionStart(Less)),
+    ("++<T>a;", 2, ExpressionStart(Less)),
     // TypeScript main: tsc/internal/parser/parser.go (parseVariableDeclaration, parseTypeAnnotation,
     // parseParameter, parseFunctionDeclaration, parseAsExpression, parseSatisfiesExpression).
     ("var a: string;", 5, TypeAnnotation),

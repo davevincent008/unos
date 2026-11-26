@@ -150,7 +150,8 @@ fn assert_shapes_in_both_languages(cases: &[(&str, &str)]) {
 #[test]
 fn parses_every_binary_operator_at_its_precedence() {
   // ES2026 §13.6–§13.13; TypeScript main: tsc/internal/ast/precedence.go
-  // (GetBinaryOperatorPrecedence). Levels from loosest to tightest.
+  // (GetBinaryOperatorPrecedence). Levels from loosest to tightest. In TypeScript, every `<` here
+  // must be ruled out as type arguments by the bounded lookahead (see relational_and_shift.rs).
   let levels: &[&[&str]] = &[
     &["||"],
     &["&&"],
@@ -158,7 +159,8 @@ fn parses_every_binary_operator_at_its_precedence() {
     &["^"],
     &["&"],
     &["==", "!=", "===", "!=="],
-    &["in", "instanceof"],
+    &["<", ">", "<=", ">=", "in", "instanceof"],
+    &["<<", ">>", ">>>"],
     &["+", "-"],
     &["*", "/", "%"],
   ];
