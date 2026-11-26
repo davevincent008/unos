@@ -288,6 +288,24 @@ fn encodes_update_operands_positions_and_spans() {
 }
 
 #[test]
+fn encodes_every_unary_operator_code() {
+  let source = "var a = !~typeof void delete b.c;";
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+  let bytes = ast.to_wire_bytes().unwrap();
+  let record =
+    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 24 + id * 36 + i * 4)) };
+
+  // 节点 0–3 是 `a`、`b`、`c` 和 `b.c`；一元表达式从内到外依次是 delete、void、typeof、`~`、`!`。
+  assert_eq!(record(3)[0], 18);
+  assert_eq!(record(4), [12, 22, 32, 3, 7, 0, 0, 0, 0]);
+  assert_eq!(record(5), [12, 17, 32, 4, 6, 0, 0, 0, 0]);
+  assert_eq!(record(6), [12, 10, 32, 5, 5, 0, 0, 0, 0]);
+  assert_eq!(record(7), [12, 9, 32, 6, 4, 0, 0, 0, 0]);
+  assert_eq!(record(8), [12, 8, 32, 7, 3, 0, 0, 0, 0]);
+}
+
+#[test]
 fn encodes_member_and_call_expressions() {
   let source = "var x = a.b[c](d, 1);";
   let arena = Bump::new();

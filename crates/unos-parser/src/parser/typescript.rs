@@ -13,7 +13,10 @@ use crate::parser::lexer::Lexer;
 const TYPE_ARGUMENT_LOOKAHEAD: usize = 32;
 
 /// 完整类型之后不能延续该类型、也不能开始下一个类型实参的 token：`;`、`:`、`=` 与复合赋值、
-/// 相等、`&&`、`||`、`+`、`/`、`%`、`**`、`^`、`++`、`--`、`?.`、`<=`、`<<=`、右括号和输入结束。
+/// 相等、`&&`、`||`、`+`、`/`、`%`、`**`、`^`、`~`、`++`、`--`、`?.`、`<=`、`<<=`、右括号和输入结束。
+///
+/// `~` 不在 parser.go 的 `isStartOfType` 中，`PCTypeArguments` 列表遇到它立即结束，随后缺少
+/// `>`，所以 `a < ~b` 是比较。
 ///
 /// 类型语法中只有对象类型的计算属性名 `{ [expr]: T }` 含表达式，它总在括号内，不受影响。
 fn cannot_continue_type(kind: TokenKind) -> bool {
@@ -46,6 +49,7 @@ fn cannot_continue_type(kind: TokenKind) -> bool {
       | TokenKind::Percent
       | TokenKind::StarStar
       | TokenKind::Caret
+      | TokenKind::Tilde
       | TokenKind::PlusPlus
       | TokenKind::MinusMinus
       | TokenKind::QuestionDot
@@ -197,6 +201,14 @@ impl Parser<'_, '_> {
         // 在类型开头时分别是负数字面量类型、JSDoc 的 `*` 和 `?`（`parseNonArrayType` 把 `??`
         // 重新扫描成 `?`）；在完整类型之后不能延续类型。
         TokenKind::Minus | TokenKind::Star | TokenKind::QuestionQuestion => return !after_type,
+        // 类型开头的 `!` 是 JSDoc 前缀（`parseJSDocNonNullableType`），之后还需要一个类型；完整
+        // 类型之后同一行的 `!` 是 JSDoc 后缀 `T!`（`parsePostfixTypeOrHigher`），类型仍然完整。
+        // 换行后的 `!` 不延续类型，列表在此结束，随后缺少 `>`。
+        TokenKind::Bang => {
+          if after_type && token.line_break_before {
+            return false;
+          }
+        }
         // 条件类型、`infer X extends Y` 和函数类型都需要真正解析类型才能判断。
         TokenKind::Extends | TokenKind::Arrow => return true,
         // 字面量类型和类型名称。完整类型之后的名称或字面量不能延续类型（`in`、`instanceof`
@@ -254,6 +266,7 @@ impl Parser<'_, '_> {
           | TokenKind::False
           | TokenKind::Star
           | TokenKind::Question
+          | TokenKind::Bang
           | TokenKind::Import
           | TokenKind::Function
       )
@@ -319,6 +332,8 @@ impl Parser<'_, '_> {
       | TokenKind::False
       | TokenKind::PlusPlus
       | TokenKind::MinusMinus
+      | TokenKind::Bang
+      | TokenKind::Tilde
       | TokenKind::Delete
       | TokenKind::Typeof
       | TokenKind::Void => false,
@@ -487,6 +502,8 @@ impl Parser<'_, '_> {
       | TokenKind::Pipe
       | TokenKind::Ampersand
       | TokenKind::Question
+      // JSDoc 的 `!T`
+      | TokenKind::Bang
       | TokenKind::QuestionQuestion => true,
       TokenKind::Await => !self.name_context.await_reserved,
       TokenKind::Yield => !self.name_context.yield_reserved,

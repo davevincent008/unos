@@ -83,6 +83,8 @@ pub enum ParseErrorKind {
   RestrictedUpdateIdentifier { name: String },
   /// 严格模式下给 `eval` 或 `arguments` 赋值。
   RestrictedAssignmentIdentifier { name: String },
+  /// 严格模式下 `delete` 的操作数是标识符引用（ES2026 §13.5.1.1；tsc 的 TS1102）。
+  DeleteOfIdentifier { name: String },
 
   /// 输入用到了尚未实现的语法，合法与否未知。
   Unsupported(UnsupportedSyntax),
@@ -117,7 +119,7 @@ impl ParseErrorKind {
 /// 支持对应语法后，相应变体会被移除：输入改为生成 AST，或报告确定的语法错误。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnsupportedSyntax {
-  /// 以该字符开头的 token 还不能扫描，例如 `...`、`!`、`@`、私有名称的 `#`。
+  /// 以该字符开头的 token 还不能扫描，例如 `...`、`@`、私有名称的 `#`。
   Character(char),
   /// 十进制整数以外的数字字面量：小数、BigInt、指数、数字分隔符，以及 `0x`、`0o`、`0b` 前缀。
   NumericLiteral,
@@ -248,6 +250,12 @@ impl fmt::Display for ParseErrorKind {
       }
       Self::RestrictedAssignmentIdentifier { name } => {
         write!(f, "'{name}' cannot be assigned in strict code")
+      }
+      Self::DeleteOfIdentifier { name } => {
+        write!(
+          f,
+          "'delete' cannot be applied to identifier '{name}' in strict code"
+        )
       }
       Self::Unsupported(syntax) => syntax.fmt(f),
     }

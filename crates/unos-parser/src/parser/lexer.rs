@@ -39,7 +39,7 @@ fn is_line_terminator(ch: char) -> bool {
 /// 不是 token，但 TypeScript 用它写装饰器；lexer 不区分语言，统一按尚未支持处理。
 fn starts_unsupported_token(ch: char, next: Option<char>) -> bool {
   match ch {
-    '!' | '@' | '`' | '~' => true,
+    '@' | '`' => true,
     // PrivateIdentifier :: # IdentifierName（ES2026 §12.7）。源码起点的 hashbang 由 skip_trivia 处理。
     '#' => next.is_some_and(can_start_identifier),
     _ => false,
@@ -412,7 +412,6 @@ impl<'src> Lexer<'src> {
         '|' => TokenKind::Pipe,
         '^' if self.take_ascii(b'=') => TokenKind::CaretEqual,
         '^' => TokenKind::Caret,
-        // 单独的 `!` 尚未支持，落到最后的分支
         '!' if self.take_ascii(b'=') => {
           if self.take_ascii(b'=') {
             TokenKind::BangEqualEqual
@@ -420,6 +419,8 @@ impl<'src> Lexer<'src> {
             TokenKind::BangEqual
           }
         }
+        '!' => TokenKind::Bang,
+        '~' => TokenKind::Tilde,
         '?' if self.take_ascii(b'?') => {
           if self.take_ascii(b'=') {
             TokenKind::QuestionQuestionEqual

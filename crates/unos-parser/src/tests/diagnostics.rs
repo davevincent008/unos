@@ -108,14 +108,16 @@ fn rejects_reserved_keyword_expression_fragments() {
   // A keyword is not necessarily an identifier reference. These incomplete or
   // misplaced keyword forms are syntax errors; raw null/true/false are supported
   // literals. Keywords that start a valid expression in the full grammar (`this`,
-  // `new`, `typeof`, ...) are tracked as unsupported in pending_support and
-  // checked separately below.
-  let expression_starts = [
-    "class", "delete", "function", "import", "new", "super", "this", "typeof", "void",
-  ];
+  // `new`, ...) are tracked as unsupported in pending_support and checked
+  // separately below. The unary keywords (ES2026 §13.5) need an operand.
+  let expression_starts = ["class", "function", "import", "new", "super", "this"];
+  let unary_keywords = ["delete", "typeof", "void"];
   let prefix = "function f() { return ";
   for name in super::early_errors::UNCONDITIONAL_RESERVED_WORDS.split_whitespace() {
-    if matches!(name, "null" | "true" | "false") || expression_starts.contains(&name) {
+    if matches!(name, "null" | "true" | "false")
+      || expression_starts.contains(&name)
+      || unary_keywords.contains(&name)
+    {
       continue;
     }
     let source = format!("{prefix}{name}; }}");
@@ -143,6 +145,19 @@ fn rejects_reserved_keyword_expression_fragments() {
         ParseErrorKind::Unsupported(UnsupportedSyntax::ExpressionStart(_))
       ),
       "{source}: {error}"
+    );
+  }
+  for name in unary_keywords {
+    let source = format!("{prefix}{name}; }}");
+    let arena = Bump::new();
+    let error = parse(&source, &arena).unwrap_err();
+    assert_eq!(
+      (error.offset, error.kind),
+      (
+        prefix.len() + name.len(),
+        ParseErrorKind::ExpectedExpression
+      ),
+      "{source}"
     );
   }
 }

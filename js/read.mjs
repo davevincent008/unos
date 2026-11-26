@@ -158,7 +158,15 @@ const ASSIGNMENT_OPERATORS = {
     15: ">>=",
     16: ">>>=",
 };
-const UNARY_OPERATORS = { 1: "+", 2: "-" };
+const UNARY_OPERATORS = {
+    1: "+",
+    2: "-",
+    3: "!",
+    4: "~",
+    5: "typeof",
+    6: "void",
+    7: "delete",
+};
 const UPDATE_OPERATORS = {
     1: "prefix ++",
     2: "postfix ++",

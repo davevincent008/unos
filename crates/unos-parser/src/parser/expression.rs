@@ -352,6 +352,11 @@ impl Parser<'_, '_> {
     match self.current_token.kind {
       TokenKind::Plus => self.unary(UnaryOp::Plus),
       TokenKind::Minus => self.unary(UnaryOp::Minus),
+      TokenKind::Bang => self.unary(UnaryOp::LogicalNot),
+      TokenKind::Tilde => self.unary(UnaryOp::BitwiseNot),
+      TokenKind::Typeof => self.unary(UnaryOp::Typeof),
+      TokenKind::Void => self.unary(UnaryOp::Void),
+      TokenKind::Delete => self.unary(UnaryOp::Delete),
       TokenKind::PlusPlus => self.prefix_update(UpdateOp::PrefixIncrement),
       TokenKind::MinusMinus => self.prefix_update(UpdateOp::PrefixDecrement),
       _ => {
@@ -376,6 +381,9 @@ impl Parser<'_, '_> {
     let start = self.current_token.span.start;
     self.advance()?;
     let argument = self.expression_bp(PREFIX_BINDING_POWER, false)?;
+    if operator == UnaryOp::Delete && self.name_context.strict {
+      self.validate_delete_operand(argument)?;
+    }
     let span = Span {
       start,
       end: self.ast.span(argument).end,
@@ -385,6 +393,30 @@ impl Parser<'_, '_> {
         .ast
         .add_node(NodeData::UnaryExpression { operator, argument }, span),
     )
+  }
+
+  /// 严格代码中 `delete` 的操作数不能是标识符引用，只在严格代码中调用。
+  ///
+  /// JavaScript：ES2026 §13.5.1.1 把括号内的标识符也算在内，`delete ((x))` 同样是早期错误。
+  /// TypeScript main（核对时为 `e0fce98e`）`tsc/internal/binder/binder.go` 的
+  /// `checkStrictModeDeleteExpression` 只检查 `expr.Expression.Kind == KindIdentifier`，不跳过
+  /// 括号，且不论上下文都报 TS1102；因此 TS 模式拒绝 `delete x`、接受 `delete (x)`。
+  fn validate_delete_operand(&self, argument: NodeId) -> Result<(), ParseError> {
+    let mut operand = argument;
+    if self.options.language == Language::JavaScript {
+      while let NodeData::ParenthesizedExpression { expression } = self.ast.data(operand) {
+        operand = expression;
+      }
+    }
+    match self.ast.data(operand) {
+      NodeData::Identifier { text } => Err(self.restricted_target(
+        operand,
+        ParseErrorKind::DeleteOfIdentifier {
+          name: self.ast.text(text).to_owned(),
+        },
+      )),
+      _ => Ok(()),
+    }
   }
 
   fn prefix_update(&mut self, operator: UpdateOp) -> Result<NodeId, ParseError> {
@@ -578,6 +610,14 @@ impl Parser<'_, '_> {
         {
           return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
         }
+        // TypeScript 的非空断言 `a!`：parser.go 的 `parseMemberExpressionRest` 在没有 `?.` 且
+        // `!` 之前没有换行时生成 NonNullExpression。JavaScript 中这里的 `!` 是语法错误。
+        TokenKind::Bang
+          if self.options.language == Language::TypeScript
+            && !self.current_token.line_break_before =>
+        {
+          return Err(self.unsupported(UnsupportedSyntax::Operator(TokenKind::Bang)));
+        }
         _ => return Ok(expression),
       };
     }
@@ -770,16 +810,13 @@ impl Parser<'_, '_> {
       TokenKind::Await if self.options.source_type == SourceType::Module && !self.in_function => {
         Err(self.unsupported(UnsupportedSyntax::ExpressionStart(TokenKind::Await)))
       }
-      // 完整语法中可以开始表达式、但尚未支持的 token：`this`、`new`、关键字一元运算符、函数和类
-      // 表达式、`super`、`import`、对象、数组和正则字面量。必须位于名称分支之前，否则未转义的
-      // 关键字会被当成保留字名称，报告确定的语法错误。
+      // 完整语法中可以开始表达式、但尚未支持的 token：`this`、`new`、函数和类表达式、`super`、
+      // `import`、对象、数组和正则字面量。必须位于名称分支之前，否则未转义的关键字会被当成
+      // 保留字名称，报告确定的语法错误。
       // 表达式开头按 InputElementRegExp 扫描，`/` 和 `/=` 都开始正则字面量（ES2026 §12、§12.9.5，
       // 如 `/=/`）；tsc 的 parsePrimaryExpression 对 SlashToken 和 SlashEqualsToken 都调用 reScanSlashToken。
       kind @ (TokenKind::This
       | TokenKind::New
-      | TokenKind::Typeof
-      | TokenKind::Void
-      | TokenKind::Delete
       | TokenKind::Function
       | TokenKind::Class
       | TokenKind::Super
