@@ -307,6 +307,22 @@ impl<'src, 'arena> Ast<'src, 'arena> {
           fields[0] = argument.map_or(NO_NODE, |id| id.0);
           WireTag::ReturnStatement
         }
+        NodeData::StaticMemberExpression { object, property } => {
+          fields[0] = object.0;
+          fields[1] = property.0;
+          WireTag::StaticMemberExpression
+        }
+        NodeData::ComputedMemberExpression { object, property } => {
+          fields[0] = object.0;
+          fields[1] = property.0;
+          WireTag::ComputedMemberExpression
+        }
+        NodeData::CallExpression { callee, arguments } => {
+          fields[0] = callee.0;
+          fields[1] = arguments.start;
+          fields[2] = arguments.len;
+          WireTag::CallExpression
+        }
       };
 
       // 先在栈上拼好整条定长记录，再一次追加，每条记录只检查一次容量。

@@ -115,6 +115,11 @@ fn main() {
       options: typescript,
     },
     Workload {
+      name: "members-js",
+      source: "var a = b.c[d](e, f.g);\n".repeat(20_000),
+      options: javascript,
+    },
+    Workload {
       name: "params-mjs",
       source: many_parameters,
       options: module,

@@ -54,6 +54,8 @@ pub enum ParseErrorKind {
   },
   /// 当前位置缺少表达式。
   ExpectedExpression,
+  /// 成员访问的 `.` 之后缺少属性名。
+  ExpectedPropertyName,
   /// 当前位置缺少类型。
   ExpectedType,
   /// 接口属性后缺少分隔符。
@@ -92,7 +94,7 @@ impl ParseErrorKind {
   ///
   /// let arena = Bump::new();
   /// // 合法但尚未支持的语法
-  /// assert!(!parse("var a = b.c;", &arena).unwrap_err().kind.is_syntax_error());
+  /// assert!(!parse("var a = b?.c;", &arena).unwrap_err().kind.is_syntax_error());
   /// // 确定非法的输入
   /// assert!(parse("var a = ;", &arena).unwrap_err().kind.is_syntax_error());
   /// ```
@@ -110,9 +112,9 @@ impl ParseErrorKind {
 /// 支持对应语法后，相应变体会被移除：输入改为生成 AST，或报告确定的语法错误。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnsupportedSyntax {
-  /// 以该字符开头的 token 还不能扫描，例如 `[`、`.`、`?`、`@`、私有名称的 `#`。
+  /// 以该字符开头的 token 还不能扫描，例如 `...`、`?`、`@`、私有名称的 `#`。
   Character(char),
-  /// 十进制整数以外的数字字面量：BigInt、指数、数字分隔符，以及 `0x`、`0o`、`0b` 前缀。
+  /// 十进制整数以外的数字字面量：小数、BigInt、指数、数字分隔符，以及 `0x`、`0o`、`0b` 前缀。
   NumericLiteral,
   /// 以 `0` 开头的多位数字，例如 `0123`、`08`（Annex B，严格模式下非法）。
   LeadingZeroLiteral,
@@ -142,7 +144,7 @@ pub enum UnsupportedSyntax {
   Operator(TokenKind),
   /// 以该 token 开头的表达式，例如 `this`、`new`、对象字面量、正则字面量、模块顶层的 `await`。
   ExpressionStart(TokenKind),
-  /// 表达式之后的该 token 可能延续表达式，例如调用的 `(`、逗号表达式。
+  /// 表达式之后的该 token 可能延续表达式，例如逗号表达式的 `,`。
   ExpressionContinuation(TokenKind),
   /// 箭头函数，包括 async 箭头函数。
   ArrowFunction,
@@ -203,6 +205,7 @@ impl fmt::Display for ParseErrorKind {
         write!(f, "expected {expected}, found {found}")
       }
       Self::ExpectedExpression => f.write_str("expected expression"),
+      Self::ExpectedPropertyName => f.write_str("expected a property name after `.`"),
       Self::ExpectedType => f.write_str("expected a type"),
       Self::ExpectedMemberSeparator => {
         f.write_str("expected a semicolon, comma, line break, or closing brace after property")
@@ -359,7 +362,7 @@ mod tests {
       ParseErrorKind::SourceTooLarge,
       ParseErrorKind::NestingTooDeep { limit: 1 },
       ParseErrorKind::Unsupported(UnsupportedSyntax::Statement),
-      ParseErrorKind::Unsupported(UnsupportedSyntax::Character('[')),
+      ParseErrorKind::Unsupported(UnsupportedSyntax::Character('?')),
     ] {
       assert!(!kind.is_syntax_error(), "{kind:?}");
     }

@@ -275,7 +275,7 @@ fn rejects_direct_eval_and_arguments_updates_in_typescript() {
 }
 
 #[test]
-fn typescript_update_operands_continued_by_a_call_are_unsupported() {
+fn typescript_updates_of_members_reached_through_eval_or_arguments() {
   // ES2026 §13.3 and §13.4. In TypeScript main, parseUpdateExpression
   // (tsc/internal/parser/parser.go) takes a LeftHandSideExpression, and the binder's
   // checkStrictModeEvalOrArguments (tsc/internal/binder/binder.go) checks a direct identifier.
@@ -283,18 +283,12 @@ fn typescript_update_operands_continued_by_a_call_are_unsupported() {
   for source in [
     "var a = ++eval(1).x;",
     "var a = --arguments(1).x;",
-    r"var a = ++eval(1).x;",
+    "var a = eval.x++;",
+    "var a = f()++;",
   ] {
-    let error = parse_ts(source, &arena).unwrap_err();
-    assert!(!error.kind.is_syntax_error(), "{source:?}: {error}");
-    assert_eq!(
-      (error.offset, error.kind),
-      (
-        source.find("(1)").unwrap(),
-        ParseErrorKind::Unsupported(UnsupportedSyntax::ExpressionContinuation(TokenKind::LParen)),
-      ),
-      "{source:?}"
-    );
+    if let Err(error) = parse_ts(source, &arena) {
+      panic!("{source:?}: {error}");
+    }
   }
 }
 
@@ -376,6 +370,23 @@ fn pending_typescript_forms() {
       TypeMember(TokenKind::String),
     ),
     ("interface I { 0: string }", 14, TypeMember(Number)),
+    // parser.go (parseIndexSignatureDeclaration, parsePropertyName with a computed name).
+    (
+      "interface I { [k: string]: number }",
+      14,
+      TypeMember(TokenKind::LBracket),
+    ),
+    (
+      "interface I { a: string\n[k: string]: number }",
+      24,
+      TypeMember(TokenKind::LBracket),
+    ),
+    // parser.go (parsePostfixTypeOrHigher): a same-line `[` continues the type. parseNonArrayType:
+    // a keyword followed by `.` is a qualified type reference.
+    ("interface I { a: string[] }", 23, Type),
+    ("interface I { a: string.x }", 23, Type),
+    ("interface I { a: string\n.x }", 24, Type),
+    ("interface I { a: [string] }", 17, Type),
     ("interface I { a: Foo }", 17, Type),
     ("interface I { a: 'x' }", 17, Type),
     ("interface I { a: -1 }", 17, Type),
@@ -436,6 +447,34 @@ fn pending_typescript_forms() {
       25,
       UnsupportedSyntax::ArrowFunction,
     ),
+    // ES2026 §15.9 CoverCallExpressionAndAsyncArrowHead parses `async (…)` as a call first;
+    // parser.go (isParenthesizedArrowFunctionExpression) also accepts TypeScript parameter
+    // annotations, return types and modifiers there.
+    (
+      "var a = async (x: number) => x;",
+      16,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    (
+      "var a = async (x): number => x;",
+      17,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    (
+      "var a = async (): void => 1;",
+      16,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    (
+      "var a = async (public x) => x;",
+      15,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    (
+      "var a = async (readonly x) => x;",
+      24,
+      UnsupportedSyntax::ArrowFunction,
+    ),
     ("var f = (a)\n: number => a;", 12, TopLevelStatement),
     // TS2369 comes from checkParameter (checker.go), not from a grammar check. TypeScript main:
     // tsc/testdata/baselines/reference/compiler/ParameterList4.errors.txt
@@ -445,6 +484,43 @@ fn pending_typescript_forms() {
     ("function f(readonly a) {}", 11, Parameter(Ident)),
     ("function f(override a) {}", 11, Parameter(Ident)),
     ("function f(public readonly a) {}", 11, Parameter(Ident)),
+    // parser.go (nextIsParenthesizedArrowFunctionExpression): `(` followed by a modifier and an
+    // identifier is an arrow function; the modifiers again only draw TS2369.
+    (
+      "var f = (public a) => 1;",
+      9,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    (
+      "var f = (private a, b) => 1;",
+      9,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    (
+      "var f = (protected a) => 1;",
+      9,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    (
+      "var f = (readonly a) => 1;",
+      9,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    (
+      "var f = (override a) => 1;",
+      9,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    (
+      "var f = (public readonly a) => 1;",
+      9,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    (
+      "function g() { return (public a) => a; }",
+      23,
+      UnsupportedSyntax::ArrowFunction,
+    ),
     // parser.go (parsePrimaryExpression, nextTokenIsFunctionKeywordOnSameLine).
     (
       "var a = async function () {};",
@@ -626,4 +702,31 @@ fn rejects_invalid_parameter_modifiers() {
   // Without a following name, `readonly` and `override` are ordinary parameter names.
   let arena = Bump::new();
   assert!(parse_ts("function f(readonly, override) {}", &arena).is_ok());
+}
+
+#[test]
+fn modifiers_in_parentheses_that_are_not_arrow_parameters() {
+  // TypeScript main parser.go (nextIsParenthesizedArrowFunctionExpression) does not treat
+  // `(modifier as …` as an arrow function (microsoft/TypeScript#44466), so `public` is parsed
+  // as an expression and is a strict-mode reserved word (binder.go checkContextualIdentifier).
+  // JavaScript mode rejects parameter modifiers, which are TypeScript-only syntax.
+  let arena = Bump::new();
+  let source = "var a = (public as T);";
+  let error = parse_ts(source, &arena).unwrap_err();
+  assert_eq!(
+    (error.offset, error.kind),
+    (
+      9,
+      ParseErrorKind::ReservedWordAsIdentifier {
+        name: "public".to_owned()
+      }
+    )
+  );
+  // `readonly` is not reserved: `(readonly)` is an ordinary parenthesized identifier.
+  parse_ts("var a = (readonly);", &arena).unwrap();
+  for source in ["var f = (public a) => 1;", "var f = (readonly a) => 1;"] {
+    let error = parse_js(source, &arena).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+    assert_eq!(error.offset, source.find(" a)").unwrap() + 1, "{source:?}");
+  }
 }

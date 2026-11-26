@@ -6,6 +6,7 @@ mod early_errors;
 mod expressions;
 mod identifiers;
 mod js_wire;
+mod members_and_calls;
 mod nulls;
 mod numbers;
 mod pending_support;

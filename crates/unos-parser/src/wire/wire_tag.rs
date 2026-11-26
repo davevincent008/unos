@@ -42,4 +42,7 @@ wire_tags! {
   KeywordType = 15,
   UpdateExpression = 16,
   VariableDeclarator = 17,
+  StaticMemberExpression = 18,
+  ComputedMemberExpression = 19,
+  CallExpression = 20,
 }

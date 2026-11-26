@@ -41,10 +41,10 @@ impl Parser<'_, '_> {
   }
 
   fn property_signature(&mut self) -> Result<NodeId, ParseError> {
-    // 字符串或数字属性名、调用签名
+    // 字符串或数字属性名、调用签名、计算属性名或索引签名
     if matches!(
       self.current_token.kind,
-      TokenKind::String | TokenKind::Number | TokenKind::LParen
+      TokenKind::String | TokenKind::Number | TokenKind::LParen | TokenKind::LBracket
     ) {
       return Err(self.unsupported(UnsupportedSyntax::TypeMember(self.current_token.kind)));
     }
@@ -109,6 +109,15 @@ impl Parser<'_, '_> {
       _ => return Err(self.error(ParseErrorKind::ExpectedType)),
     };
     self.advance()?;
+    // parser.go 的 parseNonArrayType：关键字后紧跟 `.` 时（不论换行）按限定名的类型引用解析，
+    // 如 `string.x`；parsePostfixTypeOrHigher：同一行的 `[` 开始数组类型或索引访问类型。
+    // 换行后的 `[` 不延续类型，而是开始下一个成员。
+    let token = self.current_token;
+    if token.kind == TokenKind::Dot
+      || (token.kind == TokenKind::LBracket && !token.line_break_before)
+    {
+      return Err(self.unsupported(UnsupportedSyntax::Type));
+    }
     Ok(self.ast.add_node(NodeData::KeywordType { kind }, span))
   }
 
@@ -130,6 +139,7 @@ impl Parser<'_, '_> {
       | TokenKind::Number
       | TokenKind::LBrace
       | TokenKind::LParen
+      | TokenKind::LBracket
       | TokenKind::Void
       | TokenKind::Null
       | TokenKind::This

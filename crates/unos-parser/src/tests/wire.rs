@@ -288,6 +288,43 @@ fn encodes_update_operands_positions_and_spans() {
 }
 
 #[test]
+fn encodes_member_and_call_expressions() {
+  let source = "var x = a.b[c](d, 1);";
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+
+  // 每行是 tag、start、end，以及 6 个 payload 字。
+  let records: [[u32; 9]; 12] = [
+    [3, 4, 5, 0, 4, 1, 0, 0, 0],
+    [3, 8, 9, 0, 8, 1, 0, 0, 0],
+    [3, 10, 11, 0, 10, 1, 0, 0, 0],
+    [18, 8, 11, 1, 2, 0, 0, 0, 0],
+    [3, 12, 13, 0, 12, 1, 0, 0, 0],
+    [19, 8, 14, 3, 4, 0, 0, 0, 0],
+    [3, 15, 16, 0, 15, 1, 0, 0, 0],
+    [8, 18, 19, 0, 0x3ff0_0000, 0, 0, 0, 0],
+    [20, 8, 20, 5, 0, 2, 0, 0, 0],
+    [17, 4, 20, 0, 8, 0, 0, 0, 0],
+    [5, 0, 21, 1, 2, 1, 0, 0, 0],
+    [1, 0, 21, 3, 1, 0, 0, 0, 0],
+  ];
+
+  let mut expected = b"RYA1".to_vec();
+  // version、nodes、extras、pool bytes、root。
+  for word in [1u32, 12, 4, 0, 11] {
+    expected.extend_from_slice(&word.to_le_bytes());
+  }
+  for word in records.into_iter().flatten() {
+    expected.extend_from_slice(&word.to_le_bytes());
+  }
+  // 实参列表、变量声明项列表、顶层列表依次存入 extras。
+  for id in [6u32, 7, 9, 10] {
+    expected.extend_from_slice(&id.to_le_bytes());
+  }
+  assert_eq!(ast.to_wire_bytes().unwrap(), expected);
+}
+
+#[test]
 fn readme_wire_tables_list_every_tag() {
   // README.md and README.zh-CN.md document the wire contract; keep their tag tables in sync
   // with `WireTag`, the single source of tag numbers.

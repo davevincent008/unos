@@ -151,7 +151,9 @@ impl Parser<'_, '_> {
   /// 解析一个参数。当前只支持标识符；完整语法中其他合法的参数开头报尚未支持。
   fn parameter(&mut self) -> Result<NodeId, ParseError> {
     match self.current_token.kind {
-      TokenKind::LBrace => Err(self.unsupported(UnsupportedSyntax::BindingPattern)),
+      TokenKind::LBrace | TokenKind::LBracket => {
+        Err(self.unsupported(UnsupportedSyntax::BindingPattern))
+      }
       // 只在逗号之后到达这里：尾逗号（ES2026 §15.1 FormalParameters）
       TokenKind::RParen => Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::RParen))),
       // TypeScript 的 `this` 参数
@@ -172,7 +174,7 @@ impl Parser<'_, '_> {
   /// 构造函数之外的参数属性只有 checker.go 的 `checkParameter` 报告 TS2369，不是语法诊断。
   /// 后面的名称必须能作绑定名：`public {a}`、`readonly public a` 等由 grammarchecks.go 报告
   /// 语法诊断，仍按语法错误处理。含转义的名称不在这里解码，视为可以。
-  fn at_parameter_modifier(&self) -> bool {
+  pub(super) fn at_parameter_modifier(&self) -> bool {
     if !matches!(
       self.ast.source_text(self.current_token.span),
       "public" | "private" | "protected" | "readonly" | "override"

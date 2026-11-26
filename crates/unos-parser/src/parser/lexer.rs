@@ -39,7 +39,7 @@ fn is_line_terminator(ch: char) -> bool {
 /// 不是 token，但 TypeScript 用它写装饰器；lexer 不区分语言，统一按尚未支持处理。
 fn starts_unsupported_token(ch: char, next: Option<char>) -> bool {
   match ch {
-    '!' | '.' | '<' | '>' | '?' | '@' | '[' | ']' | '`' | '~' => true,
+    '!' | '<' | '>' | '?' | '@' | '`' | '~' => true,
     // PrivateIdentifier :: # IdentifierName（ES2026 §12.7）。源码起点的 hashbang 由 skip_trivia 处理。
     '#' => next.is_some_and(can_start_identifier),
     _ => false,
@@ -256,6 +256,14 @@ impl<'src> Lexer<'src> {
       });
     }
 
+    // ES2026 §12.9.3：数字后的 `.` 属于小数（`1.5`、`1.`、`1.e3`），不是成员访问；`1..x` 是 `1.` 后接
+    // `.x`。小数尚未支持。成员访问要写成 `1 .x`。
+    if self.peek() == Some('.') {
+      return Err(self.err(ParseErrorKind::Unsupported(
+        UnsupportedSyntax::NumericLiteral,
+      )));
+    }
+
     if let Some(next) = self.peek().filter(|&ch| can_start_identifier(ch)) {
       // ES2026 §12.9.3：数字字面量后不能紧跟 IdentifierStart。`n`（BigInt）、`e`/`E`（指数）、
       // `_`（数字分隔符）和单独 `0` 之后的进制前缀可能组成尚未支持的合法字面量。
@@ -330,6 +338,22 @@ impl<'src> Lexer<'src> {
         ',' => TokenKind::Comma,
         ';' => TokenKind::Semi,
         ':' => TokenKind::Colon,
+        '[' => TokenKind::LBracket,
+        ']' => TokenKind::RBracket,
+        // `.5` 是小数（ES2026 §12.9.3 DecimalLiteral），`...` 是展开运算符，都尚未支持
+        '.' if self.peek().is_some_and(|ch| ch.is_ascii_digit()) => {
+          return Err(ParseError {
+            offset: start,
+            kind: ParseErrorKind::Unsupported(UnsupportedSyntax::NumericLiteral),
+          });
+        }
+        '.' if self.source[self.cursor..].starts_with("..") => {
+          return Err(ParseError {
+            offset: start,
+            kind: ParseErrorKind::Unsupported(UnsupportedSyntax::Character('.')),
+          });
+        }
+        '.' => TokenKind::Dot,
         '=' if self.take_ascii(b'>') => TokenKind::Arrow,
         '=' if self.take_ascii(b'=') => {
           if self.take_ascii(b'=') {
