@@ -107,15 +107,12 @@ fn other_numeric_literal_forms() {
 
 #[test]
 fn expression_starts() {
-  // ES2026 §13.2 PrimaryExpression and §13.5 UnaryExpression. Each keyword or
-  // punctuator below starts a valid expression in a Script.
-  use TokenKind::{Delete, Function, Import, LBrace, New, Slash, SlashEqual, Typeof, Void};
+  // ES2026 §13.2 PrimaryExpression. Each keyword or punctuator below starts a
+  // valid expression in a Script.
+  use TokenKind::{Function, Import, LBrace, New, Slash, SlashEqual};
   let prefix = "var a = ";
   for (expression, kind) in [
     ("new B", New),
-    ("typeof b", Typeof),
-    ("void 0", Void),
-    ("delete b", Delete),
     ("function () {}", Function),
     ("import('m')", Import),
     ("{}", LBrace),
@@ -344,13 +341,28 @@ fn html_close_comments_only_in_javascript_scripts() {
 }
 
 #[test]
-fn logical_not_and_bitwise_not_operators() {
-  // ES2026 §13.5 UnaryExpression: `!` and `~` are not scanned yet.
-  for (source, needle) in [("var a = !b;", '!'), ("var a = b && ~c;", '~')] {
-    assert_current_error(
-      source,
-      source.find(needle).unwrap(),
-      UnsupportedSyntax::Character(needle),
+fn typescript_non_null_assertion() {
+  // TypeScript main tsc/internal/parser/parser.go (parseMemberExpressionRest):
+  // `!` after a member expression on the same line is a NonNullExpression.
+  let options = ParseOptions {
+    language: Language::TypeScript,
+    ..ParseOptions::default()
+  };
+  for source in [
+    "var a = b!;",
+    "var a = b!.c;",
+    "var a = b.c!(d);",
+    "b! = c;",
+  ] {
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, options).unwrap_err();
+    assert_eq!(
+      (error.offset, error.kind),
+      (
+        source.find('!').unwrap(),
+        ParseErrorKind::Unsupported(UnsupportedSyntax::Operator(TokenKind::Bang))
+      ),
+      "{source:?}"
     );
   }
 }

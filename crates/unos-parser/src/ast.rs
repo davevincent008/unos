@@ -123,10 +123,16 @@ impl BinaryOp {
   }
 }
 
+/// 一元运算符（ES2026 §13.5 UnaryExpression）。`await` 需要 `[Await]` 上下文，尚未支持。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnaryOp {
   Plus,
   Minus,
+  LogicalNot,
+  BitwiseNot,
+  Typeof,
+  Void,
+  Delete,
 }
 
 impl UnaryOp {
@@ -134,6 +140,11 @@ impl UnaryOp {
     match self {
       Self::Plus => "+",
       Self::Minus => "-",
+      Self::LogicalNot => "!",
+      Self::BitwiseNot => "~",
+      Self::Typeof => "typeof",
+      Self::Void => "void",
+      Self::Delete => "delete",
     }
   }
 }

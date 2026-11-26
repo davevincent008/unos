@@ -167,6 +167,11 @@ impl UnaryOp {
     match self {
       Self::Plus => 1,
       Self::Minus => 2,
+      Self::LogicalNot => 3,
+      Self::BitwiseNot => 4,
+      Self::Typeof => 5,
+      Self::Void => 6,
+      Self::Delete => 7,
     }
   }
 }

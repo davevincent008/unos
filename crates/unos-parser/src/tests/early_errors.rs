@@ -472,6 +472,61 @@ mod module_code {
   }
 
   #[test]
+  fn strict_code_cannot_delete_identifier_references() {
+    // ES2026 §13.5.1.1：严格代码中 `delete` 的操作数不能是 IdentifierReference，括号内的也不行。
+    // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/expressions/delete/identifier-strict.js
+    // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/expressions/delete/identifier-strict-recursive.js
+    //
+    // TypeScript main（核对时为 `e0fce98e`）tsc/internal/binder/binder.go 的
+    // `checkStrictModeDeleteExpression` 只检查直接操作数是否为 Identifier，不跳过括号，也不看
+    // `"use strict"`：tsc/testdata/baselines/reference/compiler/deleteOperator1.errors.txt 中
+    // 没有指令的文件同样报 TS1102。因此 TS 模式接受 `delete (x)`，与 JS 严格代码不同。
+    // parserStrictMode16.errors.txt：`delete 1`、`delete this` 只有类型诊断 TS2703。
+    let delete_of = |name: &str| ParseErrorKind::DeleteOfIdentifier {
+      name: name.to_owned(),
+    };
+    let module = options(Language::JavaScript, SourceType::Module);
+    for (source, offset, name) in [
+      ("delete x;", 7, "x"),
+      ("delete ((x));", 9, "x"),
+      ("var a = !delete x;", 16, "x"),
+      ("function f(a) { return delete a; }", 30, "a"),
+      ("delete eval;", 7, "eval"),
+    ] {
+      let error = parse_error(source, module);
+      assert_eq!(
+        (error.offset, error.kind),
+        (offset, delete_of(name)),
+        "{source:?}"
+      );
+    }
+    for source in [
+      "delete x.y;",
+      "delete x[0];",
+      "delete (x).y;",
+      "delete 1;",
+      "delete x();",
+    ] {
+      assert_parses(source, module);
+    }
+
+    for source_type in [SourceType::Script, SourceType::Module] {
+      let typescript = options(Language::TypeScript, source_type);
+      let error = parse_error("delete x;", typescript);
+      assert_eq!((error.offset, error.kind), (7, delete_of("x")));
+      for source in ["delete (x);", "delete ((x));", "delete x.y;", "delete 1;"] {
+        assert_parses(source, typescript);
+      }
+    }
+
+    // 非严格的 Script 中都合法。
+    let script = options(Language::JavaScript, SourceType::Script);
+    for source in ["delete x;", "delete ((x));", "delete eval;"] {
+      assert_parses(source, script);
+    }
+  }
+
+  #[test]
   fn source_type_does_not_change_the_ast() {
     let source = "var x = 1 + y; function f(a) { return a; }";
     let script_arena = Bump::new();

@@ -85,7 +85,7 @@ GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发�
 | 基本表达式 | 标识符、字符串、十进制整数、`null`、`true`、`false` 和括号表达式                                        |
 | 二元表达式 | `+`、`-`、`*`、`/`、`%`、`**`、`<<`、`>>`、`>>>`、`<`、`>`、`<=`、`>=`、`in`、`instanceof`、`==`、`!=`、`===`、`!==`、`&`、`^`、`\|`、`&&`、`\|\|`、`??` |
 | 成员访问与调用 | `a.b`（属性名可以是保留字）、`a[b]` 和 `f(a, b)`（可带尾逗号），可以任意链式组合。可选链、`new`、`super`、展开实参和类型实参待支持。 |
-| 一元表达式 | 前缀 `+` 和 `-`                                                                                         |
+| 一元表达式 | 前缀 `+`、`-`、`!`、`~`、`typeof`、`void` 和 `delete`。`await` 和 TypeScript 的非空断言 `a!` 待支持。 |
 | 更新表达式 | 前置 `++a`、`--a` 和后置 `a++`、`a--` |
 | 赋值、条件与逗号 | `=`，复合赋值 `+=` `-=` `*=` `/=` `%=` `**=` `<<=` `>>=` `>>>=` `&=` `\|=` `^=`，逻辑赋值 `&&=` `\|\|=` `??=`，`a ? b : c`，以及逗号表达式 `a, b`。解构赋值待支持。 |
 | 空白与注释 | ECMAScript 空白和行终止符、`//` 行注释、`/*…*/` 块注释，以及源码起点的 hashbang；token 保留前方换行信息 |
@@ -105,15 +105,19 @@ result = a ? scale(a++) : 0, a += 1;
 
 表达式使用基于绑定强度的静态 Pratt parser。除 `**` 外，二元运算符均左结合。`??` 与 `||`、`&&` 混用须加括号，否则报告 `MixedNullishCoalescing`；TypeScript 模式与 tsc 一致，接受 `a && b ?? c ?? d` 等 ES2026 拒绝的少数形式。
 
-TypeScript 模式下，操作数之后的 `<`、`<<` 可能开始类型实参，例如 `f<T>(x)`。parser 仿照 tsc 的 `tryParseTypeArgumentsInExpression`，用有界的 token 前瞻判断，不回溯。`i < n`、`a < b > c`、`a < b ? c : d`、`x << 1` 等输入解析为比较或移位；tsc 会读成类型实参、或前瞻无法排除类型实参的输入报告 `Unsupported(TypeArguments)`。JavaScript 模式下 `<` 一律是运算符。
+TypeScript 模式下，操作数之后的 `<`、`<<` 可能开始类型实参，例如 `f<T>(x)`。parser 仿照 tsc 的 `tryParseTypeArgumentsInExpression`，用有界的 token 前瞻判断，不回溯。`i < n`、`a < b > c`、`a < b ? c : d`、`a < !b`、`x << 1` 等输入解析为比较或移位；tsc 会读成类型实参、或前瞻无法排除类型实参的输入报告 `Unsupported(TypeArguments)`。JavaScript 模式下 `<` 一律是运算符。
 
 赋值和条件运算符的绑定强度低于全部二元运算符，均右结合；逗号表达式存为一个扁平的 `SequenceExpression`。两种模式下赋值的左侧都须是 LeftHandSideExpression，`a + b = c`、`++a = 1` 是语法错误。JavaScript 模式还要求左侧是简单目标（标识符或成员表达式，可以带括号），否则报告 `InvalidAssignmentTarget`；严格代码中给 `eval`、`arguments` 赋值报告 `RestrictedAssignmentIdentifier`。`f() = 1`、`f() += 1` 这样的调用只在非严格的 Script 代码中按 ES2026 §8.6.4 的 web-compat 规则接受，逻辑赋值一律拒绝。TypeScript 模式把 TS2364 等目标诊断留给类型检查器，只拒绝直接以 `eval`、`arguments` 为目标的赋值。TypeScript 模式与 tsc 一致：`??` 直接作赋值或逗号的操作数时不检查混用，例如 `x = a && b ?? c`。
+
+不带括号的一元表达式不能作 `**` 的左操作数：`-2 ** 2`、`!a ** b` 被拒绝，`(-2) ** 2`、`-(2 ** 2)` 和 `2 ** -2` 被接受。
+
+严格的 JavaScript 代码中，`delete x` 报告 `DeleteOfIdentifier`，带括号的标识符如 `delete ((x))` 同样报告（ES2026 §13.5.1.1）。TypeScript 模式按 binder 的 `checkStrictModeDeleteExpression`，拒绝 `delete x`、接受 `delete (x)`。`delete 1` 等非引用操作数在两种模式下都接受。TypeScript 模式下，与操作数同一行的后置 `!` 是非空断言，报告为未支持的运算符；JavaScript 中它是语法错误。
 
 `++` 和 `--` 都生成 `UpdateExpression`，可以作为 `**` 的左操作数，例如 `--a ** 2` 和 `a++ ** 2`。后置更新运算符须与操作数在同一行，注释里的换行也算。前置更新运算符可以与操作数分行。在当前 JavaScript 子集里，操作数须为标识符或成员表达式，可以带括号。`f()++` 这样的调用只在非严格的 Script 代码中按 ES2026 §8.6.4 的 web-compat 规则接受，严格代码拒绝。TypeScript 模式接受 `++1`、`1--` 这样的语法形式，TS2357 等操作数诊断由类型检查器负责。按 binder 的严格模式语法规则，TypeScript 模式拒绝直接以 `eval` 或 `arguments` 为操作数的更新表达式。
 
 Lexer 会将相邻的 `++`、`--` 识别为完整 token。加上空格后，`+ +2` 和 `- -2` 都使用两个一元运算符。Lexer 同样按最长匹配识别其他运算符。`?.` 只在后面不是十进制数字时才是可选链 token，`a?.5:1` 是条件表达式。出现在表达式操作数之后的 `=>` 和可选链 `?.` 报告为未支持的运算符。Lexer 与 tsc 的 scanner 一样，总是把 `>` 扫描成单个 token；在运算符位置，parser 把它与紧随其后的 `>`、`=` 重新扫描成 `>=`、`>>`、`>>>`、`>>=` 或 `>>>=`，因此 `a > = b` 是语法错误。表达式开头的 `/` 和 `/=` 开始正则字面量（如 `/=/`），正则字面量待支持，报告为未支持的表达式开头。
 
-表达式和块语句默认最多嵌套 `DEFAULT_MAX_NESTING_DEPTH`（256）层。最外层表达式算一层，每个括号分组、前置 `+`、`-`、`++` 或 `--` 的操作数、`**` 的右操作数、计算成员的索引和每个调用实参再各加一层；每个块语句也加一层，块内的表达式在块的层数上继续累计。后置更新表达式和成员访问、调用链沿用操作数所在的层数。更深的输入返回 `NestingTooDeep`，不会耗尽调用栈；设置 `ParseOptions::max_nesting_depth` 后传给 `parse_with_options` 可调整上限。左结合运算的长链（如 `1 + 2 + 3 + …`）不累计层数，所以 AST 深度不受这个上限约束：长链会形成同样深的左子树，因此调试打印另设 `DEFAULT_TREE_DEPTH`（256）层上限，更深的子树打印为 `…`；Rust 端用 `ast.tree().max_depth(n)`、JavaScript 端用 `node js/read.mjs --max-depth N` 调整层数。调高任何一项上限都需要相应更大的调用栈。
+表达式和块语句默认最多嵌套 `DEFAULT_MAX_NESTING_DEPTH`（256）层。最外层表达式算一层，每个括号分组、前置一元或更新运算符的操作数、`**` 的右操作数、计算成员的索引和每个调用实参再各加一层；每个块语句也加一层，块内的表达式在块的层数上继续累计。后置更新表达式和成员访问、调用链沿用操作数所在的层数。更深的输入返回 `NestingTooDeep`，不会耗尽调用栈；设置 `ParseOptions::max_nesting_depth` 后传给 `parse_with_options` 可调整上限。左结合运算的长链（如 `1 + 2 + 3 + …`）不累计层数，所以 AST 深度不受这个上限约束：长链会形成同样深的左子树，因此调试打印另设 `DEFAULT_TREE_DEPTH`（256）层上限，更深的子树打印为 `…`；Rust 端用 `ast.tree().max_depth(n)`、JavaScript 端用 `node js/read.mjs --max-depth N` 调整层数。调高任何一项上限都需要相应更大的调用栈。
 
 空白与注释保留原始源码的字节位置。LF、CR、LS、PS 均作为行终止符；CRLF 一次消费，但源码范围仍占两个字节。块注释中的换行会计入下一枚 token 的换行标志，包括 EOF。块注释不嵌套。Hashbang 只允许出现在字节位置 0，前方不能有 BOM 或空白。
 
@@ -170,7 +174,7 @@ UTF-8 字符串池字节
 | 9 | `NullLiteral` | 六个字均为零 |
 | 10 | `BooleanLiteral` | 第一个字为 `0` 或 `1` |
 | 11 | `ParenthesizedExpression` | `[expression_id]` |
-| 12 | `UnaryExpression` | `[argument_id, operator]`；`1 = +`、`2 = -` |
+| 12 | `UnaryExpression` | `[argument_id, operator]`；`1 = +`、`2 = -`、`3 = !`、`4 = ~`、`5 = typeof`、`6 = void`、`7 = delete` |
 | 13 | `InterfaceDeclaration` | `[name_id, members_start, members_count]` |
 | 14 | `PropertySignature` | `[name_id, type_id]` |
 | 15 | `KeywordType` | `1 = string`, `2 = number`, `3 = boolean` |

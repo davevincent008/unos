@@ -197,7 +197,7 @@ fn lexes_boolean_tokens() {
 fn reports_unsupported_token_starts() {
   // These characters start valid tokens in the full grammar: punctuators, template and private
   // names (ES2026 §12.7, §12.8), plus TypeScript decorators for `@`.
-  for source in ["!", "! =", "...", "@", "`", "~", "#x", r"#\u0061"] {
+  for source in ["...", "@", "`", "#x", r"#\u0061"] {
     let error = Lexer::new(source).next().unwrap_err();
     let character = source.chars().next().unwrap();
     assert_eq!(
@@ -330,11 +330,11 @@ fn lexes_arithmetic_operators_with_spans() {
 #[test]
 fn operator_tokens_use_longest_match_without_crossing_spaces() {
   use TokenKind::{
-    Ampersand, AmpersandAmpersand, AmpersandAmpersandEqual, AmpersandEqual, Arrow, BangEqual,
+    Ampersand, AmpersandAmpersand, AmpersandAmpersandEqual, AmpersandEqual, Arrow, Bang, BangEqual,
     BangEqualEqual, Caret, CaretEqual, Equal, EqualEqual, EqualEqualEqual, Minus, MinusEqual,
     MinusMinus, Percent, PercentEqual, Pipe, PipeEqual, PipePipe, PipePipeEqual, Plus, PlusEqual,
     PlusPlus, Question, QuestionDot, QuestionQuestion, QuestionQuestionEqual, Slash, SlashEqual,
-    Star, StarEqual, StarStar, StarStarEqual,
+    Star, StarEqual, StarStar, StarStarEqual, Tilde,
   };
   use TokenKind::{Dot, Ident};
 
@@ -387,6 +387,14 @@ fn operator_tokens_use_longest_match_without_crossing_spaces() {
     ("!=", &[(BangEqual, 0, 2)]),
     ("!==", &[(BangEqualEqual, 0, 3)]),
     ("!===", &[(BangEqualEqual, 0, 3), (Equal, 3, 4)]),
+    // ES2026 §12.8 Punctuator：`!` 和 `~` 各自是单字符 token。
+    ("!", &[(Bang, 0, 1)]),
+    ("!!", &[(Bang, 0, 1), (Bang, 1, 2)]),
+    ("! =", &[(Bang, 0, 1), (Equal, 2, 3)]),
+    ("!a", &[(Bang, 0, 1), (Ident, 1, 2)]),
+    ("~", &[(Tilde, 0, 1)]),
+    ("~~=", &[(Tilde, 0, 1), (Tilde, 1, 2), (Equal, 2, 3)]),
+    ("~!", &[(Tilde, 0, 1), (Bang, 1, 2)]),
   ];
 
   for &(source, expected) in cases {
@@ -484,7 +492,7 @@ fn rescans_greater_than_only_across_adjacent_characters() {
 
 #[test]
 fn html_open_comment_is_only_recognized_in_scripts() {
-  use TokenKind::{Less, LessLess};
+  use TokenKind::{Bang, Eof, Less, LessLess, MinusMinus};
 
   // ES2026 Annex B.1.1 SingleLineHTMLOpenComment：Script 中任意位置的 `<!--`，不要求位于行首。
   // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/comments/single-line-html-open.js
@@ -505,15 +513,14 @@ fn html_open_comment_is_only_recognized_in_scripts() {
       "{source:?}"
     );
   }
-  // 最长匹配先取 `<<`：`<<!--` 不含注释。Module 和 TypeScript 中 `<!--` 是 `<` 后接 `!`（尚未支持）。
+  // 最长匹配先取 `<<`：`<<!--` 不含注释。Module 和 TypeScript 中 `<!--` 是 `<`、`!`、`--`。
   let mut lexer = Lexer::new("<<!--").with_html_comments(true);
   assert_eq!(lexer.next().unwrap().kind, LessLess);
+  assert_eq!(lexer.next().unwrap().kind, Bang);
   let mut lexer = Lexer::new("<!--");
-  assert_eq!(lexer.next().unwrap().kind, Less);
-  assert_eq!(
-    lexer.next().unwrap_err().kind,
-    ParseErrorKind::Unsupported(UnsupportedSyntax::Character('!'))
-  );
+  for kind in [Less, Bang, MinusMinus, Eof] {
+    assert_eq!(lexer.next().unwrap().kind, kind);
+  }
 }
 
 #[test]

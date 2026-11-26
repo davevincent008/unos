@@ -162,6 +162,38 @@ fn javascript_reads_prefix_and_postfix_updates_from_rust_wire() {
 }
 
 #[test]
+fn javascript_reads_every_unary_operator_from_rust_wire() {
+  let source = "var a = !~typeof void delete b.c;";
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+  let directory = TempDir::new();
+  let output = directory.run_reader_with_source(&ast.to_wire_bytes().unwrap(), source);
+
+  assert!(
+    output.status.success(),
+    "JavaScript reader failed:\n{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    concat!(
+      "Program\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"a\")\n",
+      "      UnaryExpression(!)\n",
+      "        UnaryExpression(~)\n",
+      "          UnaryExpression(typeof)\n",
+      "            UnaryExpression(void)\n",
+      "              UnaryExpression(delete)\n",
+      "                StaticMemberExpression\n",
+      "                  Identifier(\"b\")\n",
+      "                  Identifier(\"c\")\n",
+    )
+  );
+}
+
+#[test]
 fn javascript_rejects_unknown_update_operator_codes() {
   let source = "var b = ++a;";
   let arena = Bump::new();
@@ -192,6 +224,7 @@ fn javascript_rejects_unknown_versions_and_invalid_records() {
     (binary_record + 20, 0, "unknown binary operator"),
     (binary_record + 20, 99, "unknown binary operator"),
     (unary_record + 16, 0, "unknown unary operator"),
+    (unary_record + 16, 8, "unknown unary operator"),
     (unary_record + 16, 99, "unknown unary operator"),
     (binary_record, 99, "unknown tag 99"),
     (
