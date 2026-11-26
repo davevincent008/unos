@@ -45,4 +45,7 @@ wire_tags! {
   StaticMemberExpression = 18,
   ComputedMemberExpression = 19,
   CallExpression = 20,
+  ExpressionStatement = 21,
+  EmptyStatement = 22,
+  BlockStatement = 23,
 }

@@ -55,6 +55,9 @@ const TAG = Object.freeze({
     StaticMemberExpression: 18,
     ComputedMemberExpression: 19,
     CallExpression: 20,
+    ExpressionStatement: 21,
+    EmptyStatement: 22,
+    BlockStatement: 23,
 });
 const NO_NODE = 0xffff_ffff;
 // ignoreBOM: true keeps a leading U+FEFF; by default every decode() call strips it as a BOM.
@@ -276,6 +279,17 @@ function walk(id, depth = 0) {
             walk(field(id, 0), depth + 1);
             emit(pad + "  Arguments:");
             walkList(id, 1, 2, depth + 2);
+            break;
+        case TAG.ExpressionStatement:
+            emit(pad + "ExpressionStatement");
+            walk(field(id, 0), depth + 1);
+            break;
+        case TAG.EmptyStatement:
+            emit(pad + "EmptyStatement");
+            break;
+        case TAG.BlockStatement:
+            emit(pad + "BlockStatement");
+            walkList(id, 0, 1, depth + 1);
             break;
         default:
             throw new Error(`unknown tag ${tag}`);

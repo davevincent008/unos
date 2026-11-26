@@ -213,6 +213,20 @@ impl fmt::Debug for NodeTree<'_, '_, '_> {
         .field("callee", &node(callee))
         .field("arguments", &list(arguments))
         .finish(),
+      NodeData::ExpressionStatement { expression } => f
+        .debug_struct("ExpressionStatement")
+        .field("span", &span)
+        .field("expression", &node(expression))
+        .finish(),
+      NodeData::EmptyStatement => f
+        .debug_struct("EmptyStatement")
+        .field("span", &span)
+        .finish(),
+      NodeData::BlockStatement { body } => f
+        .debug_struct("BlockStatement")
+        .field("span", &span)
+        .field("body", &list(body))
+        .finish(),
     }
   }
 }

@@ -1,6 +1,6 @@
 use super::{
-  Language, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
-  is_name_token, validate_name,
+  Language, NameRole, ParseError, ParseErrorKind, Parser, StatementList, TokenKind,
+  UnsupportedSyntax, is_name_token, validate_name,
 };
 use crate::ast::{NodeData, NodeId, NodeRange, Span};
 
@@ -96,7 +96,7 @@ impl Parser<'_, '_> {
     }
     self.expect(TokenKind::LBrace)?;
     // 参数列表已截断回 top，函数体从同一位置开始收集。
-    self.statement_list(TokenKind::RBrace)?;
+    self.statement_list(StatementList::FunctionBody)?;
     let end = self.expect(TokenKind::RBrace)?.end;
     let body = self.flush_list(top);
     Ok((parameters, body, end))

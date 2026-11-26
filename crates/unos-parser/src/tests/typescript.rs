@@ -88,14 +88,26 @@ fn parses_primitive_properties_in_source_order() {
 
 #[test]
 fn recognizes_interface_only_in_typescript_declaration_context() {
-  // These inputs are invalid: JavaScript has no interface declarations, a reserved
-  // word after `interface` makes it an identifier expression followed by another
-  // statement on the same line, and TypeScript rejects escaped keywords (TS1260).
-  // The current diagnostic only shows that none of them parses as an interface.
+  // JavaScript has no interface declarations: `interface` is an identifier expression in
+  // sloppy Script code, and the name on the same line cannot follow it (ES2026 §12.10.1).
+  // tsc reports TS8006 for the same input in a JavaScript file
+  // (`getAdditionalJSSyntacticDiagnostics` in tsc/internal/compiler/program.go).
   let arena = Bump::new();
   let source = "interface Person { name: string }";
-  for error in [
+  assert_eq!(
     parse_js(source, &arena).unwrap_err(),
+    ParseError {
+      offset: 10,
+      kind: ParseErrorKind::UnexpectedToken {
+        expected: TokenKind::Semi,
+        found: TokenKind::Ident,
+      },
+    }
+  );
+  // A reserved word after `interface`, or an escaped spelling, does not start an interface
+  // (parser.go isStartOfDeclaration). The identifier expression `interface` is then a strict
+  // mode reserved word: binder.go checkContextualIdentifier reports TS1212.
+  for error in [
     parse_ts("interface var {}", &arena).unwrap_err(),
     parse_ts(r"interf\u0061ce Person {}", &arena).unwrap_err(),
   ] {
@@ -103,10 +115,87 @@ fn recognizes_interface_only_in_typescript_declaration_context() {
       error,
       ParseError {
         offset: 0,
-        kind: ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelStatement)
+        kind: ParseErrorKind::ReservedWordAsIdentifier {
+          name: "interface".to_owned(),
+        },
       }
     );
   }
+}
+
+#[test]
+fn interface_without_a_same_line_name_is_an_identifier_expression() {
+  // Without an identifier on the same line, `interface` is an identifier expression
+  // (parser.go isStartOfDeclaration). TypeScript is always strict, so binder.go
+  // checkContextualIdentifier reports TS1212 for it. TypeScript main:
+  // tsc/testdata/tests/cases/conformance/interfaces/interfaceDeclarations/asiPreventsParsingAsInterface01.ts
+  let arena = Bump::new();
+  for source in [
+    "interface\nPerson {}",
+    "interface/*\n*/Person {}",
+    "interface = 1;",
+    "interface;",
+  ] {
+    assert_eq!(
+      parse_ts(source, &arena).unwrap_err(),
+      ParseError {
+        offset: 0,
+        kind: ParseErrorKind::ReservedWordAsIdentifier {
+          name: "interface".to_owned(),
+        },
+      },
+      "{source:?}",
+    );
+  }
+  // ES2026 §13.1.1: `interface` is reserved only in strict mode code, so a sloppy Script
+  // accepts it as an expression statement.
+  let ast = parse_js("interface;\ninterface\n", &arena).unwrap();
+  let &[first, second] = statements(&ast) else {
+    panic!("expected two statements");
+  };
+  assert_eq!(ast.source_text(ast.span(first)), "interface;");
+  assert_eq!(ast.source_text(ast.span(second)), "interface");
+}
+
+#[test]
+fn as_and_satisfies_after_a_line_break_are_calls() {
+  // parser.go (parseBinaryExpressionRest) stops before `as` after a line break, so ASI ends
+  // the declaration and `as(Foo)` is a call statement. TypeScript main:
+  // tsc/testdata/tests/cases/conformance/expressions/asOperator/asOperatorASI.ts
+  let arena = Bump::new();
+  for (source, callee) in [
+    ("var y = 20\nas(Foo);", "as"),
+    ("var y = 20\nsatisfies(Foo);", "satisfies"),
+  ] {
+    let ast = parse_ts(source, &arena).unwrap_or_else(|error| panic!("{source:?}: {error}"));
+    let &[_, statement] = statements(&ast) else {
+      panic!("expected two statements for {source:?}");
+    };
+    let NodeData::ExpressionStatement { expression } = ast.data(statement) else {
+      panic!("expected an expression statement for {source:?}");
+    };
+    let NodeData::CallExpression { callee: id, .. } = ast.data(expression) else {
+      panic!("expected a call for {source:?}");
+    };
+    assert_eq!(ast.source_text(ast.span(id)), callee);
+    assert_eq!(ast.source_text(ast.span(statement)), &source[11..]);
+  }
+}
+
+#[test]
+fn a_statement_cannot_start_with_a_colon() {
+  // ASI ends `var f = (a)` before the line break, and `:` cannot start a statement: tsc reports
+  // TS1128 Declaration or statement expected (parser.go parseStatement). ES2026 §14.5 has no
+  // ExpressionStatement starting with `:` either.
+  let arena = Bump::new();
+  let source = "var f = (a)\n: number => a;";
+  assert_eq!(
+    parse_ts(source, &arena).unwrap_err(),
+    ParseError {
+      offset: 12,
+      kind: ParseErrorKind::ExpectedExpression,
+    }
+  );
 }
 
 #[test]
@@ -347,13 +436,19 @@ fn pending_typescript_forms() {
     Parameter, Statement, TopLevelStatement, Type, TypeAnnotation, TypeAssertion, TypeMember,
   };
   for (source, offset, syntax) in [
-    // Without an identifier on the same line, `interface` is an identifier expression. TypeScript main:
-    // tsc/testdata/tests/cases/conformance/interfaces/interfaceDeclarations/asiPreventsParsingAsInterface01.ts
-    ("interface\nPerson {}", 0, TopLevelStatement),
-    ("interface/*\n*/Person {}", 0, TopLevelStatement),
-    ("interface = 1;", 0, TopLevelStatement),
-    ("interface;", 0, TopLevelStatement),
+    // Interfaces inside function bodies and blocks.
     ("function f() { interface I {} }", 15, Statement),
+    ("{ interface I {} }", 2, TopLevelStatement),
+    // parser.go (isStartOfDeclaration): these contextual keywords start declarations when the
+    // next token is on the same line.
+    ("type A = B;", 0, TopLevelStatement),
+    ("declare var a;", 0, TopLevelStatement),
+    ("namespace N {}", 0, TopLevelStatement),
+    ("module 'm' {}", 0, TopLevelStatement),
+    ("abstract class C {}", 0, TopLevelStatement),
+    ("declare global {}", 0, TopLevelStatement),
+    ("function f() { type A = B; }", 15, Statement),
+    ("enum E {}", 0, TopLevelStatement),
     // TypeScript main: tsc/internal/parser/parser.go (parseTypeMemberSemicolon,
     // parsePropertyOrMethodSignature, parseSignatureMember).
     ("interface I { a }", 16, TypeMember(RBrace)),
@@ -421,11 +516,6 @@ fn pending_typescript_forms() {
     ("function f()", 12, FunctionOverload),
     ("var a = b as string;", 10, TypeAssertion),
     ("var a = b satisfies string;", 10, TypeAssertion),
-    // parser.go (parseBinaryExpressionRest) stops before `as` after a line break, so ASI ends
-    // the declaration and `as(Foo)` is a call statement. TypeScript main:
-    // tsc/testdata/tests/cases/conformance/expressions/asOperator/asOperatorASI.ts
-    ("var y = 20\nas(Foo);", 11, TopLevelStatement),
-    ("var y = 20\nsatisfies(Foo);", 11, TopLevelStatement),
     (
       "var a = (b: string) => b;",
       10,
@@ -475,7 +565,6 @@ fn pending_typescript_forms() {
       24,
       UnsupportedSyntax::ArrowFunction,
     ),
-    ("var f = (a)\n: number => a;", 12, TopLevelStatement),
     // TS2369 comes from checkParameter (checker.go), not from a grammar check. TypeScript main:
     // tsc/testdata/baselines/reference/compiler/ParameterList4.errors.txt
     ("function F(public A) {}", 11, Parameter(Ident)),

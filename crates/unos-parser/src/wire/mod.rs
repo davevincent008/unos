@@ -323,6 +323,16 @@ impl<'src, 'arena> Ast<'src, 'arena> {
           fields[2] = arguments.len;
           WireTag::CallExpression
         }
+        NodeData::ExpressionStatement { expression } => {
+          fields[0] = expression.0;
+          WireTag::ExpressionStatement
+        }
+        NodeData::EmptyStatement => WireTag::EmptyStatement,
+        NodeData::BlockStatement { body } => {
+          fields[0] = body.start;
+          fields[1] = body.len;
+          WireTag::BlockStatement
+        }
       };
 
       // 先在栈上拼好整条定长记录，再一次追加，每条记录只检查一次容量。

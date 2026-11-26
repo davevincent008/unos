@@ -78,15 +78,15 @@ GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发�
 
 | 范围       | 已支持的子集                                                                                            |
 |------------|---------------------------------------------------------------------------------------------------------|
-| Program    | 空程序、顶层 `var` 声明和具名 `function` 声明                                                           |
+| Program    | 空程序、顶层语句和具名 `function` 声明                                                                  |
 | TypeScript 接口 | 顶层具名接口，属性以标识符命名，类型注解为 `string`、`number` 或 `boolean`。可选属性、`readonly` 属性、无类型注解的属性、字符串属性名、方法签名、其他类型、泛型、`extends` 和函数体内的接口待支持。 |
-| 函数       | 标识符参数；函数体内的 `var` 声明和 `return` 语句                                                       |
-| 语句       | `var` 支持一个或多个逗号分隔的标识符，各项的初始值可省略。函数体支持 `return;` 和 `return expression;`。语句末尾的分号可按自动分号插入省略。 |
+| 函数       | 标识符参数；函数体内的语句和 `return` 语句。嵌套函数声明待支持。                                         |
+| 语句       | `var` 支持一个或多个逗号分隔的标识符，各项的初始值可省略。表达式语句、空语句 `;` 和块语句 `{ … }`，块可以嵌套。函数体支持 `return;` 和 `return expression;`。语句末尾的分号可按自动分号插入省略。指令序言中的其他指令按表达式语句解析；非严格代码中的 `"use strict"` 指令报告未支持。`let`、标签语句和块内的函数声明待支持。 |
 | 基本表达式 | 标识符、字符串、十进制整数、`null`、`true`、`false` 和括号表达式                                        |
 | 二元表达式 | `+`、`-`、`*`、`/`、`%`、`**`、`==`、`!=`、`===`、`!==`、`in`、`instanceof`、`&`、`^`、`\|`、`&&`、`\|\|`、`??` |
 | 成员访问与调用 | `a.b`（属性名可以是保留字）、`a[b]` 和 `f(a, b)`（可带尾逗号），可以任意链式组合。可选链、`new`、`super`、展开实参和类型实参待支持。 |
 | 一元表达式 | 前缀 `+` 和 `-`                                                                                         |
-| 更新表达式 | 变量初始化和返回表达式中的前置 `++a`、`--a` 和后置 `a++`、`a--` |
+| 更新表达式 | 前置 `++a`、`--a` 和后置 `a++`、`a--` |
 | 空白与注释 | ECMAScript 空白和行终止符、`//` 行注释、`/*…*/` 块注释，以及源码起点的 hashbang；token 保留前方换行信息 |
 
 例如，当前 parser 可以解析：
@@ -96,8 +96,10 @@ var a = 1, b = ++a;
 var result;
 function scale(value) {
   var factor = -(2 + 3);
+  { log(factor); }
   return value * factor / Math.max(value, list[0]);
 }
+scale(a++);
 ```
 
 表达式使用基于绑定强度的静态 Pratt parser。除 `**` 外，二元运算符均左结合。`??` 与 `||`、`&&` 混用须加括号，否则报告 `MixedNullishCoalescing`；TypeScript 模式与 tsc 一致，接受 `a && b ?? c ?? d` 等 ES2026 拒绝的少数形式。
@@ -106,13 +108,13 @@ function scale(value) {
 
 Lexer 会将相邻的 `++`、`--` 识别为完整 token。加上空格后，`+ +2` 和 `- -2` 都使用两个一元运算符。Lexer 同样按最长匹配识别其他运算符。出现在表达式操作数之后的 `=`、`=>` 以及 `+=`、`&&=`、`??=` 等已能切分的复合赋值运算符，报告为未支持的运算符；关系比较和移位运算符待支持。表达式开头的 `/` 和 `/=` 开始正则字面量（如 `/=/`），正则字面量待支持，报告为未支持的表达式开头。
 
-表达式默认最多嵌套 `DEFAULT_MAX_NESTING_DEPTH`（256）层。最外层表达式算一层，每个括号分组、前置 `+`、`-`、`++` 或 `--` 的操作数、`**` 的右操作数、计算成员的索引和每个调用实参再各加一层。后置更新表达式和成员访问、调用链沿用操作数所在的层数。更深的输入返回 `NestingTooDeep`，不会耗尽调用栈；设置 `ParseOptions::max_nesting_depth` 后传给 `parse_with_options` 可调整上限。左结合运算的长链（如 `1 + 2 + 3 + …`）不累计层数，所以 AST 深度不受这个上限约束：长链会形成同样深的左子树，因此调试打印另设 `DEFAULT_TREE_DEPTH`（256）层上限，更深的子树打印为 `…`；Rust 端用 `ast.tree().max_depth(n)`、JavaScript 端用 `node js/read.mjs --max-depth N` 调整层数。调高任何一项上限都需要相应更大的调用栈。
+表达式和块语句默认最多嵌套 `DEFAULT_MAX_NESTING_DEPTH`（256）层。最外层表达式算一层，每个括号分组、前置 `+`、`-`、`++` 或 `--` 的操作数、`**` 的右操作数、计算成员的索引和每个调用实参再各加一层；每个块语句也加一层，块内的表达式在块的层数上继续累计。后置更新表达式和成员访问、调用链沿用操作数所在的层数。更深的输入返回 `NestingTooDeep`，不会耗尽调用栈；设置 `ParseOptions::max_nesting_depth` 后传给 `parse_with_options` 可调整上限。左结合运算的长链（如 `1 + 2 + 3 + …`）不累计层数，所以 AST 深度不受这个上限约束：长链会形成同样深的左子树，因此调试打印另设 `DEFAULT_TREE_DEPTH`（256）层上限，更深的子树打印为 `…`；Rust 端用 `ast.tree().max_depth(n)`、JavaScript 端用 `node js/read.mjs --max-depth N` 调整层数。调高任何一项上限都需要相应更大的调用栈。
 
 空白与注释保留原始源码的字节位置。LF、CR、LS、PS 均作为行终止符；CRLF 一次消费，但源码范围仍占两个字节。块注释中的换行会计入下一枚 token 的换行标志，包括 EOF。块注释不嵌套。Hashbang 只允许出现在字节位置 0，前方不能有 BOM 或空白。
 
-`var` 和 `return` 语句末尾的分号可按 ES2026 §12.10 自动插入：下一个 token 位于换行之后、是 `}` 或源码末尾时，语句在最后一个 token 处结束，节点范围不含插入的分号。换行之后的 `(`、`[`、`.` 作为调用或成员访问延续上一行的表达式，后置更新表达式之后除外，它不能再被延续。换行之后的 `,` 在完整语法中会延续表达式，因此不插入分号，按尚未支持的表达式延续报告；已支持的二元运算符照常接上一行。TypeScript 模式与 tsc 的 `parseRightSideOfDot` 一致：`.` 之后换行、且下一行的属性名后面在同一行紧跟另一个名称时（如 `a.\nb in c`）报错。`return` 与返回值之间不能换行，注释里的换行也算：`return` 后换行时语句不带返回值，下一行开始新的语句。TypeScript 模式与 tsc 一致，换行之后的 `as`、`satisfies` 不作为类型断言。插入分号之后，顶层多出的 `}` 报告语法错误。
+`var`、`return` 和表达式语句末尾的分号可按 ES2026 §12.10 自动插入：下一个 token 位于换行之后、是 `}` 或源码末尾时，语句在最后一个 token 处结束，节点范围不含插入的分号。换行之后的 `(`、`[`、`.` 作为调用或成员访问延续上一行的表达式，后置更新表达式之后除外，它不能再被延续。换行之后的 `,` 在完整语法中会延续表达式，因此不插入分号，按尚未支持的表达式延续报告；已支持的二元运算符照常接上一行。TypeScript 模式与 tsc 的 `parseRightSideOfDot` 一致：`.` 之后换行、且下一行的属性名后面在同一行紧跟另一个名称时（如 `a.\nb in c`）报错。`return` 与返回值之间不能换行，注释里的换行也算：`return` 后换行时语句不带返回值，下一行开始新的语句。TypeScript 模式与 tsc 一致，换行之后的 `as`、`satisfies` 不作为类型断言。插入分号之后，顶层多出的 `}` 报告语法错误。
 
-其他待支持语法包括表达式语句、嵌套函数声明、`let`/`const`、解构、逗号运算符等运算符、控制流和 Module 语法。顶层 `return` 作为语法错误报告 `ReturnOutsideFunction`。Annex B 的 HTML 风格注释留到阶段 19。当前子集不能作为完整的 JavaScript 合法性验证器使用。
+其他待支持语法包括嵌套函数声明、`let`/`const`、解构、赋值和逗号运算符等运算符、控制流和 Module 语法。语句开头的 `using`、`await using`，以及 TypeScript 的 `type`、`declare`、`namespace`、`module`、`abstract`、`global` 在同一行接名称时开始声明，报告未支持。顶层 `return` 作为语法错误报告 `ReturnOutsideFunction`。Annex B 的 HTML 风格注释留到阶段 19。当前子集不能作为完整的 JavaScript 合法性验证器使用。
 
 ## 字面量和标识符
 
@@ -172,6 +174,9 @@ UTF-8 字符串池字节
 | 18 | `StaticMemberExpression` | `[object_id, property_id]`，属性是 `Identifier` |
 | 19 | `ComputedMemberExpression` | `[object_id, property_id]` |
 | 20 | `CallExpression` | `[callee_id, arguments_start, arguments_count]` |
+| 21 | `ExpressionStatement` | `[expression_id]`；指令也用这个节点表示 |
+| 22 | `EmptyStatement` | 六个字均为零 |
+| 23 | `BlockStatement` | `[body_start, body_count]` |
 
 tag 编号以解析库中的 `WireTag` 为唯一来源，测试会核对本表和 `js/read.mjs` 覆盖全部 tag。JavaScript 读取器通过 `DataView` 遍历记录，遇到未知节点 tag、声明种类或运算符编码会报错。
 

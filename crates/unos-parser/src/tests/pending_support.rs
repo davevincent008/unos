@@ -328,48 +328,6 @@ fn assignment_in_an_initializer() {
 }
 
 #[test]
-fn expression_statement_after_a_returned_line_break() {
-  // ES2026 §12.10.1 rule 3 and §12.10.2 (`return\na + b`): ASI makes the return
-  // argument-less and `1;` becomes an expression statement, which is not supported yet.
-  for gap in [
-    "\n",
-    "\r",
-    "\r\n",
-    "\u{2028}",
-    "\u{2029}",
-    "/*\r\n*/",
-    "//注释\u{2029}",
-  ] {
-    let prefix = format!("function f() {{ return{gap}");
-    assert_current_error(
-      &format!("{prefix}1; }}"),
-      prefix.len(),
-      UnsupportedSyntax::Statement,
-    );
-  }
-}
-
-#[test]
-fn update_statement_after_an_inserted_semicolon() {
-  // ES2026 §12.10.1 rule 3 and §13.4 (§12.10.2 `a = b\n++c`): ASI ends the declaration
-  // before `++` or `--`, which then starts an expression statement.
-  let prefix = "var x = a/*\n*/";
-  for suffix in ["++b;", "--b;"] {
-    assert_current_error(
-      &format!("{prefix}{suffix}"),
-      prefix.len(),
-      UnsupportedSyntax::TopLevelStatement,
-    );
-  }
-  let prefix = "function f(a) { var x = a\n";
-  assert_current_error(
-    &format!("{prefix}++a }}"),
-    prefix.len(),
-    UnsupportedSyntax::Statement,
-  );
-}
-
-#[test]
 fn continuations_after_a_line_break_do_not_insert_semicolons() {
   // ES2026 §12.10.1 rule 1 applies only to a token that no production allows. A `,` on the
   // next line continues the expression (calls after a line break are covered by the
@@ -502,10 +460,11 @@ fn bracket_and_spread_forms_next_to_member_access() {
     ("var a = f(...b);", "...", UnsupportedSyntax::Character('.')),
     ("var a = b?.c;", "?", UnsupportedSyntax::Character('?')),
     ("var a = b.#c;", "#", UnsupportedSyntax::Character('#')),
+    // ASI ends the second line before `[d]`, which starts an array destructuring assignment.
     (
       "var a = b\n[c];\n[d] = e;",
       "\n[d",
-      UnsupportedSyntax::TopLevelStatement,
+      UnsupportedSyntax::ExpressionStart(TokenKind::LBracket),
     ),
   ] {
     let offset = at(source, needle) + usize::from(needle.starts_with('\n'));
@@ -515,15 +474,52 @@ fn bracket_and_spread_forms_next_to_member_access() {
 
 #[test]
 fn statements_after_a_postfix_update_and_a_line_break() {
-  // ES2026 §12.10.1 rule 1 and §13.4: `a++(b)`, `a++[b]` and `a++.b` are not valid, so the
-  // token after the line break is offending and a semicolon is inserted; the next line starts
-  // an expression statement, which is not supported yet.
-  for suffix in ["(b);", "[b];", ".b;"] {
-    let prefix = "var x = a++\n";
-    assert_current_error(
-      &format!("{prefix}{suffix}"),
-      prefix.len(),
-      UnsupportedSyntax::TopLevelStatement,
-    );
+  // ES2026 §12.10.1 rule 1 and §13.4: `a++[b]` is not valid, so the token after the line
+  // break is offending and a semicolon is inserted; the next line starts an expression
+  // statement with an array literal, which is not supported yet. The `(b);` and `.b;`
+  // variants are covered by the statement tests.
+  let prefix = "var x = a++\n";
+  assert_current_error(
+    &format!("{prefix}[b];"),
+    prefix.len(),
+    UnsupportedSyntax::ExpressionStart(TokenKind::LBracket),
+  );
+}
+
+#[test]
+fn statement_forms_next_to_expression_statements() {
+  // Valid statements that share a prefix with an expression statement.
+  // - ES2026 §14.3.1 LexicalDeclaration and the §14.5 lookahead `let [`; a line break after
+  //   `let` does not end the declaration.
+  // - ES2026 §14.13 LabelledStatement; the label and `:` may be separated by a line break.
+  // - ES2026 §11.2.1 Use Strict Directive in sloppy Script code and function bodies.
+  // - ES2026 §14.2 Block containing a function declaration (§14.2.1, Annex B.3.2).
+  // - ES2026 §15.8 `async function` declarations.
+  use UnsupportedSyntax::{
+    LabelledStatement, LexicalDeclaration, Statement, TopLevelStatement, UseStrictDirective,
+  };
+  for (source, offset, syntax) in [
+    ("let x;", 0, LexicalDeclaration),
+    ("let [a] = b;", 0, LexicalDeclaration),
+    ("let {a} = b;", 0, LexicalDeclaration),
+    ("let\nx = 1;", 0, LexicalDeclaration),
+    ("{ let x; }", 2, LexicalDeclaration),
+    ("a: b;", 1, LabelledStatement),
+    ("a\n: b;", 2, LabelledStatement),
+    ("function f() { a: b; }", 16, LabelledStatement),
+    ("\"use strict\";", 0, UseStrictDirective),
+    ("'use strict'", 0, UseStrictDirective),
+    ("\"a\";\n'use strict';", 5, UseStrictDirective),
+    ("function f() { \"use strict\"; }", 15, UseStrictDirective),
+    ("{ function f() {} }", 2, TopLevelStatement),
+    ("function f() { function g() {} }", 15, Statement),
+    ("function f() { { function g() {} } }", 17, Statement),
+    ("async function f() {}", 6, UnsupportedSyntax::AsyncFunction),
+    ("using x = a;", 0, TopLevelStatement),
+    ("await using x = a;", 0, TopLevelStatement),
+    ("if (a) {}", 0, TopLevelStatement),
+    ("function f() { for (;;) {} }", 15, Statement),
+  ] {
+    assert_current_error(source, offset, syntax);
   }
 }

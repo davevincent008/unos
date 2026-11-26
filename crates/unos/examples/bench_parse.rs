@@ -124,6 +124,16 @@ fn main() {
       source: many_parameters,
       options: module,
     },
+    Workload {
+      name: "exprstmt-js",
+      source: "a.b(c + d);\n".repeat(20_000),
+      options: javascript,
+    },
+    Workload {
+      name: "blocks-js",
+      source: "{ f(a); { g(b) } ; }\n".repeat(20_000),
+      options: javascript,
+    },
   ];
 
   for workload in &workloads {

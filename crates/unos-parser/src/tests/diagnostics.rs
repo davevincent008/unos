@@ -260,10 +260,15 @@ fn escaped_spelling_cannot_be_a_keyword() {
     let Err(error) = parse(source, &arena) else {
       panic!("accepted {source}");
     };
+    // ES2026 §12.7.2 and §13.1.1: an escaped keyword is not the keyword, and its decoded
+    // value is a reserved word, so it cannot be an identifier either. tsc reports TS1260
+    // (parser.go parseIdentifier) for the same input.
     assert_eq!(error.offset, 0);
     assert_eq!(
       error.kind,
-      ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelStatement)
+      ParseErrorKind::ReservedWordAsIdentifier {
+        name: "var".to_owned(),
+      }
     );
   }
 }

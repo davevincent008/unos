@@ -71,10 +71,12 @@ impl Parser<'_, '_> {
   }
 
   fn expression_bp(&mut self, min_bp: u8) -> Result<NodeId, ParseError> {
-    self.with_expression_depth(|parser| parser.binary_expression(min_bp))
+    self.with_nesting_depth(|parser| parser.binary_expression(min_bp))
   }
 
-  fn with_expression_depth(
+  /// 在多一层嵌套的深度下运行 `parse`。表达式和块语句共用这一个计数器，
+  /// 上限是 [`ParseOptions::max_nesting_depth`](crate::ParseOptions::max_nesting_depth)。
+  pub(super) fn with_nesting_depth(
     &mut self,
     parse: impl FnOnce(&mut Self) -> Result<NodeId, ParseError>,
   ) -> Result<NodeId, ParseError> {
@@ -237,7 +239,7 @@ impl Parser<'_, '_> {
     let argument = match self.options.language {
       Language::JavaScript => self.expression_bp(PREFIX_BINDING_POWER)?,
       // TypeScript main `parser.go` 的 `parseUpdateExpression` 在这里只解析 LeftHandSideExpression。
-      Language::TypeScript => self.with_expression_depth(Self::left_hand_side)?,
+      Language::TypeScript => self.with_nesting_depth(Self::left_hand_side)?,
     };
     self.update_expression(operator, operator_span, argument)
   }

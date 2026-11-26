@@ -11,6 +11,7 @@ mod nulls;
 mod numbers;
 mod pending_support;
 mod programs;
+mod statements;
 mod strings;
 mod typescript;
 mod wire;

@@ -14,6 +14,7 @@ use bumpalo::Bump;
 pub use error::{ParseError, ParseErrorKind, UnsupportedSyntax};
 use identifier::{NameContext, NameRole, decode_identifier_into, is_name_token, validate_name};
 use lexer::{Lexer, Token};
+use statement::StatementList;
 use string_literal::decode_string_into;
 pub use token_kind::TokenKind;
 
@@ -42,9 +43,10 @@ pub enum SourceType {
 /// 解析配置；[`Default`] 给出 [`parse`] 使用的默认值。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParseOptions {
-  /// 表达式最多嵌套的层数，默认 [`DEFAULT_MAX_NESTING_DEPTH`]。
+  /// 表达式和块语句最多嵌套的层数，默认 [`DEFAULT_MAX_NESTING_DEPTH`]。
   ///
-  /// 最外层算第一层，每个括号分组、前置运算的操作数或 `**` 的右操作数都再加一层；
+  /// 最外层表达式算第一层，每个括号分组、前置运算的操作数或 `**` 的右操作数都再加一层；
+  /// 每个块语句 `{ … }` 也加一层，块内的表达式在块的层数上继续累计。
   /// 后置更新和左结合运算链不累计层数。超过上限返回 [`ParseErrorKind::NestingTooDeep`]，
   /// 设为 0 时任何表达式都会被拒绝。
   ///
@@ -173,7 +175,7 @@ struct Parser<'src, 'arena> {
   /// 是否位于函数的参数或函数体内
   in_function: bool,
   options: ParseOptions,
-  /// 当前表达式嵌套层数，不超过 `options.max_nesting_depth`
+  /// 当前表达式与块语句的嵌套层数，不超过 `options.max_nesting_depth`
   depth: u32,
 }
 
@@ -240,7 +242,7 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     // 再把顶层列表连续写入 AST。
     let top = self.list_scratch.len();
 
-    self.statement_list(TokenKind::Eof)?;
+    self.statement_list(StatementList::Program)?;
     let range = self.flush_list(top);
     let root = self.ast.add_node(
       NodeData::Program { statements: range },

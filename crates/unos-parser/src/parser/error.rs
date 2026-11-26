@@ -129,10 +129,17 @@ pub enum UnsupportedSyntax {
   /// 字符串中的其他转义，例如 `\x41`、`\0`、`\q`。
   Escape(char),
 
-  /// 顶层的其他语句，例如表达式语句、`let`、`if`。
+  /// 函数之外尚未支持的语句或声明，例如 `if`、`for`、`class`，以及 TypeScript 的 `type`、
+  /// `declare`。块内的语句按所在位置归类。
   TopLevelStatement,
-  /// 函数体内的其他语句。
+  /// 函数体内尚未支持的语句或声明，包括嵌套的函数声明。
   Statement,
+  /// `let` 声明（ES2026 §14.3.1），包括 `let [`、`let {` 开头的解构声明。
+  LexicalDeclaration,
+  /// 标签语句 `label: statement`（ES2026 §14.13）。
+  LabelledStatement,
+  /// 非严格代码中的 `"use strict"` 指令（ES2026 §11.2.1）：切换到严格模式尚未实现。
+  UseStrictDirective,
   /// `function*` 生成器声明。
   GeneratorDeclaration,
   /// 解构绑定模式，例如 `var {a} = b`。
@@ -259,7 +266,12 @@ impl fmt::Display for UnsupportedSyntax {
       Self::LineContinuation => f.write_str("line continuations in strings are not supported yet"),
       Self::Escape(escape) => write!(f, "escape \\{escape} is not supported yet"),
       Self::TopLevelStatement => f.write_str("this top-level statement is not supported yet"),
-      Self::Statement => f.write_str("only var and return statements are supported"),
+      Self::Statement => f.write_str("this statement is not supported inside functions yet"),
+      Self::LexicalDeclaration => f.write_str("let declarations are not supported yet"),
+      Self::LabelledStatement => f.write_str("labelled statements are not supported yet"),
+      Self::UseStrictDirective => {
+        f.write_str("\"use strict\" directives in sloppy code are not supported yet")
+      }
       Self::GeneratorDeclaration => f.write_str("generator declarations are not supported yet"),
       Self::BindingPattern => f.write_str("destructuring patterns are not supported yet"),
       Self::Parameter(found) => write!(f, "parameters with {found} are not supported yet"),

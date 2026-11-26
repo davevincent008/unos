@@ -223,6 +223,16 @@ pub enum NodeData {
     callee: NodeId,
     arguments: NodeRange,
   },
+  /// `expression;`，也表示指令序言中的指令（ES2026 §11.2.1、§14.5）。
+  ExpressionStatement {
+    expression: NodeId,
+  },
+  /// `;`（ES2026 §14.4）
+  EmptyStatement,
+  /// `{ body }`（ES2026 §14.2）
+  BlockStatement {
+    body: NodeRange,
+  },
 }
 
 // 扁平 AST 的每个节点都存一份 NodeData，最大的变体决定所有节点的大小。
