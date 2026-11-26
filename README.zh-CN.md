@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## 运行示例和测试
 
-需要通过 rustup 安装 Rust，并安装 Node.js 26，确保 `PATH` 中存在 `node`。`rust-toolchain.toml` 将 Rust 固定为 1.99.0，并包含 rustfmt、Clippy、rust-src 和 rust-analyzer，用于格式化、静态检查和编辑器支持。JavaScript 读取器以及调用该读取器的 Rust 测试都依赖 Node.js。在仓库根目录运行：
+需要通过 rustup 安装 Rust，并安装 Node.js 26，确保 `PATH` 中存在 `node`。`rust-toolchain.toml` 将 Rust 固定为 1.100.0，并包含 rustfmt、Clippy、rust-src 和 rust-analyzer，用于格式化、静态检查和编辑器支持。JavaScript 读取器以及调用该读取器的 Rust 测试都依赖 Node.js。在仓库根目录运行：
 
 ```sh
 cargo run --locked -p unos

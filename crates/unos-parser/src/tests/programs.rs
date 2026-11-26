@@ -39,7 +39,7 @@ fn parses_example() {
 #[test]
 fn nested_lists_do_not_overlap() {
   // Every child list shares Parser::list_scratch. Release comparison with 006f6b3
-  // on arm64, Rust 1.99.0, built and linked as in expressions.rs. Each input is
+  // on arm64, Rust 1.100.0, built and linked as in expressions.rs. Each input is
   // repeated 20,000 times and parsed in a fresh arena; median of three run medians
   // (5 warmups, 30 samples per run), before → after:
   // "var a = b + c * d;\n" JS 4.227 → 4.184 ms, TS 4.231 → 4.205 ms;
@@ -163,7 +163,7 @@ fn parses_top_level_declarations_in_source_order() {
 
 #[test]
 fn parses_var_lists_and_optional_initializers_in_both_modes() {
-  // Release comparison with 3e62451 on arm64, Rust 1.99.0. Build both with
+  // Release comparison with 3e62451 on arm64, Rust 1.100.0. Build both with
   // `cargo build --release --locked -p unos-parser` and link the same `rustc -O`
   // harness as in expressions.rs. Parse "var a = b + c * d;\n".repeat(20_000)
   // in a fresh arena and time wire encoding separately. Median of three run

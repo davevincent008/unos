@@ -325,7 +325,7 @@ fn parses_groups_and_unary_expressions() {
 
 #[test]
 fn parses_prefix_and_postfix_updates_with_correct_precedence() {
-  // Release comparison with cb60986 on arm64, Rust 1.99.0. Build each library
+  // Release comparison with cb60986 on arm64, Rust 1.100.0. Build each library
   // with `cargo build --release --locked -p unos-parser` and link the same Rust
   // harness with `rustc --edition=2021 -O bench.rs -L dependency="$release/deps"
   // --extern unos_parser="$release/libunos_parser.rlib" --extern bumpalo="$bumpalo_rlib" -o bench`.

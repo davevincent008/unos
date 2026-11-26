@@ -40,7 +40,7 @@ The source and arena must outlive the AST. `Ast::node_count()` returns the numbe
 
 ## Run the demo and tests
 
-Install Rust through rustup and Node.js 26, with `node` available on `PATH`. `rust-toolchain.toml` pins Rust 1.99.0 and includes rustfmt, Clippy, rust-src, and rust-analyzer for formatting, linting, and editor support. Node.js is required for both the JavaScript reader and the Rust tests that exercise it. Run commands from the repository root:
+Install Rust through rustup and Node.js 26, with `node` available on `PATH`. `rust-toolchain.toml` pins Rust 1.100.0 and includes rustfmt, Clippy, rust-src, and rust-analyzer for formatting, linting, and editor support. Node.js is required for both the JavaScript reader and the Rust tests that exercise it. Run commands from the repository root:
 
 ```sh
 cargo run --locked -p unos

@@ -169,7 +169,7 @@ fn strict_identifier_rules_differ_by_language() {
   use crate::{Language, ParseError, ParseErrorKind, ParseOptions, parse_with_options};
   use bumpalo::Bump;
 
-  // Release comparison with f9aa916 on arm64, Rust 1.99.0. Build with
+  // Release comparison with f9aa916 on arm64, Rust 1.100.0. Build with
   // `cargo build --offline --release --locked -p unos-parser` and follow the
   // rustc link command in expressions.rs. Time only parse_with_options on
   // "var a = b + c * d;\n".repeat(20_000) with an explicit language and fresh arena.

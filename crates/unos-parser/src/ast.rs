@@ -15,6 +15,7 @@ pub struct Span {
   pub start: u32,
   pub end: u32,
 }
+
 impl Span {
   /// 用 `usize` 字节偏移构造范围。
   ///
