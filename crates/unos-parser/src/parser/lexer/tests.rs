@@ -198,7 +198,7 @@ fn reports_unsupported_token_starts() {
   // These characters start valid tokens in the full grammar: punctuators, template and private
   // names (ES2026 §12.7, §12.8), plus TypeScript decorators for `@`.
   for source in [
-    "!", "! =", ".", "<", ">", "?", "?.", "?=", "? ?", "@", "[", "]", "`", "~", "#x", r"#\u0061",
+    "!", "! =", "...", "<", ">", "?", "?.", "?=", "? ?", "@", "`", "~", "#x", r"#\u0061",
   ] {
     let error = Lexer::new(source).next().unwrap_err();
     let character = source.chars().next().unwrap();
@@ -485,7 +485,7 @@ fn reserved_word_tokens_match_exact_spellings() {
 
 #[test]
 fn punctuator_display_matches_source_spelling() {
-  let source = "( ) { } , ; : = == === => + += - -= * *= / /= ** **= ++ --";
+  let source = "( ) { } [ ] . , ; : = == === => + += - -= * *= / /= ** **= ++ --";
   let mut lexer = Lexer::new(source);
   loop {
     let token = lexer.next().unwrap();
@@ -502,5 +502,60 @@ fn punctuator_display_matches_source_spelling() {
     (TokenKind::Eof, "end of input"),
   ] {
     assert_eq!(kind.to_string(), text);
+  }
+}
+
+#[test]
+fn lexes_member_access_punctuators() {
+  // ES2026 §12.8 Punctuator: `.`, `[` and `]`. `...` stays unsupported as a whole token.
+  use TokenKind::{Dot, Ident, LBracket, Number, RBracket};
+  let source = "a.b[0] 1 .x";
+  let mut lexer = Lexer::new(source);
+  for (kind, start, end) in [
+    (Ident, 0, 1),
+    (Dot, 1, 2),
+    (Ident, 2, 3),
+    (LBracket, 3, 4),
+    (Number, 4, 5),
+    (RBracket, 5, 6),
+    (Number, 7, 8),
+    (Dot, 9, 10),
+    (Ident, 10, 11),
+  ] {
+    let token = lexer.next().unwrap();
+    assert_eq!((token.kind, token.span), (kind, Span::new(start, end)));
+  }
+  assert_eq!(lexer.next().unwrap().kind, TokenKind::Eof);
+}
+
+#[test]
+fn dots_that_belong_to_decimal_literals_are_unsupported() {
+  // ES2026 §12.9.3 DecimalLiteral: `1.`, `1.5`, `1.e3` and `.5`. A `.` directly after a
+  // decimal integer belongs to the literal, so `1..x` is `1.` followed by `.x`, not a
+  // member access; `1 .x` is.
+  for (source, offset) in [
+    ("1.5", 1),
+    ("1.", 1),
+    ("1.e3", 1),
+    ("1..x", 1),
+    ("0.x", 1),
+    (".5", 0),
+    ("a .5", 2),
+  ] {
+    let mut lexer = Lexer::new(source);
+    let error = loop {
+      match lexer.next() {
+        Ok(token) => assert_ne!(token.kind, TokenKind::Eof, "{source:?}"),
+        Err(error) => break error,
+      }
+    };
+    assert_eq!(
+      (error.offset, error.kind),
+      (
+        offset,
+        ParseErrorKind::Unsupported(UnsupportedSyntax::NumericLiteral)
+      ),
+      "{source:?}"
+    );
   }
 }

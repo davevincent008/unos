@@ -87,6 +87,7 @@ fn other_numeric_literal_forms() {
   // ES2026 §12.9.3: decimals, exponents, BigInt, separators and radix prefixes.
   let prefix = "var x = ";
   for (literal, suffix) in [
+    (".5", "."),
     ("1.5", "."),
     ("1e3", "e"),
     ("10n", "n"),
@@ -96,12 +97,11 @@ fn other_numeric_literal_forms() {
     ("0b10", "b"),
   ] {
     let source = format!("{prefix}{literal};");
-    let syntax = if suffix == "." {
-      UnsupportedSyntax::Character('.')
-    } else {
-      UnsupportedSyntax::NumericLiteral
-    };
-    assert_current_error(&source, prefix.len() + at(literal, suffix), syntax);
+    assert_current_error(
+      &source,
+      prefix.len() + at(literal, suffix),
+      UnsupportedSyntax::NumericLiteral,
+    );
   }
 }
 
@@ -151,17 +151,13 @@ fn comma_expression_in_a_parenthesized_initializer() {
 }
 
 #[test]
-fn expression_continuations() {
-  // ES2026 §13.3 (calls) and §13.16 (comma operator).
-  for (source, token, kind) in [
-    ("var a = b(c);", "(", TokenKind::LParen),
-    ("function f(a, b) { return a, b; }", ",", TokenKind::Comma),
-  ] {
-    let offset = source.rfind(token).unwrap();
+fn comma_expressions() {
+  // ES2026 §13.16 comma operator; commas inside Arguments separate arguments instead.
+  for source in ["function f(a, b) { return a, b; }", "var a = b[c, d];"] {
     assert_current_error(
       source,
-      offset,
-      UnsupportedSyntax::ExpressionContinuation(kind),
+      source.rfind(',').unwrap(),
+      UnsupportedSyntax::ExpressionContinuation(TokenKind::Comma),
     );
   }
 }
@@ -265,13 +261,14 @@ fn async_arrow_functions() {
       UnsupportedSyntax::ArrowFunction,
     );
   }
-  // CoverCallExpressionAndAsyncArrowHead still looks like a call.
-  let source = "var a = async (x) => x;";
-  assert_current_error(
-    source,
-    at(source, "("),
-    UnsupportedSyntax::ExpressionContinuation(TokenKind::LParen),
-  );
+  // CoverCallExpressionAndAsyncArrowHead parses as a call until `=>`.
+  for source in ["var a = async (x) => x;", "var a = async () => 1;"] {
+    assert_current_error(
+      source,
+      at(source, "=>"),
+      UnsupportedSyntax::Operator(TokenKind::Arrow),
+    );
+  }
 }
 
 #[test]
@@ -304,7 +301,7 @@ fn generator_and_parameter_forms() {
 fn binding_patterns_in_var_declarations() {
   // ES2026 §14.3.2: VariableDeclaration : BindingPattern Initializer.
   assert_current_error("var {a} = b;", 4, UnsupportedSyntax::BindingPattern);
-  assert_current_error("var [a] = b;", 4, UnsupportedSyntax::Character('['));
+  assert_current_error("var [a] = b;", 4, UnsupportedSyntax::BindingPattern);
 }
 
 #[test]
@@ -374,39 +371,15 @@ fn update_statement_after_an_inserted_semicolon() {
 
 #[test]
 fn continuations_after_a_line_break_do_not_insert_semicolons() {
-  // ES2026 §12.10.1 rule 1 applies only to a token that no production allows. §12.10.2:
-  // `a = b + c\n(d + e).print()` is a call, and `,` likewise continues the expression on
-  // the next line.
-  for (source, token, kind) in [
-    ("var a = b\n(c);", "(", TokenKind::LParen),
-    ("function f(a) { return a\n, a; }", ",", TokenKind::Comma),
-  ] {
-    assert_current_error(
-      source,
-      at(source, token),
-      UnsupportedSyntax::ExpressionContinuation(kind),
-    );
-  }
-}
-
-#[test]
-fn prefix_update_operands_continued_by_a_call() {
-  // ES2026 §13.3 and §13.4: the operand extends through the call, so `++"x"(0).y` updates a
-  // member expression. §12.10: a line break before `(` inserts no semicolon.
-  for source in [
-    "var a = ++\"x\"(0).y;",
-    "var a = ++(1)(0).x;",
-    "var a = --(1)(0).x;",
-    "var a = ++(-1)(0).x;",
-    "var a = ++(b++)(0).x;",
-    "var a = ++1\n(0).x;",
-  ] {
-    assert_current_error(
-      source,
-      at(source, "(0)"),
-      UnsupportedSyntax::ExpressionContinuation(TokenKind::LParen),
-    );
-  }
+  // ES2026 §12.10.1 rule 1 applies only to a token that no production allows. A `,` on the
+  // next line continues the expression (calls after a line break are covered by the
+  // member and call tests).
+  let source = "function f(a) { return a\n, a; }";
+  assert_current_error(
+    source,
+    at(source, ","),
+    UnsupportedSyntax::ExpressionContinuation(TokenKind::Comma),
+  );
 }
 
 #[test]
@@ -505,6 +478,52 @@ fn relational_shift_conditional_and_unary_operators() {
       source,
       source.find(needle).unwrap(),
       UnsupportedSyntax::Character(needle),
+    );
+  }
+}
+
+#[test]
+fn bracket_and_spread_forms_next_to_member_access() {
+  // ES2026 §13.2.4 ArrayLiteral, §14.3.3 ArrayBindingPattern, §15.1 FormalParameters with a
+  // pattern, and §13.3 Arguments / ArrayLiteral with `...`. `[` and `.` are now tokens, so each
+  // form must still be reported as unsupported rather than as a syntax error.
+  for (source, needle, syntax) in [
+    (
+      "var a = [1];",
+      "[",
+      UnsupportedSyntax::ExpressionStart(TokenKind::LBracket),
+    ),
+    (
+      "var a = b + [c];",
+      "[",
+      UnsupportedSyntax::ExpressionStart(TokenKind::LBracket),
+    ),
+    ("function f([a]) {}", "[", UnsupportedSyntax::BindingPattern),
+    ("var a = f(...b);", "...", UnsupportedSyntax::Character('.')),
+    ("var a = b?.c;", "?", UnsupportedSyntax::Character('?')),
+    ("var a = b.#c;", "#", UnsupportedSyntax::Character('#')),
+    (
+      "var a = b\n[c];\n[d] = e;",
+      "\n[d",
+      UnsupportedSyntax::TopLevelStatement,
+    ),
+  ] {
+    let offset = at(source, needle) + usize::from(needle.starts_with('\n'));
+    assert_current_error(source, offset, syntax);
+  }
+}
+
+#[test]
+fn statements_after_a_postfix_update_and_a_line_break() {
+  // ES2026 §12.10.1 rule 1 and §13.4: `a++(b)`, `a++[b]` and `a++.b` are not valid, so the
+  // token after the line break is offending and a semicolon is inserted; the next line starts
+  // an expression statement, which is not supported yet.
+  for suffix in ["(b);", "[b];", ".b;"] {
+    let prefix = "var x = a++\n";
+    assert_current_error(
+      &format!("{prefix}{suffix}"),
+      prefix.len(),
+      UnsupportedSyntax::TopLevelStatement,
     );
   }
 }

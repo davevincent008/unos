@@ -90,7 +90,10 @@ impl Parser<'_, '_> {
   }
 
   fn variable_declarator(&mut self) -> Result<NodeId, ParseError> {
-    if self.current_token.kind == TokenKind::LBrace {
+    if matches!(
+      self.current_token.kind,
+      TokenKind::LBrace | TokenKind::LBracket
+    ) {
       return Err(self.unsupported(UnsupportedSyntax::BindingPattern));
     }
     let binding = self.identifier(NameRole::Binding)?;

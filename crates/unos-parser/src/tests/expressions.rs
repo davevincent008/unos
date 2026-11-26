@@ -2,9 +2,9 @@ use crate::ast::{Ast, NodeData, NodeId, Span, UpdateOp};
 use crate::parser::{Language, ParseErrorKind, ParseOptions, TokenKind, parse, parse_with_options};
 use bumpalo::Bump;
 
-const PREFIX: &str = "var x = ";
+pub(super) const PREFIX: &str = "var x = ";
 
-fn initializer(ast: &Ast<'_, '_>) -> NodeId {
+pub(super) fn initializer(ast: &Ast<'_, '_>) -> NodeId {
   let NodeData::Program { statements } = ast.data(ast.root()) else {
     panic!("program expected");
   };
@@ -18,7 +18,7 @@ fn initializer(ast: &Ast<'_, '_>) -> NodeId {
 }
 
 // 测试辅助函数，把树转换成容易检查的结构
-fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
+pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
   match ast.data(id) {
     NodeData::NumberLiteral { value } => value.to_string(),
     NodeData::Identifier { text } => ast.text(text).to_owned(),
@@ -52,6 +52,21 @@ fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
     NodeData::ParenthesizedExpression { expression } => {
       format!("(group {})", shape(ast, expression))
     }
+    NodeData::StaticMemberExpression { object, property } => {
+      format!("(. {} {})", shape(ast, object), shape(ast, property))
+    }
+    NodeData::ComputedMemberExpression { object, property } => {
+      format!("([] {} {})", shape(ast, object), shape(ast, property))
+    }
+    NodeData::CallExpression { callee, arguments } => {
+      let mut text = format!("(call {}", shape(ast, callee));
+      for &argument in ast.children(arguments) {
+        text.push(' ');
+        text.push_str(&shape(ast, argument));
+      }
+      text.push(')');
+      text
+    }
     other => panic!("unexpected expression: {other:?}"),
   }
 }
@@ -60,7 +75,7 @@ fn assert_shapes(cases: &[(&str, &str)]) {
   assert_shapes_with_options(cases, ParseOptions::default());
 }
 
-fn assert_shapes_with_options(cases: &[(&str, &str)], options: ParseOptions) {
+pub(super) fn assert_shapes_with_options(cases: &[(&str, &str)], options: ParseOptions) {
   for &(expression, expected) in cases {
     let source = format!("{PREFIX}{expression};");
     let arena = Bump::new();
@@ -228,6 +243,8 @@ fn nullish_mixing_that_only_javascript_rejects() {
     ("a ?? b && c ?? d", "(?? (?? a (&& b c)) d)", 5),
     ("a ?? b ?? c && d", "(?? (?? a b) (&& c d))", 10),
     ("a == b ?? c && d", "(?? (== a b) (&& c d))", 10),
+    // 调用在右操作数内部，内层 `??` 的父节点仍是 `??`
+    ("a && b ?? c(d) ?? e", "(?? (?? (&& a b) (call c d)) e)", 0),
   ] {
     assert_shapes(&[(expression, shape)]);
     assert_error_with_options(
@@ -238,10 +255,9 @@ fn nullish_mixing_that_only_javascript_rejects() {
     );
   }
   // 尚未支持的语法可能让 `??` 成为其他二元表达式的操作数（tsc 的赋值、逗号，或
-  // `a && b ?? c(d) ?? e`），TypeScript 模式不能断定非法。
+  // `as` 表达式），TypeScript 模式不能断定非法。
   for (expression, offset) in [
     ("(a && b ?? c, d);", 12),
-    ("a && b ?? c(d) ?? e;", 11),
     ("a && b ?? c as T ?? e;", 12),
     ("a && b ?? c = d;", 12),
   ] {
@@ -447,7 +463,7 @@ fn assert_error(tail: &str, offset: usize, kind: ParseErrorKind) {
   assert_error_with_options(ParseOptions::default(), tail, offset, kind);
 }
 
-fn assert_error_with_options(
+pub(super) fn assert_error_with_options(
   options: ParseOptions,
   tail: &str,
   offset: usize,

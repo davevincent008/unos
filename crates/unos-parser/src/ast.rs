@@ -208,6 +208,21 @@ pub enum NodeData {
   ReturnStatement {
     argument: Option<NodeId>,
   },
+  /// `object.property`；`property` 是按 IdentifierName 解析的 `Identifier`，可以是保留字。
+  StaticMemberExpression {
+    object: NodeId,
+    property: NodeId,
+  },
+  /// `object[property]`
+  ComputedMemberExpression {
+    object: NodeId,
+    property: NodeId,
+  },
+  /// `callee(arguments)`
+  CallExpression {
+    callee: NodeId,
+    arguments: NodeRange,
+  },
 }
 
 // 扁平 AST 的每个节点都存一份 NodeData，最大的变体决定所有节点的大小。
@@ -334,6 +349,13 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   }
 
   /// 添加节点数据、节点span信息
+  ///
+  /// 每个节点调用一次。不加 `#[inline]` 时能否内联取决于 codegen unit 的划分：加入成员访问和
+  /// 调用时，仅给 `NodeData` 增加变体就改变了划分，`identifier` 和二元表达式改为真正调用它。
+  /// release 构建下把 `var a = b + c * d;` × 20 000 绑定到同一核心交替运行、取 200 次采样的
+  /// 最小值：JavaScript 从 6.519 ms 回到 6.118 ms（改前 6.127 ms），TypeScript 从 6.376 ms
+  /// 降到 6.124 ms（改前 5.919 ms）。
+  #[inline]
   pub(crate) fn add_node(&mut self, data: NodeData, span: Span) -> NodeId {
     let id = NodeId(u32::try_from(self.node_data.len()).expect("AST node count must fit u32"));
     self.node_data.push(data);

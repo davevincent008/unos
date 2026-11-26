@@ -195,6 +195,24 @@ impl fmt::Debug for NodeTree<'_, '_, '_> {
         .field("span", &span)
         .field("argument", &argument.map(node))
         .finish(),
+      NodeData::StaticMemberExpression { object, property } => f
+        .debug_struct("StaticMemberExpression")
+        .field("span", &span)
+        .field("object", &node(object))
+        .field("property", &node(property))
+        .finish(),
+      NodeData::ComputedMemberExpression { object, property } => f
+        .debug_struct("ComputedMemberExpression")
+        .field("span", &span)
+        .field("object", &node(object))
+        .field("property", &node(property))
+        .finish(),
+      NodeData::CallExpression { callee, arguments } => f
+        .debug_struct("CallExpression")
+        .field("span", &span)
+        .field("callee", &node(callee))
+        .field("arguments", &list(arguments))
+        .finish(),
     }
   }
 }

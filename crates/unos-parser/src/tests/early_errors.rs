@@ -336,7 +336,7 @@ mod module_code {
   }
 
   #[test]
-  fn module_update_operands_continued_by_a_call_are_unsupported() {
+  fn module_updates_of_members_reached_through_eval_or_arguments() {
     // ES2026 §8.6.4, §13.3 and §13.4: the target of `++eval(1).x` is a member expression, so
     // the strict-mode restriction on `eval` and `arguments` does not apply.
     let module = options(Language::JavaScript, SourceType::Module);
@@ -344,17 +344,34 @@ mod module_code {
       "var a = ++eval(1).x;",
       "var a = ++arguments(1).x;",
       "var a = --(arguments)(1).x;",
+      "var a = eval.x++;",
+      "var a = arguments[0]--;",
     ] {
+      assert_parses(source, module);
+    }
+  }
+
+  #[test]
+  fn call_update_targets_are_web_compat_only_in_non_strict_code() {
+    // ES2026 §8.6.4 AssignmentTargetType of CallExpression: web-compat (Normative Optional)
+    // only when IsStrict is false, otherwise invalid; §13.4.1 rejects invalid update targets.
+    // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/expressions/assignmenttargettype/direct-callexpression-in-postfix-update.js
+    // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/expressions/assignmenttargettype/callexpression-in-prefix-update.js
+    // TypeScript main reports TS2357 from checker.go's checkReferenceExpression, a type
+    // diagnostic, so TypeScript accepts these forms.
+    let module = options(Language::JavaScript, SourceType::Module);
+    let script = options(Language::JavaScript, SourceType::Script);
+    for source in ["var a = f()++;", "var a = --f(1);", "var a = ++(f());"] {
+      assert_parses(source, script);
+      assert_parses(source, options(Language::TypeScript, SourceType::Module));
       let error = parse_error(source, module);
-      assert!(!error.kind.is_syntax_error(), "{source:?}: {error}");
       assert_eq!(
-        (error.offset, error.kind),
-        (
-          source.find("(1)").unwrap(),
-          ParseErrorKind::Unsupported(UnsupportedSyntax::ExpressionContinuation(TokenKind::LParen)),
-        ),
+        error.kind,
+        ParseErrorKind::InvalidUpdateTarget,
         "{source:?}"
       );
+      let operator = source.find("++").or_else(|| source.find("--")).unwrap();
+      assert_eq!(error.offset, operator, "{source:?}");
     }
   }
 
