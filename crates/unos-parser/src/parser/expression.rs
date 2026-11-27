@@ -9,6 +9,11 @@ use crate::ast::{AssignmentOp, BinaryOp, NodeData, NodeId, Span, TextRef, UnaryO
 ///
 /// 下限不超过它时，二元运算链之后还可以接条件 `?:` 和赋值运算符；下限为 0 时还可以接逗号。
 const ASSIGNMENT_BINDING_POWER: u8 = 2;
+/// 由调用方自己接逗号链时，首项的下限：与 0 相同，只是不接逗号。
+///
+/// 首项之后若是逗号，它在 tsc 中仍是逗号 BinaryExpression 的操作数，`??` 混用检查按下限
+/// 低于赋值层判断（[`Parser::nullish_parent_unchecked`]），所以不能直接用赋值层的下限。
+const SEQUENCE_ITEM_BINDING_POWER: u8 = 1;
 const PREFIX_BINDING_POWER: u8 = 40;
 
 /// ES2026 §8.6.4 AssignmentTargetType 在当前子集中的取值。
@@ -188,7 +193,7 @@ impl Parser<'_, '_> {
       left
     };
     if min_bp == 0 && self.current_token.kind == TokenKind::Comma {
-      expression = self.sequence(expression)?;
+      expression = self.sequence(expression, false)?;
     }
     Ok(expression)
   }
@@ -251,12 +256,23 @@ impl Parser<'_, '_> {
   /// `first , AssignmentExpression , …`（ES2026 §13.16）。当前 token 是 `,`。
   ///
   /// 各项收集到 `list_scratch`，在同一层循环里接上：长逗号链不累计嵌套层数，也不形成深树。
-  fn sequence(&mut self, first: NodeId) -> Result<NodeId, ParseError> {
+  ///
+  /// `in_parentheses` 表示逗号链直接位于 `primary` 的 `(` 之内，可能是箭头函数的参数列表。
+  /// TypeScript 中逗号后的 `public b`、`readonly b` 等只能是带修饰符的参数，见
+  /// [`Self::at_modifier_arrow_parameter`]；其他位置的逗号链不做这项检查。
+  fn sequence(&mut self, first: NodeId, in_parentheses: bool) -> Result<NodeId, ParseError> {
     let top = self.list_scratch.len();
     self.list_scratch.push(first);
     let mut last = first;
     while self.current_token.kind == TokenKind::Comma {
       self.advance()?;
+      if in_parentheses
+        && self.options.language == Language::TypeScript
+        && self.at_modifier_arrow_parameter()
+      {
+        self.list_scratch.truncate(top);
+        return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
+      }
       // `(a, b,) => …`：ES2026 §15.3 CoverParenthesizedExpressionAndArrowParameterList 允许
       // `( Expression , )`，它只能是箭头函数的参数列表。当前子集中只有括号表达式会在逗号
       // 之后遇到 `)`（实参列表自己处理逗号）。
@@ -755,7 +771,13 @@ impl Parser<'_, '_> {
         if self.options.language == Language::TypeScript && self.at_modifier_arrow_parameter() {
           return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
         }
-        let expression = self.expression()?;
+        // 与 `self.expression()` 等价，只是逗号链由这里接上，以便检查后续参数。
+        let first = self.expression_bp(SEQUENCE_ITEM_BINDING_POWER, false)?;
+        let expression = if self.current_token.kind == TokenKind::Comma {
+          self.sequence(first, true)?
+        } else {
+          first
+        };
         let end = self.expect_after_expression(TokenKind::RParen)?.end;
         Ok(self.ast.add_node(
           NodeData::ParenthesizedExpression { expression },
@@ -839,7 +861,10 @@ impl Parser<'_, '_> {
     }
   }
 
-  /// `(` 之后是否为带参数属性修饰符的箭头函数参数，如 `(public a) => …`。
+  /// `(` 或括号内的 `,` 之后是否为带参数属性修饰符的箭头函数参数，如 `(public a) => …`、
+  /// `(a, readonly b) => …`。`(a,` 开头时 `isParenthesizedArrowFunctionExpressionWorker` 返回
+  /// Unknown，`parsePossibleParenthesizedArrowFunctionExpression` 按参数列表试探解析，后续参数
+  /// 同样接受修饰符。
   ///
   /// TypeScript main `parser.go` 的 `nextIsParenthesizedArrowFunctionExpression` 把 `(` 后的
   /// 修饰符加标识符判为箭头函数，修饰符后紧跟 `as` 时除外（microsoft/TypeScript#44466）。

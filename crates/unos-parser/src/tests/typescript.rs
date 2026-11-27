@@ -632,6 +632,34 @@ fn pending_typescript_forms() {
       23,
       UnsupportedSyntax::ArrowFunction,
     ),
+    // parser.go (isParenthesizedArrowFunctionExpressionWorker returns Unknown for `(a,`;
+    // parsePossibleParenthesizedArrowFunctionExpression then parses the parameter list):
+    // later parameters accept modifiers too, which again only draw TS2369 (checkParameter).
+    (
+      "var f = (a, public b) => 1;",
+      12,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    (
+      "var f = (a, readonly b) => 1;",
+      12,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    (
+      "var f = (a, override b) => 1;",
+      12,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    (
+      "var f = (a = 1, private b) => 1;",
+      16,
+      UnsupportedSyntax::ArrowFunction,
+    ),
+    (
+      "var f = (a, b, protected c) => 1;",
+      15,
+      UnsupportedSyntax::ArrowFunction,
+    ),
     // parser.go (parsePrimaryExpression, nextTokenIsFunctionKeywordOnSameLine).
     (
       "var a = async function () {};",
@@ -841,9 +869,30 @@ fn modifiers_in_parentheses_that_are_not_arrow_parameters() {
       }
     )
   );
+  // The same exception applies after a comma inside the parentheses.
+  let error = parse_ts("var a = (b, public as T);", &arena).unwrap_err();
+  assert_eq!(
+    (error.offset, error.kind),
+    (
+      12,
+      ParseErrorKind::ReservedWordAsIdentifier {
+        name: "public".to_owned()
+      }
+    )
+  );
   // `readonly` is not reserved: `(readonly)` is an ordinary parenthesized identifier.
   parse_ts("var a = (readonly);", &arena).unwrap();
-  for source in ["var f = (public a) => 1;", "var f = (readonly a) => 1;"] {
+  parse_ts("var a = (b, readonly);", &arena).unwrap();
+  // Only a comma list directly inside `(` can be arrow parameters; a condition cannot.
+  let error = parse_ts("if (a, readonly b) {}", &arena).unwrap_err();
+  assert!(error.kind.is_syntax_error(), "{error}");
+  assert_eq!(error.offset, 16);
+  for source in [
+    "var f = (public a) => 1;",
+    "var f = (readonly a) => 1;",
+    "var f = (b, public a) => 1;",
+    "var f = (b, readonly a) => 1;",
+  ] {
     let error = parse_js(source, &arena).unwrap_err();
     assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
     assert_eq!(error.offset, source.find(" a)").unwrap() + 1, "{source:?}");
