@@ -116,7 +116,7 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ -n "$PR_BASE_SHA" ]; then
-            git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"
+            # fetch-depth: 2 已包含 PR 合并提交的第一父提交，即本次基线。
             BASE_REV="$PR_BASE_SHA"
           elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
             BASE_REV="$(git rev-parse HEAD~1)"
