@@ -280,7 +280,7 @@ impl<'src> Lexer<'src> {
         }
         has_separator = self.scan_digits(is_digit, false)?;
       }
-      // LegacyOctalLikeDecimalIntegerLiteral、NonOctalDecimalIntegerLiteral（Annex B）尚未支持
+      // LegacyOctalIntegerLiteral、NonOctalDecimalIntegerLiteral（ES2026 §12.9.3，严格模式下按 §12.9.3.1 拒绝）尚未支持
       (b'0', Some(b'0'..=b'9')) => {
         return Err(number_error(
           start + 1,

@@ -258,8 +258,9 @@ fn this_expression() {
 }
 
 #[test]
-fn annex_b_leading_zero_literals() {
-  // Stage 19: valid only in the applicable non-strict Annex B context.
+fn legacy_leading_zero_literals() {
+  // ES2026 §12.9.3 LegacyOctalIntegerLiteral / NonOctalDecimalIntegerLiteral: valid only in
+  // non-strict code (§12.9.3.1).
   // The current JavaScript subset rejects these forms.
   let prefix = "function f() { return ";
   for literal in ["00", "0123", "08"] {

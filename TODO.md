@@ -16,6 +16,11 @@
 | [x] | `var a = ++"x"(0).y;`、`var a = ++(1)(0).x;` | JS | `InvalidUpdateTarget`，原因同上 |
 | [x] | `function f(` 换行 `--> c` 换行 `){}` | JS Script（Annex B） | `UnexpectedToken`，HTML 注释未识别 |
 | [x] | `var f = (public a) => 1;`、`(readonly a) => 1` | TS | `ReservedWordAsIdentifier` 或 `UnexpectedToken`，修饰符被当作表达式 |
+| [ ] | `if (async x => x) {}`（全部）；`if (a as boolean) {}`、`while (a satisfies T) {}`、`do {} while (a as boolean)`、`if ((a): T => a) {}`（TS） | 全部 / TS | `UnexpectedToken { expected: RParen }`，`parenthesized_condition` 调用 `expect(RParen)` 而非 `expect_after_expression(RParen)`；`f(a as T)`、`(a as T)` 等其他位置已正确报 `Unsupported` |
+| [ ] | `var f = (a, public b) => 1;`、`(a, readonly b) => 1`、`(a, override b) => 1` | TS | `ReservedWordAsIdentifier` 或 `UnexpectedToken`，`at_modifier_arrow_parameter` 只检查 `(` 后首项，未覆盖逗号后的后续参数 |
+| [ ] | `interface await {}` | TS Script | `ReservedWordAsIdentifier { name: "interface" }`：`at_interface_declaration` 只认 `TokenKind::Ident`，漏掉 `TokenKind::Await`，于是 `interface` 被当作标识符引用，按严格模式保留字拒绝 |
+
+已核对：`var f = (await) => 1;` 在 TS/JS Module 中报 `Unsupported(ExpressionStart(Await))`，不属于本表；其合法性待 `await` 上下文实现时对照 ES2026 与 tsc 再定。
 
 已核对：TS `function f(public a) {}` 的 TS2369 由 checker 的 `checkParameter` 报告，不是语法诊断；现报 `Unsupported`，待参数属性实现后接受。
 
@@ -23,95 +28,107 @@
 
 各项随首个使用方落地，不提前空建。
 
-- [ ] AST 布局：`FunctionDeclaration` 载荷已用满 `NodeData` 的 24 字节；async、generator、类型参数、返回类型需改用子节点或 extras。wire 的 6 个 payload 字也有限
-- [ ] 子节点列表支持空位（数组 elision），更多节点支持可选子节点
+- [ ] AST 布局：`FunctionDeclaration` 载荷已用满 `NodeData` 的 24 字节；async、generator、类型参数、返回类型需改用子节点或 extras，布尔修饰符（`async`、`generator`、`readonly`、`declare`、`static`、`abstract`、`override` 等）打包为位标志，保持 `size_of::<NodeData>() <= 24` 与 wire 6 个 payload 字限制
+- [ ] 子节点列表支持空位（数组 elision，如 `NO_NODE` 哨兵），更多节点支持可选子节点
+- [ ] Arena：补测试验证外部 `Bump::reset()` 后的多文件批处理复用（其余纪律见 `AGENTS.md`）
 - [x] 顶层与函数体共用 StatementList
-- [ ] 名称与语法上下文：`in`、`yield`、`await`、`return`、strict、类、ambient；`yield_reserved` 目前恒为 `false`
-- [ ] cover grammar：对象/数组字面量与模式、括号表达式与箭头参数
-- [ ] 回溯检查点：lexer、当前 token、节点、extras、字符串池、`list_scratch`、上下文、深度；限定回溯范围
+- [ ] 名称与语法上下文：`in`、`yield`、`await`、`return`、`default`、strict、类、`super`、`new.target`、`static {}`、ambient；`yield_reserved` 目前恒为 `false`
+- [ ] cover grammar：对象/数组字面量与模式、括号表达式与箭头参数、`async (...)` 调用与 async 箭头头
+- [ ] 回溯检查点：以纯标量水位线 O(1) 回滚 lexer、当前 token、`node_data`、`node_spans`、extras、字符串池、`list_scratch`、上下文、深度；限定回溯范围并禁止失败路径堆分配
 - [x] parser 驱动的重扫描：运算符位置的 `>`（合并成 `>=`、`>>` 等）
-- [ ] parser 驱动的重扫描：正则、模板续段、类型中 `<<` 的拆分、JSX 文本
+- [ ] parser 驱动的重扫描：正则（`/`、`/=`）、模板续段（`}`）、类型中 `<<` / `<<=` 与 `??`（JSDoc `?`）的拆分、JSX 文本与属性
 - [x] 嵌套深度覆盖块语句（与表达式共用计数）
 - [x] 嵌套深度覆盖 `if`、`while`、`do`
-- [ ] 嵌套深度覆盖其余嵌套语句（`for`、`switch`、`try`、标签等）、类型、模式和 JSX
-- [x] 早期错误所需的作用域：JS 模式的声明名表（`parser/scope.rs`），覆盖顶层、函数体和块
+- [ ] 嵌套深度覆盖其余嵌套语句（`for`、`switch`、`try`、标签等）、复合表达式（数组、对象、函数、类、箭头、模板插值）、类型、模式和 JSX
+- [x] JS 声明名表（`parser/scope.rs`）：在顶层、函数体和块检查 `LexicallyDeclaredNames` 查重及与 `VarDeclaredNames` 的冲突
 - [ ] 早期错误所需的标签集和私有名称表
-- [ ] 语言选项增加 JSX、TSX 和声明文件
+- [ ] 惰性诊断位置换算：非热路径按需将 UTF-8 字节偏移换算为行列号与 UTF-16 偏移
+- [ ] 语言选项扩展：支持 JSX、TSX 和声明文件（`.d.ts` / `.d.mts` / `.d.cts`）
 
 ## P2 Lexer
 
+- [ ] 字节级快路径：ASCII 空白、注释、标识符、数字与字符串主体改为字节循环或按块跳过，转义按无转义区间整段拷贝（要求见 `AGENTS.md`“性能与体验规则”，以 CI 基准验收）
 - [x] 标点：`%` `&` `|` `^` `??`，以及相等、逻辑和对应的赋值组合
 - [x] 标点：`.` `[` `]`
 - [x] 标点：`?` `?.`
 - [x] 标点：`<` `>`，以及关系、移位和移位赋值
 - [x] 标点：`!` `~`
 - [ ] 标点：`...` `@`
-- [x] 数字：小数、指数、`0x`/`0o`/`0b`、数字分隔符
-- [ ] 数字：BigInt（先定值的表示）
-- [x] 字符串：`\b` `\f` `\v` `\0` `\xHH`、NonEscapeCharacter、`\u{…}`、续行、代理对
+- [x] 数字：小数、指数、`0x`/`0o`/`0b`、数字分隔符 `_` 的位置限制
+- [ ] 数字：BigInt（含进制前缀与禁止小数/指数/十进制前导零，先定 AST 与 wire 值的表示）
+- [x] 字符串：`\b` `\f` `\v` `\0` `\xHH`、`NonEscapeCharacter`、`\u{…}`、续行（含 `\r\n`）与代理对
 - [ ] 字符串：孤立代理项（UTF-8 池不能存，先定表示）
-- [ ] 模板字面量（cooked/raw）、正则字面量（含模式与 flags 的早期错误）、PrivateIdentifier
-- [ ] Annex B：前导零数字、八进制转义、HTML 注释
+- [ ] 模板字面量（`${` / `}` 切分、cooked/raw，及带标签模板允许无效转义使 `cooked` 为空而不报语法错误）
+- [ ] 正则字面量（`[...]` 字符类内 `/` 不闭合、flags 去重与 `u`/`v` 互斥、pattern 语法与 Annex B 早期错误）
+- [ ] PrivateIdentifier（`#IdentifierName`，含转义与保留字属性名，及 `#constructor` 限制）
+- [ ] 遗留八进制形式（ES2026 正文，非 Annex B）：§12.9.3 `LegacyOctalIntegerLiteral`、`NonOctalDecimalIntegerLiteral`（`00`/`0123`/`08`），§12.9.4 `LegacyOctalEscapeSequence`、`NonOctalDecimalEscapeSequence`（`\1`、`\00`、`\8`/`\9`）；严格模式按 §12.9.3.1、§12.9.4.1 早期错误拒绝，模板中一律不是合法转义
+- [ ] Annex B.1.1 HTML 风格注释：Script 中的 `<!--` 与行首 `-->`（目前报 `Unsupported(HtmlLikeComment)`）
+- [ ] JSX 词法模式：`JsxText`、含连字符的 JSX 标识符、允许换行且不解析 `\` 转义的 JSX 属性字符串、HTML/XML 实体
 
 ## P3 JavaScript 表达式
 
 - [x] 二元：减法、取模、相等、`in`、`instanceof`、位、逻辑、`??`，以及 `??` 的混用限制
 - [x] 二元：关系 `<` `>` `<=` `>=`、移位与移位赋值（TS 中 `<` 用有界前瞻排除类型实参）
-- [ ] 二元：`#x in o`
+- [ ] 二元：`#x in o`（仅限 `RelationalExpression` 左侧，不可加括号或独立出现，需外围类私有名称校验）
 - [x] 一元：`!` `~` `typeof` `void` `delete`，以及严格模式下 `delete` 标识符的早期错误
-- [ ] 一元：`await`
+- [ ] 一元：`await`（`async` 函数体与 Module 顶层；非 `async` 函数/非顶层中仍为标识符）
 - [x] 条件、逗号、赋值、复合赋值、逻辑赋值
 - [x] 成员访问 `a.b`、`a[b]` 与调用 `f(a)`
-- [ ] 可选链、`new`、spread、带标签模板、`super`、`import()`、`import.meta`、`new.target`
-- [ ] `this`、数组、对象、函数、类、模板、正则
-- [ ] 箭头函数、async 函数、generator、`yield`
+- [ ] 可选链（`?.b`、`?.[b]`、`?.(c)`、`?.#b` 及链式组合；早期错误：禁止 `new a?.b()`、赋值/更新目标、后接标签模板）
+- [ ] `new`、展开实参 `...`、带标签模板、`super`（`super()` / `super.prop` 上下文约束）、`import()`（含第 2 参 `options` 与尾逗号）、`import.meta`、`new.target`（`import.defer` / `import.source` 未进入 ES2026，不在 JS 验收范围）
+- [ ] `this`、数组字面量（elision 空位、spread、尾逗号）、对象字面量（简写、计算属性、方法/async/generator/getter/setter、spread、`__proto__` 重复属性早期错误）、模板字面量、正则字面量
+- [ ] 函数表达式、class 表达式、解构赋值（`AssignmentPattern` 与赋值目标早期错误）
+- [ ] 箭头函数、async 箭头函数、async 函数、generator、`async function*`、`yield` / `yield*`（含 `[no LineTerminator here]` 与默认参数禁止 `yield`）
 
 ## P4 JavaScript 语句、声明与 Module
 
 - [x] 表达式语句、空语句、块语句
-- [ ] 指令序言：`"use strict"` 切换严格模式，并对函数名和参数追溯校验（目前非严格代码中报 `Unsupported`）
-- [x] `let`、`const`
-- [ ] `using`、`await using`（先核对是否属于 ES2026）
-- [ ] 解构绑定、参数默认值、rest、尾逗号
+- [ ] 指令序言：`"use strict"` 切换严格模式，对函数名和参数追溯校验，并拒绝非简单参数函数体内的 `"use strict"`（目前非严格代码中报 `Unsupported`）
+- [x] 语句列表中以标识符为绑定名的 `let`、`const`（`const` 必须初始化，词法绑定名禁止 `let`）
+- [ ] 解构绑定、参数默认值、rest 参数、参数尾逗号
 - [x] `if`、`while`、`do`、`throw`、`debugger`，以及循环内不带标签的 `break`、`continue`；子句位置的声明按两种模式分别拒绝
-- [ ] 全部 `for` 形式、`switch`、`try`、标签与带标签的 `break`/`continue`、`with`；Annex B.3.4 `if` 子句中的函数声明
-- [ ] 嵌套函数、async 与 generator 声明
-- [ ] class：继承、方法、访问器、字段、私有成员、静态块
-- [ ] import/export、import attributes、top-level await
-- [ ] 早期错误：重复声明（`let`/`const`/var/参数/Module 顶层函数已覆盖，class 与块级函数待随功能补齐）、标签与跳转、私有名、`super`、解构与赋值目标、`"use strict"` 与非简单参数
-- [ ] Annex B 的语句与函数声明规则
+- [ ] 全部 `for` 形式（普通 `for` 含 `[In]` 上下文与 `let [` 前瞻、`for-in`、`for-of`、`for-await-of` 及 `for (async of ...)` 歧义）
+- [ ] `switch`（跨 `case` 共享词法作用域查重、至多一个 `default`、`break` 合法而 `continue` 不合法）、`try`（含可选 `catch` 绑定与 `catch` 作用域规则）、`with`（严格模式禁止）
+- [ ] 标签语句与带标签的 `break`/`continue`（函数边界清空标签集、禁止嵌套同名标签、`continue label` 目标限制、严格/非严格 `LabelledItem`）
+- [ ] 嵌套与块级函数声明、async 与 generator 函数声明
+- [ ] `class`：继承（`extends LeftHandSideExpression`）、方法、访问器、字段、私有成员、`static {}` 静态块，及 `constructor` / `static prototype` / 私有名称 / `delete this.#x` 等早期错误
+- [ ] `import` / `export`（default、命名、命名空间、字符串导出名、re-export）、import attributes（`with { ... }`）、top-level await，及 `ExportedNames` / `ExportedBindings` 早期错误
+- [x] JS 重复声明早期错误：覆盖 `let`、`const` 与同一作用域中的词法声明、`var`、函数参数及 Module 顶层函数的名称冲突
+- [ ] 其余早期错误：随 `class` 和块级函数补齐声明查重，并覆盖 `super`、解构与赋值目标、`"use strict"` 与非简单参数
+- [ ] Annex B.3（仅 JS 非严格代码）：B.3.1 标签内的函数声明、B.3.2 块级函数声明、B.3.3 `if` 子句中的函数声明、B.3.4 catch 块中与参数同名的 `var`、B.3.5 `for (var x = … in …)` 初始值
 
 ## P5 TypeScript
 
-- [ ] 类型注解：变量、参数、返回值、字段；可选参数、`this` 参数、参数属性、重载签名
-- [ ] 基础类型：其余关键字、字面量、类型引用、限定名、数组、元组、联合、交叉、括号
-- [ ] 复合类型：函数/构造、对象、`keyof`、`typeof`、`unique`、`readonly`、索引访问、条件与 `infer`、映射、模板、`import()`、谓词与 `asserts`
-- [ ] interface：类型参数、`extends`、可选与只读属性、方法/调用/构造/索引签名、访问器、其余属性名；函数体内的接口
-- [ ] 类型参数与实参、`as`、`satisfies`、非空断言、尖括号断言、实例化表达式
-- [ ] `type`、`enum`、`namespace`/`module`、`declare`、`global`、`abstract`
-- [ ] class 修饰符、`implements`、索引签名、`accessor`、装饰器
-- [ ] `import type`、`export type`、`import =`、`export =`、`export as namespace`
-- [ ] binder 与 checker 产生的语法诊断；TS 专有语法在 JS 模式下拒绝
+- [ ] 类型注解：变量（含 `using`/`await using`）、参数、返回值、类字段、确定赋值断言 `prop!: T`；可选参数、`this` 参数、参数属性修饰符、函数/方法/构造重载签名
+- [ ] 基础类型：其余关键字（`any`、`unknown`、`never`、`void`、`undefined`、`null`、`symbol`、`bigint`、`object`、`intrinsic`）、`this` 类型、字面量（含负数 `-1` 与 BigInt `-1n`）、类型引用、限定名、数组、元组（含命名元素、可选元素 `?`、`...` rest）、联合与交叉（含前导 `|`/`&`）、括号
+- [ ] 复合类型：函数/构造（含泛型与 `abstract new`）、对象类型、`keyof`、`typeof`（含 `typeof import(...)` 与带类型实参的 `typeof a<T>`）、`unique`、`readonly`、索引访问、条件与 `infer`（含 `infer X extends Y`）、映射类型（`+`/`-` 修饰符与 `as` 键重映射）、模板字面量类型、`import()`（含 import attributes）、类型谓词与 `asserts`、JSDoc 兼容类型文法及 `.ts` 中的拒绝诊断（如 TS8020）
+- [ ] `interface`：类型参数、`extends`、可选与 `readonly` 属性、无类型注解属性、方法/调用/构造/索引签名、访问器（`get`/`set`）、字符串/数字/计算属性名及成员分隔规则；函数体与块内的接口
+- [ ] 泛型与表达式：类型参数（含 `const` 类型参数、`in`/`out` 变型、约束与默认值）、类型实参（完整解析替代前瞻）、`as` / `as const`、`satisfies`、非空断言 `a!`、尖括号断言 `<T>x`、实例化表达式 `f<T>`、泛型箭头 `<T>(x: T) => x`（含回溯检查点与反退化测试）
+- [ ] TS 声明：`type`、`enum`（含 `const enum`）、`namespace`/`module`（含点分命名与简写模块）、`declare`、`global`、`abstract`；`using`、`await using`（tsc 支持，ES2026 未收录，JS 模式维持现状）
+- [ ] `class` 扩展：`public`/`private`/`protected`/`readonly`/`override`/`declare`/`abstract` 修饰符、`implements`、索引签名、`accessor`、装饰器 `@dec`
+- [ ] TS 模块语法：`import type` / `export type`（含内联 `type` 修饰符）、`import =`、`export =`、`export as namespace`
+- [ ] 诊断与模式隔离：`tsc/internal` 中 scanner/parser、binder 语法类与 checker `checkGrammar*`/`grammarError*` 诊断；JS 模式下拒绝 TS 专有语法（`getAdditionalJSSyntacticDiagnostics`）
 
 ## P6 JSX/TSX 与声明文件
 
-- [ ] 元素、Fragment、属性、spread、子节点、命名空间名、成员名、文本与实体
-- [ ] TSX 中泛型箭头函数、类型断言与 JSX 的歧义
-- [ ] `.d.ts` 的 ambient 规则与诊断
+- [ ] JSX 元素与 Fragment：自闭合/配对元素、开闭标签名匹配校验、`<>...</>`、属性、spread 属性与子节点、命名空间名 `ns:tag`、成员名 `A.B`、表达式容器与空注释 `{/* ... */}`、`JsxText` 与实体
+- [ ] TSX 歧义消解：带类型实参的 JSX 元素 `<Comp<T> />`、禁用 `<T>x` 尖括号断言、泛型箭头 `<T,>(x) => x` / `<T extends U>(x) => x` 与 JSX 的区分
+- [ ] 声明文件（`.d.ts` / `.d.mts` / `.d.cts`）：ambient 上下文与放宽规则、禁止非声明语句/函数体/非常量初始值等语法类诊断
 
-## P7 验收
+## P7 验收与性能基线
 
-- [ ] Test262 与 TS fixture 运行器（用 Rust，沿用现有 Cargo 工作流）
-- [ ] JavaScript、TypeScript、JSX/TSX、声明文件各自的规则覆盖与上游通过率
-- [ ] 热路径性能基线与对比
+- [ ] Test262 运行器（用 Rust，沿用现有 Cargo 工作流）：解析 frontmatter（`flags`、`negative.phase: parse`、`features` 过滤），按 ES2026 与 `is_syntax_error()` 严格统计通过率
+- [ ] TS 官方用例运行器（用 Rust，沿用现有 Cargo 工作流）：按 `@filename` 扩展名与 `@` 选项选模式，解析 `.errors.txt` 过滤语法类诊断并统计通过率
+- [ ] JavaScript、TypeScript、JSX/TSX、声明文件四条线各自的规则覆盖率与上游通过率统计，并清空全部 pending 测试
+- [ ] 性能基线与对标：随新语法扩充 `bench_parse` workload（含大文件与复杂语法），在 GitHub CI（Callgrind `Ir`、交替采样耗时、Arena 内存）持续跟踪，并独立计量原生解析、wire 编码与 JS 读取，与 Yuku 进行等工作量对比
 
 ## 建议顺序
 
-1. P0。
-2. AST 布局、StatementList，然后是标点、减法、相等、赋值、成员访问、调用。
-3. 表达式语句、块、`let`/`const`、控制流；同时补齐数字、字符串和模板。
-4. cover grammar、箭头函数、解构、class、Module。
-5. TypeScript 类型注解与类型语法，再到 TS 声明。
-6. JSX/TSX、声明文件、全量 fixture 验收。
+1. **P0 与基础设施收尾**：修复 P0 误报；推进 Lexer ASCII 字节快路径与批量解码，完善 `NodeData` 位标志/可选子节点与列表空位布局。
+2. **补齐 JS 基础语法与词法**：BigInt、孤立代理项、遗留八进制、模板、正则、PrivateIdentifier；推进其余控制流（`for`、`switch`、`try`、标签）。
+3. **完成完整 JS 与早期错误**：cover grammar、数组/对象、箭头函数、解构、`class`、Module，以及 class 与块级函数的声明查重、标签、私有成员、`"use strict"` 追溯校验与 Annex B。
+4. **推进 TypeScript**：类型注解与基础/复合类型、类型实参/断言/泛型箭头（含回溯检查点），再到 TS 声明、模块扩展与语法类诊断。
+5. **完成 JSX/TSX 与声明文件**：JSX 词法/语法、TSX 歧义消解、`.d.ts` ambient 规则。
+6. **全量验收与性能对标**：Test262 与 TS 官方 fixture 运行器、四条线 100% 覆盖与通过、pending 清零、Yuku 等工作量性能对标。
 
 上游 fixture 可在各阶段能处理原始输入时逐批引入。不在范围内：类型检查、类型推断、模块解析、代码生成；诊断后继续解析的错误恢复也不是当前验收要求。

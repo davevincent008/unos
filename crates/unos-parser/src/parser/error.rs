@@ -153,9 +153,9 @@ pub enum UnsupportedSyntax {
   Character(char),
   /// BigInt 字面量，例如 `10n`、`0x1Fn`。
   NumericLiteral,
-  /// 以 `0` 开头的多位数字，例如 `0123`、`08`（Annex B，严格模式下非法）。
+  /// 以 `0` 开头的多位数字，例如 `0123`、`08`（ES2026 §12.9.3 的遗留形式，严格模式下非法）。
   LeadingZeroLiteral,
-  /// Annex B 的 HTML 风格注释：Script 中的 `<!--`，以及行首的 `-->`。
+  /// Annex B.1.1 的 HTML 风格注释：Script 中的 `<!--`，以及行首的 `-->`。
   HtmlLikeComment,
   /// 字符串中表示代理码元的 `\uD800`–`\uDFFF` 转义。
   SurrogateEscape,
