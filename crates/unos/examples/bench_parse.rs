@@ -124,6 +124,14 @@ fn build_workloads() -> Vec<Workload> {
   let relational = "a = i < n ? x << 2 : y >>> 1, b >= c;\n".repeat(20_000);
   let lexical =
     "function f(a) { let b = a, c; { const d = b; var e = d; } const g = e; }\n".repeat(10_000);
+  // 每个标签都要在外层标签中查重，`break`、`continue` 的标签从内向外查找；`a: b: c:` 是一条
+  // 标签链，`continue a` 经过整条链确认它标记循环。TypeScript 还要检查标签之后是否为声明
+  // （TS1344），用同一输入对照。
+  let labels = concat!(
+    "outer: while (a) { inner: do { if (b) continue outer; if (c) break inner; d(); } while (e) }\n",
+    "a: b: c: while (f) { block: { if (g) break block; continue a; } }\n",
+  )
+  .repeat(10_000);
   vec![
     Workload {
       name: "arithmetic-js",
@@ -247,6 +255,16 @@ fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "lexical-ts",
       source: lexical,
+      options: typescript,
+    },
+    Workload {
+      name: "labels-js",
+      source: labels.clone(),
+      options: javascript,
+    },
+    Workload {
+      name: "labels-ts",
+      source: labels,
       options: typescript,
     },
     Workload {
