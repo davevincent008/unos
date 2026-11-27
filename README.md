@@ -72,7 +72,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 ```
 
-The GitHub Actions CI workflow runs on pull requests targeting `main`, pushes to `main`, and manual dispatch. It runs workspace tests, including the Rust/JavaScript wire checks, on Linux and Windows with Node.js 26. Ubuntu also checks formatting, treats Clippy and rustdoc warnings as errors, and runs the demo, the JavaScript reader, and the TypeScript interface example. The workflow caches Cargo builds and cancels superseded runs on the same branch. Automatic releases are not configured.
+The GitHub Actions CI workflow runs on pull requests targeting `main`, pushes to `main`, and manual dispatch. It runs workspace tests, including the Rust/JavaScript wire checks, on Linux and Windows with Node.js 26. Ubuntu also checks formatting, treats Clippy and rustdoc warnings as errors, runs the demo, the JavaScript reader, and the TypeScript interface example, and compares release `bench_parse` instruction counts (via Callgrind), interleaved wall times, and arena memory against the baseline commit. The workflow caches Cargo builds and cancels superseded runs on the same branch. Automatic releases are not configured.
 
 ## Current syntax support
 

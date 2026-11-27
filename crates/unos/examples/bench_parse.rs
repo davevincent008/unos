@@ -1,18 +1,38 @@
-//! 在固定输入上测量解析与 wire 编码耗时，用于修改热路径前后的对比。
+//! 在固定输入上测量解析与 wire 编码耗时及 Arena 内存，用于本地调优与 GitHub CI 基准对比。
 //!
-//! 运行：`cargo run --release --locked -p unos --example bench_parse`
+//! 默认人类可读模式：
+//!   `cargo run --release --locked -p unos --example bench_parse`
 //!
-//! 每个输入预热 5 次、采样 30 次，输出中位数；每次解析都使用新的 arena。
-//! `arena` 列是解析一次之后 `Bump::allocated_bytes()` 的值。
-//! 前后对比时用同一台机器交替运行两个版本，取多次运行中位数的中位数。
+//! CI 机器采样与 Callgrind 门控模式：
+//!   `cargo run --release --locked -p unos --example bench_parse -- --tsv [--warmups W] [--samples S]`
+//!   `cargo run --release --locked -p unos --example bench_parse -- --once=parse`
+//!   `cargo run --release --locked -p unos --example bench_parse -- --once=wire`
+//!   `cargo run --release --locked -p unos --example bench_parse -- --once=noop`
 
 use bumpalo::Bump;
+use std::env;
 use std::hint::black_box;
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use unos_parser::{Language, ParseOptions, SourceType, parse_with_options};
 
-const WARMUPS: usize = 5;
-const SAMPLES: usize = 30;
+const DEFAULT_WARMUPS: usize = 5;
+const DEFAULT_SAMPLES: usize = 30;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+  Human,
+  Tsv,
+  OnceParse,
+  OnceWire,
+  OnceNoop,
+}
+
+struct Config {
+  mode: Mode,
+  warmups: usize,
+  samples: usize,
+}
 
 struct Workload {
   name: &'static str,
@@ -20,11 +40,48 @@ struct Workload {
   options: ParseOptions,
 }
 
-fn measure(mut run: impl FnMut()) -> Duration {
-  for _ in 0..WARMUPS {
+fn parse_usize_arg(flag: &str, raw: Option<String>) -> Result<usize, String> {
+  let text = raw.ok_or_else(|| format!("missing value for {flag}"))?;
+  text
+    .parse::<usize>()
+    .map_err(|_| format!("invalid integer for {flag}: {text:?}"))
+}
+
+fn parse_args() -> Result<Config, String> {
+  let mut mode = Mode::Human;
+  let mut warmups = DEFAULT_WARMUPS;
+  let mut samples = DEFAULT_SAMPLES;
+  let mut args = env::args().skip(1);
+
+  while let Some(arg) = args.next() {
+    match arg.as_str() {
+      "--tsv" => mode = Mode::Tsv,
+      "--once" | "--once=parse" => mode = Mode::OnceParse,
+      "--once=wire" => mode = Mode::OnceWire,
+      "--once=noop" => mode = Mode::OnceNoop,
+      "--warmups" => warmups = parse_usize_arg("--warmups", args.next())?,
+      "--samples" => {
+        samples = parse_usize_arg("--samples", args.next())?;
+        if samples == 0 {
+          return Err("--samples must be at least 1".to_owned());
+        }
+      }
+      other => return Err(format!("unknown argument: {other}")),
+    }
+  }
+
+  Ok(Config {
+    mode,
+    warmups,
+    samples,
+  })
+}
+
+fn measure(warmups: usize, sample_count: usize, mut run: impl FnMut()) -> Duration {
+  for _ in 0..warmups {
     run();
   }
-  let mut samples: Vec<Duration> = (0..SAMPLES)
+  let mut samples: Vec<Duration> = (0..sample_count)
     .map(|_| {
       let start = Instant::now();
       run();
@@ -32,17 +89,14 @@ fn measure(mut run: impl FnMut()) -> Duration {
     })
     .collect();
   samples.sort_unstable();
-  samples[SAMPLES / 2]
+  samples[sample_count / 2]
 }
 
 fn millis(duration: Duration) -> f64 {
   duration.as_secs_f64() * 1_000.0
 }
 
-fn main() {
-  if cfg!(debug_assertions) {
-    eprintln!("warning: run this benchmark with --release");
-  }
+fn build_workloads() -> Vec<Workload> {
   let javascript = ParseOptions {
     language: Language::JavaScript,
     ..ParseOptions::default()
@@ -65,7 +119,7 @@ fn main() {
   let many_parameters = format!("function f({}) {{ return p0; }}\n", parameters.join(", "));
   // TypeScript 中每个 `<`、`<<` 都要经类型实参前瞻；与同一输入的 JavaScript 对照。
   let relational = "a = i < n ? x << 2 : y >>> 1, b >= c;\n".repeat(20_000);
-  let workloads = [
+  vec![
     Workload {
       name: "arithmetic-js",
       source: arithmetic.clone(),
@@ -157,10 +211,57 @@ fn main() {
       source: relational,
       options: typescript,
     },
-  ];
+  ]
+}
 
-  for workload in &workloads {
-    let parse = measure(|| {
+/// 供 Valgrind Callgrind `--toggle-collect=*unos_ci_bench_gate_parse*` 单独采集纯解析指令数。
+#[inline(never)]
+fn unos_ci_bench_gate_parse(workloads: &[Workload]) -> usize {
+  let mut total_nodes = 0;
+  for workload in workloads {
+    let arena = Bump::new();
+    let ast = parse_with_options(black_box(&workload.source), &arena, workload.options)
+      .expect("benchmark input parses");
+    total_nodes += ast.node_count();
+    black_box(&ast);
+  }
+  black_box(total_nodes)
+}
+
+/// 供 Valgrind Callgrind `--toggle-collect=*unos_ci_bench_gate_wire*` 单独采集纯 wire 编码指令数。
+#[inline(never)]
+fn unos_ci_bench_gate_wire(asts: &[unos_parser::ast::Ast<'_, '_>]) -> usize {
+  let mut total_bytes = 0;
+  for ast in asts {
+    let bytes = black_box(ast)
+      .to_wire_bytes()
+      .expect("benchmark AST encodes");
+    total_bytes += bytes.len();
+    black_box(&bytes);
+  }
+  black_box(total_bytes)
+}
+
+#[inline(never)]
+fn unos_ci_bench_gate_noop(workloads: &[Workload]) -> usize {
+  black_box(workloads.len())
+}
+
+fn run_once_wire(workloads: &[Workload]) {
+  let arenas: Vec<Bump> = (0..workloads.len()).map(|_| Bump::new()).collect();
+  let asts: Vec<_> = workloads
+    .iter()
+    .zip(&arenas)
+    .map(|(workload, arena)| {
+      parse_with_options(&workload.source, arena, workload.options).expect("benchmark input parses")
+    })
+    .collect();
+  unos_ci_bench_gate_wire(&asts);
+}
+
+fn run_sampled(workloads: &[Workload], config: &Config) {
+  for workload in workloads {
+    let parse = measure(config.warmups, config.samples, || {
       let arena = Bump::new();
       let ast = parse_with_options(black_box(&workload.source), &arena, workload.options)
         .expect("benchmark input parses");
@@ -169,15 +270,61 @@ fn main() {
     let arena = Bump::new();
     let ast = parse_with_options(&workload.source, &arena, workload.options)
       .expect("benchmark input parses");
-    let wire = measure(|| {
-      black_box(ast.to_wire_bytes().expect("benchmark AST encodes"));
+    let mut wire_len = 0;
+    let wire = measure(config.warmups, config.samples, || {
+      let encoded = ast.to_wire_bytes().expect("benchmark AST encodes");
+      wire_len = encoded.len();
+      black_box(encoded);
     });
-    println!(
-      "{:<14} parse {:>8.3} ms  wire {:>7.3} ms  arena {:>9} B",
-      workload.name,
-      millis(parse),
-      millis(wire),
-      arena.allocated_bytes()
-    );
+    match config.mode {
+      Mode::Human => {
+        println!(
+          "{:<14} parse {:>8.3} ms  wire {:>7.3} ms  arena {:>9} B",
+          workload.name,
+          millis(parse),
+          millis(wire),
+          arena.allocated_bytes()
+        );
+      }
+      Mode::Tsv => {
+        println!(
+          "{}\t{}\t{}\t{}\t{}",
+          workload.name,
+          parse.as_nanos(),
+          wire.as_nanos(),
+          arena.allocated_bytes(),
+          wire_len
+        );
+      }
+      Mode::OnceParse | Mode::OnceWire | Mode::OnceNoop => unreachable!(),
+    }
   }
+}
+
+fn main() -> ExitCode {
+  let config = match parse_args() {
+    Ok(config) => config,
+    Err(message) => {
+      eprintln!("error: {message}");
+      return ExitCode::FAILURE;
+    }
+  };
+  if cfg!(debug_assertions) && config.mode == Mode::Human {
+    eprintln!("warning: run this benchmark with --release");
+  }
+
+  let workloads = build_workloads();
+  match config.mode {
+    Mode::OnceParse => {
+      unos_ci_bench_gate_parse(&workloads);
+    }
+    Mode::OnceWire => {
+      run_once_wire(&workloads);
+    }
+    Mode::OnceNoop => {
+      unos_ci_bench_gate_noop(&workloads);
+    }
+    Mode::Human | Mode::Tsv => run_sampled(&workloads, &config),
+  }
+  ExitCode::SUCCESS
 }

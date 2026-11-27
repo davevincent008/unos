@@ -15,7 +15,7 @@
 
 ## 规范基准与扩展 SOP
 
-扩展 lexer、parser、AST 或 wire 时，教程代码和获授权的直接修改都遵循本节。规范正确性是验收底线；在符合规范的方案中，性能是第一取舍标准。长期目标是完整解析 JavaScript、TypeScript、JSX/TSX 和 TypeScript 声明文件：覆盖词法、语法、类型语法的 AST 与 Span，以及解析阶段诊断；类型检查、类型推断、模块解析和代码生成不在验收范围内。当前已实现的子集以中英文 README 为准，不要把长期目标当成已有实现。
+扩展 lexer、parser、AST 或 wire 时，教程代码和获授权的直接修改都遵循本节。规范正确性是验收底线；在符合规范的方案中，性能是第一取舍标准，核心性能与使用体验对标 [Yuku](https://github.com/yuku-toolchain/yuku)。长期目标是完整解析 JavaScript、TypeScript、JSX/TSX 和 TypeScript 声明文件：覆盖词法、语法、类型语法的 AST 与 Span，以及解析阶段诊断；类型检查、类型推断、模块解析和代码生成不在验收范围内。当前已实现的子集以中英文 README 为准，不要把长期目标当成已有实现。
 
 ### 基准
 
@@ -40,22 +40,28 @@
 
 1. **查现状。** 阅读相关实现、测试和 README 中的当前子集。
 2. **定规则和出处。** 写明规则所在层（lexer、parser 或早期错误）、适用的语言模式和上下文，并给出证据：ECMA-262 章节号，或 TS `main` 上的文件路径、函数名加 fixture/基线路径。找不到证据时不猜测预期，先问用户。
-3. **定性能方案。** 按下文“性能规则”说明对热路径的影响。
+3. **定性能方案。** 按下文“性能与体验规则”审视扫描方式、复杂度、内存分配、数据布局与热路径影响。
 4. **实现并同步共享结构。** 新增或修改 AST 节点时，在同一提交中更新 `ast.rs`、`ast_tree.rs`、`wire/wire_tag.rs`、`wire/mod.rs`、`js/read.mjs`、`tests/wire.rs`、`tests/js_wire.rs`，以及中英文 README 的 wire 表。新增 token 或诊断时，同样检查全部使用方。发布到 crates.io 之前，wire 布局可以直接做不兼容修改，`VERSION` 保持 1，不递增，也不保留旧版本兼容。
 5. **补测试。** lexer、parser 和早期错误的测试分层存放，层内按语法功能拆分。
    - 最小正例检查 token、AST、值或 Span；边界和反例检查诊断种类和字节偏移是否命中目标规则。
    - 需要区分语言模式时，JS 和 TS 两种模式各验证一次，例如类型注解在 JS 模式被拒绝、在 TS 模式生成 AST；TSX 中 JSX 与泛型、类型断言的歧义要有专门用例。修复问题时保留最小复现。
    - 规范允许但未实现的输入放进 pending 测试，实现后迁为正例。这类输入必须报 `ParseErrorKind::Unsupported(..)`；只有能确定输入非法时才报语法错误种类，`is_syntax_error()` 据此区分两者。
    - 出处写在测试注释里，沿用现有的 `ES2026 §x` 和固定提交链接格式。
-6. **更新文档并验证。** 同步中英文 README 的支持子集，然后运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings` 和 `cargo test --workspace --locked`。涉及热路径时附上性能对比。
+6. **更新文档并验证。** 同步中英文 README 的支持子集，然后运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` 和 `cargo test --workspace --locked`。涉及热路径、AST 布局或 wire 时，同步维护 `bench_parse` 对应 workload，并以 GitHub CI 的基准对比结果验收。
 
-### 性能规则
+### 性能与体验规则
 
-- **线性复杂度。** 前瞻有界，优先用 `peek_token` 这类克隆 lexer、不分配堆内存的方式。TS/TSX 中需要试探回溯的歧义（箭头函数、泛型调用、类型断言）必须限定回溯范围，并加入深层嵌套用例，防止退化成二次复杂度。
-- **控制分配。** 不新增按 token 或按节点的堆分配；只有含转义时才解码字符串并入池；新增分配须说明原因。
-- **固定布局。** 不放宽 `NodeData` 不超过 24 字节的断言；大载荷放入 extras 或子节点；wire 记录保持定长。
-- **模式隔离。** TS/JSX 的检查不能增加 JS 模式热路径的成本：先判断语言模式，再做额外工作（参照 `at_interface_declaration`）。
-- **实测取证。** 修改 lexer/parser 热路径、AST 布局或 wire 时，在 release 构建下用固定输入对比前后耗时，把输入、命令和结果写进提交说明或相关注释（参照 `identifier.rs` 中 `reserved_words!` 的注释）。没有实测数据不能声称提速；接受性能回退须说明理由。
+核心目标是追平并超越 [Yuku](https://github.com/yuku-toolchain/yuku) 的原生解析与跨语言读取吞吐，同时保证诊断精确、接口清晰且零热路径体验税。AI 在设计与实现时必须逐条遵守：
+
+- **安全红线与精简依赖。** 严守 workspace 的 `unsafe_code = "forbid"`，绝对禁止引入任何 `unsafe` 代码，也不为优化引入臃肿的第三方运行时依赖。在 100% Safe Rust 下榨取性能：用 `as_bytes()` 配合前置范围检查消除循环内冗余边界断言，用 256 项字节查表、位掩码和 `as_chunks` 按块处理引导编译器自动向量化。
+- **字节级词法快路径。** Lexer 热路径按字节流（`&[u8]`）而非逐 `char` 解码扫描：ASCII 标识符、数字、空白、注释与字符串主体必须走紧凑字节循环或按块跳过，只在遇到 `\`、行终止符或非 ASCII 字节（`>= 0x80`）时落入 UTF-8 / 转义慢路径。解码含转义文本时按无转义连续区间整段拷贝（`push_str`），禁止逐字符 `push`。关键字识别与词法分类优先采用编译期展开 `match`、完美哈希或位掩码（参照 `identifier.rs` 的 `reserved_words!`），禁止运行时线性遍历表或 `memcmp` 二分查找。
+- **全链路线性复杂度与栈安全。** 词法、解析与早期错误校验均须保持线性复杂度（绑定、参数、标签、私有名、导出等查重：短列表走栈上线性快路径，长列表上限 $O(n \log n)$，参照 `SHORT_PARAMETER_LIST`；严禁无界 $O(n^2)$ 嵌套扫描）。递归解析统一受 `ParseOptions::max_nesting_depth`（默认 256）约束，确保 Native、WASM 与 JS 跨宿主接受边界一致且绝不耗尽调用栈；不受该上限限制的左结合长链、成员链或括号链，在校验、遍历和 wire 编码时必须用循环或显式栈，禁止无界递归。
+- **Cover Grammar 优先与零成本回溯。** 对象/数组解构与箭头参数等歧义优先采用 Cover Grammar 一遍解析并原地改写节点，避免回退重扫。短前瞻用克隆 `Lexer`（如 `peek_token`）零分配完成；TS/TSX 确需试探回溯的歧义（泛型箭头、泛型调用、类型断言与 JSX）必须限定回溯范围、用纯标量水位线快照 O(1) 截断回滚全部状态（lexer 游标、`current_token`、`node_data`、`node_spans`、`extras`、`string_pool`、`list_scratch`、`depth`），试探失败路径严禁构造含堆分配的诊断，并必须配套深层嵌套反退化测试。
+- **Arena 纪律与零隐式分配。** 禁止新增按 token、按节点或按次试探的堆分配；解析期暂存缓冲应复用同一块内存，外部传入的 `Bump` 须保持可 `reset()` 以支持多文件批处理复用物理内存。仅含转义的文本解码入 `string_pool`，其余一律零拷贝借用源码。同一 `Bump` 中多个 `ArenaVec` 交错扩容无法原地扩展（见 `Ast::new`）：新增并行数组必须按源码长度合理预留容量；未来的注释、token 流等可选产物在未开启时必须保持零分配、零收集开销。
+- **紧凑布局与缓存局部性。** 严守编译期大小断言：`size_of::<NodeData>() <= 24`（加 8 字节 `Span` 恰好每条 64B 缓存行容纳 2 个节点）与 `size_of::<Token>() <= 16`（保持 `Copy`，禁止往 `Token` 塞解码值或堆类型）。大载荷或低频可选字段放入 `extras` 或子节点；子枚举保持 1 字节紧凑表示，多个布尔修饰符（如 `async`、`generator`、`readonly`、`declare`）打包为位标志，禁止堆砌 `bool` 字段。
+- **冷热分离与内联纪律。** 跨模块高频短函数（如 `Ast::add_node`、`is_identifier_start`、`is_identifier_part`）显式标注 `#[inline]`，防止新增枚举变体改变 codegen unit 划分导致意外失联。确定的报错与 `Unsupported` 构造路径标注 `#[cold]`，将错误格式化和 `String` 分配隔离在热循环与指令缓存之外；严禁给常规语法必经的校验路径误标 `#[cold]`。
+- **模式隔离与跨端协议契约。** TS、JSX 与 Annex B 的额外分支不得给纯 JS 热路径加税：先判断语言模式或轻量前件，再做额外扫描或前瞻（参照 `at_interface_declaration`）。Wire 协议保持 4 字节对齐的定长记录与 `try_reserve_exact` 单次预留写入；JS 读取端基于二进制视图（`DataView` / `TypedArray`）按需访问，不为遍历创建逐节点包装对象，纯 ASCII 源码免除额外偏移换算表开销。原生解析、wire 编码与 JS 读取须分项独立计量，不得混算。
+- **体验零热路径税与 CI 实测准绳。** 优秀体验不能向热路径收税：AST 统一用左闭右开 UTF-8 字节 `Span` 精确定位，行列号与 UTF-16 偏移仅在诊断展示或调用方查询时惰性换算；任意畸形或超深输入均须返回结构化 `ParseError`（严格区分语法错误、`Unsupported` 与实现上限），绝不 panic。本地电脑测试受调频与调度噪声影响仅作开发参考，**性能数据统一以 GitHub CI 的 `benchmark` 任务结果为准**（同一 Linux Runner 内对比基线与当前提交的 Valgrind Callgrind 退休指令数 `Ir`、同机正反交替采样耗时中位数，以及确定性的 `Bump::allocated_bytes()` 内存用量）。修改热路径、AST 布局或 wire 时，把 CI 对比结果记入提交说明或相关注释（参照 `identifier.rs` 中 `reserved_words!` 的注释）；无 CI 实测数据不得声称提速，接受指令数或 Arena 内存回退须说明理由。
 
 ### 验收
 

@@ -21,6 +21,9 @@ pub(super) struct Token {
   pub(super) contains_escape: bool,
 }
 
+// 每个 token 都会按值传递与暂存，保持紧凑的 Copy 布局，不要往 Token 里塞字面量值或堆类型。
+const _: () = assert!(std::mem::size_of::<Token>() <= 16);
+
 #[derive(Clone)]
 pub(super) struct Lexer<'src> {
   source: &'src str,
