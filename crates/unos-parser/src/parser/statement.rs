@@ -69,21 +69,15 @@ impl Parser<'_, '_> {
     Ok(true)
   }
 
-  /// 解析一条语句或声明，顶层、函数体与块共用。
+  /// ES2026 §14 StatementListItem：一条语句或声明，顶层、函数体与块共用。
+  ///
+  /// 先处理只能出现在这里的声明和列表的结束 token，其余交给 [`Self::statement`]。
   fn statement_list_item(&mut self, list: StatementList) -> Result<NodeId, ParseError> {
     match self.current_token.kind {
-      TokenKind::Var => self.variable_declaration(),
-      TokenKind::Return if self.in_function => self.return_statement(),
-      TokenKind::Return => Err(self.error(ParseErrorKind::ReturnOutsideFunction)),
       // 块内的函数声明是词法声明，涉及块级作用域的早期错误（ES2026 §14.2.1）和
       // Annex B.3.2 的语义，与嵌套函数一起待支持。
       TokenKind::Function if list == StatementList::Program => self.function_declaration(),
-      TokenKind::Ident => self.identifier_statement(list),
-      TokenKind::Semi => {
-        let span = self.expect(TokenKind::Semi)?;
-        Ok(self.ast.add_node(NodeData::EmptyStatement, span))
-      }
-      TokenKind::LBrace => self.block_statement(),
+      TokenKind::Ident => self.identifier_statement(Some(list)),
       TokenKind::Eof if list == StatementList::Block => {
         Err(self.error(ParseErrorKind::UnexpectedToken {
           expected: TokenKind::RBrace,
@@ -96,29 +90,84 @@ impl Parser<'_, '_> {
         expected: TokenKind::Eof,
         found: TokenKind::RBrace,
       })),
+      // 尚未支持的声明。必须先于表达式语句：表达式会把关键字当成保留字名称，报告确定的语法错误。
+      TokenKind::Class | TokenKind::Const | TokenKind::Function => {
+        Err(self.unsupported_statement())
+      }
+      _ => self.statement(false),
+    }
+  }
+
+  /// ES2026 §14 Statement：语句列表中的语句，以及 `if`、循环的子句。
+  ///
+  /// 子句不能是声明（[`ParseErrorKind::DeclarationInStatementPosition`]）。`if_clause` 表示
+  /// 当前位置是 `if` 的子句，Annex B.3.4 在非严格代码中允许那里出现函数声明。
+  ///
+  /// 嵌套的语句（块、`if`、循环）各加一层嵌套深度，深层嵌套不会耗尽线程栈。
+  fn statement(&mut self, if_clause: bool) -> Result<NodeId, ParseError> {
+    match self.current_token.kind {
+      TokenKind::Var => self.variable_declaration(),
+      TokenKind::Return if self.in_function => self.return_statement(),
+      TokenKind::Return => Err(self.error(ParseErrorKind::ReturnOutsideFunction)),
+      TokenKind::Ident => self.identifier_statement(None),
+      TokenKind::Semi => {
+        let span = self.expect(TokenKind::Semi)?;
+        Ok(self.ast.add_node(NodeData::EmptyStatement, span))
+      }
+      TokenKind::LBrace => self.block_statement(),
+      TokenKind::If => self.if_statement(),
+      TokenKind::While => self.while_statement(),
+      TokenKind::Do => self.do_while_statement(),
+      TokenKind::Throw => self.throw_statement(),
+      TokenKind::Debugger => self.debugger_statement(),
+      TokenKind::Break | TokenKind::Continue => self.break_or_continue_statement(),
+      TokenKind::Function => self.function_in_statement_position(if_clause),
+      TokenKind::Class => Err(self.error(ParseErrorKind::DeclarationInStatementPosition)),
+      TokenKind::Const => self.const_in_statement_position(),
       // 尚未支持的语句和声明关键字。必须先于表达式语句：表达式会把关键字当成保留字名称，
       // 报告确定的语法错误。JavaScript 中 `enum` 总是保留字，按表达式解析时报保留字错误。
-      TokenKind::Break
-      | TokenKind::Class
-      | TokenKind::Const
-      | TokenKind::Continue
-      | TokenKind::Debugger
-      | TokenKind::Do
-      | TokenKind::Export
+      TokenKind::Export
       | TokenKind::For
-      | TokenKind::Function
-      | TokenKind::If
       | TokenKind::Import
       | TokenKind::Switch
-      | TokenKind::Throw
       | TokenKind::Try
-      | TokenKind::While
       | TokenKind::With => Err(self.unsupported_statement()),
       TokenKind::Enum if self.options.language == Language::TypeScript => {
         Err(self.unsupported_statement())
       }
       _ => self.expression_statement(),
     }
+  }
+
+  /// 子句位置的 `function`，总是返回错误。
+  ///
+  /// - JavaScript：ES2026 §14 的 Statement 不含函数声明，ExpressionStatement 的前瞻限制也排除
+  ///   `function`，所以是语法错误。例外是 Annex B.3.4：非严格代码中 `if` 的子句可以是普通函数
+  ///   声明（不含 generator），它的语义尚未实现，报尚未支持。
+  /// - TypeScript：`tsc/internal/parser/parser.go` 的 `parseStatement` 在任何语句位置都解析
+  ///   函数声明，binder 中针对块内函数的 `getStrictModeBlockScopeFunctionDeclarationMessage`
+  ///   没有调用方，没有语法诊断；嵌套函数尚未支持，报尚未支持。
+  #[cold]
+  fn function_in_statement_position(&self, if_clause: bool) -> Result<NodeId, ParseError> {
+    // 合法但尚未支持：TypeScript 的任意子句，或 JavaScript 中 Annex B.3.4 放宽的 `if` 子句。
+    let valid = self.options.language == Language::TypeScript
+      || (if_clause && !self.name_context.strict && self.peek_token()?.kind != TokenKind::Star);
+    Err(if valid {
+      self.unsupported_statement()
+    } else {
+      self.error(ParseErrorKind::DeclarationInStatementPosition)
+    })
+  }
+
+  /// 子句位置的 `const`，总是返回错误：JavaScript 中 `const` 是保留字，不能开始表达式语句；
+  /// TypeScript 中 checker 的 `checkGrammarForDisallowedBlockScopedVariableStatement` 报 TS1156。
+  /// TypeScript 的 `const enum` 不经过这条检查，按尚未支持处理。
+  #[cold]
+  fn const_in_statement_position(&self) -> Result<NodeId, ParseError> {
+    if self.options.language == Language::TypeScript && self.peek_token()?.kind == TokenKind::Enum {
+      return Err(self.unsupported_statement());
+    }
+    Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
   }
 
   /// 按所在位置报告尚未支持的语句。
@@ -132,19 +181,70 @@ impl Parser<'_, '_> {
   }
 
   /// 以标识符开头的语句：TypeScript 接口声明、`let` 声明，或表达式语句。
-  fn identifier_statement(&mut self, list: StatementList) -> Result<NodeId, ParseError> {
+  ///
+  /// `list` 为 `None` 表示子句位置（[`Self::statement`]），那里不能有声明。
+  fn identifier_statement(&mut self, list: Option<StatementList>) -> Result<NodeId, ParseError> {
     if self.at_interface_declaration()? {
-      // 函数体和块内的接口声明待支持。
-      return if list == StatementList::Program {
+      // 函数体、块和子句中的接口声明待支持。
+      return if list == Some(StatementList::Program) {
         self.interface_declaration()
       } else {
         Err(self.unsupported_statement())
       };
     }
-    if self.at_let_declaration()? {
-      return Err(self.unsupported(UnsupportedSyntax::LexicalDeclaration));
+    if list.is_some() {
+      if self.at_let_declaration()? {
+        return Err(self.unsupported(UnsupportedSyntax::LexicalDeclaration));
+      }
+    } else if self.at_let_in_statement_position()? {
+      return Err(self.error(ParseErrorKind::DeclarationInStatementPosition));
+    } else if self.at_async_function()? {
+      return Err(self.async_function_in_statement_position());
     }
     self.expression_statement()
+  }
+
+  /// 当前未转义的 `async` 之后是否在同一行紧跟 `function`（ES2026 §15.8 的
+  /// `async [no LineTerminator here] function`）。
+  fn at_async_function(&self) -> Result<bool, ParseError> {
+    if !self.at_contextual_keyword("async") {
+      return Ok(false);
+    }
+    let next = self.peek_token()?;
+    Ok(next.kind == TokenKind::Function && !next.line_break_before)
+  }
+
+  /// 子句位置的 `async function`。
+  ///
+  /// - JavaScript：ExpressionStatement 的前瞻限制排除 `async [no LineTerminator here] function`
+  ///   （ES2026 §14.5），Statement 也不含 async 函数声明，是语法错误。
+  /// - TypeScript：`parseStatement` 照常解析 async 函数声明，与 `function` 相同（见
+  ///   [`Self::function_in_statement_position`]），嵌套函数尚未支持，报尚未支持。
+  #[cold]
+  fn async_function_in_statement_position(&self) -> ParseError {
+    match self.options.language {
+      Language::TypeScript => self.unsupported_statement(),
+      Language::JavaScript => self.error(ParseErrorKind::DeclarationInStatementPosition),
+    }
+  }
+
+  /// 子句位置的未转义 `let` 是否开始一个不允许的声明。
+  ///
+  /// - JavaScript：子句只能是 Statement，`let` 只能开始表达式语句。ExpressionStatement 的前瞻
+  ///   限制 `[lookahead ∉ { let [ }]`（ES2026 §14.5）使 `let [` 成为确定的语法错误；其余形式
+  ///   按表达式解析：非严格代码中 `if (a) let` 换行 `x` 是两条表达式语句，严格代码中由名称校验
+  ///   报保留字。
+  /// - TypeScript：`parseStatement` 按 `isLetDeclaration` 照常解析 `let` 声明，checker 的
+  ///   `checkGrammarForDisallowedBlockScopedVariableStatement` 报 TS1156，前瞻与
+  ///   [`Self::at_let_declaration`] 相同。
+  fn at_let_in_statement_position(&self) -> Result<bool, ParseError> {
+    if !self.at_contextual_keyword("let") {
+      return Ok(false);
+    }
+    match self.options.language {
+      Language::TypeScript => self.at_let_declaration(),
+      Language::JavaScript => Ok(self.peek_token()?.kind == TokenKind::LBracket),
+    }
   }
 
   /// 当前未转义的 `let` 是否开始 `let` 声明。
@@ -235,8 +335,8 @@ impl Parser<'_, '_> {
     }
   }
 
-  /// ES2026 §14.2 Block：`{ StatementList }`。与表达式共用嵌套深度计数，深层嵌套的块
-  /// 不会耗尽线程栈。
+  /// ES2026 §14.2 Block：`{ StatementList }`。与表达式和其他嵌套语句共用嵌套深度计数，
+  /// 深层嵌套的块不会耗尽线程栈。
   ///
   /// 块内还没有能产生词法声明的语法（`let`、`const`、`class` 和块级函数都报尚未支持），
   /// 所以 §14.2.1 的 LexicallyDeclaredNames 早期错误目前不会被触发。
@@ -253,6 +353,172 @@ impl Parser<'_, '_> {
           .add_node(NodeData::BlockStatement { body }, Span { start, end }),
       )
     })
+  }
+
+  /// ES2026 §14.6 IfStatement：`if ( Expression ) Statement [else Statement]`。
+  ///
+  /// `else` 与最近的 `if` 配对：解析 consequent 时，内层的 `if` 已经消费了它后面的 `else`。
+  /// TypeScript main `tsc/internal/parser/parser.go` 的 `parseIfStatement`。
+  fn if_statement(&mut self) -> Result<NodeId, ParseError> {
+    self.with_nesting_depth(|parser| {
+      let start = parser.expect(TokenKind::If)?.start;
+      let (test, _) = parser.parenthesized_condition()?;
+      let consequent = parser.statement(true)?;
+      let alternate = if parser.current_token.kind == TokenKind::Else {
+        parser.advance()?;
+        Some(parser.statement(true)?)
+      } else {
+        None
+      };
+      let end = parser.ast.span(alternate.unwrap_or(consequent)).end;
+      Ok(parser.ast.add_node(
+        NodeData::IfStatement {
+          test,
+          consequent,
+          alternate,
+        },
+        Span { start, end },
+      ))
+    })
+  }
+
+  /// ES2026 §14.7.3 WhileStatement：`while ( Expression ) Statement`。
+  fn while_statement(&mut self) -> Result<NodeId, ParseError> {
+    self.with_nesting_depth(|parser| {
+      let start = parser.expect(TokenKind::While)?.start;
+      let (test, _) = parser.parenthesized_condition()?;
+      let body = parser.loop_body()?;
+      let end = parser.ast.span(body).end;
+      Ok(
+        parser
+          .ast
+          .add_node(NodeData::WhileStatement { test, body }, Span { start, end }),
+      )
+    })
+  }
+
+  /// ES2026 §14.7.2 DoWhileStatement：`do Statement while ( Expression ) ;`。
+  ///
+  /// 结尾的分号总可以省略：§12.10.1 规则 1 的第三种情况在 `)` 之后为 do-while 插入分号，
+  /// 不要求换行，所以 `do ; while (0) x` 合法。TypeScript main `parseDoStatement` 同样用
+  /// `parseOptional(SemicolonToken)`。插入的分号不占源码，语句结束于 `)`。
+  fn do_while_statement(&mut self) -> Result<NodeId, ParseError> {
+    self.with_nesting_depth(|parser| {
+      let start = parser.expect(TokenKind::Do)?.start;
+      let body = parser.loop_body()?;
+      parser.expect(TokenKind::While)?;
+      let (test, mut end) = parser.parenthesized_condition()?;
+      if parser.current_token.kind == TokenKind::Semi {
+        end = parser.current_token.span.end;
+        parser.advance()?;
+      }
+      Ok(parser.ast.add_node(
+        NodeData::DoWhileStatement { body, test },
+        Span { start, end },
+      ))
+    })
+  }
+
+  /// 解析 `( Expression )`，返回表达式和 `)` 的结束位置。
+  fn parenthesized_condition(&mut self) -> Result<(NodeId, u32), ParseError> {
+    self.expect(TokenKind::LParen)?;
+    let test = self.expression()?;
+    let end = self.expect(TokenKind::RParen)?.end;
+    Ok((test, end))
+  }
+
+  /// 在循环上下文中解析循环体，结束后恢复外层上下文。
+  fn loop_body(&mut self) -> Result<NodeId, ParseError> {
+    let outer = std::mem::replace(&mut self.in_iteration, true);
+    let body = self.statement(false);
+    self.in_iteration = outer;
+    body
+  }
+
+  /// ES2026 §14.14 ThrowStatement：`throw [no LineTerminator here] Expression ;`。
+  ///
+  /// 换行之后不能插入分号结束 `throw`，因为表达式不可省略；tsc 在这里生成缺失的标识符，
+  /// 由 checker 的 `checkThrowStatement` 在 `throw` 结束处报 TS1142（语法诊断）。
+  fn throw_statement(&mut self) -> Result<NodeId, ParseError> {
+    let keyword = self.expect(TokenKind::Throw)?;
+    if self.current_token.line_break_before {
+      return Err(ParseError {
+        offset: keyword.end as usize,
+        kind: ParseErrorKind::LineBreakAfterThrow,
+      });
+    }
+    let argument = self.expression()?;
+    let end = match self.statement_semicolon()? {
+      Some(end) => end,
+      None => self.ast.span(argument).end,
+    };
+    Ok(self.ast.add_node(
+      NodeData::ThrowStatement { argument },
+      Span {
+        start: keyword.start,
+        end,
+      },
+    ))
+  }
+
+  /// ES2026 §14.16 DebuggerStatement：`debugger ;`。
+  fn debugger_statement(&mut self) -> Result<NodeId, ParseError> {
+    let keyword = self.expect(TokenKind::Debugger)?;
+    let end = self.statement_semicolon()?.unwrap_or(keyword.end);
+    Ok(self.ast.add_node(
+      NodeData::DebuggerStatement,
+      Span {
+        start: keyword.start,
+        end,
+      },
+    ))
+  }
+
+  /// ES2026 §14.8 ContinueStatement 与 §14.9 BreakStatement 的不带标签形式。
+  ///
+  /// `break [no LineTerminator here] LabelIdentifier ;`：同一行的标识符是标签，标签集尚未
+  /// 实现，报尚未支持；换行之后自动插入分号，下一行是新语句。
+  ///
+  /// 早期错误（§14.8.1、§14.9.1）：不带标签的 `continue` 只能在循环内，`break` 只能在循环或
+  /// `switch` 内，且不能跨越函数边界。`switch` 尚未支持，因此两者目前都只看
+  /// [`Parser::in_iteration`]。TypeScript main `tsc/internal/checker/grammarchecks.go` 的
+  /// `checkGrammarBreakOrContinueStatement` 报 TS1104、TS1105，规则相同。
+  fn break_or_continue_statement(&mut self) -> Result<NodeId, ParseError> {
+    let keyword = self.current_token;
+    let is_break = keyword.kind == TokenKind::Break;
+    self.advance()?;
+    let token = self.current_token;
+    if !token.line_break_before
+      && matches!(
+        token.kind,
+        TokenKind::Ident | TokenKind::Yield | TokenKind::Await
+      )
+    {
+      return Err(self.unsupported(UnsupportedSyntax::LabelledStatement));
+    }
+    if !self.in_iteration {
+      return Err(ParseError {
+        offset: keyword.span.start as usize,
+        kind: if is_break {
+          ParseErrorKind::BreakOutsideIteration
+        } else {
+          ParseErrorKind::ContinueOutsideIteration
+        },
+      });
+    }
+    let end = self.statement_semicolon()?.unwrap_or(keyword.span.end);
+    let data = if is_break {
+      NodeData::BreakStatement
+    } else {
+      NodeData::ContinueStatement
+    };
+    Ok(self.ast.add_node(
+      data,
+      Span {
+        start: keyword.span.start,
+        end,
+      },
+    ))
   }
 
   fn return_statement(&mut self) -> Result<NodeId, ParseError> {

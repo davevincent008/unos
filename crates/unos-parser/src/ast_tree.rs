@@ -254,6 +254,46 @@ impl fmt::Debug for NodeTree<'_, '_, '_> {
         .field("span", &span)
         .field("expressions", &list(expressions))
         .finish(),
+      NodeData::IfStatement {
+        test,
+        consequent,
+        alternate,
+      } => f
+        .debug_struct("IfStatement")
+        .field("span", &span)
+        .field("test", &node(test))
+        .field("consequent", &node(consequent))
+        .field("alternate", &alternate.map(node))
+        .finish(),
+      NodeData::WhileStatement { test, body } => f
+        .debug_struct("WhileStatement")
+        .field("span", &span)
+        .field("test", &node(test))
+        .field("body", &node(body))
+        .finish(),
+      NodeData::DoWhileStatement { body, test } => f
+        .debug_struct("DoWhileStatement")
+        .field("span", &span)
+        .field("body", &node(body))
+        .field("test", &node(test))
+        .finish(),
+      NodeData::ThrowStatement { argument } => f
+        .debug_struct("ThrowStatement")
+        .field("span", &span)
+        .field("argument", &node(argument))
+        .finish(),
+      NodeData::DebuggerStatement => f
+        .debug_struct("DebuggerStatement")
+        .field("span", &span)
+        .finish(),
+      NodeData::BreakStatement => f
+        .debug_struct("BreakStatement")
+        .field("span", &span)
+        .finish(),
+      NodeData::ContinueStatement => f
+        .debug_struct("ContinueStatement")
+        .field("span", &span)
+        .finish(),
     }
   }
 }

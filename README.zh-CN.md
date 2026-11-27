@@ -81,7 +81,7 @@ GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发�
 | Program    | 空程序、顶层语句和具名 `function` 声明                                                                  |
 | TypeScript 接口 | 顶层具名接口，属性以标识符命名，类型注解为 `string`、`number` 或 `boolean`。可选属性、`readonly` 属性、无类型注解的属性、字符串属性名、方法签名、其他类型、泛型、`extends` 和函数体内的接口待支持。 |
 | 函数       | 标识符参数；函数体内的语句和 `return` 语句。嵌套函数声明待支持。                                         |
-| 语句       | `var` 支持一个或多个逗号分隔的标识符，各项的初始值可省略。表达式语句、空语句 `;` 和块语句 `{ … }`，块可以嵌套。函数体支持 `return;` 和 `return expression;`。语句末尾的分号可按自动分号插入省略。指令序言中的其他指令按表达式语句解析；非严格代码中的 `"use strict"` 指令报告未支持。`let`、标签语句和块内的函数声明待支持。 |
+| 语句       | `var` 支持一个或多个逗号分隔的标识符，各项的初始值可省略。表达式语句、空语句 `;` 和块语句 `{ … }`，块可以嵌套；`if`/`else`、`while`、`do`–`while`；`throw expression;`；`debugger;`；循环内不带标签的 `break;` 和 `continue;`。函数体支持 `return;` 和 `return expression;`。`if`、`while`、`do` 的子句必须是语句：两种模式下子句为 `const`、`class` 或 `let [` 都是语法错误，JavaScript 中的 `function`、`async function` 和 TypeScript 中的 `let` 声明（tsc 的 TS1156）同样如此。循环之外或跨越函数边界的 `break`、`continue` 报告 `BreakOutsideIteration`、`ContinueOutsideIteration`。语句末尾的分号可按自动分号插入省略。指令序言中的其他指令按表达式语句解析；非严格代码中的 `"use strict"` 指令报告未支持。`let`、`for`、`switch`、`try`、标签语句与带标签的 `break`/`continue`、块内的函数声明、Annex B 中 `if` 子句里的函数声明，以及 TypeScript 语句位置的函数声明待支持。 |
 | 基本表达式 | 标识符、字符串、十进制整数、`null`、`true`、`false` 和括号表达式                                        |
 | 二元表达式 | `+`、`-`、`*`、`/`、`%`、`**`、`<<`、`>>`、`>>>`、`<`、`>`、`<=`、`>=`、`in`、`instanceof`、`==`、`!=`、`===`、`!==`、`&`、`^`、`\|`、`&&`、`\|\|`、`??` |
 | 成员访问与调用 | `a.b`（属性名可以是保留字）、`a[b]` 和 `f(a, b)`（可带尾逗号），可以任意链式组合。可选链、`new`、`super`、展开实参和类型实参待支持。 |
@@ -117,13 +117,13 @@ TypeScript 模式下，操作数之后的 `<`、`<<` 可能开始类型实参，
 
 Lexer 会将相邻的 `++`、`--` 识别为完整 token。加上空格后，`+ +2` 和 `- -2` 都使用两个一元运算符。Lexer 同样按最长匹配识别其他运算符。`?.` 只在后面不是十进制数字时才是可选链 token，`a?.5:1` 是条件表达式。出现在表达式操作数之后的 `=>` 和可选链 `?.` 报告为未支持的运算符。Lexer 与 tsc 的 scanner 一样，总是把 `>` 扫描成单个 token；在运算符位置，parser 把它与紧随其后的 `>`、`=` 重新扫描成 `>=`、`>>`、`>>>`、`>>=` 或 `>>>=`，因此 `a > = b` 是语法错误。表达式开头的 `/` 和 `/=` 开始正则字面量（如 `/=/`），正则字面量待支持，报告为未支持的表达式开头。
 
-表达式和块语句默认最多嵌套 `DEFAULT_MAX_NESTING_DEPTH`（256）层。最外层表达式算一层，每个括号分组、前置一元或更新运算符的操作数、`**` 的右操作数、计算成员的索引和每个调用实参再各加一层；每个块语句也加一层，块内的表达式在块的层数上继续累计。后置更新表达式和成员访问、调用链沿用操作数所在的层数。更深的输入返回 `NestingTooDeep`，不会耗尽调用栈；设置 `ParseOptions::max_nesting_depth` 后传给 `parse_with_options` 可调整上限。左结合运算的长链（如 `1 + 2 + 3 + …`）不累计层数，所以 AST 深度不受这个上限约束：长链会形成同样深的左子树，因此调试打印另设 `DEFAULT_TREE_DEPTH`（256）层上限，更深的子树打印为 `…`；Rust 端用 `ast.tree().max_depth(n)`、JavaScript 端用 `node js/read.mjs --max-depth N` 调整层数。调高任何一项上限都需要相应更大的调用栈。
+表达式和嵌套语句默认最多嵌套 `DEFAULT_MAX_NESTING_DEPTH`（256）层。最外层表达式算一层，每个括号分组、前置一元或更新运算符的操作数、`**` 的右操作数、计算成员的索引和每个调用实参再各加一层；每个块语句以及 `if`、`while`、`do` 语句也加一层，其中的表达式和语句在这一层上继续累计。后置更新表达式和成员访问、调用链沿用操作数所在的层数。更深的输入返回 `NestingTooDeep`，不会耗尽调用栈；设置 `ParseOptions::max_nesting_depth` 后传给 `parse_with_options` 可调整上限。左结合运算的长链（如 `1 + 2 + 3 + …`）不累计层数，所以 AST 深度不受这个上限约束：长链会形成同样深的左子树，因此调试打印另设 `DEFAULT_TREE_DEPTH`（256）层上限，更深的子树打印为 `…`；Rust 端用 `ast.tree().max_depth(n)`、JavaScript 端用 `node js/read.mjs --max-depth N` 调整层数。调高任何一项上限都需要相应更大的调用栈。
 
 空白与注释保留原始源码的字节位置。LF、CR、LS、PS 均作为行终止符；CRLF 一次消费，但源码范围仍占两个字节。块注释中的换行会计入下一枚 token 的换行标志，包括 EOF。块注释不嵌套。Hashbang 只允许出现在字节位置 0，前方不能有 BOM 或空白。
 
-`var`、`return` 和表达式语句末尾的分号可按 ES2026 §12.10 自动插入：下一个 token 位于换行之后、是 `}` 或源码末尾时，语句在最后一个 token 处结束，节点范围不含插入的分号。换行之后的 `(`、`[`、`.` 作为调用或成员访问延续上一行的表达式，后置更新表达式之后除外，它不能再被延续。换行之后已支持的二元、赋值、条件运算符和 `,` 照常接上一行。TypeScript 模式与 tsc 的 `parseRightSideOfDot` 一致：`.` 之后换行、且下一行的属性名后面在同一行紧跟另一个名称时（如 `a.\nb in c`）报错。`return` 与返回值之间不能换行，注释里的换行也算：`return` 后换行时语句不带返回值，下一行开始新的语句。TypeScript 模式与 tsc 一致，换行之后的 `as`、`satisfies` 不作为类型断言。插入分号之后，顶层多出的 `}` 报告语法错误。
+`var`、`return`、`throw`、`debugger`、`break`、`continue` 和表达式语句末尾的分号可按 ES2026 §12.10 自动插入：下一个 token 位于换行之后、是 `}` 或源码末尾时，语句在最后一个 token 处结束，节点范围不含插入的分号。换行之后的 `(`、`[`、`.` 作为调用或成员访问延续上一行的表达式，后置更新表达式之后除外，它不能再被延续。换行之后已支持的二元、赋值、条件运算符和 `,` 照常接上一行。TypeScript 模式与 tsc 的 `parseRightSideOfDot` 一致：`.` 之后换行、且下一行的属性名后面在同一行紧跟另一个名称时（如 `a.\nb in c`）报错。`return` 与返回值之间不能换行，注释里的换行也算：`return` 后换行时语句不带返回值，下一行开始新的语句。`break`、`continue` 之后的标签位置同样如此。`throw` 之后换行报告 `LineBreakAfterThrow`，因为表达式不能省略。`do … while (…)` 之后的分号总可省略，同一行也是如此，所以 `do ; while (0) x` 是两条语句。TypeScript 模式与 tsc 一致，换行之后的 `as`、`satisfies` 不作为类型断言。插入分号之后，顶层多出的 `}` 报告语法错误。
 
-其他待支持语法包括嵌套函数声明、`let`/`const`、解构、其余运算符、控制流和 Module 语法。语句开头的 `using`、`await using`，以及 TypeScript 的 `type`、`declare`、`namespace`、`module`、`abstract`、`global` 在同一行接名称时开始声明，报告未支持。顶层 `return` 作为语法错误报告 `ReturnOutsideFunction`。Annex B 的 HTML 风格注释（Script 中任意位置的 `<!--` 和行首的 `-->`）报告未支持。当前子集不能作为完整的 JavaScript 合法性验证器使用。
+其他待支持语法包括嵌套函数声明、`let`/`const`、解构、其余运算符、其余控制流和 Module 语法。语句开头的 `using`、`await using`，以及 TypeScript 的 `type`、`declare`、`namespace`、`module`、`abstract`、`global` 在同一行接名称时开始声明，报告未支持。顶层 `return` 作为语法错误报告 `ReturnOutsideFunction`。Annex B 的 HTML 风格注释（Script 中任意位置的 `<!--` 和行首的 `-->`）报告未支持。当前子集不能作为完整的 JavaScript 合法性验证器使用。
 
 ## 字面量和标识符
 
@@ -189,6 +189,13 @@ UTF-8 字符串池字节
 | 24 | `AssignmentExpression` | `[left_id, right_id, operator]`；`1 = =`、`2 = +=`、`3 = -=`、`4 = *=`、`5 = /=`、`6 = %=`、`7 = **=`、`8 = &=`、`9 = \|=`、`10 = ^=`、`11 = &&=`、`12 = \|\|=`、`13 = ??=`、`14 = <<=`、`15 = >>=`、`16 = >>>=` |
 | 25 | `ConditionalExpression` | `[test_id, consequent_id, alternate_id]` |
 | 26 | `SequenceExpression` | `[expressions_start, expressions_count]`，至少两项 |
+| 27 | `IfStatement` | `[test_id, consequent_id, alternate_id]`，其中 `0xFFFFFFFF` 表示没有 `else` |
+| 28 | `WhileStatement` | `[test_id, body_id]` |
+| 29 | `DoWhileStatement` | `[body_id, test_id]` |
+| 30 | `ThrowStatement` | `[argument_id]` |
+| 31 | `DebuggerStatement` | 六个字均为零 |
+| 32 | `BreakStatement` | 六个字均为零；标签待支持 |
+| 33 | `ContinueStatement` | 六个字均为零；标签待支持 |
 
 tag 编号以解析库中的 `WireTag` 为唯一来源，测试会核对本表和 `js/read.mjs` 覆盖全部 tag。JavaScript 读取器通过 `DataView` 遍历记录，遇到未知节点 tag、声明种类或运算符编码会报错。
 

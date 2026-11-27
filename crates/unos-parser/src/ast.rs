@@ -328,6 +328,32 @@ pub enum NodeData {
   SequenceExpression {
     expressions: NodeRange,
   },
+  /// `if (test) consequent else alternate`（ES2026 §14.6），`else` 子句可省略。
+  IfStatement {
+    test: NodeId,
+    consequent: NodeId,
+    alternate: Option<NodeId>,
+  },
+  /// `while (test) body`（ES2026 §14.7.3）
+  WhileStatement {
+    test: NodeId,
+    body: NodeId,
+  },
+  /// `do body while (test);`（ES2026 §14.7.2）
+  DoWhileStatement {
+    body: NodeId,
+    test: NodeId,
+  },
+  /// `throw argument;`（ES2026 §14.14）
+  ThrowStatement {
+    argument: NodeId,
+  },
+  /// `debugger;`（ES2026 §14.16）
+  DebuggerStatement,
+  /// 不带标签的 `break;`（ES2026 §14.9）。带标签的形式待支持。
+  BreakStatement,
+  /// 不带标签的 `continue;`（ES2026 §14.8）。带标签的形式待支持。
+  ContinueStatement,
 }
 
 // 扁平 AST 的每个节点都存一份 NodeData，最大的变体决定所有节点的大小。

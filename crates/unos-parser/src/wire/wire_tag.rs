@@ -51,4 +51,11 @@ wire_tags! {
   AssignmentExpression = 24,
   ConditionalExpression = 25,
   SequenceExpression = 26,
+  IfStatement = 27,
+  WhileStatement = 28,
+  DoWhileStatement = 29,
+  ThrowStatement = 30,
+  DebuggerStatement = 31,
+  BreakStatement = 32,
+  ContinueStatement = 33,
 }

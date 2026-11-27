@@ -137,6 +137,12 @@ fn main() {
       options: javascript,
     },
     Workload {
+      name: "control-js",
+      source: "if (a) { while (b) { if (c) break; d(); } } else throw e;\ndo f(); while (g)\n"
+        .repeat(10_000),
+      options: javascript,
+    },
+    Workload {
       name: "assign-js",
       source: "a = b ? c : d, e.f += g;\n".repeat(20_000),
       options: javascript,

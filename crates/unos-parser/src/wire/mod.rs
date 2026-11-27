@@ -394,6 +394,33 @@ impl<'src, 'arena> Ast<'src, 'arena> {
           fields[1] = expressions.len;
           WireTag::SequenceExpression
         }
+        NodeData::IfStatement {
+          test,
+          consequent,
+          alternate,
+        } => {
+          fields[0] = test.0;
+          fields[1] = consequent.0;
+          fields[2] = alternate.map_or(NO_NODE, |id| id.0);
+          WireTag::IfStatement
+        }
+        NodeData::WhileStatement { test, body } => {
+          fields[0] = test.0;
+          fields[1] = body.0;
+          WireTag::WhileStatement
+        }
+        NodeData::DoWhileStatement { body, test } => {
+          fields[0] = body.0;
+          fields[1] = test.0;
+          WireTag::DoWhileStatement
+        }
+        NodeData::ThrowStatement { argument } => {
+          fields[0] = argument.0;
+          WireTag::ThrowStatement
+        }
+        NodeData::DebuggerStatement => WireTag::DebuggerStatement,
+        NodeData::BreakStatement => WireTag::BreakStatement,
+        NodeData::ContinueStatement => WireTag::ContinueStatement,
       };
 
       // 先在栈上拼好整条定长记录，再一次追加，每条记录只检查一次容量。

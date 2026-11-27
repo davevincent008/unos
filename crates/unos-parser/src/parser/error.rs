@@ -85,6 +85,16 @@ pub enum ParseErrorKind {
   RestrictedAssignmentIdentifier { name: String },
   /// 严格模式下 `delete` 的操作数是标识符引用（ES2026 §13.5.1.1；tsc 的 TS1102）。
   DeleteOfIdentifier { name: String },
+  /// 不带标签的 `break` 不在循环内（ES2026 §14.9.1；tsc 的 TS1105）。
+  BreakOutsideIteration,
+  /// 不带标签的 `continue` 不在循环内（ES2026 §14.8.1；tsc 的 TS1104）。
+  ContinueOutsideIteration,
+  /// `throw` 与表达式之间换行（ES2026 §14.14 `[no LineTerminator here]`；tsc 的 TS1142）；
+  /// 位置是 `throw` 的结束处。
+  LineBreakAfterThrow,
+  /// 声明出现在只允许 Statement 的位置，例如 `if (a) const x = 1;`、`while (a) class C {}`
+  /// （ES2026 §14 Statement 不含声明；tsc 的 TS1156）。
+  DeclarationInStatementPosition,
 
   /// 输入用到了尚未实现的语法，合法与否未知。
   Unsupported(UnsupportedSyntax),
@@ -256,6 +266,12 @@ impl fmt::Display for ParseErrorKind {
           f,
           "'delete' cannot be applied to identifier '{name}' in strict code"
         )
+      }
+      Self::BreakOutsideIteration => f.write_str("'break' is only valid inside a loop"),
+      Self::ContinueOutsideIteration => f.write_str("'continue' is only valid inside a loop"),
+      Self::LineBreakAfterThrow => f.write_str("line break is not permitted after 'throw'"),
+      Self::DeclarationInStatementPosition => {
+        f.write_str("a declaration cannot be the body of a statement")
       }
       Self::Unsupported(syntax) => syntax.fmt(f),
     }

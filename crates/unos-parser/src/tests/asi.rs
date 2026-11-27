@@ -1,9 +1,9 @@
 //! ES2026 §12.10 自动分号插入（ASI）。
 //!
-//! 当前子集里以分号结尾的语句只有 `var` 和 `return`。插入的分号总是结束一条非空语句，
-//! 不会成为空语句或 `for` 头部的分号；§12.10.1 的这项覆盖条件和 do-while 的 `)` 条件
-//! 留到对应语句实现时再测。TypeScript main 的 tsc/internal/parser/parser.go
-//! （canParseSemicolon、parseSemicolon、parseVariableStatement、parseReturnStatement）
+//! 当前子集里以分号结尾的语句是 `var`、`return`、表达式语句、`throw`、`debugger`、`break`、
+//! `continue` 和 do-while。插入的分号总是结束一条非空语句，不会成为空语句或 `for` 头部的分号；
+//! §12.10.1 的这项覆盖条件留到 `for` 实现时再测。TypeScript main 的 tsc/internal/parser/parser.go
+//! （canParseSemicolon、parseSemicolon、parseVariableStatement、parseReturnStatement、parseDoStatement）
 //! 只看 `;`、`}`、源码末尾和前方换行，在当前子集中与 JavaScript 行为相同，
 //! 因此每个用例两种模式各跑一次。
 
@@ -325,4 +325,84 @@ fn inserted_semicolons_do_not_repair_the_next_token() {
     16,
     &ParseErrorKind::ReturnOutsideFunction,
   );
+}
+
+#[test]
+fn do_while_ends_after_its_closing_parenthesis() {
+  // ES2026 §12.10.1 规则 1 的第三种情况：`)` 之后的 offending token 前插入分号，作为 do-while
+  // 的结尾分号，不要求换行。TypeScript main parser.go 的 `parseDoStatement` 用
+  // `parseOptional(SemicolonToken)`，结果相同。
+  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/asi/do-while-same-line.js
+  for (source, expected) in [
+    (
+      "var x; do break ; while (0) x = 42;",
+      vec!["var x;", "do break ; while (0)", "x = 42;"],
+    ),
+    (
+      "do do do ; while (x) while (x) while (x) x = 39;",
+      vec!["do do do ; while (x) while (x) while (x)", "x = 39;"],
+    ),
+    ("do {} while (false)", vec!["do {} while (false)"]),
+    ("do {} while (false);;", vec!["do {} while (false);", ";"]),
+  ] {
+    for_each_mode(source, |ast| {
+      assert_eq!(texts(ast, statements(ast)), expected, "{source:?}");
+    });
+  }
+  // 规则 1 只在 `)` 之后为 do-while 补分号；循环体中的表达式语句仍要求 `;`、`}` 或换行。
+  assert_error(
+    "do x while (0)",
+    5,
+    &ParseErrorKind::UnexpectedToken {
+      expected: TokenKind::Semi,
+      found: TokenKind::While,
+    },
+  );
+  for line_break in LINE_BREAKS {
+    let source = format!("do x{line_break}while (0)");
+    for_each_mode(&source, |ast| {
+      assert_eq!(texts(ast, statements(ast)), [source.as_str()]);
+    });
+  }
+}
+
+#[test]
+fn throw_argument_must_start_on_the_same_line() {
+  // ES2026 §14.14 `throw [no LineTerminator here] Expression`，换行在注释中也算。表达式不可省略，
+  // 所以不能在换行处插入分号。tsc 的 `checkThrowStatement` 在 `throw` 结束处报 TS1142。
+  for line_break in LINE_BREAKS {
+    assert_error(
+      &format!("throw{line_break}a;"),
+      5,
+      &ParseErrorKind::LineBreakAfterThrow,
+    );
+  }
+  assert_error(
+    "throw /* 注释 */\n  a;",
+    5,
+    &ParseErrorKind::LineBreakAfterThrow,
+  );
+  // 同一行的块注释不含换行，不影响
+  for_each_mode("throw /* 注释 */ a\nb", |ast| {
+    assert_eq!(texts(ast, statements(ast)), ["throw /* 注释 */ a", "b"]);
+  });
+}
+
+#[test]
+fn break_and_continue_end_before_a_line_break() {
+  // ES2026 §14.8、§14.9 `break [no LineTerminator here] LabelIdentifier`：换行后的名称是下一条
+  // 语句，不是标签。
+  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/statements/break/line-terminators.js
+  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/statements/continue/line-terminators.js
+  for keyword in ["break", "continue"] {
+    for line_break in LINE_BREAKS {
+      let source = format!("while (a) {keyword}{line_break}b;");
+      for_each_mode(&source, |ast| {
+        assert_eq!(
+          texts(ast, statements(ast)),
+          [format!("while (a) {keyword}").as_str(), "b;"]
+        );
+      });
+    }
+  }
 }

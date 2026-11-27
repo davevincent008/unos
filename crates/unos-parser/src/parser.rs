@@ -43,10 +43,10 @@ pub enum SourceType {
 /// 解析配置；[`Default`] 给出 [`parse`] 使用的默认值。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParseOptions {
-  /// 表达式和块语句最多嵌套的层数，默认 [`DEFAULT_MAX_NESTING_DEPTH`]。
+  /// 表达式和嵌套语句最多嵌套的层数，默认 [`DEFAULT_MAX_NESTING_DEPTH`]。
   ///
   /// 最外层表达式算第一层，每个括号分组、前置运算的操作数或 `**` 的右操作数都再加一层；
-  /// 每个块语句 `{ … }` 也加一层，块内的表达式在块的层数上继续累计。
+  /// 每个块语句 `{ … }`、`if`、`while` 和 `do` 语句也加一层，其中的表达式和语句在这一层上继续累计。
   /// 后置更新和左结合运算链不累计层数。超过上限返回 [`ParseErrorKind::NestingTooDeep`]，
   /// 设为 0 时任何表达式都会被拒绝。
   ///
@@ -147,6 +147,7 @@ pub fn parse_with_options<'src, 'arena>(
       yield_reserved: false,
     },
     in_function: false,
+    in_iteration: false,
     options,
     depth: 0,
   };
@@ -174,8 +175,10 @@ struct Parser<'src, 'arena> {
   name_context: NameContext,
   /// 是否位于函数的参数或函数体内
   in_function: bool,
+  /// 是否位于循环体内、且中间没有函数边界：不带标签的 `break`、`continue` 只在此时合法
+  in_iteration: bool,
   options: ParseOptions,
-  /// 当前表达式与块语句的嵌套层数，不超过 `options.max_nesting_depth`
+  /// 当前表达式与嵌套语句的层数，不超过 `options.max_nesting_depth`
   depth: u32,
 }
 

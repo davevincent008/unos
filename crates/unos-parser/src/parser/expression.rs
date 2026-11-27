@@ -103,7 +103,7 @@ impl Parser<'_, '_> {
     self.with_nesting_depth(|parser| parser.binary_expression(min_bp, binary_parent))
   }
 
-  /// 在多一层嵌套的深度下运行 `parse`。表达式和块语句共用这一个计数器，
+  /// 在多一层嵌套的深度下运行 `parse`。表达式和嵌套语句（块、`if`、循环）共用这一个计数器，
   /// 上限是 [`ParseOptions::max_nesting_depth`](crate::ParseOptions::max_nesting_depth)。
   pub(super) fn with_nesting_depth(
     &mut self,

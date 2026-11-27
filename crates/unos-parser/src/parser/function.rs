@@ -40,8 +40,11 @@ impl Parser<'_, '_> {
     &mut self,
     parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
   ) -> Result<T, ParseError> {
-    let outer = (self.name_context, self.in_function);
+    let outer = (self.name_context, self.in_function, self.in_iteration);
     self.in_function = true;
+    // `break`、`continue` 不能跨越函数边界（ES2026 §14.8.1、§14.9.1 的
+    // ContainsUndefinedContinueTarget / ContainsUndefinedBreakTarget 不进入函数体）。
+    self.in_iteration = false;
     if self.options.language == Language::TypeScript {
       // TypeScript 只在模块顶层保留 `await`（binder.go 的 checkContextualIdentifier 与
       // ast/utilities.go 的 IsInTopLevelContext）；普通函数的参数和函数体不在 await 上下文中。
@@ -49,7 +52,7 @@ impl Parser<'_, '_> {
       self.name_context.await_reserved = false;
     }
     let result = parse(self);
-    (self.name_context, self.in_function) = outer;
+    (self.name_context, self.in_function, self.in_iteration) = outer;
     result
   }
 

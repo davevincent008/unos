@@ -448,9 +448,70 @@ fn statement_forms_next_to_expression_statements() {
     ("async function f() {}", 6, UnsupportedSyntax::AsyncFunction),
     ("using x = a;", 0, TopLevelStatement),
     ("await using x = a;", 0, TopLevelStatement),
-    ("if (a) {}", 0, TopLevelStatement),
     ("function f() { for (;;) {} }", 15, Statement),
   ] {
     assert_current_error(source, offset, syntax);
+  }
+}
+
+#[test]
+fn annex_b_function_declarations_in_if_clauses() {
+  // ES2026 Annex B.3.4 FunctionDeclarations in IfStatement Statement Clauses：非严格代码中
+  // `if` 的子句可以是普通函数声明（不含 generator 和 async）。严格代码中的拒绝见 control_flow.rs。
+  // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/statements/if
+  for source in [
+    "if (a) function f() {}",
+    "if (a) function f() {} else b;",
+    "if (a) ; else function f() {}",
+    "while (a) if (b) function f() {}",
+  ] {
+    assert_current_error(
+      source,
+      at(source, "function"),
+      UnsupportedSyntax::TopLevelStatement,
+    );
+  }
+}
+
+#[test]
+fn labelled_break_and_continue() {
+  // ES2026 §14.8、§14.9：同一行的标识符是标签；标签集尚未实现。
+  for source in [
+    "while (a) break b;",
+    "while (a) continue b;",
+    "break yield;",
+  ] {
+    let offset = source.rfind(' ').unwrap() + 1;
+    assert_current_error(source, offset, UnsupportedSyntax::LabelledStatement);
+  }
+}
+
+#[test]
+fn typescript_functions_in_statement_position() {
+  // TypeScript main（`6327ae16673fe527482c24c37814a5b55162395d`）`tsc/internal/parser/parser.go`
+  // 的 `parseStatement` 在任何语句位置都解析函数声明和 async 函数声明；binder 的
+  // `getStrictModeBlockScopeFunctionDeclarationMessage` 没有调用方，没有语法诊断。嵌套函数尚未支持。
+  let options = ParseOptions {
+    language: Language::TypeScript,
+    ..ParseOptions::default()
+  };
+  for (source, needle) in [
+    ("if (a) function f() {}", "function"),
+    ("while (a) function f() {}", "function"),
+    ("do function f() {} while (a)", "function"),
+    ("if (a) async function f() {}", "async"),
+    ("if (a) const enum E {}", "const"),
+    ("if (a) interface I {}", "interface"),
+  ] {
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, options).unwrap_err();
+    assert_eq!(
+      (error.offset, error.kind),
+      (
+        at(source, needle),
+        ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelStatement)
+      ),
+      "{source:?}"
+    );
   }
 }

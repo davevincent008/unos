@@ -543,3 +543,64 @@ mod module_code {
     }
   }
 }
+
+mod break_and_continue {
+  use crate::{Language, ParseErrorKind, ParseOptions, SourceType, parse_with_options};
+  use bumpalo::Bump;
+
+  /// ES2026 §14.8.1、§14.9.1：不带标签的 `continue` 必须在循环内，`break` 必须在循环或 `switch`
+  /// 内，且不跨越函数边界（ContainsUndefinedContinueTarget、ContainsUndefinedBreakTarget 不进入
+  /// 函数体）。与严格性和目标符号无关。TypeScript main（`6327ae16673fe527482c24c37814a5b55162395d`）
+  /// `tsc/internal/checker/grammarchecks.go` 的 `checkGrammarBreakOrContinueStatement` 报
+  /// TS1104、TS1105，规则相同。
+  /// https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/statements/break/S12.8_A1_T1.js
+  /// https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/statements/continue/S12.7_A1_T1.js
+  #[test]
+  fn must_be_inside_a_loop() {
+    for language in [Language::JavaScript, Language::TypeScript] {
+      for source_type in [SourceType::Script, SourceType::Module] {
+        let options = ParseOptions {
+          language,
+          source_type,
+          ..ParseOptions::default()
+        };
+        for (source, offset) in [
+          ("break;", 0),
+          ("var x = 1;\nbreak;", 11),
+          ("if (a) break;", 7),
+          ("{ break }", 2),
+          ("while (a) {} break;", 13),
+          ("do ; while (a) break;", 15),
+          ("function f() { break; }", 15),
+          ("break\na;", 0),
+        ] {
+          for keyword in ["break", "continue"] {
+            let source = source.replace("break", keyword);
+            let kind = if keyword == "break" {
+              ParseErrorKind::BreakOutsideIteration
+            } else {
+              ParseErrorKind::ContinueOutsideIteration
+            };
+            let arena = Bump::new();
+            let error = parse_with_options(&source, &arena, options).unwrap_err();
+            assert!(error.kind.is_syntax_error());
+            assert_eq!((error.offset, error.kind), (offset, kind), "{source:?}");
+          }
+        }
+        // 循环体内任意嵌套的语句都在循环内。
+        for source in [
+          "while (a) break;",
+          "while (a) { if (b) { continue; } else break; }",
+          "do { { break; } } while (a)",
+          "if (a) while (b) continue;",
+          "while (a) {} while (b) break;",
+          "function f() { while (a) break; }",
+        ] {
+          let arena = Bump::new();
+          parse_with_options(source, &arena, options)
+            .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+        }
+      }
+    }
+  }
+}

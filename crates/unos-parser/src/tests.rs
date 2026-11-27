@@ -1,6 +1,7 @@
 mod asi;
 mod assignments;
 mod booleans;
+mod control_flow;
 mod debug_tree;
 mod diagnostics;
 mod early_errors;

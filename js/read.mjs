@@ -61,6 +61,13 @@ const TAG = Object.freeze({
     AssignmentExpression: 24,
     ConditionalExpression: 25,
     SequenceExpression: 26,
+    IfStatement: 27,
+    WhileStatement: 28,
+    DoWhileStatement: 29,
+    ThrowStatement: 30,
+    DebuggerStatement: 31,
+    BreakStatement: 32,
+    ContinueStatement: 33,
 });
 const NO_NODE = 0xffff_ffff;
 // ignoreBOM: true keeps a leading U+FEFF; by default every decode() call strips it as a BOM.
@@ -343,6 +350,40 @@ function walk(id, depth = 0) {
         case TAG.SequenceExpression:
             emit(pad + "SequenceExpression");
             walkList(id, 0, 1, depth + 1);
+            break;
+        case TAG.IfStatement: {
+            emit(pad + "IfStatement");
+            walk(field(id, 0), depth + 1);
+            walk(field(id, 1), depth + 1);
+            const alternate = field(id, 2);
+            if (alternate !== NO_NODE) {
+                emit(pad + "  Else:");
+                walk(alternate, depth + 2);
+            }
+            break;
+        }
+        case TAG.WhileStatement:
+            emit(pad + "WhileStatement");
+            walk(field(id, 0), depth + 1);
+            walk(field(id, 1), depth + 1);
+            break;
+        case TAG.DoWhileStatement:
+            emit(pad + "DoWhileStatement");
+            walk(field(id, 0), depth + 1);
+            walk(field(id, 1), depth + 1);
+            break;
+        case TAG.ThrowStatement:
+            emit(pad + "ThrowStatement");
+            walk(field(id, 0), depth + 1);
+            break;
+        case TAG.DebuggerStatement:
+            emit(pad + "DebuggerStatement");
+            break;
+        case TAG.BreakStatement:
+            emit(pad + "BreakStatement");
+            break;
+        case TAG.ContinueStatement:
+            emit(pad + "ContinueStatement");
             break;
         default:
             throw new Error(`unknown tag ${tag}`);
