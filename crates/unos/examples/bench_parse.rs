@@ -229,6 +229,16 @@ fn build_workloads() -> Vec<Workload> {
     },
     // JavaScript 模式记录声明名，并在含词法声明的块和函数体结束时查重；块内的 var 名上传到
     // 函数体后再查一次。TypeScript 不记录，用同一输入对照。
+    //
+    // 引入时的 CI 基准（`399950a` 对比 `079780f`，run 45982253288 两次运行，Ir 一致、耗时
+    // 相差 1–4 个百分点，下同取重跑）：lexical-js 解析 8.81 ms、lexical-ts 8.66 ms，编码均
+    // 1.09 ms，Arena 30678848 B。总 Ir 解析 +16.90%、编码 +13.52%，基线不含这两个场景且
+    // functions-* 输入已变，CI 未提供分场景 Ir 佐证。functions-* 改用不同函数名后源码变长，
+    // Arena 按源码长度预留而 +13.04%；不记录声明名的 functions-ts 解析 +7.89%，可视为输入
+    // 变化的份额，functions-js +17.55%、functions-mjs +26.64%（Module 顶层 2 万个词法名排序
+    // 查重）。输入不变的 asi-return-js +10.61%，是 Script 中每个函数名和参数各记一项的开销。
+    // 其余场景解析在 ±4% 内。待查：编码逻辑未变，members-js、relational-*、escaped-js 编码
+    // 却两次都 +45%～+55%，exprstmt-js、blocks-js、assign-js 约 +21%～+27%，疑为代码布局变化。
     Workload {
       name: "lexical-js",
       source: lexical.clone(),
