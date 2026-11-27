@@ -127,6 +127,11 @@ fn build_workloads() -> Vec<Workload> {
   // 每个标签都要在外层标签中查重，`break`、`continue` 的标签从内向外查找；`a: b: c:` 是一条
   // 标签链，`continue a` 经过整条链确认它标记循环。TypeScript 还要检查标签之后是否为声明
   // （TS1344），用同一输入对照。
+  //
+  // 引入时的 CI 基准（`1baf814` 对比 `9a01488`，run 46011162888）：labels-js 解析 12.81 ms、
+  // labels-ts 12.80 ms，编码均 1.03–1.04 ms，Arena 均 28630912 B；TS 的声明检查在噪声内。
+  // 基线不含这两个场景，总 Ir 解析 +22.65%、编码 +17.86% 全部来自新增输入；其余 22 个场景
+  // 的耗时整体变化在 ±1% 内，Arena 不变。
   let labels = concat!(
     "outer: while (a) { inner: do { if (b) continue outer; if (c) break inner; d(); } while (e) }\n",
     "a: b: c: while (f) { block: { if (g) break block; continue a; } }\n",
