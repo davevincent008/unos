@@ -414,21 +414,19 @@ fn statements_after_a_postfix_update_and_a_line_break() {
 #[test]
 fn statement_forms_next_to_expression_statements() {
   // Valid statements that share a prefix with an expression statement.
-  // - ES2026 §14.3.1 LexicalDeclaration and the §14.5 lookahead `let [`; a line break after
-  //   `let` does not end the declaration.
+  // - ES2026 §14.3.1 LexicalDeclaration with a binding pattern (§14.3.3); the §14.5 lookahead
+  //   `let [` and `let {` start a declaration, not an expression.
   // - ES2026 §14.13 LabelledStatement; the label and `:` may be separated by a line break.
   // - ES2026 §11.2.1 Use Strict Directive in sloppy Script code and function bodies.
   // - ES2026 §14.2 Block containing a function declaration (§14.2.1, Annex B.3.2).
   // - ES2026 §15.8 `async function` declarations.
   use UnsupportedSyntax::{
-    LabelledStatement, LexicalDeclaration, Statement, TopLevelStatement, UseStrictDirective,
+    BindingPattern, LabelledStatement, Statement, TopLevelStatement, UseStrictDirective,
   };
   for (source, offset, syntax) in [
-    ("let x;", 0, LexicalDeclaration),
-    ("let [a] = b;", 0, LexicalDeclaration),
-    ("let {a} = b;", 0, LexicalDeclaration),
-    ("let\nx = 1;", 0, LexicalDeclaration),
-    ("{ let x; }", 2, LexicalDeclaration),
+    ("let [a] = b;", 4, BindingPattern),
+    ("let {a} = b;", 4, BindingPattern),
+    ("const [a] = b;", 6, BindingPattern),
     ("a: b;", 1, LabelledStatement),
     ("a\n: b;", 2, LabelledStatement),
     ("function f() { a: b; }", 16, LabelledStatement),

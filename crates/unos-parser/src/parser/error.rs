@@ -107,6 +107,14 @@ pub enum ParseErrorKind {
   /// 声明出现在只允许 Statement 的位置，例如 `if (a) const x = 1;`、`while (a) class C {}`
   /// （ES2026 §14 Statement 不含声明；tsc 的 TS1156）。
   DeclarationInStatementPosition,
+  /// 同一作用域中的名称重复声明，且至少一处是 `let`、`const` 或 Module 顶层函数这类词法声明
+  /// （ES2026 §14.2.1、§15.2.1、§16.1.1、§16.2.1.1）；位置是冲突中靠后的绑定名。
+  /// 只在 JavaScript 模式下报告：tsc 的 TS2451、TS2300 来自 binder 的符号表，不是语法诊断。
+  Redeclaration { name: String },
+  /// `let` 或 `const` 声明的绑定名是 `let`（ES2026 §14.3.1.1；tsc 的 TS2480）。
+  LetInLexicalBinding,
+  /// `const` 声明缺少初始化（ES2026 §14.3.1.1；tsc 的 TS1155）；位置是绑定名。
+  MissingConstInitializer,
 
   /// 输入用到了尚未实现的语法，合法与否未知。
   Unsupported(UnsupportedSyntax),
@@ -160,8 +168,6 @@ pub enum UnsupportedSyntax {
   TopLevelStatement,
   /// 函数体内尚未支持的语句或声明，包括嵌套的函数声明。
   Statement,
-  /// `let` 声明（ES2026 §14.3.1），包括 `let [`、`let {` 开头的解构声明。
-  LexicalDeclaration,
   /// 标签语句 `label: statement`（ES2026 §14.13）。
   LabelledStatement,
   /// 非严格代码中的 `"use strict"` 指令（ES2026 §11.2.1）：切换到严格模式尚未实现。
@@ -288,6 +294,11 @@ impl fmt::Display for ParseErrorKind {
       Self::DeclarationInStatementPosition => {
         f.write_str("a declaration cannot be the body of a statement")
       }
+      Self::Redeclaration { name } => write!(f, "identifier '{name}' has already been declared"),
+      Self::LetInLexicalBinding => {
+        f.write_str("'let' cannot be a name in 'let' or 'const' declarations")
+      }
+      Self::MissingConstInitializer => f.write_str("'const' declarations must be initialized"),
       Self::Unsupported(syntax) => syntax.fmt(f),
     }
   }
@@ -313,7 +324,6 @@ impl fmt::Display for UnsupportedSyntax {
       }
       Self::TopLevelStatement => f.write_str("this top-level statement is not supported yet"),
       Self::Statement => f.write_str("this statement is not supported inside functions yet"),
-      Self::LexicalDeclaration => f.write_str("let declarations are not supported yet"),
       Self::LabelledStatement => f.write_str("labelled statements are not supported yet"),
       Self::UseStrictDirective => {
         f.write_str("\"use strict\" directives in sloppy code are not supported yet")

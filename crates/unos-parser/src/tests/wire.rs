@@ -148,6 +148,29 @@ fn encodes_multiple_declarators_with_optional_initializers() {
 }
 
 #[test]
+fn encodes_every_variable_declaration_kind() {
+  // VariableDeclaration 的第一个 payload 字：1 = var，2 = let，3 = const。
+  let arena = Bump::new();
+  let ast = parse("var a; let b; const c = 1;", &arena).unwrap();
+  let bytes = ast.to_wire_bytes().unwrap();
+  let kinds: Vec<u32> = ast
+    .node_data()
+    .iter()
+    .enumerate()
+    .filter(|(_, data)| matches!(data, NodeData::VariableDeclaration { .. }))
+    .map(|(id, _)| {
+      let record = 24 + id * 36;
+      assert_eq!(
+        read_u32(&bytes, record),
+        WireTag::VariableDeclaration as u32
+      );
+      read_u32(&bytes, record + 12)
+    })
+    .collect();
+  assert_eq!(kinds, [1, 2, 3]);
+}
+
+#[test]
 fn encodes_interface_members_and_primitive_types() {
   let source = "interface I { a: string; b: number; c: boolean }";
   let arena = Bump::new();

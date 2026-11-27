@@ -113,12 +113,17 @@ fn build_workloads() -> Vec<Workload> {
   // 不写分号，每条语句靠换行或 `}` 前的自动分号插入结束；与对应的有分号输入对照。
   let arithmetic_asi = "var a = b + c * d\n".repeat(20_000);
   let functions_asi = "function f(a, b, c) { return a }\n".repeat(20_000);
-  // Module 是严格模式代码，会对每个函数检查参数重名；Script 不检查，用作对照。
-  let functions = "function f(a, b, c) { return a; }\n".repeat(20_000);
+  // Module 是严格模式代码，会对每个函数检查参数重名；Script 不检查，用作对照。函数名各不相同：
+  // Module 顶层的函数声明是词法声明，同名会报 `Redeclaration`（ES2026 §16.2.1.1）。
+  let functions: String = (0..20_000)
+    .map(|i| format!("function f{i}(a, b, c) {{ return a; }}\n"))
+    .collect();
   let parameters: Vec<String> = (0..20_000).map(|i| format!("p{i}")).collect();
   let many_parameters = format!("function f({}) {{ return p0; }}\n", parameters.join(", "));
   // TypeScript 中每个 `<`、`<<` 都要经类型实参前瞻；与同一输入的 JavaScript 对照。
   let relational = "a = i < n ? x << 2 : y >>> 1, b >= c;\n".repeat(20_000);
+  let lexical =
+    "function f(a) { let b = a, c; { const d = b; var e = d; } const g = e; }\n".repeat(10_000);
   vec![
     Workload {
       name: "arithmetic-js",
@@ -221,6 +226,18 @@ fn build_workloads() -> Vec<Workload> {
       name: "numbers-js",
       source: "var a = 12345 + 3.14159 + 6.02e23 + 0xFF_FF + 1_000_000 + .5;\n".repeat(20_000),
       options: javascript,
+    },
+    // JavaScript 模式记录声明名，并在含词法声明的块和函数体结束时查重；块内的 var 名上传到
+    // 函数体后再查一次。TypeScript 不记录，用同一输入对照。
+    Workload {
+      name: "lexical-js",
+      source: lexical.clone(),
+      options: javascript,
+    },
+    Workload {
+      name: "lexical-ts",
+      source: lexical,
+      options: typescript,
     },
     Workload {
       name: "relational-js",

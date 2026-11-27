@@ -162,6 +162,38 @@ fn javascript_reads_prefix_and_postfix_updates_from_rust_wire() {
 }
 
 #[test]
+fn javascript_reads_every_variable_declaration_kind() {
+  let source = "var a; let b = 1; const c = b;";
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+  let directory = TempDir::new();
+  let output = directory.run_reader_with_source(&ast.to_wire_bytes().unwrap(), source);
+
+  assert!(
+    output.status.success(),
+    "JavaScript reader failed:\n{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    concat!(
+      "Program\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"a\")\n",
+      "  VariableDeclaration(let)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"b\")\n",
+      "      NumberLiteral(1)\n",
+      "  VariableDeclaration(const)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"c\")\n",
+      "      Identifier(\"b\")\n",
+    )
+  );
+}
+
+#[test]
 fn javascript_reads_every_unary_operator_from_rust_wire() {
   let source = "var a = !~typeof void delete b.c;";
   let arena = Bump::new();

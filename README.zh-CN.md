@@ -81,7 +81,7 @@ GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发�
 | Program    | 空程序、顶层语句和具名 `function` 声明                                                                  |
 | TypeScript 接口 | 顶层具名接口，属性以标识符命名，类型注解为 `string`、`number` 或 `boolean`。可选属性、`readonly` 属性、无类型注解的属性、字符串属性名、方法签名、其他类型、泛型、`extends` 和函数体内的接口待支持。 |
 | 函数       | 标识符参数；函数体内的语句和 `return` 语句。嵌套函数声明待支持。                                         |
-| 语句       | `var` 支持一个或多个逗号分隔的标识符，各项的初始值可省略。表达式语句、空语句 `;` 和块语句 `{ … }`，块可以嵌套；`if`/`else`、`while`、`do`–`while`；`throw expression;`；`debugger;`；循环内不带标签的 `break;` 和 `continue;`。函数体支持 `return;` 和 `return expression;`。`if`、`while`、`do` 的子句必须是语句：两种模式下子句为 `const`、`class` 或 `let [` 都是语法错误，JavaScript 中的 `function`、`async function` 和 TypeScript 中的 `let` 声明（tsc 的 TS1156）同样如此。循环之外或跨越函数边界的 `break`、`continue` 报告 `BreakOutsideIteration`、`ContinueOutsideIteration`。语句末尾的分号可按自动分号插入省略。指令序言中的其他指令按表达式语句解析；非严格代码中的 `"use strict"` 指令报告未支持。`let`、`for`、`switch`、`try`、标签语句与带标签的 `break`/`continue`、块内的函数声明、Annex B 中 `if` 子句里的函数声明，以及 TypeScript 语句位置的函数声明待支持。 |
+| 语句       | `var`、`let`、`const` 支持一个或多个逗号分隔的标识符，各项的初始值可省略，`const` 除外（`MissingConstInitializer`）；`let`、`const` 不能绑定名称 `let`（`LetInLexicalBinding`）。JavaScript 模式下，`let`、`const` 或 Module 顶层函数声明的名称不能在同一作用域再次声明，包括从内层块提升上来的 `var` 和函数参数（`Redeclaration`）；TypeScript 模式接受这些输入，因为 tsc 由 binder 的符号表报告它们，不属于语法错误。表达式语句、空语句 `;` 和块语句 `{ … }`，块可以嵌套；`if`/`else`、`while`、`do`–`while`；`throw expression;`；`debugger;`；循环内不带标签的 `break;` 和 `continue;`。函数体支持 `return;` 和 `return expression;`。`if`、`while`、`do` 的子句必须是语句：两种模式下子句为 `const`、`class` 或 `let [` 都是语法错误，JavaScript 中的 `function`、`async function` 和 TypeScript 中的 `let` 声明（tsc 的 TS1156）同样如此。循环之外或跨越函数边界的 `break`、`continue` 报告 `BreakOutsideIteration`、`ContinueOutsideIteration`。语句末尾的分号可按自动分号插入省略。指令序言中的其他指令按表达式语句解析；非严格代码中的 `"use strict"` 指令报告未支持。解构形式的 `let`/`const`、TypeScript 的 `const enum`、`for`、`switch`、`try`、标签语句与带标签的 `break`/`continue`、块内的函数声明、Annex B 中 `if` 子句里的函数声明，以及 TypeScript 语句位置的函数声明待支持。 |
 | 基本表达式 | 标识符、字符串、数字、`null`、`true`、`false` 和括号表达式                                        |
 | 二元表达式 | `+`、`-`、`*`、`/`、`%`、`**`、`<<`、`>>`、`>>>`、`<`、`>`、`<=`、`>=`、`in`、`instanceof`、`==`、`!=`、`===`、`!==`、`&`、`^`、`\|`、`&&`、`\|\|`、`??` |
 | 成员访问与调用 | `a.b`（属性名可以是保留字）、`a[b]` 和 `f(a, b)`（可带尾逗号），可以任意链式组合。可选链、`new`、`super`、展开实参和类型实参待支持。 |
@@ -123,7 +123,7 @@ Lexer 会将相邻的 `++`、`--` 识别为完整 token。加上空格后，`+ +
 
 `var`、`return`、`throw`、`debugger`、`break`、`continue` 和表达式语句末尾的分号可按 ES2026 §12.10 自动插入：下一个 token 位于换行之后、是 `}` 或源码末尾时，语句在最后一个 token 处结束，节点范围不含插入的分号。换行之后的 `(`、`[`、`.` 作为调用或成员访问延续上一行的表达式，后置更新表达式之后除外，它不能再被延续。换行之后已支持的二元、赋值、条件运算符和 `,` 照常接上一行。TypeScript 模式与 tsc 的 `parseRightSideOfDot` 一致：`.` 之后换行、且下一行的属性名后面在同一行紧跟另一个名称时（如 `a.\nb in c`）报错。`return` 与返回值之间不能换行，注释里的换行也算：`return` 后换行时语句不带返回值，下一行开始新的语句。`break`、`continue` 之后的标签位置同样如此。`throw` 之后换行报告 `LineBreakAfterThrow`，因为表达式不能省略。`do … while (…)` 之后的分号总可省略，同一行也是如此，所以 `do ; while (0) x` 是两条语句。TypeScript 模式与 tsc 一致，换行之后的 `as`、`satisfies` 不作为类型断言。插入分号之后，顶层多出的 `}` 报告语法错误。
 
-其他待支持语法包括嵌套函数声明、`let`/`const`、解构、其余运算符、其余控制流和 Module 语法。语句开头的 `using`、`await using`，以及 TypeScript 的 `type`、`declare`、`namespace`、`module`、`abstract`、`global` 在同一行接名称时开始声明，报告未支持。顶层 `return` 作为语法错误报告 `ReturnOutsideFunction`。Annex B 的 HTML 风格注释（Script 中任意位置的 `<!--` 和行首的 `-->`）报告未支持。当前子集不能作为完整的 JavaScript 合法性验证器使用。
+其他待支持语法包括嵌套函数声明、解构、其余运算符、其余控制流和 Module 语法。语句开头的 `using`、`await using`，以及 TypeScript 的 `type`、`declare`、`namespace`、`module`、`abstract`、`global` 在同一行接名称时开始声明，报告未支持。顶层 `return` 作为语法错误报告 `ReturnOutsideFunction`。Annex B 的 HTML 风格注释（Script 中任意位置的 `<!--` 和行首的 `-->`）报告未支持。当前子集不能作为完整的 JavaScript 合法性验证器使用。
 
 ## 字面量和标识符
 
@@ -167,7 +167,7 @@ UTF-8 字符串池字节
 | 2 | `FunctionDeclaration` | `[name_id, parameters_start, parameters_count, body_start, body_count]` |
 | 3 | `Identifier` | `[origin, start, byte_length]` |
 | 4 | `StringLiteral` | `[origin, start, byte_length]`，不含两侧引号 |
-| 5 | `VariableDeclaration` | `[kind, declarations_start, declarations_count]`，其中 `1 = var` |
+| 5 | `VariableDeclaration` | `[kind, declarations_start, declarations_count]`，其中 `1 = var`、`2 = let`、`3 = const` |
 | 6 | `BinaryExpression` | `[left_id, right_id, operator]`；`1 = +`、`2 = *`、`3 = /`、`4 = **`、`5 = -`、`6 = %`、`7 = ==`、`8 = !=`、`9 = ===`、`10 = !==`、`11 = &`、`12 = ^`、`13 = \|`、`14 = &&`、`15 = \|\|`、`16 = ??`、`17 = in`、`18 = instanceof`、`19 = <`、`20 = >`、`21 = <=`、`22 = >=`、`23 = <<`、`24 = >>`、`25 = >>>` |
 | 7 | `ReturnStatement` | `[argument_id]`，其中 `0xFFFFFFFF` 表示省略返回值 |
 | 8 | `NumberLiteral` | `f64` 位模式拆成两个字，低 32 位在前 |

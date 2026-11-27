@@ -201,6 +201,8 @@ impl VariableKind {
   const fn wire_code(self) -> u32 {
     match self {
       Self::Var => 1,
+      Self::Let => 2,
+      Self::Const => 3,
     }
   }
 }

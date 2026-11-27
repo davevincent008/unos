@@ -1,5 +1,5 @@
 use super::{
-  Language, NameRole, ParseError, ParseErrorKind, Parser, StatementList, TokenKind,
+  Language, NameRole, ParseError, ParseErrorKind, Parser, SourceType, StatementList, TokenKind,
   UnsupportedSyntax, is_name_token, validate_name,
 };
 use crate::ast::{NodeData, NodeId, NodeRange, Span};
@@ -10,7 +10,7 @@ use crate::ast::{NodeData, NodeId, NodeRange, Span};
 /// `function f(a, b, c) { return a; }` × 20 000 按 Module 解析，从 7.138 ms 降到 6.848 ms；
 /// 同一输入按 Script 解析（不检查重名）约 6.4–6.5 ms，查重开销从约 0.71 ms 降到约 0.35 ms。
 /// 同时去掉了 `check_duplicate_parameters` 上的 `#[cold]`：Module 代码里每个函数都会调用它。
-const SHORT_PARAMETER_LIST: usize = 8;
+pub(super) const SHORT_PARAMETER_LIST: usize = 8;
 
 impl Parser<'_, '_> {
   pub(super) fn function_declaration(&mut self) -> Result<NodeId, ParseError> {
@@ -20,6 +20,9 @@ impl Parser<'_, '_> {
     }
     // 函数名属于外层作用域，按外层的名称规则校验；参数和函数体在函数内的规则下解析。
     let name = self.identifier(NameRole::Binding)?;
+    // 顶层函数声明在 Script 中按 var 名处理（ES2026 §16.1.1 的 TopLevelVarDeclaredNames），
+    // 在 Module 中是词法名（§16.2.1.1 的 LexicallyDeclaredNames 包含 HoistableDeclaration）。
+    self.declare(name, self.options.source_type == SourceType::Module);
     // parser.go 的 `parseFunctionDeclaration` 调用 `parseTypeParameters`。
     if self.current_token.kind == TokenKind::Less && self.options.language == Language::TypeScript {
       return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
@@ -106,8 +109,15 @@ impl Parser<'_, '_> {
       }
     }
     self.expect(TokenKind::LBrace)?;
+    // 参数名按 var 名进入函数作用域：函数体的词法名不能与之同名（ES2026 §15.2.1）。
+    let scope = self.enter_scope();
+    for i in 0..self.ast.children(parameters).len() {
+      let parameter = self.ast.children(parameters)[i];
+      self.declare(parameter, false);
+    }
     // 参数列表已截断回 top，函数体从同一位置开始收集。
     self.statement_list(StatementList::FunctionBody)?;
+    self.exit_function_scope(scope)?;
     let end = self.expect(TokenKind::RBrace)?.end;
     let body = self.flush_list(top);
     Ok((parameters, body, end))

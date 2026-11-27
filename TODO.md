@@ -2,7 +2,7 @@
 
 本文件只做导航与排序，不是规范清单。当前支持的语法以 README 为准，待支持的具体输入以 pending 测试为准，规则出处写在测试注释里（见 `AGENTS.md`）。每完成一项就打勾（`[ ]` 改为 `[x]`），不删除该项，并把对应 pending 用例迁为正例。
 
-现状：能解析顶层 `var`、`function`、TS `interface`，函数体内的 `var`、`return`，任意位置的表达式语句、空语句和块语句，`if`/`else`、`while`、`do`–`while`、`throw`、`debugger` 和循环内不带标签的 `break`/`continue`，以及字面量（数字含小数、指数、进制前缀和分隔符，BigInt 除外）、标识符、括号、成员访问 `a.b`、`a[b]`、调用、除私有名称 `#x in o` 外的二元运算（TS 中可能是类型实参的 `<` 报 `Unsupported`）、前缀一元运算 `+ - ! ~ typeof void delete`（含严格模式 `delete` 标识符的早期错误）和 `++ --`，以及赋值（含复合与逻辑赋值）、条件和逗号表达式。
+现状：能解析顶层 `var`、`function`、TS `interface`，函数体内的 `var`、`return`，语句列表中的 `let`、`const`（含 JS 模式下的重复声明早期错误），任意位置的表达式语句、空语句和块语句，`if`/`else`、`while`、`do`–`while`、`throw`、`debugger` 和循环内不带标签的 `break`/`continue`，以及字面量（数字含小数、指数、进制前缀和分隔符，BigInt 除外）、标识符、括号、成员访问 `a.b`、`a[b]`、调用、除私有名称 `#x in o` 外的二元运算（TS 中可能是类型实参的 `<` 报 `Unsupported`）、前缀一元运算 `+ - ! ~ typeof void delete`（含严格模式 `delete` 标识符的早期错误）和 `++ --`，以及赋值（含复合与逻辑赋值）、条件和逗号表达式。
 
 ## P0 缺陷：合法输入被报成语法错误
 
@@ -34,7 +34,8 @@
 - [x] 嵌套深度覆盖块语句（与表达式共用计数）
 - [x] 嵌套深度覆盖 `if`、`while`、`do`
 - [ ] 嵌套深度覆盖其余嵌套语句（`for`、`switch`、`try`、标签等）、类型、模式和 JSX
-- [ ] 早期错误所需的作用域、标签集和私有名称表
+- [x] 早期错误所需的作用域：JS 模式的声明名表（`parser/scope.rs`），覆盖顶层、函数体和块
+- [ ] 早期错误所需的标签集和私有名称表
 - [ ] 语言选项增加 JSX、TSX 和声明文件
 
 ## P2 Lexer
@@ -69,14 +70,15 @@
 
 - [x] 表达式语句、空语句、块语句
 - [ ] 指令序言：`"use strict"` 切换严格模式，并对函数名和参数追溯校验（目前非严格代码中报 `Unsupported`）
-- [ ] `let`、`const`；`using`、`await using`（先核对是否属于 ES2026）
+- [x] `let`、`const`
+- [ ] `using`、`await using`（先核对是否属于 ES2026）
 - [ ] 解构绑定、参数默认值、rest、尾逗号
 - [x] `if`、`while`、`do`、`throw`、`debugger`，以及循环内不带标签的 `break`、`continue`；子句位置的声明按两种模式分别拒绝
 - [ ] 全部 `for` 形式、`switch`、`try`、标签与带标签的 `break`/`continue`、`with`；Annex B.3.4 `if` 子句中的函数声明
 - [ ] 嵌套函数、async 与 generator 声明
 - [ ] class：继承、方法、访问器、字段、私有成员、静态块
 - [ ] import/export、import attributes、top-level await
-- [ ] 早期错误：重复声明、标签与跳转、私有名、`super`、解构与赋值目标、`"use strict"` 与非简单参数
+- [ ] 早期错误：重复声明（`let`/`const`/var/参数/Module 顶层函数已覆盖，class 与块级函数待随功能补齐）、标签与跳转、私有名、`super`、解构与赋值目标、`"use strict"` 与非简单参数
 - [ ] Annex B 的语句与函数声明规则
 
 ## P5 TypeScript

@@ -8,6 +8,7 @@ mod early_errors;
 mod expressions;
 mod identifiers;
 mod js_wire;
+mod lexical_declarations;
 mod members_and_calls;
 mod nulls;
 mod numbers;

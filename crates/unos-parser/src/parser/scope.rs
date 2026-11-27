@@ -1,0 +1,175 @@
+//! 重复声明的早期错误所需的声明名表（只在 JavaScript 模式下记录）。
+//!
+//! ES2026 在 Script（§16.1.1）、Module（§16.2.1.1）、Block（§14.2.1）和 FunctionBody
+//! （§15.2.1）上规定：LexicallyDeclaredNames 不能有重名，也不能与 VarDeclaredNames 相交；
+//! 函数体的 LexicallyDeclaredNames 还不能与参数名相交。var 名会穿过块提升到函数或顶层，
+//! 所以 `let a; { var a; }` 与 `{ var a; } let a;` 都是错误。
+//!
+//! TypeScript 模式不记录：tsc 的重复声明（TS2451、TS2300）由 `tsc/internal/binder/binder.go`
+//! 的 `declareSymbol` 在符号表上报告，可以跨文件合并，不属于语法诊断。
+//!
+//! 所有作用域共用 [`Parser::bindings`] 一个暂存栈，整次解析复用同一块内存。进入作用域时
+//! 记下 [`ScopeMark`]；退出时只有本层有词法名才查重，查完块作用域只保留 var 名，让它们
+//! 继续参与外层的检查。因此一个 var 名会在每层含词法声明的外层块里各被检查一次，层数受
+//! `max_nesting_depth` 约束。
+
+use super::{ParseError, ParseErrorKind, Parser};
+use crate::ast::{NodeData, NodeId};
+
+/// 查重时不超过这个长度的名表逐对比较，更长的名表改用排序，与参数查重相同。
+const SHORT_BINDING_LIST: usize = super::function::SHORT_PARAMETER_LIST;
+
+/// 声明名表中的一项：绑定名的 `Identifier` 节点、名称的散列值，以及它是否为词法声明。
+///
+/// 散列值在声明时算一次。查重先比较散列值，相等时才取回两个名称比较原文；长名表也按散列值
+/// 排序，避免每次比较都经节点表查名称。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Binding {
+  hash: u64,
+  name: NodeId,
+  lexical: bool,
+}
+
+/// 名称的 64 位散列（FxHash 的乘法常量）。只用于把同名项排到一起和快速排除不同名，
+/// 冲突由原文比较确认，散列碰撞不影响结果。
+#[inline]
+fn name_hash(name: &str) -> u64 {
+  const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+  let mut hash = name.len() as u64;
+  for &byte in name.as_bytes() {
+    hash = (hash.rotate_left(5) ^ u64::from(byte)).wrapping_mul(SEED);
+  }
+  hash
+}
+
+/// 作用域开始时声明名表的状态。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ScopeMark {
+  bindings: usize,
+  lexical: usize,
+}
+
+impl Parser<'_, '_> {
+  /// 记录绑定名 `name`（`Identifier` 节点）。TypeScript 模式下什么也不做。
+  #[inline]
+  pub(super) fn declare(&mut self, name: NodeId, lexical: bool) {
+    if !self.checks_redeclaration() {
+      return;
+    }
+    let NodeData::Identifier { text } = self.ast.data(name) else {
+      unreachable!("binding names are identifiers");
+    };
+    let hash = name_hash(self.ast.text(text));
+    self.bindings.push(Binding {
+      hash,
+      name,
+      lexical,
+    });
+    self.lexical_bindings += usize::from(lexical);
+  }
+
+  #[inline]
+  fn checks_redeclaration(&self) -> bool {
+    self.options.language == super::Language::JavaScript
+  }
+
+  pub(super) fn enter_scope(&self) -> ScopeMark {
+    ScopeMark {
+      bindings: self.bindings.len(),
+      lexical: self.lexical_bindings,
+    }
+  }
+
+  /// 结束块作用域：检查本层的名称，丢弃词法名，保留 var 名给外层。
+  pub(super) fn exit_block_scope(&mut self, mark: ScopeMark) -> Result<(), ParseError> {
+    if self.lexical_bindings == mark.lexical {
+      return Ok(());
+    }
+    self.check_redeclarations(mark.bindings)?;
+    let mut write = mark.bindings;
+    for read in mark.bindings..self.bindings.len() {
+      let binding = self.bindings[read];
+      if !binding.lexical {
+        self.bindings[write] = binding;
+        write += 1;
+      }
+    }
+    self.bindings.truncate(write);
+    self.lexical_bindings = mark.lexical;
+    Ok(())
+  }
+
+  /// 结束函数体或顶层：检查本层的名称后全部丢弃，var 名不再向外传。
+  pub(super) fn exit_function_scope(&mut self, mark: ScopeMark) -> Result<(), ParseError> {
+    if self.lexical_bindings != mark.lexical {
+      self.check_redeclarations(mark.bindings)?;
+    }
+    self.bindings.truncate(mark.bindings);
+    self.lexical_bindings = mark.lexical;
+    Ok(())
+  }
+
+  /// `bindings[top..]` 中同名的两项至少有一项是词法名时报错；var 与 var 同名合法，
+  /// 参数之间的重名由 `check_duplicate_parameters` 负责。
+  ///
+  /// 有多处冲突时报告源码中最早出现的冲突后项。短名表逐对比较；长名表复制到暂存栈末尾，
+  /// 按（散列值、名称、节点编号）排序后逐组检查，`O(n log n)`，检查完截断回原长度，不另外分配。
+  fn check_redeclarations(&mut self, top: usize) -> Result<(), ParseError> {
+    let ast = &self.ast;
+    let name = |binding: Binding| match ast.data(binding.name) {
+      NodeData::Identifier { text } => ast.text(text),
+      other => unreachable!("binding names are identifiers, got {other:?}"),
+    };
+    let same_name = |a: Binding, b: Binding| a.hash == b.hash && name(a) == name(b);
+    let list = &self.bindings[top..];
+    let conflict = if list.len() <= SHORT_BINDING_LIST {
+      // 按源码顺序找第一个与前面某项冲突的名称
+      list.iter().enumerate().find_map(|(i, &later)| {
+        list[..i]
+          .iter()
+          .any(|&earlier| (earlier.lexical || later.lexical) && same_name(earlier, later))
+          .then_some(later)
+      })
+    } else {
+      let end = self.bindings.len();
+      self.bindings.extend_from_within(top..end);
+      let sorted = &mut self.bindings[end..];
+      // 先按散列值、散列相同再按原文排序，同名项因此相邻；节点编号按源码顺序递增，同名项
+      // 按出现顺序排列
+      sorted.sort_unstable_by(|&a, &b| {
+        a.hash
+          .cmp(&b.hash)
+          .then_with(|| name(a).cmp(name(b)))
+          .then(a.name.0.cmp(&b.name.0))
+      });
+      let conflict = sorted
+        .chunk_by(|&a, &b| same_name(a, b))
+        .filter_map(|group| match group {
+          // 第一项是词法名时与第二项冲突，否则第一个词法名与它之前的 var 名冲突
+          [first, second, ..] if first.lexical => Some(*second),
+          [_, rest @ ..] => rest.iter().find(|binding| binding.lexical).copied(),
+          [] => None,
+        })
+        .min_by_key(|binding| binding.name.0);
+      self.bindings.truncate(end);
+      conflict
+    };
+    match conflict {
+      Some(binding) => Err(self.redeclaration(binding)),
+      None => Ok(()),
+    }
+  }
+
+  #[cold]
+  fn redeclaration(&self, binding: Binding) -> ParseError {
+    let NodeData::Identifier { text } = self.ast.data(binding.name) else {
+      unreachable!("binding names are identifiers");
+    };
+    ParseError {
+      offset: self.ast.span(binding.name).start as usize,
+      kind: ParseErrorKind::Redeclaration {
+        name: self.ast.text(text).to_owned(),
+      },
+    }
+  }
+}
