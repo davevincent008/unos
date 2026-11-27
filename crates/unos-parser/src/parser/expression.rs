@@ -857,7 +857,7 @@ impl Parser<'_, '_> {
   }
 
   /// 期望表达式之后紧跟 `kind`，返回它的 Span 并前进。
-  fn expect_after_expression(&mut self, kind: TokenKind) -> Result<Span, ParseError> {
+  pub(super) fn expect_after_expression(&mut self, kind: TokenKind) -> Result<Span, ParseError> {
     if self.current_token.kind != kind {
       return Err(self.unexpected_after_expression(kind));
     }

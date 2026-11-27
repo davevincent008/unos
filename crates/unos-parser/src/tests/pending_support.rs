@@ -194,6 +194,10 @@ fn async_arrow_functions() {
     ("function f() { return async ", "x => x; }"),
     ("var a = async ", "async => async;"),
     ("var a = async ", "yield => 1;"),
+    // ES2026 §14.6、§14.7.2、§14.7.3：`( Expression )` 中的 Expression 包含 AsyncArrowFunction。
+    ("if (async ", "x => x) {}"),
+    ("while (async ", "x => x) {}"),
+    ("do {} while (async ", "x => x)"),
     ("var a = async ", r"\u0061 => 1;"),
   ] {
     assert_current_error(

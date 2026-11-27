@@ -648,6 +648,12 @@ fn pending_typescript_forms() {
       UnsupportedSyntax::ArrowFunction,
     ),
     ("var a = async as string;", 14, TypeAssertion),
+    // parser.go (parseIfStatement, parseWhileStatement, parseDoStatement) parse the condition with
+    // parseExpressionAllowIn, which includes parseAsExpression and parseSatisfiesExpression.
+    ("if (a as boolean) {}", 6, TypeAssertion),
+    ("while (a satisfies T) {}", 9, TypeAssertion),
+    ("do {} while (a as boolean)", 15, TypeAssertion),
+    ("if ((a): T => a) {}", 7, UnsupportedSyntax::ArrowFunction),
     // tsc/internal/scanner/scanner.go (Scan) produces one SlashEqualsToken. parser.go rescans it as a
     // regular expression at an expression start (parsePrimaryExpression, reScanSlashToken); after an
     // operand it is a compound assignment (assignments.rs).
@@ -672,6 +678,9 @@ fn typescript_only_forms_are_syntax_errors_in_javascript() {
     ("function f(public a) {}", 18, RParen, Ident),
     ("function f(readonly a) {}", 20, RParen, Ident),
     ("var a = b as string;", 10, Semi, Ident),
+    ("if (a as boolean) {}", 6, RParen, Ident),
+    ("while (a satisfies T) {}", 9, RParen, Ident),
+    ("if ((a): T => a) {}", 7, RParen, Colon),
   ] {
     let arena = Bump::new();
     let error = parse_js(source, &arena).unwrap_err();

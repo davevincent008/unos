@@ -626,10 +626,13 @@ impl Parser<'_, '_> {
   }
 
   /// 解析 `( Expression )`，返回表达式和 `)` 的结束位置。
+  ///
+  /// 条件后的 `)` 与其他表达式后的 `)` 一样由 [`Self::expect_after_expression`] 判定：
+  /// 能延续表达式但尚未实现的 token（如 `async x => x`、TS 的 `as`）报 `Unsupported`。
   fn parenthesized_condition(&mut self) -> Result<(NodeId, u32), ParseError> {
     self.expect(TokenKind::LParen)?;
     let test = self.expression()?;
-    let end = self.expect(TokenKind::RParen)?.end;
+    let end = self.expect_after_expression(TokenKind::RParen)?.end;
     Ok((test, end))
   }
 
