@@ -34,8 +34,14 @@ pub enum ParseErrorKind {
   InvalidIdentifierStart { character: char },
   /// 转义得到的字符不能出现在标识符中。
   InvalidIdentifierPart { character: char },
-  /// 数字字面量后紧跟标识符字符，例如 `123abc`（ES2026 §12.9.3）。
+  /// 数字字面量后紧跟 IdentifierStart 或十进制数字，例如 `123abc`、`0b12`（ES2026 §12.9.3）。
   IdentifierStartAfterNumericLiteral,
+  /// 数字分隔符 `_` 不在两位数字之间，例如 `1_`、`1__0`、`0_1`、`1_.5`、`0x_1`（ES2026 §12.9.3
+  /// NumericLiteralSeparator；tsc 的 TS6188、TS6189）；位置是这个 `_`。
+  InvalidNumericSeparator,
+  /// 数字字面量的进制前缀、指数标记后缺少数字，例如 `0x`、`0b2`、`1e`、`1e+`（ES2026 §12.9.3；
+  /// tsc 的 TS1124、TS1125、TS1177、TS1178）；位置是应出现数字的地方。
+  ExpectedDigit,
   /// 字符串中的 `\u` 后面不足四位就遇到了引号、换行或源码末尾。
   ShortUnicodeEscape,
   /// 字符串中的 `\u` 后面出现了非十六进制字符。
@@ -131,7 +137,7 @@ impl ParseErrorKind {
 pub enum UnsupportedSyntax {
   /// 以该字符开头的 token 还不能扫描，例如 `...`、`@`、私有名称的 `#`。
   Character(char),
-  /// 十进制整数以外的数字字面量：小数、BigInt、指数、数字分隔符，以及 `0x`、`0o`、`0b` 前缀。
+  /// BigInt 字面量，例如 `10n`、`0x1Fn`。
   NumericLiteral,
   /// 以 `0` 开头的多位数字，例如 `0123`、`08`（Annex B，严格模式下非法）。
   LeadingZeroLiteral,
@@ -222,6 +228,10 @@ impl fmt::Display for ParseErrorKind {
       Self::IdentifierStartAfterNumericLiteral => {
         f.write_str("a numeric literal cannot be immediately followed by an identifier")
       }
+      Self::InvalidNumericSeparator => {
+        f.write_str("numeric separators are only allowed between digits")
+      }
+      Self::ExpectedDigit => f.write_str("expected a digit in numeric literal"),
       Self::ShortUnicodeEscape => f.write_str("short unicode escape"),
       Self::InvalidUnicodeEscape => f.write_str("invalid unicode escape"),
       Self::UnterminatedEscape => f.write_str("unterminated escape"),
@@ -287,9 +297,7 @@ impl fmt::Display for UnsupportedSyntax {
           "tokens starting with {character:?} are not supported yet"
         )
       }
-      Self::NumericLiteral => {
-        f.write_str("numeric literals other than decimal integers are not supported yet")
-      }
+      Self::NumericLiteral => f.write_str("BigInt literals are not supported yet"),
       Self::LeadingZeroLiteral => {
         f.write_str("leading-zero numeric literals are not supported yet")
       }
@@ -416,6 +424,8 @@ mod tests {
       ParseErrorKind::ExpectedExpression,
       ParseErrorKind::InvalidCharacter { character: '\u{1}' },
       ParseErrorKind::IdentifierStartAfterNumericLiteral,
+      ParseErrorKind::InvalidNumericSeparator,
+      ParseErrorKind::ExpectedDigit,
       ParseErrorKind::UnexpectedToken {
         expected: TokenKind::Semi,
         found: TokenKind::Number,

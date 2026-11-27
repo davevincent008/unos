@@ -1,3 +1,4 @@
+use super::numeric_literal::numeric_value;
 use super::{
   Language, NameContext, NameRole, ParseError, ParseErrorKind, Parser, SourceType, Token,
   TokenKind, UnsupportedSyntax, decode_string_into, is_name_token, validate_name,
@@ -797,12 +798,13 @@ impl Parser<'_, '_> {
       }
 
       TokenKind::Number => {
+        let has_separator = self.current_token.contains_escape;
         let span = self.expect(TokenKind::Number)?;
-        let value = self
-          .ast
-          .source_text(span)
-          .parse::<f64>()
-          .expect("decimal integer tokens contain only ASCII digits");
+        let value = numeric_value(
+          self.ast.source_text(span),
+          has_separator,
+          &mut self.numeric_scratch,
+        );
 
         Ok(self.ast.add_node(NodeData::NumberLiteral { value }, span))
       }

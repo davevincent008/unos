@@ -3,6 +3,7 @@ mod expression;
 mod function;
 mod identifier;
 mod lexer;
+mod numeric_literal;
 mod statement;
 mod string_literal;
 mod token_kind;
@@ -141,6 +142,7 @@ pub fn parse_with_options<'src, 'arena>(
     },
     ast: Ast::new(source, arena),
     list_scratch: Vec::new(),
+    numeric_scratch: String::new(),
     name_context: NameContext {
       strict: options.language == Language::TypeScript || options.source_type == SourceType::Module,
       await_reserved: options.source_type == SourceType::Module,
@@ -171,6 +173,8 @@ struct Parser<'src, 'arena> {
   /// 出错时不截断：parser 遇到第一个错误就返回并丢弃 Parser。以后加入错误恢复或
   /// 试探回溯时，回退点必须把它截断回记录的长度。
   list_scratch: Vec<NodeId>,
+  /// 去掉数字分隔符后的十进制原文，整次解析复用同一块内存。
+  numeric_scratch: String,
   /// 当前位置的名称规则，由语言、目标符号和所在函数决定
   name_context: NameContext,
   /// 是否位于函数的参数或函数体内

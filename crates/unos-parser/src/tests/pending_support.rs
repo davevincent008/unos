@@ -83,18 +83,17 @@ fn string_line_continuation() {
 }
 
 #[test]
-fn other_numeric_literal_forms() {
-  // ES2026 §12.9.3: decimals, exponents, BigInt, separators and radix prefixes.
+fn bigint_literals() {
+  // ES2026 §12.9.3 BigIntLiteralSuffix: `n` after an integer form. The BigInt value
+  // representation is not decided yet.
   let prefix = "var x = ";
   for (literal, suffix) in [
-    (".5", "."),
-    ("1.5", "."),
-    ("1e3", "e"),
     ("10n", "n"),
-    ("1_000", "_"),
-    ("0x1F", "x"),
-    ("0o17", "o"),
-    ("0b10", "b"),
+    ("0n", "n"),
+    ("1_0n", "n"),
+    ("0x1Fn", "n"),
+    ("0o17n", "n"),
+    ("0b10n", "n"),
   ] {
     let source = format!("{prefix}{literal};");
     assert_current_error(

@@ -1,5 +1,5 @@
 use crate::ast::{Ast, BinaryOp, NodeData, NodeId, NodeRange, Span};
-use crate::parser::{ParseErrorKind, parse};
+use crate::parser::{ParseError, ParseErrorKind, parse};
 use bumpalo::Bump;
 
 const RETURN_PREFIX: &str = "function f() { return ";
@@ -180,5 +180,148 @@ fn reports_numeric_errors_at_the_relevant_byte() {
       "{tail:?}"
     );
     assert_eq!(error.kind, expected_kind, "{tail:?}");
+  }
+}
+
+/// 在 JavaScript 和 TypeScript 两种模式下解析 `source`。
+fn parse_both<'a>(source: &'a str, arena: &'a Bump) -> [Result<Ast<'a, 'a>, ParseError>; 2] {
+  [super::parse_js(source, arena), parse(source, arena)]
+}
+
+#[test]
+fn parses_other_numeric_literal_forms() {
+  // ES2026 §12.9.3 NumericLiteral 与 §12.9.3.3 MV：两种模式一致（tsc `scanner.go` 的 `scanNumber`）。
+  let cases: [(&str, f64); 22] = [
+    ("1.5", 1.5),
+    ("1.", 1.0),
+    (".5", 0.5),
+    ("0.5", 0.5),
+    ("0.", 0.0),
+    ("1.e3", 1000.0),
+    ("1e3", 1000.0),
+    ("1E+3", 1000.0),
+    ("15e-1", 1.5),
+    ("0e0", 0.0),
+    (".5e1", 5.0),
+    ("0.1", 0.1),
+    ("1e400", f64::INFINITY),
+    ("1e-400", 0.0),
+    ("0x1F", 31.0),
+    ("0XfF", 255.0),
+    ("0o17", 15.0),
+    ("0B101", 5.0),
+    ("1_000", 1000.0),
+    ("1_0.2_5e0_1", 102.5),
+    ("0xF_F", 255.0),
+    ("0b1_0", 2.0),
+  ];
+
+  for (literal, expected) in cases {
+    let source = format!("{RETURN_PREFIX}{literal}; }}");
+    let arena = Bump::new();
+    for ast in parse_both(&source, &arena) {
+      let ast = ast.unwrap_or_else(|error| panic!("{literal:?}: {error}"));
+      let argument = return_argument(&ast);
+      assert_number(&ast, argument, expected);
+      let start = RETURN_PREFIX.len();
+      assert_eq!(
+        ast.span(argument),
+        Span::new(start, start + literal.len()),
+        "{literal:?}"
+      );
+    }
+  }
+}
+
+#[test]
+fn dot_after_decimal_literal_starts_member_access() {
+  // ES2026 §12.9.3：`1..x` 是小数 `1.` 后接 `.x`。
+  let source = "var a = 1..x;";
+  let arena = Bump::new();
+  for ast in parse_both(source, &arena) {
+    let ast = ast.unwrap();
+    let NodeData::Program { statements } = ast.data(ast.root()) else {
+      panic!("program expected");
+    };
+    let (_, Some(init)) = super::only_var_declarator(&ast, ast.children(statements)[0]) else {
+      panic!("initializer expected");
+    };
+    let NodeData::StaticMemberExpression { object, .. } = ast.data(init) else {
+      panic!("member expression expected");
+    };
+    assert_number(&ast, object, 1.0);
+    assert_eq!(ast.source_text(ast.span(object)), "1.");
+  }
+}
+
+#[test]
+fn question_before_decimal_digit_starts_conditional() {
+  // ES2026 §12.8 OptionalChainingPunctuator :: `?.` [lookahead ∉ DecimalDigit]
+  let source = "var b = a?.5:1;";
+  let arena = Bump::new();
+  for ast in parse_both(source, &arena) {
+    let ast = ast.unwrap();
+    let NodeData::Program { statements } = ast.data(ast.root()) else {
+      panic!("program expected");
+    };
+    let (_, Some(init)) = super::only_var_declarator(&ast, ast.children(statements)[0]) else {
+      panic!("initializer expected");
+    };
+    let NodeData::ConditionalExpression { consequent, .. } = ast.data(init) else {
+      panic!("conditional expression expected");
+    };
+    assert_number(&ast, consequent, 0.5);
+  }
+}
+
+#[test]
+fn reports_other_numeric_literal_errors() {
+  // ES2026 §12.9.3：分隔符位置、缺少数字、紧跟 IdentifierStart 或 DecimalDigit。
+  // tsc 的 TS6188/TS6189、TS1124/TS1125/TS1177/TS1178、TS1351 同样拒绝。
+  let cases = [
+    ("1_", 1, ParseErrorKind::InvalidNumericSeparator),
+    ("1__0", 2, ParseErrorKind::InvalidNumericSeparator),
+    ("0_1", 1, ParseErrorKind::InvalidNumericSeparator),
+    ("1._5", 2, ParseErrorKind::InvalidNumericSeparator),
+    ("0x_1", 2, ParseErrorKind::InvalidNumericSeparator),
+    ("0x", 2, ParseErrorKind::ExpectedDigit),
+    ("0b2", 2, ParseErrorKind::ExpectedDigit),
+    ("1e+", 3, ParseErrorKind::ExpectedDigit),
+    (
+      "1.5n",
+      3,
+      ParseErrorKind::IdentifierStartAfterNumericLiteral,
+    ),
+    (
+      "1e3n",
+      3,
+      ParseErrorKind::IdentifierStartAfterNumericLiteral,
+    ),
+    (
+      "0o78",
+      3,
+      ParseErrorKind::IdentifierStartAfterNumericLiteral,
+    ),
+    (
+      "3in x",
+      1,
+      ParseErrorKind::IdentifierStartAfterNumericLiteral,
+    ),
+  ];
+
+  for (tail, relative_offset, expected_kind) in cases {
+    let source = format!("{RETURN_PREFIX}{tail}; }}");
+    let arena = Bump::new();
+    for result in parse_both(&source, &arena) {
+      let Err(error) = result else {
+        panic!("expected an error for {tail:?}");
+      };
+      assert!(error.kind.is_syntax_error(), "{tail:?}");
+      assert_eq!(
+        (error.offset, &error.kind),
+        (RETURN_PREFIX.len() + relative_offset, &expected_kind),
+        "{tail:?}"
+      );
+    }
   }
 }

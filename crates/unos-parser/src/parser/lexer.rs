@@ -17,7 +17,7 @@ pub(super) struct Token {
   /// 表示扫描当前 token 前跳过的空白或注释中是否含有行终止符。
   /// “a/*\n*/b” 比如这里注释中的换行，这个换行符会记录在 b的Identifier的结构中
   pub(super) line_break_before: bool,
-  /// 用于 IdentifierName 和字符串，表示原文中含有已验证的转义。
+  /// 用于 IdentifierName 和字符串，表示原文中含有已验证的转义。对数字表示原文含数字分隔符 `_`。
   pub(super) contains_escape: bool,
 }
 
@@ -47,6 +47,12 @@ fn starts_unsupported_token(ch: char, next: Option<char>) -> bool {
     '#' => next.is_some_and(can_start_identifier),
     _ => false,
   }
+}
+
+/// 数字字面量的诊断，与热循环分开
+#[cold]
+fn number_error(offset: usize, kind: ParseErrorKind) -> ParseError {
+  ParseError { offset, kind }
 }
 
 fn is_whitespace(ch: char) -> bool {
@@ -242,46 +248,137 @@ impl<'src> Lexer<'src> {
     Ok((kind, contains_escape))
   }
 
-  /// 识别数字
-  fn scan_number(&mut self, start: usize, first: char) -> Result<(), ParseError> {
-    // 重复识别数字字符
-    while self.peek().is_some_and(|ch| ch.is_ascii_digit()) {
-      self.bump();
-    }
-    // 不支持0前缀的数字
-    if first == '0'
-    // 数字的整体长度(这里比如判断：02这种带0开头的数字,cursor已经是2的下一位了)
-    && self.cursor - start > 1
-    {
-      return Err(ParseError {
-        offset: start + 1,
-        kind: ParseErrorKind::Unsupported(UnsupportedSyntax::LeadingZeroLiteral),
-      });
+  /// 扫描数字字面量的其余部分（ES2026 §12.9.3 NumericLiteral），返回是否含数字分隔符 `_`。
+  ///
+  /// 调用时游标已越过首字节 `first`：一位十进制数字，或后接十进制数字的 `.`。只在 ASCII
+  /// 字节上循环；字面量之后的字符才可能落入 UTF-8 解码（检查是否紧跟 IdentifierStart）。
+  fn scan_number(&mut self, start: usize, first: u8) -> Result<bool, ParseError> {
+    let mut has_separator = false;
+    // BigInt 只能是整数形式：`1.5n`、`1e3n` 是语法错误
+    let mut is_integer = true;
+
+    match (first, self.peek_byte()) {
+      (b'.', _) => {
+        is_integer = false;
+        // 调用方保证 `.` 后至少有一位数字
+        has_separator |= self.scan_digits(u8::is_ascii_digit, false)?;
+        has_separator |= self.scan_exponent()?;
+      }
+      // NonDecimalIntegerLiteral：`0x`、`0o`、`0b` 后至少一位对应进制的数字
+      (b'0', Some(prefix @ (b'x' | b'X' | b'o' | b'O' | b'b' | b'B'))) => {
+        self.cursor += 1;
+        let is_digit: fn(&u8) -> bool = match prefix {
+          b'x' | b'X' => u8::is_ascii_hexdigit,
+          b'o' | b'O' => |byte| matches!(byte, b'0'..=b'7'),
+          _ => |byte| matches!(byte, b'0' | b'1'),
+        };
+        if !self
+          .peek_byte()
+          .is_some_and(|byte| is_digit(&byte) || byte == b'_')
+        {
+          return Err(number_error(self.cursor, ParseErrorKind::ExpectedDigit));
+        }
+        has_separator = self.scan_digits(is_digit, false)?;
+      }
+      // LegacyOctalLikeDecimalIntegerLiteral、NonOctalDecimalIntegerLiteral（Annex B）尚未支持
+      (b'0', Some(b'0'..=b'9')) => {
+        return Err(number_error(
+          start + 1,
+          ParseErrorKind::Unsupported(UnsupportedSyntax::LeadingZeroLiteral),
+        ));
+      }
+      // DecimalIntegerLiteral :: `0` 后不能接分隔符，`0_1` 是语法错误
+      (b'0', Some(b'_')) => {
+        return Err(number_error(
+          self.cursor,
+          ParseErrorKind::InvalidNumericSeparator,
+        ));
+      }
+      (first, _) => {
+        if first != b'0' {
+          has_separator = self.scan_digits(u8::is_ascii_digit, true)?;
+        }
+        // 数字后的 `.` 属于小数（`1.5`、`1.`、`1.e3`），不是成员访问；`1..x` 是 `1.` 后接 `.x`，
+        // 成员访问要写成 `1 .x`。
+        if self.take_ascii(b'.') {
+          is_integer = false;
+          has_separator |= self.scan_digits(u8::is_ascii_digit, false)?;
+        }
+        if matches!(self.peek_byte(), Some(b'e' | b'E')) {
+          is_integer = false;
+        }
+        has_separator |= self.scan_exponent()?;
+      }
     }
 
-    // ES2026 §12.9.3：数字后的 `.` 属于小数（`1.5`、`1.`、`1.e3`），不是成员访问；`1..x` 是 `1.` 后接
-    // `.x`。小数尚未支持。成员访问要写成 `1 .x`。
-    if self.peek() == Some('.') {
-      return Err(self.err(ParseErrorKind::Unsupported(
-        UnsupportedSyntax::NumericLiteral,
-      )));
+    // ES2026 §12.9.3：紧跟 NumericLiteral 的字符不能是 IdentifierStart 或 DecimalDigit。
+    match self.peek() {
+      Some('n') if is_integer => Err(number_error(
+        self.cursor,
+        ParseErrorKind::Unsupported(UnsupportedSyntax::NumericLiteral),
+      )),
+      Some(next) if next.is_ascii_digit() || can_start_identifier(next) => Err(number_error(
+        self.cursor,
+        ParseErrorKind::IdentifierStartAfterNumericLiteral,
+      )),
+      _ => Ok(has_separator),
     }
+  }
 
-    if let Some(next) = self.peek().filter(|&ch| can_start_identifier(ch)) {
-      // ES2026 §12.9.3：数字字面量后不能紧跟 IdentifierStart。`n`（BigInt）、`e`/`E`（指数）、
-      // `_`（数字分隔符）和单独 `0` 之后的进制前缀可能组成尚未支持的合法字面量。
-      let other_form = matches!(next, 'n' | 'e' | 'E' | '_')
-        || (self.cursor - start == 1
-          && matches!(next, 'x' | 'X' | 'o' | 'O' | 'b' | 'B')
-          && first == '0');
-      return Err(self.err(if other_form {
-        ParseErrorKind::Unsupported(UnsupportedSyntax::NumericLiteral)
+  /// 扫描一段数字，其间可以有 NumericLiteralSeparator；返回是否含分隔符。
+  ///
+  /// `after_digit` 表示游标前一个字节是否属于同一段的数字。`_` 只能夹在两位数字之间
+  /// （ES2026 §12.9.3），否则在这个 `_` 处报错，对应 tsc `scanner.go` `scanNumberFragment`
+  /// 的 TS6188、TS6189。
+  #[inline]
+  fn scan_digits(
+    &mut self,
+    is_digit: impl Fn(&u8) -> bool,
+    mut after_digit: bool,
+  ) -> Result<bool, ParseError> {
+    let bytes = self.source.as_bytes();
+    let mut has_separator = false;
+    while let Some(&byte) = bytes.get(self.cursor) {
+      if is_digit(&byte) {
+        after_digit = true;
+      } else if byte == b'_' {
+        if !after_digit {
+          return Err(number_error(
+            self.cursor,
+            ParseErrorKind::InvalidNumericSeparator,
+          ));
+        }
+        after_digit = false;
+        has_separator = true;
       } else {
-        ParseErrorKind::IdentifierStartAfterNumericLiteral
-      }));
+        break;
+      }
+      self.cursor += 1;
     }
+    if has_separator && !after_digit {
+      return Err(number_error(
+        self.cursor - 1,
+        ParseErrorKind::InvalidNumericSeparator,
+      ));
+    }
+    Ok(has_separator)
+  }
 
-    Ok(())
+  /// 扫描可选的 ExponentPart：`e` 或 `E`，可选的符号，至少一位数字。
+  fn scan_exponent(&mut self) -> Result<bool, ParseError> {
+    if !(self.take_ascii(b'e') || self.take_ascii(b'E')) {
+      return Ok(false);
+    }
+    if !self.take_ascii(b'+') {
+      self.take_ascii(b'-');
+    }
+    if !self
+      .peek_byte()
+      .is_some_and(|byte| byte.is_ascii_digit() || byte == b'_')
+    {
+      return Err(number_error(self.cursor, ParseErrorKind::ExpectedDigit));
+    }
+    self.scan_digits(u8::is_ascii_digit, false)
   }
 
   /// 在返回 token 前校验全部转义，使错误按源码顺序报告；返回是否含有转义。
@@ -343,12 +440,11 @@ impl<'src> Lexer<'src> {
         ':' => TokenKind::Colon,
         '[' => TokenKind::LBracket,
         ']' => TokenKind::RBracket,
-        // `.5` 是小数（ES2026 §12.9.3 DecimalLiteral），`...` 是展开运算符，都尚未支持
-        '.' if self.peek().is_some_and(|ch| ch.is_ascii_digit()) => {
-          return Err(ParseError {
-            offset: start,
-            kind: ParseErrorKind::Unsupported(UnsupportedSyntax::NumericLiteral),
-          });
+        // `.5` 是小数（ES2026 §12.9.3 DecimalLiteral）；`...` 是展开运算符，尚未支持
+        '.' if self.peek_byte().is_some_and(|byte| byte.is_ascii_digit()) => {
+          // 对数字 token，`contains_escape` 表示原文含数字分隔符
+          contains_escape = self.scan_number(start, b'.')?;
+          TokenKind::Number
         }
         '.' if self.source[self.cursor..].starts_with("..") => {
           return Err(ParseError {
@@ -465,7 +561,8 @@ impl<'src> Lexer<'src> {
         // `>=`、`>>` 等由 parser 驱动重新扫描，见 `rescan_greater_than`。
         '>' => TokenKind::Greater,
         '0'..='9' => {
-          self.scan_number(start, ch)?;
+          // 对数字 token，`contains_escape` 表示原文含数字分隔符
+          contains_escape = self.scan_number(start, ch as u8)?;
           TokenKind::Number
         }
         '\'' | '"' => {

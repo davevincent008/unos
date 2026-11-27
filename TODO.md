@@ -2,7 +2,7 @@
 
 本文件只做导航与排序，不是规范清单。当前支持的语法以 README 为准，待支持的具体输入以 pending 测试为准，规则出处写在测试注释里（见 `AGENTS.md`）。每完成一项就打勾（`[ ]` 改为 `[x]`），不删除该项，并把对应 pending 用例迁为正例。
 
-现状：能解析顶层 `var`、`function`、TS `interface`，函数体内的 `var`、`return`，任意位置的表达式语句、空语句和块语句，`if`/`else`、`while`、`do`–`while`、`throw`、`debugger` 和循环内不带标签的 `break`/`continue`，以及字面量、标识符、括号、成员访问 `a.b`、`a[b]`、调用、除私有名称 `#x in o` 外的二元运算（TS 中可能是类型实参的 `<` 报 `Unsupported`）、前缀一元运算 `+ - ! ~ typeof void delete`（含严格模式 `delete` 标识符的早期错误）和 `++ --`，以及赋值（含复合与逻辑赋值）、条件和逗号表达式。
+现状：能解析顶层 `var`、`function`、TS `interface`，函数体内的 `var`、`return`，任意位置的表达式语句、空语句和块语句，`if`/`else`、`while`、`do`–`while`、`throw`、`debugger` 和循环内不带标签的 `break`/`continue`，以及字面量（数字含小数、指数、进制前缀和分隔符，BigInt 除外）、标识符、括号、成员访问 `a.b`、`a[b]`、调用、除私有名称 `#x in o` 外的二元运算（TS 中可能是类型实参的 `<` 报 `Unsupported`）、前缀一元运算 `+ - ! ~ typeof void delete`（含严格模式 `delete` 标识符的早期错误）和 `++ --`，以及赋值（含复合与逻辑赋值）、条件和逗号表达式。
 
 ## P0 缺陷：合法输入被报成语法错误
 
@@ -45,7 +45,8 @@
 - [x] 标点：`<` `>`，以及关系、移位和移位赋值
 - [x] 标点：`!` `~`
 - [ ] 标点：`...` `@`
-- [ ] 数字：小数、指数、`0x`/`0o`/`0b`、数字分隔符、BigInt（先定值的表示）
+- [x] 数字：小数、指数、`0x`/`0o`/`0b`、数字分隔符
+- [ ] 数字：BigInt（先定值的表示）
 - [ ] 字符串：`\b` `\f` `\v` `\0` `\xHH`、NonEscapeCharacter、`\u{…}`、续行、代理项（UTF-8 池不能存孤立代理项，先定表示）
 - [ ] 模板字面量（cooked/raw）、正则字面量（含模式与 flags 的早期错误）、PrivateIdentifier
 - [ ] Annex B：前导零数字、八进制转义、HTML 注释

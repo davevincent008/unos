@@ -9,8 +9,10 @@ fn read_u32(bytes: &[u8], offset: usize) -> u32 {
 
 #[test]
 fn encodes_number_values_as_little_endian_f64() {
-  let cases: [(String, f64); 5] = [
+  let cases: [(String, f64); 7] = [
     ("0".into(), 0.0),
+    ("0.1".into(), 0.1),
+    ("0x1_F".into(), 31.0),
     ("42".into(), 42.0),
     ("4294967297".into(), 4_294_967_297.0),
     ("9007199254740993".into(), 9_007_199_254_740_992.0),

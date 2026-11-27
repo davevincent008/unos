@@ -202,6 +202,12 @@ fn build_workloads() -> Vec<Workload> {
       options: javascript,
     },
     Workload {
+      // 十进制整数、小数、指数、十六进制与数字分隔符；含分隔符时取值需先去掉 `_`。
+      name: "numbers-js",
+      source: "var a = 12345 + 3.14159 + 6.02e23 + 0xFF_FF + 1_000_000 + .5;\n".repeat(20_000),
+      options: javascript,
+    },
+    Workload {
       name: "relational-js",
       source: relational.clone(),
       options: javascript,

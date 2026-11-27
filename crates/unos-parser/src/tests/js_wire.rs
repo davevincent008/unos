@@ -300,7 +300,7 @@ fn javascript_reads_return_without_argument() {
 
 #[test]
 fn javascript_reads_multiple_declarators_with_optional_initializers() {
-  let source = "var x, y = 1;";
+  let source = "var x, y = 1.5e-1;";
   let arena = Bump::new();
   let ast = parse(source, &arena).unwrap();
   let output = TempDir::new().run_reader_with_source(&ast.to_wire_bytes().unwrap(), source);
@@ -319,7 +319,7 @@ fn javascript_reads_multiple_declarators_with_optional_initializers() {
       "      Identifier(\"x\")\n",
       "    VariableDeclarator\n",
       "      Identifier(\"y\")\n",
-      "      NumberLiteral(1)\n",
+      "      NumberLiteral(0.15)\n",
     )
   );
 }
