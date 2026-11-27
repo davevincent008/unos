@@ -147,6 +147,10 @@ fn build_workloads() -> Vec<Workload> {
     },
     // 原文字符串走 `scan_string` 的字节循环并零拷贝借用源码；含转义的字符串还要校验
     // 转义并按区间解码进字符串池。
+    //
+    // 引入时的 CI 基准（`2bdc60c` 对比 `03f6926`，run 45977638148）：本场景解析 10.05 ms、
+    // 编码 1.39 ms、Arena 28446592 B；19 个原有场景解析 −2.36%、编码 +0.36%，Arena 不变。
+    // 总 Ir 约 +6.2%，基线不含本场景，上涨应主要来自新增场景，CI 未提供分场景 Ir 佐证。
     Workload {
       name: "strings-js",
       source: concat!(
