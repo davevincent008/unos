@@ -358,6 +358,41 @@ fn javascript_reads_unicode_source_and_pool_names() {
 }
 
 #[test]
+fn javascript_reads_decoded_string_escapes_from_the_pool() {
+  // 转义解码后存进 UTF-8 字符串池，读取端按字节切片解码，因此四字节码点、代理对合成的码点、
+  // NUL 和续行都必须原样到达 JS。读取器用 JSON.stringify 打印，`\0`、`\b` 显示为 JSON 转义。
+  let source = concat!(
+    r"var a = '\u{1F600}\uD83D\uDE00\0\x41\b\q';",
+    "\nvar b = 'x\\\r\ny';"
+  );
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+
+  let directory = TempDir::new();
+  let output = directory.run_reader_with_source(&ast.to_wire_bytes().unwrap(), source);
+
+  assert!(
+    output.status.success(),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    concat!(
+      "Program\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"a\")\n",
+      "      StringLiteral(\"😀😀\\u0000A\\bq\")\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"b\")\n",
+      "      StringLiteral(\"xy\")\n",
+    )
+  );
+}
+
+#[test]
 fn javascript_keeps_leading_bom_in_source_and_pool_strings() {
   // 依据：ECMAScript 中字符串里的 U+FEFF 是普通字符，Rust 的 `Ast::text` 也会原样保留。
   // WHATWG Encoding Standard 规定，TextDecoder 默认（ignoreBOM: false）每次调用

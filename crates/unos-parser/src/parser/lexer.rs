@@ -382,20 +382,25 @@ impl<'src> Lexer<'src> {
   }
 
   /// 在返回 token 前校验全部转义，使错误按源码顺序报告；返回是否含有转义。
-  fn scan_string(&mut self, quote: char) -> Result<bool, ParseError> {
+  ///
+  /// 按字节扫描：非 ASCII 字节不可能等于引号、反斜杠或 CR/LF，逐字节跳过即可，
+  /// 不必解码（LS、PS 在字符串中合法，ES2026 §12.9.4）。
+  fn scan_string(&mut self, quote: u8) -> Result<bool, ParseError> {
+    let bytes = self.source.as_bytes();
     let mut contains_escape = false;
 
-    while let Some(ch) = self.peek() {
-      if ch == '\\' {
-        read_string_escape(self.source, &mut self.cursor)?;
-        contains_escape = true;
-      } else if ch == quote {
-        self.bump();
-        return Ok(contains_escape);
-      } else if matches!(ch, '\n' | '\r') {
-        return Err(self.err(ParseErrorKind::NewlineInStringLiteral));
-      } else {
-        self.bump();
+    while let Some(&byte) = bytes.get(self.cursor) {
+      match byte {
+        b'\\' => {
+          read_string_escape(self.source, &mut self.cursor)?;
+          contains_escape = true;
+        }
+        b'\n' | b'\r' => return Err(self.err(ParseErrorKind::NewlineInStringLiteral)),
+        _ if byte == quote => {
+          self.cursor += 1;
+          return Ok(contains_escape);
+        }
+        _ => self.cursor += 1,
       }
     }
 
@@ -566,7 +571,7 @@ impl<'src> Lexer<'src> {
           TokenKind::Number
         }
         '\'' | '"' => {
-          contains_escape = self.scan_string(ch)?;
+          contains_escape = self.scan_string(ch as u8)?;
           TokenKind::String
         }
         _ => {

@@ -47,7 +47,8 @@
 - [ ] 标点：`...` `@`
 - [x] 数字：小数、指数、`0x`/`0o`/`0b`、数字分隔符
 - [ ] 数字：BigInt（先定值的表示）
-- [ ] 字符串：`\b` `\f` `\v` `\0` `\xHH`、NonEscapeCharacter、`\u{…}`、续行、代理项（UTF-8 池不能存孤立代理项，先定表示）
+- [x] 字符串：`\b` `\f` `\v` `\0` `\xHH`、NonEscapeCharacter、`\u{…}`、续行、代理对
+- [ ] 字符串：孤立代理项（UTF-8 池不能存，先定表示）
 - [ ] 模板字面量（cooked/raw）、正则字面量（含模式与 flags 的早期错误）、PrivateIdentifier
 - [ ] Annex B：前导零数字、八进制转义、HTML 注释
 

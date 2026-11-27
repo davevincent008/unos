@@ -378,8 +378,11 @@ fn reports_identifier_escape_errors() {
 
 #[test]
 fn validates_string_escapes_before_returning_the_token() {
-  use ParseErrorKind::{InvalidUnicodeEscape, ShortUnicodeEscape, Unsupported, UnterminatedEscape};
-  use UnsupportedSyntax::{BracedUnicodeEscape, Escape, LineContinuation, SurrogateEscape};
+  use ParseErrorKind::{
+    InvalidHexEscape, InvalidUnicodeEscape, ShortUnicodeEscape, UnicodeEscapeOutOfRange,
+    Unsupported, UnterminatedEscape,
+  };
+  use UnsupportedSyntax::{LegacyOctalEscape, SurrogateEscape};
 
   // Escape errors point at the backslash, except a backslash at EOF, which
   // reports the missing escape character after it.
@@ -390,12 +393,20 @@ fn validates_string_escapes_before_returning_the_token() {
     (r"'ab\u12'", 3, ShortUnicodeEscape),
     (r#""\u12""#, 1, ShortUnicodeEscape),
     (r"'\u12", 1, ShortUnicodeEscape),
-    (r"'\u{41}'", 1, Unsupported(BracedUnicodeEscape)),
+    (r"'\u{}'", 1, InvalidUnicodeEscape),
+    (r"'\u{4G}'", 1, InvalidUnicodeEscape),
+    (r"'\u{41'", 1, ShortUnicodeEscape),
+    (r"'\u{41", 1, ShortUnicodeEscape),
+    (r"'\u{110000}'", 1, UnicodeEscapeOutOfRange),
+    (r"'\u{FFFFFFFFFFFF}'", 1, UnicodeEscapeOutOfRange),
+    (r"'\x'", 1, InvalidHexEscape),
+    (r"'ab\x4'", 3, InvalidHexEscape),
+    (r"'\xG0'", 1, InvalidHexEscape),
+    (r"'\x", 1, InvalidHexEscape),
     (r"'\uD800'", 1, Unsupported(SurrogateEscape)),
-    (r"'ab\q'", 3, Unsupported(Escape('q'))),
-    ("'a\\\nb'", 2, Unsupported(LineContinuation)),
-    ("'a\\\r\nb'", 2, Unsupported(LineContinuation)),
-    ("'a\\\u{2028}b'", 2, Unsupported(LineContinuation)),
+    // 高代理项后的 `\u` 自身格式错误时，诊断指向第二个反斜杠。
+    (r"'\uD83D\u12'", 7, ShortUnicodeEscape),
+    (r"'ab\7'", 3, Unsupported(LegacyOctalEscape('7'))),
     ("'abc\\", 5, UnterminatedEscape),
   ] {
     let error = Lexer::new(source).next().unwrap_err();
@@ -408,6 +419,10 @@ fn validates_string_escapes_before_returning_the_token() {
     (r#""a\"b""#, true),
     (r"'\\'", true),
     (r"'\u0041'", true),
+    // ES2026 §12.9.4：LS、PS 可以不转义直接出现在字符串中。
+    ("'a\u{2028}b\u{2029}'", false),
+    ("'a\\\r\nb'", true),
+    (r"'\u{1F600}'", true),
   ] {
     let mut lexer = Lexer::new(source);
     let token = lexer.next().unwrap();

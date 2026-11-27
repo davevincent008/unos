@@ -145,6 +145,17 @@ fn build_workloads() -> Vec<Workload> {
       source: concat!(r"var \u0061 = \u0062 + c;", "\n").repeat(20_000),
       options: javascript,
     },
+    // 原文字符串走 `scan_string` 的字节循环并零拷贝借用源码；含转义的字符串还要校验
+    // 转义并按区间解码进字符串池。
+    Workload {
+      name: "strings-js",
+      source: concat!(
+        r"var a = 'plain ascii text', b = '中文字符串', c = 'x\ny\u{41}z\x42 tail';",
+        "\n"
+      )
+      .repeat(20_000),
+      options: javascript,
+    },
     Workload {
       name: "interface-ts",
       source: "interface I { a: string; b: number; c: boolean }\n".repeat(10_000),

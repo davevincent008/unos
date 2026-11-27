@@ -36,48 +36,43 @@ fn at(source: &str, needle: &str) -> usize {
 }
 
 #[test]
-fn string_surrogate_escape() {
-  // Stage 3: JavaScript string values contain UTF-16 code units, including lone surrogates.
+fn string_lone_surrogate_escape() {
+  // ES2026 §12.9.4.2 SV: string values are UTF-16 code units, so lone surrogates are
+  // valid. The UTF-8 string pool cannot represent them yet; surrogate pairs are supported.
   let prefix = "function f() { return ";
-  let source = format!(r"{prefix}'\uD800'; }}");
-  assert_current_error(
-    &source,
-    prefix.len() + 1,
-    UnsupportedSyntax::SurrogateEscape,
-  );
-}
-
-#[test]
-fn string_non_escape_character() {
-  // Stage 3: NonEscapeCharacter permits \q and produces the string value "q".
-  let prefix = "function f() { return ";
-  let source = format!(r"{prefix}'\q'; }}");
-  assert_current_error(&source, prefix.len() + 1, UnsupportedSyntax::Escape('q'));
-}
-
-#[test]
-fn string_braced_unicode_escape() {
-  // Stage 3: `\u{...}` is a valid string escape, not a malformed `\uXXXX`.
-  let prefix = "function f() { return ";
-  for literal in [r"'\u{41}'", r"'a\u{1F600}'"] {
+  for (literal, backslash) in [
+    (r"'\uD800'", 1),
+    (r"'\u{DC00}'", 1),
+    (r"'\uDE00\uD83D'", 1),
+    (r"'a\uD83Dx'", 2),
+    (r"'\uD83DA'", 1),
+  ] {
     let source = format!("{prefix}{literal}; }}");
     assert_current_error(
       &source,
-      prefix.len() + literal.find('\\').unwrap(),
-      UnsupportedSyntax::BracedUnicodeEscape,
+      prefix.len() + backslash,
+      UnsupportedSyntax::SurrogateEscape,
     );
   }
 }
 
 #[test]
-fn string_line_continuation() {
-  // Stage 3: a backslash before a line terminator contributes nothing to the value.
-  let prefix = "function f() { return 'a";
-  for newline in ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}"] {
+fn string_legacy_octal_escape() {
+  // ES2026 §12.9.4 LegacyOctalEscapeSequence and NonOctalDecimalEscapeSequence are valid
+  // in non-strict code; strict code (§12.9.4.1) and tsc (TS1487, TS1488) reject them.
+  // They wait for the directive prologue.
+  let prefix = "var a = ";
+  for (literal, digit) in [
+    (r"'\1'", '1'),
+    (r"'\00'", '0'),
+    (r"'\08'", '0'),
+    (r"'\8'", '8'),
+  ] {
+    let source = format!("{prefix}{literal};");
     assert_current_error(
-      &format!("{prefix}\\{newline}b'; }}"),
-      prefix.len(),
-      UnsupportedSyntax::LineContinuation,
+      &source,
+      prefix.len() + 1,
+      UnsupportedSyntax::LegacyOctalEscape(digit),
     );
   }
 }

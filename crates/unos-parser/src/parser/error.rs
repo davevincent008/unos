@@ -42,10 +42,16 @@ pub enum ParseErrorKind {
   /// 数字字面量的进制前缀、指数标记后缺少数字，例如 `0x`、`0b2`、`1e`、`1e+`（ES2026 §12.9.3；
   /// tsc 的 TS1124、TS1125、TS1177、TS1178）；位置是应出现数字的地方。
   ExpectedDigit,
-  /// 字符串中的 `\u` 后面不足四位就遇到了引号、换行或源码末尾。
+  /// 字符串中的 `\uXXXX` 不足四位、或 `\u{...}` 缺少 `}` 就遇到了引号、换行或源码末尾
+  /// （tsc 的 TS1125、TS1199）。
   ShortUnicodeEscape,
-  /// 字符串中的 `\u` 后面出现了非十六进制字符。
+  /// 字符串中的 `\u` 转义出现了非十六进制字符，或 `\u{}` 中没有数字（ES2026 §12.9.4）。
   InvalidUnicodeEscape,
+  /// 字符串中的 `\u{...}` 超过 0x10FFFF（ES2026 §12.9.4.1；tsc 的 TS1198）。
+  UnicodeEscapeOutOfRange,
+  /// 字符串中的 `\x` 后面不是恰好两个十六进制数字（ES2026 §12.9.4 HexEscapeSequence；
+  /// tsc 的 TS1125）。
+  InvalidHexEscape,
   /// 反斜杠位于源码末尾。
   UnterminatedEscape,
   /// 字符串中出现了 LF 或 CR。
@@ -145,12 +151,9 @@ pub enum UnsupportedSyntax {
   HtmlLikeComment,
   /// 字符串中表示代理码元的 `\uD800`–`\uDFFF` 转义。
   SurrogateEscape,
-  /// 字符串中的 `\u{...}` 转义。
-  BracedUnicodeEscape,
-  /// 字符串中的续行：反斜杠后紧跟行终止符。
-  LineContinuation,
-  /// 字符串中的其他转义，例如 `\x41`、`\0`、`\q`。
-  Escape(char),
+  /// 字符串中的 LegacyOctalEscapeSequence 与 NonOctalDecimalEscapeSequence，例如 `\1`、
+  /// `\00`、`\8`；载荷是反斜杠后的数字。JS 严格代码和 tsc 拒绝，非严格代码合法。
+  LegacyOctalEscape(char),
 
   /// 函数之外尚未支持的语句或声明，例如 `if`、`for`、`class`，以及 TypeScript 的 `type`、
   /// `declare`。块内的语句按所在位置归类。
@@ -234,6 +237,8 @@ impl fmt::Display for ParseErrorKind {
       Self::ExpectedDigit => f.write_str("expected a digit in numeric literal"),
       Self::ShortUnicodeEscape => f.write_str("short unicode escape"),
       Self::InvalidUnicodeEscape => f.write_str("invalid unicode escape"),
+      Self::UnicodeEscapeOutOfRange => f.write_str("unicode escape exceeds 0x10FFFF"),
+      Self::InvalidHexEscape => f.write_str("invalid hexadecimal escape"),
       Self::UnterminatedEscape => f.write_str("unterminated escape"),
       Self::NewlineInStringLiteral => f.write_str("newline in string literal"),
       Self::UnterminatedString => f.write_str("unterminated string"),
@@ -303,11 +308,9 @@ impl fmt::Display for UnsupportedSyntax {
       }
       Self::HtmlLikeComment => f.write_str("HTML-like comments are not supported yet"),
       Self::SurrogateEscape => f.write_str("surrogate escapes are not supported yet"),
-      Self::BracedUnicodeEscape => {
-        f.write_str("braced unicode escapes in strings are not supported yet")
+      Self::LegacyOctalEscape(digit) => {
+        write!(f, "legacy octal escape \\{digit} is not supported yet")
       }
-      Self::LineContinuation => f.write_str("line continuations in strings are not supported yet"),
-      Self::Escape(escape) => write!(f, "escape \\{escape} is not supported yet"),
       Self::TopLevelStatement => f.write_str("this top-level statement is not supported yet"),
       Self::Statement => f.write_str("this statement is not supported inside functions yet"),
       Self::LexicalDeclaration => f.write_str("let declarations are not supported yet"),
@@ -383,8 +386,8 @@ mod tests {
         "at byte 7: reserved word 'null' cannot be used as an identifier",
       ),
       (
-        ParseErrorKind::Unsupported(UnsupportedSyntax::Escape('q')),
-        r"at byte 7: escape \q is not supported yet",
+        ParseErrorKind::Unsupported(UnsupportedSyntax::LegacyOctalEscape('1')),
+        r"at byte 7: legacy octal escape \1 is not supported yet",
       ),
       (
         ParseErrorKind::Unsupported(UnsupportedSyntax::Character('@')),
