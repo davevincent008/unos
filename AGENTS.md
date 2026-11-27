@@ -30,8 +30,8 @@
 
 ### TypeScript 与 JavaScript 的分工
 
-- **增量关系。** TS 模式 = JS 规则 + TS 增量。共享语法在两种模式下使用同一实现和同一组 JS 用例。JS 模式拒绝全部 TS 专有语法，对应 tsc 在 JS 文件中通过 `getAdditionalJSSyntacticDiagnostics`（`tsc/internal/compiler/program.go`）报告的诊断。
-- **冲突裁决。** JS 模式只以 ECMA-262 为准。TS 模式默认与 JS 模式相同；只有 TS `main` 的源码或基线证明 tsc 行为不同时才跟随 tsc，并在测试注释中同时引用 ECMA-262 章节和 TS 证据。
+- **语法增量关系。** TS 模式 = JS 规则 + TS 增量。共享语法在两种模式下使用同一实现和同一组 JS 用例。JS 模式拒绝全部 TS 专有语法，对应 tsc 在 JS 文件中通过 `getAdditionalJSSyntacticDiagnostics`（`tsc/internal/compiler/program.go`）报告的诊断。
+- **冲突时，如何取舍。** JS 模式只以 ECMA-262 为准。TS 模式默认与 JS 模式相同；只有 TS `main` 的源码或基线证明 tsc 行为不同时才跟随 tsc，并在测试注释中同时引用 ECMA-262 章节和 TS 证据。
 - **怎样算语法错误。** tsc 总会恢复并生成 AST，因此按诊断判断，不按有无 AST。以下诊断都属于 parser 职责，对应 ECMA-262 的语法和早期错误：scanner/parser 的诊断（`Program.GetSyntacticDiagnostics`）、binder 的语法类诊断（如 `checkContextualIdentifier` 报告的 TS1212）、checker 的 `checkGrammar*`（`tsc/internal/checker/grammarchecks.go`），以及 checker 其他位置用 `grammarErrorOnNode` 等 `grammarError*` 函数报告的诊断（如 `checkNullishCoalesceOperands` 的 TS5076）。类型和控制流诊断（如 TS2454）不属于。按诊断在源码中的产生位置分类，错误码区间只作线索。
 - **上下文。** JS 模式按 ECMA-262 分别验证 Script/Module 和严格/非严格；Annex B 单独跟踪。TS 模式始终严格：TS 7 已移除 `alwaysStrict: false`（`program.go` 中的 `createRemovedOptionDiagnostic`），binder 的 `checkContextualIdentifier` 不区分严格性，只跳过 ambient 上下文（`declare`、`.d.ts`）和 JSDoc。带 `@alwaysStrict: false` 的 fixture 不适用。
 - **词法分工。** TS 上下文关键字在 lexer 中保持 `Ident`，由 parser 按位置和未转义原文识别。类型参数中 `>`、`>>` 的拆分，以及正则、模板、JSX 文本的重新扫描，都由 parser 驱动 lexer 完成（对应 scanner 的 `ReScanGreaterThanToken`、`ReScanSlashToken`、`ReScanTemplateToken`、`ReScanJsxToken` 等），不预先收集 token 数组。
@@ -68,3 +68,7 @@ JavaScript、TypeScript、JSX/TSX、声明文件分别统计，每条线只跟�
   - TS 用例取自 `tsc/testdata/tests/cases`，按 `@filename` 扩展名选语言、按 `@` 选项选上下文；预期取 `tsc/testdata/baselines/reference` 中 `.errors.txt` 的语法类诊断（无该文件即无诊断）。只有类型诊断的用例必须接受。binder 和 checker 的语法诊断只在文件没有解析错误时出现，所以含解析错误的用例只要求拒绝。
 
 pending 测试就是待支持清单。最终验收要求两项指标都达到 100%，并且 pending 清空；上游用例覆盖不到的规则用本地用例补齐。初期提取上游测试的意图，手写最小 Rust 用例；能处理原始 fixture 后再逐批引入：Test262 按固定提交，TS 记录来源 `main` 的提交号，都保留上游路径、原文和许可。
+
+### 分支管理
+
+所有修改直接在main分支修改测试，验收通过后，直接在main分支中提交，和origin 没有冲突的话，git push同步到origin。
