@@ -18,7 +18,7 @@
 | [x] | `var f = (public a) => 1;`、`(readonly a) => 1` | TS | `ReservedWordAsIdentifier` 或 `UnexpectedToken`，修饰符被当作表达式 |
 | [x] | `if (async x => x) {}`（全部）；`if (a as boolean) {}`、`while (a satisfies T) {}`、`do {} while (a as boolean)`、`if ((a): T => a) {}`（TS） | 全部 / TS | `UnexpectedToken { expected: RParen }`，`parenthesized_condition` 调用 `expect(RParen)` 而非 `expect_after_expression(RParen)`；`f(a as T)`、`(a as T)` 等其他位置已正确报 `Unsupported` |
 | [ ] | `var f = (a, public b) => 1;`、`(a, readonly b) => 1`、`(a, override b) => 1` | TS | `ReservedWordAsIdentifier` 或 `UnexpectedToken`，`at_modifier_arrow_parameter` 只检查 `(` 后首项，未覆盖逗号后的后续参数 |
-| [ ] | `interface await {}` | TS Script | `ReservedWordAsIdentifier { name: "interface" }`：`at_interface_declaration` 只认 `TokenKind::Ident`，漏掉 `TokenKind::Await`，于是 `interface` 被当作标识符引用，按严格模式保留字拒绝 |
+| [x] | `interface await {}` | TS Script | `ReservedWordAsIdentifier { name: "interface" }`：`at_interface_declaration` 只认 `TokenKind::Ident`，漏掉 `TokenKind::Await`，于是 `interface` 被当作标识符引用，按严格模式保留字拒绝 |
 
 已核对：`var f = (await) => 1;` 在 TS/JS Module 中报 `Unsupported(ExpressionStart(Await))`，不属于本表；其合法性待 `await` 上下文实现时对照 ES2026 与 tsc 再定。
 

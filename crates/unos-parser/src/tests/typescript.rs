@@ -207,6 +207,9 @@ fn strict_identifier_rules_distinguish_interface_names() {
   for (source, expected_name) in [
     ("interface eval { package: number }", "eval"),
     ("interface arguments {}", "arguments"),
+    // parser.go (isIdentifier): `await` outside an [Await] context is an identifier, and
+    // checkContextualIdentifier reports it only in a module's top level.
+    ("interface await {}", "await"),
   ] {
     let ast = parse_ts(source, &arena).unwrap_or_else(|error| panic!("{source:?}: {error}"));
     let &[declaration] = statements(&ast) else {
@@ -218,15 +221,20 @@ fn strict_identifier_rules_distinguish_interface_names() {
     assert_eq!(ast.source_text(ast.span(name)), expected_name, "{source:?}");
   }
 
-  assert_eq!(
-    parse_ts("interface public {}", &arena).unwrap_err(),
-    ParseError {
-      offset: "interface ".len(),
-      kind: ParseErrorKind::ReservedWordAsIdentifier {
-        name: "public".to_owned(),
+  // isIdentifier ignores strict mode, so `yield` also starts an interface and binder.go
+  // checkContextualIdentifier reports TS1212 at the name.
+  for name in ["public", "yield"] {
+    assert_eq!(
+      parse_ts(&format!("interface {name} {{}}"), &arena).unwrap_err(),
+      ParseError {
+        offset: "interface ".len(),
+        kind: ParseErrorKind::ReservedWordAsIdentifier {
+          name: name.to_owned(),
+        },
       },
-    }
-  );
+      "{name:?}"
+    );
+  }
 
   for name in ["eval", "arguments"] {
     let source = format!("var {name} = 1;");

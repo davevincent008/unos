@@ -347,13 +347,23 @@ impl Parser<'_, '_> {
   ///
   /// 对应 TypeScript main 的 `isStartOfDeclaration` 对 `interface` 的前瞻。
   /// 同一行紧跟标识符才进入接口声明分支，接口名随后按严格的标识符规则校验。
-  /// 这里用 `Ident` 近似 TS 的 `isIdentifier()`，尚未区分 `yield`、`await` 的上下文。
+  ///
+  /// parser.go 的 `nextTokenIsIdentifierOnSameLine` 调用 `isIdentifier()`，后者忽略严格模式，
+  /// 只在 [Yield]/[Await] 上下文中排除 `yield`/`await`。这里把 `yield`、`await` 都放进来，
+  /// 由接口名的 `validate_name` 按上下文拒绝：`interface yield {}` 在名称处报 TS1212
+  /// （binder.go 的 `checkContextualIdentifier`）；Module 顶层的 `await` 也在名称处报错，
+  /// 与 `reparseTopLevelAwait` 在 [Await] 上下文中重新解析后的位置一致。
   pub(super) fn at_interface_declaration(&self) -> Result<bool, ParseError> {
     if self.options.language != Language::TypeScript || !self.at_contextual_keyword("interface") {
       return Ok(false);
     }
     let next = self.peek_token()?;
-    Ok(next.kind == TokenKind::Ident && !next.line_break_before)
+    Ok(
+      matches!(
+        next.kind,
+        TokenKind::Ident | TokenKind::Yield | TokenKind::Await
+      ) && !next.line_break_before,
+    )
   }
 
   /// 调用前须由 [`Self::at_interface_declaration`] 确认当前位置是接口声明。

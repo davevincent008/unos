@@ -423,7 +423,13 @@ mod module_code {
     // This differs from ES2026 §13.1.1, which reserves `await` throughout Module code.
     let module = options(Language::TypeScript, SourceType::Module);
     let script = options(Language::TypeScript, SourceType::Script);
-    for (source, offset) in [("var await = 1;", 4), ("function await() {}", 9)] {
+    // parser.go (isIdentifier, nextTokenIsIdentifierOnSameLine) starts an interface before
+    // `await`; reparseTopLevelAwait then rejects it at the name in a module.
+    for (source, offset) in [
+      ("var await = 1;", 4),
+      ("function await() {}", 9),
+      ("interface await {}", 10),
+    ] {
       let error = parse_error(source, module);
       assert_eq!(
         (error.offset, error.kind),
