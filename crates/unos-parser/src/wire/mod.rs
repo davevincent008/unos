@@ -421,8 +421,19 @@ impl<'src, 'arena> Ast<'src, 'arena> {
           WireTag::ThrowStatement
         }
         NodeData::DebuggerStatement => WireTag::DebuggerStatement,
-        NodeData::BreakStatement => WireTag::BreakStatement,
-        NodeData::ContinueStatement => WireTag::ContinueStatement,
+        NodeData::BreakStatement { label } => {
+          fields[0] = label.map_or(NO_NODE, |id| id.0);
+          WireTag::BreakStatement
+        }
+        NodeData::ContinueStatement { label } => {
+          fields[0] = label.map_or(NO_NODE, |id| id.0);
+          WireTag::ContinueStatement
+        }
+        NodeData::LabeledStatement { label, body } => {
+          fields[0] = label.0;
+          fields[1] = body.0;
+          WireTag::LabeledStatement
+        }
       };
 
       // 先在栈上拼好整条定长记录，再一次追加，每条记录只检查一次容量。

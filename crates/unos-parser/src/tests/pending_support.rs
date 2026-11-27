@@ -417,20 +417,14 @@ fn statement_forms_next_to_expression_statements() {
   // Valid statements that share a prefix with an expression statement.
   // - ES2026 §14.3.1 LexicalDeclaration with a binding pattern (§14.3.3); the §14.5 lookahead
   //   `let [` and `let {` start a declaration, not an expression.
-  // - ES2026 §14.13 LabelledStatement; the label and `:` may be separated by a line break.
   // - ES2026 §11.2.1 Use Strict Directive in sloppy Script code and function bodies.
   // - ES2026 §14.2 Block containing a function declaration (§14.2.1, Annex B.3.2).
   // - ES2026 §15.8 `async function` declarations.
-  use UnsupportedSyntax::{
-    BindingPattern, LabelledStatement, Statement, TopLevelStatement, UseStrictDirective,
-  };
+  use UnsupportedSyntax::{BindingPattern, Statement, TopLevelStatement, UseStrictDirective};
   for (source, offset, syntax) in [
     ("let [a] = b;", 4, BindingPattern),
     ("let {a} = b;", 4, BindingPattern),
     ("const [a] = b;", 6, BindingPattern),
-    ("a: b;", 1, LabelledStatement),
-    ("a\n: b;", 2, LabelledStatement),
-    ("function f() { a: b; }", 16, LabelledStatement),
     ("\"use strict\";", 0, UseStrictDirective),
     ("'use strict'", 0, UseStrictDirective),
     ("\"a\";\n'use strict';", 5, UseStrictDirective),
@@ -467,15 +461,20 @@ fn annex_b_function_declarations_in_if_clauses() {
 }
 
 #[test]
-fn labelled_break_and_continue() {
-  // ES2026 §14.8、§14.9：同一行的标识符是标签；标签集尚未实现。
+fn annex_b_labelled_function_declarations() {
+  // ES2026 Annex B.3.1 Labelled Function Declarations：非严格代码中，语句列表里的标签可以标记
+  // 普通函数声明。它需要嵌套函数的语义。严格代码、循环体和 `if` 子句中的拒绝见 labels.rs。
+  // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/statements/labeled
   for source in [
-    "while (a) break b;",
-    "while (a) continue b;",
-    "break yield;",
+    "a: function f() {}",
+    "a: b: function f() {}",
+    "{ a: function f() {} }",
   ] {
-    let offset = source.rfind(' ').unwrap() + 1;
-    assert_current_error(source, offset, UnsupportedSyntax::LabelledStatement);
+    assert_current_error(
+      source,
+      at(source, "function"),
+      UnsupportedSyntax::TopLevelStatement,
+    );
   }
 }
 

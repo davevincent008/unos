@@ -153,6 +153,8 @@ pub fn parse_with_options<'src, 'arena>(
       yield_reserved: false,
     },
     in_function: false,
+    labels: Vec::new(),
+    label_base: 0,
     in_iteration: false,
     options,
     depth: 0,
@@ -188,6 +190,10 @@ struct Parser<'src, 'arena> {
   name_context: NameContext,
   /// 是否位于函数的参数或函数体内
   in_function: bool,
+  /// 外层标签语句的标签，由外到内排列，整次解析复用同一块内存。见 [`statement::Label`]。
+  labels: Vec<statement::Label>,
+  /// 当前函数的第一个标签在 `labels` 中的下标：标签的查找不跨越函数边界。
+  label_base: usize,
   /// 是否位于循环体内、且中间没有函数边界：不带标签的 `break`、`continue` 只在此时合法
   in_iteration: bool,
   options: ParseOptions,

@@ -58,4 +58,5 @@ wire_tags! {
   DebuggerStatement = 31,
   BreakStatement = 32,
   ContinueStatement = 33,
+  LabeledStatement = 34,
 }

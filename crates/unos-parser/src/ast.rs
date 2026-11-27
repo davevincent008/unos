@@ -354,10 +354,19 @@ pub enum NodeData {
   },
   /// `debugger;`（ES2026 §14.16）
   DebuggerStatement,
-  /// 不带标签的 `break;`（ES2026 §14.9）。带标签的形式待支持。
-  BreakStatement,
-  /// 不带标签的 `continue;`（ES2026 §14.8）。带标签的形式待支持。
-  ContinueStatement,
+  /// `break;` 或 `break label;`（ES2026 §14.9）。`label` 是 Identifier 节点。
+  BreakStatement {
+    label: Option<NodeId>,
+  },
+  /// `continue;` 或 `continue label;`（ES2026 §14.8）。`label` 是 Identifier 节点。
+  ContinueStatement {
+    label: Option<NodeId>,
+  },
+  /// `label: body`（ES2026 §14.13）。`label` 是 Identifier 节点；`a: b: c;` 是两层嵌套。
+  LabeledStatement {
+    label: NodeId,
+    body: NodeId,
+  },
 }
 
 // 扁平 AST 的每个节点都存一份 NodeData，最大的变体决定所有节点的大小。

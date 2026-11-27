@@ -68,6 +68,7 @@ const TAG = Object.freeze({
     DebuggerStatement: 31,
     BreakStatement: 32,
     ContinueStatement: 33,
+    LabeledStatement: 34,
 });
 const NO_NODE = 0xffff_ffff;
 // ignoreBOM: true keeps a leading U+FEFF; by default every decode() call strips it as a BOM.
@@ -381,10 +382,16 @@ function walk(id, depth = 0) {
             emit(pad + "DebuggerStatement");
             break;
         case TAG.BreakStatement:
-            emit(pad + "BreakStatement");
+        case TAG.ContinueStatement: {
+            emit(pad + (tag === TAG.BreakStatement ? "BreakStatement" : "ContinueStatement"));
+            const label = field(id, 0);
+            if (label !== NO_NODE) walk(label, depth + 1);
             break;
-        case TAG.ContinueStatement:
-            emit(pad + "ContinueStatement");
+        }
+        case TAG.LabeledStatement:
+            emit(pad + "LabeledStatement");
+            walk(field(id, 0), depth + 1);
+            walk(field(id, 1), depth + 1);
             break;
         default:
             throw new Error(`unknown tag ${tag}`);

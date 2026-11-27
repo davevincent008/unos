@@ -286,13 +286,21 @@ impl fmt::Debug for NodeTree<'_, '_, '_> {
         .debug_struct("DebuggerStatement")
         .field("span", &span)
         .finish(),
-      NodeData::BreakStatement => f
+      NodeData::BreakStatement { label } => f
         .debug_struct("BreakStatement")
         .field("span", &span)
+        .field("label", &label.map(node))
         .finish(),
-      NodeData::ContinueStatement => f
+      NodeData::ContinueStatement { label } => f
         .debug_struct("ContinueStatement")
         .field("span", &span)
+        .field("label", &label.map(node))
+        .finish(),
+      NodeData::LabeledStatement { label, body } => f
+        .debug_struct("LabeledStatement")
+        .field("span", &span)
+        .field("label", &node(label))
+        .field("body", &node(body))
         .finish(),
     }
   }

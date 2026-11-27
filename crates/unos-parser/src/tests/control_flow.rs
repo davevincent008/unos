@@ -66,8 +66,8 @@ fn outline(ast: &Ast<'_, '_>, id: NodeId) -> String {
     }
     NodeData::ThrowStatement { .. } => format!("throw[{text}]"),
     NodeData::DebuggerStatement => format!("debugger[{text}]"),
-    NodeData::BreakStatement => format!("break[{text}]"),
-    NodeData::ContinueStatement => format!("continue[{text}]"),
+    NodeData::BreakStatement { .. } => format!("break[{text}]"),
+    NodeData::ContinueStatement { .. } => format!("continue[{text}]"),
     NodeData::ExpressionStatement { .. } => format!("expr[{text}]"),
     NodeData::EmptyStatement => "empty".to_owned(),
     NodeData::BlockStatement { body } if body.len == 0 => "{}".to_owned(),

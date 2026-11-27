@@ -15,6 +15,27 @@ pub(super) enum StatementList {
   Block,
 }
 
+/// [`Parser::statement`] 所在的位置。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StatementPosition {
+  /// 语句列表中的一项。标签语句的体沿用标签语句所在的位置。
+  ListItem,
+  /// `if` 的子句：Annex B.3.4 在非严格代码中允许那里出现普通函数声明。
+  IfClause,
+  /// 循环体。
+  LoopBody,
+}
+
+/// 外层标签语句的一个标签（ES2026 §14.13）。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Label {
+  /// 标签的 Identifier 节点。
+  label: NodeId,
+  /// 是否属于循环的 label set（ES2026 §14.7.1.2 LoopEvaluation 的 labelSet）：标签直接或经过
+  /// 一串标签标记循环语句时，`continue label` 才合法。
+  iteration: bool,
+}
+
 impl StatementList {
   fn end(self) -> TokenKind {
     match self {
@@ -77,7 +98,7 @@ impl Parser<'_, '_> {
       // 块内的函数声明是词法声明，涉及块级作用域的早期错误（ES2026 §14.2.1）和
       // Annex B.3.2 的语义，与嵌套函数一起待支持。
       TokenKind::Function if list == StatementList::Program => self.function_declaration(),
-      TokenKind::Ident => self.identifier_statement(Some(list)),
+      TokenKind::Ident => self.identifier_statement(Some(list), StatementPosition::ListItem),
       TokenKind::Eof if list == StatementList::Block => {
         Err(self.error(ParseErrorKind::UnexpectedToken {
           expected: TokenKind::RBrace,
@@ -100,22 +121,29 @@ impl Parser<'_, '_> {
       TokenKind::Const => self.variable_declaration(VariableKind::Const),
       // 尚未支持的声明。必须先于表达式语句：表达式会把关键字当成保留字名称，报告确定的语法错误。
       TokenKind::Class | TokenKind::Function => Err(self.unsupported_statement()),
-      _ => self.statement(false),
+      _ => self.statement(StatementPosition::ListItem),
     }
   }
 
   /// ES2026 §14 Statement：语句列表中的语句，以及 `if`、循环的子句。
   ///
-  /// 子句不能是声明（[`ParseErrorKind::DeclarationInStatementPosition`]）。`if_clause` 表示
-  /// 当前位置是 `if` 的子句，Annex B.3.4 在非严格代码中允许那里出现函数声明。
+  /// 子句不能是声明（[`ParseErrorKind::DeclarationInStatementPosition`]）。`position` 为
+  /// [`StatementPosition::IfClause`] 时，Annex B.3.4 在非严格代码中允许那里出现函数声明。
   ///
   /// 嵌套的语句（块、`if`、循环）各加一层嵌套深度，深层嵌套不会耗尽线程栈。
-  fn statement(&mut self, if_clause: bool) -> Result<NodeId, ParseError> {
+  fn statement(&mut self, position: StatementPosition) -> Result<NodeId, ParseError> {
     match self.current_token.kind {
       TokenKind::Var => self.variable_declaration(VariableKind::Var),
       TokenKind::Return if self.in_function => self.return_statement(),
       TokenKind::Return => Err(self.error(ParseErrorKind::ReturnOutsideFunction)),
-      TokenKind::Ident => self.identifier_statement(None),
+      TokenKind::Ident => self.identifier_statement(None, position),
+      // `yield`、`await` 后紧跟 `:` 只能是标签：AwaitExpression 和 YieldExpression 的操作数不能以
+      // `:` 开始。直接按 LabelIdentifier 校验名称，Module 中的 `await: ;` 因此报保留字，而不是
+      // 由表达式解析报 top-level await 尚未支持。
+      TokenKind::Yield | TokenKind::Await if self.peek_token()?.kind == TokenKind::Colon => {
+        let label = self.identifier(NameRole::Reference)?;
+        self.labelled_statement(label, position)
+      }
       TokenKind::Semi => {
         let span = self.expect(TokenKind::Semi)?;
         Ok(self.ast.add_node(NodeData::EmptyStatement, span))
@@ -127,7 +155,9 @@ impl Parser<'_, '_> {
       TokenKind::Throw => self.throw_statement(),
       TokenKind::Debugger => self.debugger_statement(),
       TokenKind::Break | TokenKind::Continue => self.break_or_continue_statement(),
-      TokenKind::Function => self.function_in_statement_position(if_clause),
+      TokenKind::Function => {
+        self.function_in_statement_position(position == StatementPosition::IfClause)
+      }
       TokenKind::Class => Err(self.error(ParseErrorKind::DeclarationInStatementPosition)),
       TokenKind::Const => self.const_in_statement_position(),
       // 尚未支持的语句和声明关键字。必须先于表达式语句：表达式会把关键字当成保留字名称，
@@ -141,7 +171,7 @@ impl Parser<'_, '_> {
       TokenKind::Enum if self.options.language == Language::TypeScript => {
         Err(self.unsupported_statement())
       }
-      _ => self.expression_statement(),
+      _ => self.expression_statement(position),
     }
   }
 
@@ -188,8 +218,12 @@ impl Parser<'_, '_> {
 
   /// 以标识符开头的语句：TypeScript 接口声明、`let` 声明，或表达式语句。
   ///
-  /// `list` 为 `None` 表示子句位置（[`Self::statement`]），那里不能有声明。
-  fn identifier_statement(&mut self, list: Option<StatementList>) -> Result<NodeId, ParseError> {
+  /// `list` 为 `None` 表示 Statement 位置（[`Self::statement`]：子句或标签语句的体），那里不能有声明。
+  fn identifier_statement(
+    &mut self,
+    list: Option<StatementList>,
+    position: StatementPosition,
+  ) -> Result<NodeId, ParseError> {
     if self.at_interface_declaration()? {
       // 函数体、块和子句中的接口声明待支持。
       return if list == Some(StatementList::Program) {
@@ -207,7 +241,7 @@ impl Parser<'_, '_> {
     } else if self.at_async_function()? {
       return Err(self.async_function_in_statement_position());
     }
-    self.expression_statement()
+    self.expression_statement(position)
   }
 
   /// 当前未转义的 `async` 之后是否在同一行紧跟 `function`（ES2026 §15.8 的
@@ -275,14 +309,14 @@ impl Parser<'_, '_> {
   /// 前瞻限制由 [`Self::statement_list_item`] 的分派保证：`{` 开始块，`function`、`class` 开始
   /// 声明，`let [` 开始 `let` 声明；同一行的 `async function` 由表达式解析报尚未支持。
   /// TypeScript main `tsc/internal/parser/parser.go` 的 `parseExpressionOrLabeledStatement`。
-  fn expression_statement(&mut self) -> Result<NodeId, ParseError> {
+  fn expression_statement(&mut self, position: StatementPosition) -> Result<NodeId, ParseError> {
     let expression = self.expression()?;
     // `Identifier :` 是标签语句（ES2026 §14.13）。标签与 `:` 之间可以换行，因此必须在
-    // 自动插入分号之前判断。
+    // 自动插入分号之前判断。括号中的名称不是 LabelIdentifier：`(a): b` 是语法错误。
     if self.current_token.kind == TokenKind::Colon
       && matches!(self.ast.data(expression), NodeData::Identifier { .. })
     {
-      return Err(self.unsupported(UnsupportedSyntax::LabelledStatement));
+      return self.labelled_statement(expression, position);
     }
     let end = match self.statement_semicolon() {
       Ok(end) => end,
@@ -296,6 +330,170 @@ impl Parser<'_, '_> {
         end: end.unwrap_or(span.end),
       },
     ))
+  }
+
+  /// ES2026 §14.13 LabelledStatement：`LabelIdentifier : LabelledItem`。
+  ///
+  /// `first` 是已按表达式解析的第一个标签，当前 token 是它之后的 `:`。紧随其后的一串
+  /// `b: c: …` 在这里用循环吸收，不经过表达式解析；只有标签语句才多一次预读，普通表达式
+  /// 语句没有额外开销。每个标签计一层嵌套深度，标签链形成的 AST 深度因此同样受
+  /// [`ParseOptions::max_nesting_depth`](crate::ParseOptions::max_nesting_depth) 约束。
+  ///
+  /// 早期错误：
+  /// - §14.13.1 ContainsDuplicateLabels：外层（同一函数内）已有同名标签。按解码后的值比较。
+  ///   每个标签线性扫描外层标签，外层标签数不超过嵌套深度上限。
+  /// - LabelledItem 中的函数声明见 [`Self::labelled_function`]；其余声明由
+  ///   [`Self::statement`] 按子句规则拒绝。TypeScript 另见 [`Self::at_labelled_declaration`]。
+  ///
+  /// TypeScript main `tsc/internal/parser/parser.go` 的 `parseExpressionOrLabeledStatement`，
+  /// 重复标签由 checker 的 `checkLabeledStatement` 用 `grammarErrorOnNode` 报 TS1114。
+  fn labelled_statement(
+    &mut self,
+    first: NodeId,
+    position: StatementPosition,
+  ) -> Result<NodeId, ParseError> {
+    let chain = self.labels.len();
+    let depth = self.depth;
+    let result = self.labelled_chain(first, position, chain);
+    self.labels.truncate(chain);
+    self.depth = depth;
+    result
+  }
+
+  /// [`Self::labelled_statement`] 的主体；调用方负责弹出标签、恢复深度。
+  fn labelled_chain(
+    &mut self,
+    first: NodeId,
+    position: StatementPosition,
+    chain: usize,
+  ) -> Result<NodeId, ParseError> {
+    let mut label = first;
+    loop {
+      self.push_label(label)?;
+      self.expect(TokenKind::Colon)?;
+      if !(matches!(
+        self.current_token.kind,
+        TokenKind::Ident | TokenKind::Yield | TokenKind::Await
+      ) && self.peek_token()?.kind == TokenKind::Colon)
+      {
+        break;
+      }
+      // LabelIdentifier 的名称规则与 IdentifierReference 相同（ES2026 §13.1.1）。
+      label = self.identifier(NameRole::Reference)?;
+    }
+    if self.options.language == Language::TypeScript && self.at_labelled_declaration()? {
+      return Err(ParseError {
+        offset: self.ast.span(label).start as usize,
+        kind: ParseErrorKind::LabelNotAllowedHere,
+      });
+    }
+    match self.current_token.kind {
+      TokenKind::Function => return Err(self.labelled_function(position)?),
+      // 循环的 label set 包含直接标记它的整串标签（§14.7.1.2 LoopEvaluation、§14.13.4
+      // LabelledEvaluation）。`for` 尚未支持，由 `statement` 报告。
+      TokenKind::While | TokenKind::Do | TokenKind::For => {
+        for label in &mut self.labels[chain..] {
+          label.iteration = true;
+        }
+      }
+      _ => {}
+    }
+    let mut body = self.statement(position)?;
+    let end = self.ast.span(body).end;
+    for label in self.labels[chain..].iter().rev() {
+      let start = self.ast.span(label.label).start;
+      body = self.ast.add_node(
+        NodeData::LabeledStatement {
+          label: label.label,
+          body,
+        },
+        Span { start, end },
+      );
+    }
+    Ok(body)
+  }
+
+  /// 检查 §14.13.1 ContainsDuplicateLabels 后压入一个标签，并加一层嵌套深度。
+  fn push_label(&mut self, label: NodeId) -> Result<(), ParseError> {
+    let name = self.identifier_text(label);
+    if self.labels[self.label_base..]
+      .iter()
+      .any(|outer| self.identifier_text(outer.label) == name)
+    {
+      return Err(self.duplicate_label(label));
+    }
+    let limit = self.options.max_nesting_depth;
+    if self.depth == limit {
+      return Err(ParseError {
+        offset: self.ast.span(label).start as usize,
+        kind: ParseErrorKind::NestingTooDeep { limit },
+      });
+    }
+    self.depth += 1;
+    self.labels.push(Label {
+      label,
+      iteration: false,
+    });
+    Ok(())
+  }
+
+  /// 解码后的名称；`id` 必须是 Identifier 节点。
+  fn identifier_text(&self, id: NodeId) -> &str {
+    let NodeData::Identifier { text } = self.ast.data(id) else {
+      unreachable!("labels are identifiers");
+    };
+    self.ast.text(text)
+  }
+
+  #[cold]
+  fn duplicate_label(&self, label: NodeId) -> ParseError {
+    ParseError {
+      offset: self.ast.span(label).start as usize,
+      kind: ParseErrorKind::DuplicateLabel {
+        name: self.identifier_text(label).to_owned(),
+      },
+    }
+  }
+
+  /// TypeScript 中标签之后是否是声明或 `var` 语句。
+  ///
+  /// TypeScript main `tsc/internal/binder/binder.go` 的 `checkStrictModeLabeledStatement` 对
+  /// `ast.IsDeclarationStatement` 或 `ast.IsVariableStatement` 的体报 TS1344（TS 7 始终严格，
+  /// 不再判断严格性），指向直接标记它的标签。JavaScript 接受 `a: var x;`（ES2026 §14.13 的
+  /// LabelledItem 包含 VariableStatement）。这里只覆盖已能识别的声明开头；`type`、`namespace`、
+  /// `import` 等其余声明仍由 [`Self::statement`] 报尚未支持。
+  fn at_labelled_declaration(&self) -> Result<bool, ParseError> {
+    Ok(match self.current_token.kind {
+      TokenKind::Var
+      | TokenKind::Const
+      | TokenKind::Function
+      | TokenKind::Class
+      | TokenKind::Enum => true,
+      TokenKind::Ident => {
+        self.at_let_declaration()?
+          || self.at_async_function()?
+          || self.at_interface_declaration()?
+      }
+      _ => false,
+    })
+  }
+
+  /// JavaScript 中标签之后的 `function`，总是返回错误。
+  ///
+  /// LabelledItem 只含 FunctionDeclaration，不含 generator 与 async 函数（ES2026 §14.13）。
+  /// 函数声明本身也是早期错误（§14.13.1），只有 Annex B.3.1 在非严格代码中放宽；循环体和 `if`
+  /// 子句中的带标签函数仍是语法错误（§14.7.1.1、§14.6.1 的 IsLabelledFunction）。放宽后合法的
+  /// 形式需要嵌套函数，尚未支持。
+  #[cold]
+  fn labelled_function(&self, position: StatementPosition) -> Result<ParseError, ParseError> {
+    let valid = !self.name_context.strict
+      && position == StatementPosition::ListItem
+      && self.peek_token()?.kind != TokenKind::Star;
+    Ok(if valid {
+      self.unsupported_statement()
+    } else {
+      self.error(ParseErrorKind::DeclarationInStatementPosition)
+    })
   }
 
   /// 表达式语句之后不能插入分号时的诊断。
@@ -371,10 +569,10 @@ impl Parser<'_, '_> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::If)?.start;
       let (test, _) = parser.parenthesized_condition()?;
-      let consequent = parser.statement(true)?;
+      let consequent = parser.statement(StatementPosition::IfClause)?;
       let alternate = if parser.current_token.kind == TokenKind::Else {
         parser.advance()?;
-        Some(parser.statement(true)?)
+        Some(parser.statement(StatementPosition::IfClause)?)
       } else {
         None
       };
@@ -438,7 +636,7 @@ impl Parser<'_, '_> {
   /// 在循环上下文中解析循环体，结束后恢复外层上下文。
   fn loop_body(&mut self) -> Result<NodeId, ParseError> {
     let outer = std::mem::replace(&mut self.in_iteration, true);
-    let body = self.statement(false);
+    let body = self.statement(StatementPosition::LoopBody);
     self.in_iteration = outer;
     body
   }
@@ -482,43 +680,63 @@ impl Parser<'_, '_> {
     ))
   }
 
-  /// ES2026 §14.8 ContinueStatement 与 §14.9 BreakStatement 的不带标签形式。
+  /// ES2026 §14.8 ContinueStatement 与 §14.9 BreakStatement。
   ///
-  /// `break [no LineTerminator here] LabelIdentifier ;`：同一行的标识符是标签，标签集尚未
-  /// 实现，报尚未支持；换行之后自动插入分号，下一行是新语句。
+  /// `break [no LineTerminator here] LabelIdentifier ;`：同一行的名称是标签；换行之后自动插入
+  /// 分号，下一行是新语句。
   ///
-  /// 早期错误（§14.8.1、§14.9.1）：不带标签的 `continue` 只能在循环内，`break` 只能在循环或
-  /// `switch` 内，且不能跨越函数边界。`switch` 尚未支持，因此两者目前都只看
-  /// [`Parser::in_iteration`]。TypeScript main `tsc/internal/checker/grammarchecks.go` 的
-  /// `checkGrammarBreakOrContinueStatement` 报 TS1104、TS1105，规则相同。
+  /// 早期错误（§14.8.1、§14.9.1）：
+  /// - 不带标签的 `continue` 只能在循环内，`break` 只能在循环或 `switch` 内。`switch` 尚未支持，
+  ///   因此两者目前都只看 [`Parser::in_iteration`]。
+  /// - `break label` 的标签必须标记外层语句，`continue label` 的标签必须属于外层循环的 label set。
+  ///   外层标签数不超过嵌套深度上限，线性查找。
+  /// - 两者都不能跨越函数边界。
+  ///
+  /// TypeScript main `tsc/internal/checker/grammarchecks.go` 的
+  /// `checkGrammarBreakOrContinueStatement` 报 TS1104、TS1105、TS1107、TS1115、TS1116，规则相同，
+  /// 位置都是语句本身。
   fn break_or_continue_statement(&mut self) -> Result<NodeId, ParseError> {
     let keyword = self.current_token;
     let is_break = keyword.kind == TokenKind::Break;
     self.advance()?;
     let token = self.current_token;
-    if !token.line_break_before
+    let label = if !token.line_break_before
       && matches!(
         token.kind,
         TokenKind::Ident | TokenKind::Yield | TokenKind::Await
-      )
-    {
-      return Err(self.unsupported(UnsupportedSyntax::LabelledStatement));
-    }
-    if !self.in_iteration {
+      ) {
+      Some(self.identifier(NameRole::Reference)?)
+    } else {
+      None
+    };
+    let valid = match label {
+      Some(label) => {
+        let name = self.identifier_text(label);
+        self.labels[self.label_base..]
+          .iter()
+          .rev()
+          .find(|outer| self.identifier_text(outer.label) == name)
+          .is_some_and(|outer| is_break || outer.iteration)
+      }
+      None => self.in_iteration,
+    };
+    if !valid {
       return Err(ParseError {
         offset: keyword.span.start as usize,
-        kind: if is_break {
-          ParseErrorKind::BreakOutsideIteration
-        } else {
-          ParseErrorKind::ContinueOutsideIteration
+        kind: match (is_break, label.is_some()) {
+          (true, false) => ParseErrorKind::BreakOutsideIteration,
+          (false, false) => ParseErrorKind::ContinueOutsideIteration,
+          (true, true) => ParseErrorKind::UndefinedBreakTarget,
+          (false, true) => ParseErrorKind::UndefinedContinueTarget,
         },
       });
     }
-    let end = self.statement_semicolon()?.unwrap_or(keyword.span.end);
+    let last = label.map_or(keyword.span.end, |label| self.ast.span(label).end);
+    let end = self.statement_semicolon()?.unwrap_or(last);
     let data = if is_break {
-      NodeData::BreakStatement
+      NodeData::BreakStatement { label }
     } else {
-      NodeData::ContinueStatement
+      NodeData::ContinueStatement { label }
     };
     Ok(self.ast.add_node(
       data,

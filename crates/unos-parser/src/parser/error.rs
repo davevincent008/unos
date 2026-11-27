@@ -101,6 +101,18 @@ pub enum ParseErrorKind {
   BreakOutsideIteration,
   /// 不带标签的 `continue` 不在循环内（ES2026 §14.8.1；tsc 的 TS1104）。
   ContinueOutsideIteration,
+  /// 外层已有同名的标签（ES2026 §14.13.1 ContainsDuplicateLabels；tsc 的 TS1114）；位置是
+  /// 内层的标签。按解码后的名称比较，不跨越函数边界。
+  DuplicateLabel { name: String },
+  /// `break label` 的标签不在外层（ES2026 §14.9.1 ContainsUndefinedBreakTarget；tsc 的 TS1116、
+  /// TS1107）；位置是 `break`。
+  UndefinedBreakTarget,
+  /// `continue label` 的标签不在外层，或不是循环的标签（ES2026 §14.8.1
+  /// ContainsUndefinedContinueTarget；tsc 的 TS1115、TS1107）；位置是 `continue`。
+  UndefinedContinueTarget,
+  /// TypeScript 中标签语句的体是声明或 `var` 语句（tsc binder 的
+  /// `checkStrictModeLabeledStatement` 报 TS1344）；位置是直接标记该声明的标签。
+  LabelNotAllowedHere,
   /// `throw` 与表达式之间换行（ES2026 §14.14 `[no LineTerminator here]`；tsc 的 TS1142）；
   /// 位置是 `throw` 的结束处。
   LineBreakAfterThrow,
@@ -168,8 +180,6 @@ pub enum UnsupportedSyntax {
   TopLevelStatement,
   /// 函数体内尚未支持的语句或声明，包括嵌套的函数声明。
   Statement,
-  /// 标签语句 `label: statement`（ES2026 §14.13）。
-  LabelledStatement,
   /// 非严格代码中的 `"use strict"` 指令（ES2026 §11.2.1）：切换到严格模式尚未实现。
   UseStrictDirective,
   /// `function*` 生成器声明。
@@ -290,6 +300,12 @@ impl fmt::Display for ParseErrorKind {
       }
       Self::BreakOutsideIteration => f.write_str("'break' is only valid inside a loop"),
       Self::ContinueOutsideIteration => f.write_str("'continue' is only valid inside a loop"),
+      Self::DuplicateLabel { name } => write!(f, "label '{name}' has already been declared"),
+      Self::UndefinedBreakTarget => f.write_str("'break' must target an enclosing label"),
+      Self::UndefinedContinueTarget => {
+        f.write_str("'continue' must target the label of an enclosing loop")
+      }
+      Self::LabelNotAllowedHere => f.write_str("a label is not allowed here"),
       Self::LineBreakAfterThrow => f.write_str("line break is not permitted after 'throw'"),
       Self::DeclarationInStatementPosition => {
         f.write_str("a declaration cannot be the body of a statement")
@@ -324,7 +340,6 @@ impl fmt::Display for UnsupportedSyntax {
       }
       Self::TopLevelStatement => f.write_str("this top-level statement is not supported yet"),
       Self::Statement => f.write_str("this statement is not supported inside functions yet"),
-      Self::LabelledStatement => f.write_str("labelled statements are not supported yet"),
       Self::UseStrictDirective => {
         f.write_str("\"use strict\" directives in sloppy code are not supported yet")
       }

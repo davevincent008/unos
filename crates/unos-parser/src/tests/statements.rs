@@ -339,10 +339,5 @@ fn blocks_share_the_nesting_limit_with_expressions() {
 
 #[test]
 fn unsupported_statement_variants_are_not_syntax_errors() {
-  for syntax in [
-    UnsupportedSyntax::LabelledStatement,
-    UnsupportedSyntax::UseStrictDirective,
-  ] {
-    assert!(!ParseErrorKind::Unsupported(syntax).is_syntax_error());
-  }
+  assert!(!ParseErrorKind::Unsupported(UnsupportedSyntax::UseStrictDirective).is_syntax_error());
 }
