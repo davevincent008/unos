@@ -604,3 +604,229 @@ mod break_and_continue {
     }
   }
 }
+
+mod lexical_declarations {
+  //! `let`、`const` 与重复声明的早期错误。TypeScript 证据取自 main
+  //! （`6327ae16673fe527482c24c37814a5b55162395d`）。
+  use crate::{
+    DEFAULT_MAX_NESTING_DEPTH, Language, ParseErrorKind, ParseOptions, SourceType,
+    parse_with_options,
+  };
+  use bumpalo::Bump;
+
+  const SCRIPT_AND_MODULE: [SourceType; 2] = [SourceType::Script, SourceType::Module];
+
+  fn options(language: Language, source_type: SourceType) -> ParseOptions {
+    ParseOptions {
+      language,
+      source_type,
+      ..ParseOptions::default()
+    }
+  }
+
+  fn assert_error(source: &str, options: ParseOptions, offset: usize, kind: &ParseErrorKind) {
+    let arena = Bump::new();
+    let Err(error) = parse_with_options(source, &arena, options) else {
+      panic!("expected an error for {source:?} {options:?}");
+    };
+    assert_eq!(
+      (error.offset, &error.kind),
+      (offset, kind),
+      "{source:?} {options:?}"
+    );
+  }
+
+  fn redeclaration(name: &str) -> ParseErrorKind {
+    ParseErrorKind::Redeclaration {
+      name: name.to_owned(),
+    }
+  }
+
+  /// `marker` 最后一次出现的位置，用于定位冲突中靠后的绑定名。
+  fn last(source: &str, marker: &str) -> usize {
+    source.rfind(marker).unwrap()
+  }
+
+  #[test]
+  fn let_cannot_be_a_lexically_bound_name() {
+    // ES2026 §14.3.1.1：BoundNames of BindingList 含 "let" 是语法错误，非严格代码也一样；按
+    // StringValue 比较，转义拼写同样拒绝。
+    // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/statements/let/syntax
+    // （let-let-declaration-split-across-two-lines.js 等）
+    let sloppy = options(Language::JavaScript, SourceType::Script);
+    for (source, offset) in [
+      ("let let = 1;", 4),
+      ("let a, let;", 7),
+      ("const let = 1;", 6),
+      ("let\nlet;", 4),
+      (r"let l\u0065t;", 4),
+      ("{ let let; }", 6),
+    ] {
+      assert_error(source, sloppy, offset, &ParseErrorKind::LetInLexicalBinding);
+    }
+    // 严格代码（Module、TypeScript）中 `let` 是保留字，名称校验先报保留字；tsc 的 binder
+    // `checkContextualIdentifier` 同样先报 TS1212，checker 的 TS2480
+    // （`checkGrammarNameInLetOrConstDeclarations`）只在没有它时出现。
+    let reserved = ParseErrorKind::ReservedWordAsIdentifier {
+      name: "let".to_owned(),
+    };
+    for strict in [
+      options(Language::JavaScript, SourceType::Module),
+      options(Language::TypeScript, SourceType::Script),
+    ] {
+      assert_error("let let = 1;", strict, 4, &reserved);
+      assert_error("const let = 1;", strict, 6, &reserved);
+    }
+  }
+
+  #[test]
+  fn const_requires_an_initializer() {
+    // ES2026 §14.3.1.1：IsConstantDeclaration 为真时 Initializer 不可省略。
+    // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/statements/const/syntax
+    // （without-initializer-default.js）
+    // TypeScript：`tsc/internal/checker/grammarchecks.go` 的 `checkGrammarVariableDeclaration`
+    // 在声明符上报 TS1155；tsc/testdata/tests/cases/compiler/constDeclarations-errors.ts 的基线
+    // 在每个缺少初始化的绑定名处报告。
+    for language in [Language::JavaScript, Language::TypeScript] {
+      for source_type in SCRIPT_AND_MODULE {
+        let options = options(language, source_type);
+        for (source, offset) in [
+          ("const a;", 6),
+          ("const a = 1, b;", 13),
+          ("const a\n= 1, b\nvar c;", 13),
+          ("{ const a; }", 8),
+          ("function f() { const a; }", 21),
+        ] {
+          assert_error(
+            source,
+            options,
+            offset,
+            &ParseErrorKind::MissingConstInitializer,
+          );
+        }
+      }
+    }
+  }
+
+  #[test]
+  fn lexical_names_cannot_be_redeclared() {
+    // ES2026 §16.1.1（Script）、§16.2.1.1（Module）、§14.2.1（Block）、§15.2.1（FunctionBody）：
+    // LexicallyDeclaredNames 不能有重名，也不能出现在 VarDeclaredNames 中；var 名会穿过块提升。
+    // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/block-scope/syntax/redeclaration
+    for source_type in SCRIPT_AND_MODULE {
+      let options = options(Language::JavaScript, source_type);
+      for source in [
+        "let a; let a;",
+        "let a; const a = 1;",
+        "const a = 1; let a;",
+        "let a, a;",
+        "let a; var a;",
+        "var a; let a;",
+        "let a; { var a; }",
+        "{ var a; } let a;",
+        "{ { var a; } let a; }",
+        "{ let a; { var a; } }",
+        "{ let a; let a; }",
+        "function a() {} let a;",
+        "let a; function a() {}",
+        "function f() { let a; var a; }",
+        "function f() { { var a; } const a = 1; }",
+        "let b; var c; let a; var a;",
+      ] {
+        assert_error(source, options, last(source, "a"), &redeclaration("a"));
+      }
+    }
+  }
+
+  #[test]
+  fn lexical_names_cannot_shadow_parameters() {
+    // ES2026 §15.2.1：FormalParameters 的 BoundNames 不能出现在 FunctionBody 的
+    // LexicallyDeclaredNames 中。块内的词法声明不在函数体顶层，可以与参数同名。
+    // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/statements/function/early-errors/13.1-42-s.js
+    for source_type in SCRIPT_AND_MODULE {
+      let options = options(Language::JavaScript, source_type);
+      for source in [
+        "function f(a) { let a; }",
+        "function f(b, a) { const a = 1; }",
+      ] {
+        assert_error(source, options, last(source, "a"), &redeclaration("a"));
+      }
+    }
+  }
+
+  #[test]
+  fn module_functions_are_lexical_declarations() {
+    // ES2026 §16.2.1.1：Module 顶层的 HoistableDeclaration 计入 LexicallyDeclaredNames；Script
+    // 顶层改用 TopLevelLexicallyDeclaredNames（§16.1.1），函数声明按 var 名处理，可以重复。
+    // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/module-code
+    // （early-dup-lex.js、early-dup-lables.js 同目录的 parse-err-hoist-lex-fun.js）
+    for source in [
+      "function a() {} function a() {}",
+      "function a() {} var a;",
+      "var a; function a() {}",
+    ] {
+      assert_error(
+        source,
+        options(Language::JavaScript, SourceType::Module),
+        last(source, "a"),
+        &redeclaration("a"),
+      );
+      let arena = Bump::new();
+      parse_with_options(
+        source,
+        &arena,
+        options(Language::JavaScript, SourceType::Script),
+      )
+      .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+    }
+  }
+
+  #[test]
+  fn earliest_conflict_wins_in_long_lists() {
+    // 超过逐对比较上限的名表改用排序；报告的仍是源码中最早出现的冲突后项。
+    let mut source: String = (0..20).map(|i| format!("var v{i}; ")).collect();
+    source.push_str("let b; let z; let v3; let b;");
+    let offset = source.find("let v3").unwrap() + 4;
+    assert_error(
+      &source,
+      options(Language::JavaScript, SourceType::Script),
+      offset,
+      &redeclaration("v3"),
+    );
+    // var 与 var 同名不冲突，只有其后的词法名冲突
+    let mut source: String = (0..20).map(|i| format!("var v{i}; var v{i}; ")).collect();
+    source.push_str("{ let v5; } let v7;");
+    assert_error(
+      &source,
+      options(Language::JavaScript, SourceType::Script),
+      last(&source, "v7"),
+      &redeclaration("v7"),
+    );
+  }
+
+  #[test]
+  fn deeply_nested_blocks_check_hoisted_vars() {
+    // 反退化：最深层的 var 名逐层上传，每层含词法声明的块各检查一次，层数受嵌套上限约束。
+    let depth = DEFAULT_MAX_NESTING_DEPTH as usize - 1;
+    let vars: String = (0..200).map(|i| format!("var v{i}; ")).collect();
+    let valid = format!("{}{vars}{}", "{ let a; ".repeat(depth), "}".repeat(depth));
+    let arena = Bump::new();
+    parse_with_options(
+      &valid,
+      &arena,
+      options(Language::JavaScript, SourceType::Script),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let invalid = format!(
+      "{}{vars}var a; {}",
+      "{ let a; ".repeat(depth),
+      "}".repeat(depth)
+    );
+    assert_error(
+      &invalid,
+      options(Language::JavaScript, SourceType::Script),
+      last(&invalid, "a"),
+      &redeclaration("a"),
+    );
+  }
+}

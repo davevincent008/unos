@@ -90,10 +90,16 @@ impl Parser<'_, '_> {
         expected: TokenKind::Eof,
         found: TokenKind::RBrace,
       })),
-      // 尚未支持的声明。必须先于表达式语句：表达式会把关键字当成保留字名称，报告确定的语法错误。
-      TokenKind::Class | TokenKind::Const | TokenKind::Function => {
+      // TypeScript 的 `const enum` 尚未支持。
+      TokenKind::Const
+        if self.options.language == Language::TypeScript
+          && self.peek_token()?.kind == TokenKind::Enum =>
+      {
         Err(self.unsupported_statement())
       }
+      TokenKind::Const => self.variable_declaration(VariableKind::Const),
+      // 尚未支持的声明。必须先于表达式语句：表达式会把关键字当成保留字名称，报告确定的语法错误。
+      TokenKind::Class | TokenKind::Function => Err(self.unsupported_statement()),
       _ => self.statement(false),
     }
   }
@@ -106,7 +112,7 @@ impl Parser<'_, '_> {
   /// 嵌套的语句（块、`if`、循环）各加一层嵌套深度，深层嵌套不会耗尽线程栈。
   fn statement(&mut self, if_clause: bool) -> Result<NodeId, ParseError> {
     match self.current_token.kind {
-      TokenKind::Var => self.variable_declaration(),
+      TokenKind::Var => self.variable_declaration(VariableKind::Var),
       TokenKind::Return if self.in_function => self.return_statement(),
       TokenKind::Return => Err(self.error(ParseErrorKind::ReturnOutsideFunction)),
       TokenKind::Ident => self.identifier_statement(None),
@@ -194,7 +200,7 @@ impl Parser<'_, '_> {
     }
     if list.is_some() {
       if self.at_let_declaration()? {
-        return Err(self.unsupported(UnsupportedSyntax::LexicalDeclaration));
+        return self.variable_declaration(VariableKind::Let);
       }
     } else if self.at_let_in_statement_position()? {
       return Err(self.error(ParseErrorKind::DeclarationInStatementPosition));
@@ -338,13 +344,15 @@ impl Parser<'_, '_> {
   /// ES2026 §14.2 Block：`{ StatementList }`。与表达式和其他嵌套语句共用嵌套深度计数，
   /// 深层嵌套的块不会耗尽线程栈。
   ///
-  /// 块内还没有能产生词法声明的语法（`let`、`const`、`class` 和块级函数都报尚未支持），
-  /// 所以 §14.2.1 的 LexicallyDeclaredNames 早期错误目前不会被触发。
+  /// 块是词法作用域：§14.2.1 的 LexicallyDeclaredNames 早期错误在块结束时检查，块内的
+  /// var 名继续参与外层的检查（见 `scope` 模块）。`class` 和块级函数尚未支持。
   fn block_statement(&mut self) -> Result<NodeId, ParseError> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::LBrace)?.start;
       let top = parser.list_scratch.len();
+      let scope = parser.enter_scope();
       parser.statement_list(StatementList::Block)?;
+      parser.exit_block_scope(scope)?;
       let end = parser.expect(TokenKind::RBrace)?.end;
       let body = parser.flush_list(top);
       Ok(
@@ -548,14 +556,21 @@ impl Parser<'_, '_> {
     ))
   }
 
-  fn variable_declaration(&mut self) -> Result<NodeId, ParseError> {
-    let start = self.expect(TokenKind::Var)?.start;
+  /// ES2026 §14.3.1 LexicalDeclaration 与 §14.3.2 VariableStatement：`var`、`let` 或 `const`
+  /// 之后是逗号分隔的声明符，以分号结束。
+  ///
+  /// 调用方已确认当前 token 开始这种声明：`let` 是上下文关键字，由
+  /// [`Self::at_let_declaration`] 判断，因此这里直接跳过关键字。TypeScript main
+  /// `tsc/internal/parser/parser.go` 的 `parseVariableStatement`。
+  fn variable_declaration(&mut self, kind: VariableKind) -> Result<NodeId, ParseError> {
+    let start = self.current_token.span.start;
+    self.advance()?;
     // Future initializers, such as function bodies and object literals, will
     // append their own child lists. Collect the siblings here and append them
     // to extras together once the list is complete.
     let top = self.list_scratch.len();
     let last = loop {
-      let declarator = self.variable_declarator()?;
+      let declarator = self.variable_declarator(kind)?;
       self.list_scratch.push(declarator);
       if self.current_token.kind != TokenKind::Comma {
         break declarator;
@@ -568,15 +583,18 @@ impl Parser<'_, '_> {
       None => self.ast.span(last).end,
     };
     Ok(self.ast.add_node(
-      NodeData::VariableDeclaration {
-        kind: VariableKind::Var,
-        declarations,
-      },
+      NodeData::VariableDeclaration { kind, declarations },
       Span { start, end },
     ))
   }
 
-  fn variable_declarator(&mut self) -> Result<NodeId, ParseError> {
+  /// 一个声明符：绑定名和可选的初始化。
+  ///
+  /// `let`、`const` 的早期错误（ES2026 §14.3.1.1）：绑定名不能是 `let`（按解码后的值比较，
+  /// `l\u0065t` 同样拒绝），`const` 必须有初始化。tsc 由 `tsc/internal/checker/grammarchecks.go`
+  /// 的 `checkGrammarNameInLetOrConstDeclarations`（TS2480）和 `checkGrammarVariableDeclaration`
+  /// （TS1155）报告；TypeScript 始终是严格模式，`let` 作名称先由名称校验报保留字。
+  fn variable_declarator(&mut self, kind: VariableKind) -> Result<NodeId, ParseError> {
     if matches!(
       self.current_token.kind,
       TokenKind::LBrace | TokenKind::LBracket
@@ -584,6 +602,11 @@ impl Parser<'_, '_> {
       return Err(self.unsupported(UnsupportedSyntax::BindingPattern));
     }
     let binding = self.identifier(NameRole::Binding)?;
+    let lexical = kind != VariableKind::Var;
+    if lexical && self.binding_is_let(binding) {
+      return Err(self.lexical_binding_error(binding, ParseErrorKind::LetInLexicalBinding));
+    }
+    self.declare(binding, lexical);
     if self.options.language == Language::TypeScript && self.current_token.kind == TokenKind::Colon
     {
       return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
@@ -592,6 +615,8 @@ impl Parser<'_, '_> {
     let initializer = if self.current_token.kind == TokenKind::Equal {
       self.advance()?;
       Some(self.assignment_expression()?)
+    } else if kind == VariableKind::Const {
+      return Err(self.lexical_binding_error(binding, ParseErrorKind::MissingConstInitializer));
     } else {
       None
     };
@@ -606,6 +631,22 @@ impl Parser<'_, '_> {
         end,
       },
     ))
+  }
+
+  fn binding_is_let(&self, binding: NodeId) -> bool {
+    let NodeData::Identifier { text } = self.ast.data(binding) else {
+      unreachable!("binding names are identifiers");
+    };
+    self.ast.text(text) == "let"
+  }
+
+  /// 指向绑定名的 `let`/`const` 早期错误。
+  #[cold]
+  fn lexical_binding_error(&self, binding: NodeId, kind: ParseErrorKind) -> ParseError {
+    ParseError {
+      offset: self.ast.span(binding).start as usize,
+      kind,
+    }
   }
 
   /// 结束一条以分号结尾的语句。

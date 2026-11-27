@@ -340,7 +340,6 @@ fn blocks_share_the_nesting_limit_with_expressions() {
 #[test]
 fn unsupported_statement_variants_are_not_syntax_errors() {
   for syntax in [
-    UnsupportedSyntax::LexicalDeclaration,
     UnsupportedSyntax::LabelledStatement,
     UnsupportedSyntax::UseStrictDirective,
   ] {

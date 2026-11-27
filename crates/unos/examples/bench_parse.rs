@@ -113,12 +113,17 @@ fn build_workloads() -> Vec<Workload> {
   // 不写分号，每条语句靠换行或 `}` 前的自动分号插入结束；与对应的有分号输入对照。
   let arithmetic_asi = "var a = b + c * d\n".repeat(20_000);
   let functions_asi = "function f(a, b, c) { return a }\n".repeat(20_000);
-  // Module 是严格模式代码，会对每个函数检查参数重名；Script 不检查，用作对照。
-  let functions = "function f(a, b, c) { return a; }\n".repeat(20_000);
+  // Module 是严格模式代码，会对每个函数检查参数重名；Script 不检查，用作对照。函数名各不相同：
+  // Module 顶层的函数声明是词法声明，同名会报 `Redeclaration`（ES2026 §16.2.1.1）。
+  let functions: String = (0..20_000)
+    .map(|i| format!("function f{i}(a, b, c) {{ return a; }}\n"))
+    .collect();
   let parameters: Vec<String> = (0..20_000).map(|i| format!("p{i}")).collect();
   let many_parameters = format!("function f({}) {{ return p0; }}\n", parameters.join(", "));
   // TypeScript 中每个 `<`、`<<` 都要经类型实参前瞻；与同一输入的 JavaScript 对照。
   let relational = "a = i < n ? x << 2 : y >>> 1, b >= c;\n".repeat(20_000);
+  let lexical =
+    "function f(a) { let b = a, c; { const d = b; var e = d; } const g = e; }\n".repeat(10_000);
   vec![
     Workload {
       name: "arithmetic-js",
@@ -143,6 +148,21 @@ fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "escaped-js",
       source: concat!(r"var \u0061 = \u0062 + c;", "\n").repeat(20_000),
+      options: javascript,
+    },
+    // 原文字符串走 `scan_string` 的字节循环并零拷贝借用源码；含转义的字符串还要校验
+    // 转义并按区间解码进字符串池。
+    //
+    // 引入时的 CI 基准（`2bdc60c` 对比 `03f6926`，run 45977638148）：本场景解析 10.05 ms、
+    // 编码 1.39 ms、Arena 28446592 B；19 个原有场景解析 −2.36%、编码 +0.36%，Arena 不变。
+    // 总 Ir 约 +6.2%，基线不含本场景，上涨应主要来自新增场景，CI 未提供分场景 Ir 佐证。
+    Workload {
+      name: "strings-js",
+      source: concat!(
+        r"var a = 'plain ascii text', b = '中文字符串', c = 'x\ny\u{41}z\x42 tail';",
+        "\n"
+      )
+      .repeat(20_000),
       options: javascript,
     },
     Workload {
@@ -200,6 +220,34 @@ fn build_workloads() -> Vec<Workload> {
       name: "assign-js",
       source: "a = b ? c : d, e.f += g;\n".repeat(20_000),
       options: javascript,
+    },
+    Workload {
+      // 十进制整数、小数、指数、十六进制与数字分隔符；含分隔符时取值需先去掉 `_`。
+      name: "numbers-js",
+      source: "var a = 12345 + 3.14159 + 6.02e23 + 0xFF_FF + 1_000_000 + .5;\n".repeat(20_000),
+      options: javascript,
+    },
+    // JavaScript 模式记录声明名，并在含词法声明的块和函数体结束时查重；块内的 var 名上传到
+    // 函数体后再查一次。TypeScript 不记录，用同一输入对照。
+    //
+    // 引入时的 CI 基准（`399950a` 对比 `079780f`，run 45982253288 两次运行，Ir 一致、耗时
+    // 相差 1–4 个百分点，下同取重跑）：lexical-js 解析 8.81 ms、lexical-ts 8.66 ms，编码均
+    // 1.09 ms，Arena 30678848 B。总 Ir 解析 +16.90%、编码 +13.52%，基线不含这两个场景且
+    // functions-* 输入已变，CI 未提供分场景 Ir 佐证。functions-* 改用不同函数名后源码变长，
+    // Arena 按源码长度预留而 +13.04%；不记录声明名的 functions-ts 解析 +7.89%，可视为输入
+    // 变化的份额，functions-js +17.55%、functions-mjs +26.64%（Module 顶层 2 万个词法名排序
+    // 查重）。输入不变的 asi-return-js +10.61%，是 Script 中每个函数名和参数各记一项的开销。
+    // 其余场景解析在 ±4% 内。待查：编码逻辑未变，members-js、relational-*、escaped-js 编码
+    // 却两次都 +45%～+55%，exprstmt-js、blocks-js、assign-js 约 +21%～+27%，疑为代码布局变化。
+    Workload {
+      name: "lexical-js",
+      source: lexical.clone(),
+      options: javascript,
+    },
+    Workload {
+      name: "lexical-ts",
+      source: lexical,
+      options: typescript,
     },
     Workload {
       name: "relational-js",

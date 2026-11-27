@@ -34,12 +34,24 @@ pub enum ParseErrorKind {
   InvalidIdentifierStart { character: char },
   /// 转义得到的字符不能出现在标识符中。
   InvalidIdentifierPart { character: char },
-  /// 数字字面量后紧跟标识符字符，例如 `123abc`（ES2026 §12.9.3）。
+  /// 数字字面量后紧跟 IdentifierStart 或十进制数字，例如 `123abc`、`0b12`（ES2026 §12.9.3）。
   IdentifierStartAfterNumericLiteral,
-  /// 字符串中的 `\u` 后面不足四位就遇到了引号、换行或源码末尾。
+  /// 数字分隔符 `_` 不在两位数字之间，例如 `1_`、`1__0`、`0_1`、`1_.5`、`0x_1`（ES2026 §12.9.3
+  /// NumericLiteralSeparator；tsc 的 TS6188、TS6189）；位置是这个 `_`。
+  InvalidNumericSeparator,
+  /// 数字字面量的进制前缀、指数标记后缺少数字，例如 `0x`、`0b2`、`1e`、`1e+`（ES2026 §12.9.3；
+  /// tsc 的 TS1124、TS1125、TS1177、TS1178）；位置是应出现数字的地方。
+  ExpectedDigit,
+  /// 字符串中的 `\uXXXX` 不足四位、或 `\u{...}` 缺少 `}` 就遇到了引号、换行或源码末尾
+  /// （tsc 的 TS1125、TS1199）。
   ShortUnicodeEscape,
-  /// 字符串中的 `\u` 后面出现了非十六进制字符。
+  /// 字符串中的 `\u` 转义出现了非十六进制字符，或 `\u{}` 中没有数字（ES2026 §12.9.4）。
   InvalidUnicodeEscape,
+  /// 字符串中的 `\u{...}` 超过 0x10FFFF（ES2026 §12.9.4.1；tsc 的 TS1198）。
+  UnicodeEscapeOutOfRange,
+  /// 字符串中的 `\x` 后面不是恰好两个十六进制数字（ES2026 §12.9.4 HexEscapeSequence；
+  /// tsc 的 TS1125）。
+  InvalidHexEscape,
   /// 反斜杠位于源码末尾。
   UnterminatedEscape,
   /// 字符串中出现了 LF 或 CR。
@@ -95,6 +107,14 @@ pub enum ParseErrorKind {
   /// 声明出现在只允许 Statement 的位置，例如 `if (a) const x = 1;`、`while (a) class C {}`
   /// （ES2026 §14 Statement 不含声明；tsc 的 TS1156）。
   DeclarationInStatementPosition,
+  /// 同一作用域中的名称重复声明，且至少一处是 `let`、`const` 或 Module 顶层函数这类词法声明
+  /// （ES2026 §14.2.1、§15.2.1、§16.1.1、§16.2.1.1）；位置是冲突中靠后的绑定名。
+  /// 只在 JavaScript 模式下报告：tsc 的 TS2451、TS2300 来自 binder 的符号表，不是语法诊断。
+  Redeclaration { name: String },
+  /// `let` 或 `const` 声明的绑定名是 `let`（ES2026 §14.3.1.1；tsc 的 TS2480）。
+  LetInLexicalBinding,
+  /// `const` 声明缺少初始化（ES2026 §14.3.1.1；tsc 的 TS1155）；位置是绑定名。
+  MissingConstInitializer,
 
   /// 输入用到了尚未实现的语法，合法与否未知。
   Unsupported(UnsupportedSyntax),
@@ -131,7 +151,7 @@ impl ParseErrorKind {
 pub enum UnsupportedSyntax {
   /// 以该字符开头的 token 还不能扫描，例如 `...`、`@`、私有名称的 `#`。
   Character(char),
-  /// 十进制整数以外的数字字面量：小数、BigInt、指数、数字分隔符，以及 `0x`、`0o`、`0b` 前缀。
+  /// BigInt 字面量，例如 `10n`、`0x1Fn`。
   NumericLiteral,
   /// 以 `0` 开头的多位数字，例如 `0123`、`08`（Annex B，严格模式下非法）。
   LeadingZeroLiteral,
@@ -139,20 +159,15 @@ pub enum UnsupportedSyntax {
   HtmlLikeComment,
   /// 字符串中表示代理码元的 `\uD800`–`\uDFFF` 转义。
   SurrogateEscape,
-  /// 字符串中的 `\u{...}` 转义。
-  BracedUnicodeEscape,
-  /// 字符串中的续行：反斜杠后紧跟行终止符。
-  LineContinuation,
-  /// 字符串中的其他转义，例如 `\x41`、`\0`、`\q`。
-  Escape(char),
+  /// 字符串中的 LegacyOctalEscapeSequence 与 NonOctalDecimalEscapeSequence，例如 `\1`、
+  /// `\00`、`\8`；载荷是反斜杠后的数字。JS 严格代码和 tsc 拒绝，非严格代码合法。
+  LegacyOctalEscape(char),
 
   /// 函数之外尚未支持的语句或声明，例如 `if`、`for`、`class`，以及 TypeScript 的 `type`、
   /// `declare`。块内的语句按所在位置归类。
   TopLevelStatement,
   /// 函数体内尚未支持的语句或声明，包括嵌套的函数声明。
   Statement,
-  /// `let` 声明（ES2026 §14.3.1），包括 `let [`、`let {` 开头的解构声明。
-  LexicalDeclaration,
   /// 标签语句 `label: statement`（ES2026 §14.13）。
   LabelledStatement,
   /// 非严格代码中的 `"use strict"` 指令（ES2026 §11.2.1）：切换到严格模式尚未实现。
@@ -222,8 +237,14 @@ impl fmt::Display for ParseErrorKind {
       Self::IdentifierStartAfterNumericLiteral => {
         f.write_str("a numeric literal cannot be immediately followed by an identifier")
       }
+      Self::InvalidNumericSeparator => {
+        f.write_str("numeric separators are only allowed between digits")
+      }
+      Self::ExpectedDigit => f.write_str("expected a digit in numeric literal"),
       Self::ShortUnicodeEscape => f.write_str("short unicode escape"),
       Self::InvalidUnicodeEscape => f.write_str("invalid unicode escape"),
+      Self::UnicodeEscapeOutOfRange => f.write_str("unicode escape exceeds 0x10FFFF"),
+      Self::InvalidHexEscape => f.write_str("invalid hexadecimal escape"),
       Self::UnterminatedEscape => f.write_str("unterminated escape"),
       Self::NewlineInStringLiteral => f.write_str("newline in string literal"),
       Self::UnterminatedString => f.write_str("unterminated string"),
@@ -273,6 +294,11 @@ impl fmt::Display for ParseErrorKind {
       Self::DeclarationInStatementPosition => {
         f.write_str("a declaration cannot be the body of a statement")
       }
+      Self::Redeclaration { name } => write!(f, "identifier '{name}' has already been declared"),
+      Self::LetInLexicalBinding => {
+        f.write_str("'let' cannot be a name in 'let' or 'const' declarations")
+      }
+      Self::MissingConstInitializer => f.write_str("'const' declarations must be initialized"),
       Self::Unsupported(syntax) => syntax.fmt(f),
     }
   }
@@ -287,22 +313,17 @@ impl fmt::Display for UnsupportedSyntax {
           "tokens starting with {character:?} are not supported yet"
         )
       }
-      Self::NumericLiteral => {
-        f.write_str("numeric literals other than decimal integers are not supported yet")
-      }
+      Self::NumericLiteral => f.write_str("BigInt literals are not supported yet"),
       Self::LeadingZeroLiteral => {
         f.write_str("leading-zero numeric literals are not supported yet")
       }
       Self::HtmlLikeComment => f.write_str("HTML-like comments are not supported yet"),
       Self::SurrogateEscape => f.write_str("surrogate escapes are not supported yet"),
-      Self::BracedUnicodeEscape => {
-        f.write_str("braced unicode escapes in strings are not supported yet")
+      Self::LegacyOctalEscape(digit) => {
+        write!(f, "legacy octal escape \\{digit} is not supported yet")
       }
-      Self::LineContinuation => f.write_str("line continuations in strings are not supported yet"),
-      Self::Escape(escape) => write!(f, "escape \\{escape} is not supported yet"),
       Self::TopLevelStatement => f.write_str("this top-level statement is not supported yet"),
       Self::Statement => f.write_str("this statement is not supported inside functions yet"),
-      Self::LexicalDeclaration => f.write_str("let declarations are not supported yet"),
       Self::LabelledStatement => f.write_str("labelled statements are not supported yet"),
       Self::UseStrictDirective => {
         f.write_str("\"use strict\" directives in sloppy code are not supported yet")
@@ -375,8 +396,8 @@ mod tests {
         "at byte 7: reserved word 'null' cannot be used as an identifier",
       ),
       (
-        ParseErrorKind::Unsupported(UnsupportedSyntax::Escape('q')),
-        r"at byte 7: escape \q is not supported yet",
+        ParseErrorKind::Unsupported(UnsupportedSyntax::LegacyOctalEscape('1')),
+        r"at byte 7: legacy octal escape \1 is not supported yet",
       ),
       (
         ParseErrorKind::Unsupported(UnsupportedSyntax::Character('@')),
@@ -416,6 +437,8 @@ mod tests {
       ParseErrorKind::ExpectedExpression,
       ParseErrorKind::InvalidCharacter { character: '\u{1}' },
       ParseErrorKind::IdentifierStartAfterNumericLiteral,
+      ParseErrorKind::InvalidNumericSeparator,
+      ParseErrorKind::ExpectedDigit,
       ParseErrorKind::UnexpectedToken {
         expected: TokenKind::Semi,
         found: TokenKind::Number,

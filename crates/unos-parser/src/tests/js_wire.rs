@@ -162,6 +162,38 @@ fn javascript_reads_prefix_and_postfix_updates_from_rust_wire() {
 }
 
 #[test]
+fn javascript_reads_every_variable_declaration_kind() {
+  let source = "var a; let b = 1; const c = b;";
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+  let directory = TempDir::new();
+  let output = directory.run_reader_with_source(&ast.to_wire_bytes().unwrap(), source);
+
+  assert!(
+    output.status.success(),
+    "JavaScript reader failed:\n{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    concat!(
+      "Program\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"a\")\n",
+      "  VariableDeclaration(let)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"b\")\n",
+      "      NumberLiteral(1)\n",
+      "  VariableDeclaration(const)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"c\")\n",
+      "      Identifier(\"b\")\n",
+    )
+  );
+}
+
+#[test]
 fn javascript_reads_every_unary_operator_from_rust_wire() {
   let source = "var a = !~typeof void delete b.c;";
   let arena = Bump::new();
@@ -300,7 +332,7 @@ fn javascript_reads_return_without_argument() {
 
 #[test]
 fn javascript_reads_multiple_declarators_with_optional_initializers() {
-  let source = "var x, y = 1;";
+  let source = "var x, y = 1.5e-1;";
   let arena = Bump::new();
   let ast = parse(source, &arena).unwrap();
   let output = TempDir::new().run_reader_with_source(&ast.to_wire_bytes().unwrap(), source);
@@ -319,7 +351,7 @@ fn javascript_reads_multiple_declarators_with_optional_initializers() {
       "      Identifier(\"x\")\n",
       "    VariableDeclarator\n",
       "      Identifier(\"y\")\n",
-      "      NumberLiteral(1)\n",
+      "      NumberLiteral(0.15)\n",
     )
   );
 }
@@ -353,6 +385,41 @@ fn javascript_reads_unicode_source_and_pool_names() {
       "    VariableDeclarator\n",
       "      Identifier(\"𐐀\")\n",
       "      Identifier(\"𐐀\")\n",
+    )
+  );
+}
+
+#[test]
+fn javascript_reads_decoded_string_escapes_from_the_pool() {
+  // 转义解码后存进 UTF-8 字符串池，读取端按字节切片解码，因此四字节码点、代理对合成的码点、
+  // NUL 和续行都必须原样到达 JS。读取器用 JSON.stringify 打印，`\0`、`\b` 显示为 JSON 转义。
+  let source = concat!(
+    r"var a = '\u{1F600}\uD83D\uDE00\0\x41\b\q';",
+    "\nvar b = 'x\\\r\ny';"
+  );
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+
+  let directory = TempDir::new();
+  let output = directory.run_reader_with_source(&ast.to_wire_bytes().unwrap(), source);
+
+  assert!(
+    output.status.success(),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    concat!(
+      "Program\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"a\")\n",
+      "      StringLiteral(\"😀😀\\u0000A\\bq\")\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"b\")\n",
+      "      StringLiteral(\"xy\")\n",
     )
   );
 }

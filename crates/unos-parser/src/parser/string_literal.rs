@@ -1,84 +1,192 @@
+//! 字符串字面量的转义（ES2026 §12.9.4 StringLiteral、§12.9.4.2 SV）。
+//!
+//! TypeScript 对应 `tsc/internal/scanner/scanner.go` 的 `scanEscapeSequence`；除仍未支持的
+//! 八进制转义外，两种模式接受与拒绝的输入相同。
+
 use super::{ParseError, ParseErrorKind, UnsupportedSyntax};
 use bumpalo::collections::String as ArenaString;
 
-/// cursor 指向反斜杠；成功后指向整个转义之后。错误位置指向反斜杠。
-pub(super) fn read_string_escape(source: &str, cursor: &mut usize) -> Result<char, ParseError> {
+/// 读取一个字符串转义。cursor 指向反斜杠；成功后指向整个转义之后。
+///
+/// 返回 `None` 表示续行（LineContinuation），它不贡献任何字符。错误位置指向反斜杠，
+/// 只有源码末尾的反斜杠报告其后缺失的转义字符。
+pub(super) fn read_string_escape(
+  source: &str,
+  cursor: &mut usize,
+) -> Result<Option<char>, ParseError> {
   let start = *cursor;
-  debug_assert_eq!(source.as_bytes().get(start), Some(&b'\\'));
+  let bytes = source.as_bytes();
+  debug_assert_eq!(bytes.get(start), Some(&b'\\'));
 
   let error = |kind| ParseError {
     offset: start,
     kind,
   };
-  let Some(escape) = source[start + 1..].chars().next() else {
+  let Some(&escape) = bytes.get(start + 1) else {
     return Err(ParseError {
       offset: start + 1,
       kind: ParseErrorKind::UnterminatedEscape,
     });
   };
 
-  let (value, len) = match escape {
-    'n' => ('\n', 1),
-    'r' => ('\r', 1),
-    't' => ('\t', 1),
-    '\\' | '"' | '\'' => (escape, 1),
-    'u' => {
-      let code = read_four_hex_digits(source.as_bytes(), start + 2).map_err(error)?;
-      let scalar = char::from_u32(code).ok_or_else(|| {
-        error(ParseErrorKind::Unsupported(
-          UnsupportedSyntax::SurrogateEscape,
-        ))
-      })?;
-      (scalar, 5)
-    }
-    '\n' | '\r' | '\u{2028}' | '\u{2029}' => {
+  // SingleEscapeCharacter 及其 SV 见 ES2026 Table 37。
+  let (value, end) = match escape {
+    b'n' => (Some('\n'), start + 2),
+    b'r' => (Some('\r'), start + 2),
+    b't' => (Some('\t'), start + 2),
+    b'b' => (Some('\u{8}'), start + 2),
+    b'f' => (Some('\u{c}'), start + 2),
+    b'v' => (Some('\u{b}'), start + 2),
+    b'\\' | b'"' | b'\'' => (Some(char::from(escape)), start + 2),
+    // `\0 [lookahead ∉ DecimalDigit]`
+    b'0' if !bytes.get(start + 2).is_some_and(u8::is_ascii_digit) => (Some('\0'), start + 2),
+    // LegacyOctalEscapeSequence 与 NonOctalDecimalEscapeSequence：JS 非严格代码合法，
+    // 严格代码与 tsc（TS1487、TS1488）拒绝；等指令序言落地后再实现。
+    b'0'..=b'9' => {
       return Err(error(ParseErrorKind::Unsupported(
-        UnsupportedSyntax::LineContinuation,
+        UnsupportedSyntax::LegacyOctalEscape(char::from(escape)),
       )));
     }
+    b'x' => {
+      let value = read_hex_digits(bytes, start + 2, 2)
+        .ok_or_else(|| error(ParseErrorKind::InvalidHexEscape))?;
+      // 两位十六进制数字不超过 0xFF，总是合法标量值。
+      (char::from_u32(value), start + 4)
+    }
+    b'u' => {
+      let (scalar, end) = read_unicode_escape_sequence(bytes, start)?;
+      (Some(scalar), end)
+    }
+    // LineContinuation：`\` 后接 LF、CR 或 CRLF，CRLF 整体算一个行终止符。
+    b'\n' => (None, start + 2),
+    b'\r' => {
+      let end = if bytes.get(start + 2) == Some(&b'\n') {
+        start + 3
+      } else {
+        start + 2
+      };
+      (None, end)
+    }
+    // NonEscapeCharacter 与 ASCII 外的 SourceCharacter，包括作为续行的 LS、PS。
     _ => {
-      return Err(error(ParseErrorKind::Unsupported(
-        UnsupportedSyntax::Escape(escape),
-      )));
+      let ch = source[start + 1..]
+        .chars()
+        .next()
+        .expect("byte index is inside the source");
+      let value = (!matches!(ch, '\u{2028}' | '\u{2029}')).then_some(ch);
+      (value, start + 1 + ch.len_utf8())
     }
   };
 
-  *cursor = start + 1 + len;
+  *cursor = end;
   Ok(value)
 }
 
-/// 只接受恰好四个 ASCII 十六进制数字；不能用 `from_str_radix`，它会接受前导 `+`。
-fn read_four_hex_digits(bytes: &[u8], start: usize) -> Result<u32, ParseErrorKind> {
-  let mut value = 0;
+/// 读取从 `start` 处反斜杠开始的 `\u` 转义，返回标量值和转义之后的位置。
+///
+/// 高代理项后紧跟低代理项转义时合成一个码点；孤立代理项仍报 `Unsupported`，
+/// 因为 UTF-8 字符串池还不能表示它。
+fn read_unicode_escape_sequence(bytes: &[u8], start: usize) -> Result<(char, usize), ParseError> {
+  let at = |offset| move |kind| ParseError { offset, kind };
+  let (code, end) = read_code_unit_escape(bytes, start).map_err(at(start))?;
+  let surrogate = || ParseError {
+    offset: start,
+    kind: ParseErrorKind::Unsupported(UnsupportedSyntax::SurrogateEscape),
+  };
 
-  for offset in start..start + 4 {
-    let digit = match bytes.get(offset).copied() {
-      Some(byte) if byte.is_ascii_hexdigit() => char::from(byte).to_digit(16).unwrap(),
-      Some(b'{') if offset == start => {
-        return Err(ParseErrorKind::Unsupported(
-          UnsupportedSyntax::BracedUnicodeEscape,
-        ));
+  let code = match code {
+    0xD800..=0xDBFF if bytes.get(end..end + 2) == Some(b"\\u") => {
+      // 第二个转义自身格式错误时，诊断指向它的反斜杠。
+      let (low, low_end) = read_code_unit_escape(bytes, end).map_err(at(end))?;
+      if !(0xDC00..=0xDFFF).contains(&low) {
+        return Err(surrogate());
+      }
+      let combined = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+      return Ok((
+        char::from_u32(combined).expect("valid surrogate pair"),
+        low_end,
+      ));
+    }
+    0xD800..=0xDFFF => return Err(surrogate()),
+    code => code,
+  };
+  Ok((char::from_u32(code).expect("non-surrogate code point"), end))
+}
+
+/// 读取 `\uXXXX` 或 `\u{X...}` 的数值（可能是代理码元），返回数值和转义之后的位置。
+fn read_code_unit_escape(bytes: &[u8], start: usize) -> Result<(u32, usize), ParseErrorKind> {
+  debug_assert_eq!(bytes.get(start..start + 2), Some(&b"\\u"[..]));
+  let digits_start = start + 2;
+
+  if bytes.get(digits_start) != Some(&b'{') {
+    return read_hex_digits(bytes, digits_start, 4)
+      .map(|value| (value, digits_start + 4))
+      .ok_or_else(|| short_or_invalid(bytes, digits_start, 4));
+  }
+
+  // `\u{ CodePoint }`：至少一位十六进制数字，值不超过 0x10FFFF；前导零不限。
+  let mut value = 0_u32;
+  let mut i = digits_start + 1;
+  loop {
+    match bytes.get(i).copied() {
+      Some(b'}') if i > digits_start + 1 => return Ok((value, i + 1)),
+      Some(byte) if byte.is_ascii_hexdigit() => {
+        value = value * 16 + hex_value(byte);
+        if value > 0x10FFFF {
+          return Err(ParseErrorKind::UnicodeEscapeOutOfRange);
+        }
+        i += 1;
       }
       None | Some(b'\'' | b'"' | b'\n' | b'\r') => return Err(ParseErrorKind::ShortUnicodeEscape),
       Some(_) => return Err(ParseErrorKind::InvalidUnicodeEscape),
-    };
-    value = value * 16 + digit;
+    }
   }
+}
 
-  Ok(value)
+/// `\uXXXX` 读取失败时区分诊断：数字不足就遇到引号、换行或源码末尾算“过短”，否则算格式错误。
+fn short_or_invalid(bytes: &[u8], start: usize, count: usize) -> ParseErrorKind {
+  let first_bad = (start..start + count)
+    .find(|&i| !bytes.get(i).is_some_and(u8::is_ascii_hexdigit))
+    .expect("some digit was not hexadecimal");
+  match bytes.get(first_bad) {
+    None | Some(b'\'' | b'"' | b'\n' | b'\r') => ParseErrorKind::ShortUnicodeEscape,
+    Some(_) => ParseErrorKind::InvalidUnicodeEscape,
+  }
+}
+
+/// 恰好读取 `count` 个 ASCII 十六进制数字。不能用 `from_str_radix`，它会接受前导 `+`。
+fn read_hex_digits(bytes: &[u8], start: usize, count: usize) -> Option<u32> {
+  let digits = bytes.get(start..start + count)?;
+  digits.iter().try_fold(0, |value, &byte| {
+    byte
+      .is_ascii_hexdigit()
+      .then(|| value * 16 + hex_value(byte))
+  })
+}
+
+#[inline]
+fn hex_value(byte: u8) -> u32 {
+  char::from(byte)
+    .to_digit(16)
+    .expect("caller checked the hex digit")
 }
 
 /// 把含转义的字符串内容（不含两侧引号）解码后追加到 `out`。
 ///
 /// 只接收 lexer 已验证过的内容：转义在扫描 token 时已经校验，这里不会再失败。
+/// 两个转义之间的原文按整段拷贝。
 pub(super) fn decode_string_into(raw: &str, out: &mut ArenaString<'_>) {
+  let bytes = raw.as_bytes();
   let mut cursor = 0;
-  while let Some(ch) = raw[cursor..].chars().next() {
-    if ch == '\\' {
-      out.push(read_string_escape(raw, &mut cursor).expect("the lexer validated string escapes"));
-    } else {
+  while let Some(relative) = bytes[cursor..].iter().position(|&byte| byte == b'\\') {
+    let backslash = cursor + relative;
+    out.push_str(&raw[cursor..backslash]);
+    cursor = backslash;
+    if let Some(ch) =
+      read_string_escape(raw, &mut cursor).expect("the lexer validated string escapes")
+    {
       out.push(ch);
-      cursor += ch.len_utf8();
     }
   }
+  out.push_str(&raw[cursor..]);
 }

@@ -181,6 +181,7 @@ const UPDATE_OPERATORS = {
     4: "postfix --",
 };
 const KEYWORD_TYPES = { 1: "string", 2: "number", 3: "boolean" };
+const VARIABLE_KINDS = { 1: "var", 2: "let", 3: "const" };
 
 function operatorName(table, code, kind) {
     const name = table[code];
@@ -232,11 +233,11 @@ function walk(id, depth = 0) {
             emit(pad + `StringLiteral(${JSON.stringify(text(id))})`);
             break;
         case TAG.VariableDeclaration: {
-            const kind = field(id, 0);
-            if (kind !== 1) {
-                throw new Error(`unknown variable declaration kind ${kind}`);
+            const kind = VARIABLE_KINDS[field(id, 0)];
+            if (kind === undefined) {
+                throw new Error(`unknown variable declaration kind ${field(id, 0)}`);
             }
-            emit(pad + "VariableDeclaration(var)");
+            emit(pad + `VariableDeclaration(${kind})`);
             walkList(id, 1, 2, depth + 1);
             break;
         }

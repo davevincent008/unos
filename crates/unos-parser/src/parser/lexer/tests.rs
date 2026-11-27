@@ -84,22 +84,145 @@ fn rejects_identifier_after_decimal_integer() {
 }
 
 #[test]
-fn reports_other_numeric_literal_forms_as_unsupported() {
-  // ES2026 §12.9.3: BigInt suffixes, exponents, numeric separators and radix prefixes after a
-  // lone `0` may form valid literals. `123_` is invalid, but `_` may start a separator.
+fn lexes_other_numeric_literal_forms() {
+  // ES2026 §12.9.3 NumericLiteral：DecimalLiteral 的小数与指数、NonDecimalIntegerLiteral、
+  // NumericLiteralSeparator。`contains_escape` 对数字 token 表示含分隔符。
+  for (source, has_separator) in [
+    ("1.5", false),
+    ("1.", false),
+    (".5", false),
+    ("0.5", false),
+    ("0.", false),
+    ("1.e3", false),
+    ("1e5", false),
+    ("1E5", false),
+    ("1e+5", false),
+    ("1e-5", false),
+    ("0e0", false),
+    (".5e-3", false),
+    ("0x1F", false),
+    ("0X1f", false),
+    ("0xabcdef", false),
+    ("0o17", false),
+    ("0O17", false),
+    ("0b10", false),
+    ("0B10", false),
+    ("1_000", true),
+    ("1_0.0_1e1_0", true),
+    (".5_5", true),
+    ("0xF_F", true),
+    ("0b1_0", true),
+    ("0o1_7", true),
+  ] {
+    let mut lexer = Lexer::new(source);
+    let token = lexer.next().unwrap();
+    assert_eq!(
+      (token.kind, token.span, token.contains_escape),
+      (TokenKind::Number, Span::new(0, source.len()), has_separator),
+      "{source:?}"
+    );
+    assert_eq!(lexer.next().unwrap().kind, TokenKind::Eof, "{source:?}");
+  }
+}
+
+#[test]
+fn rejects_misplaced_numeric_separators() {
+  // ES2026 §12.9.3：NumericLiteralSeparator 只能夹在两位数字之间，`0` 之后也不能接分隔符
+  // （DecimalIntegerLiteral :: `0`）。对应 tsc `scanner.go` `scanNumberFragment` 的 TS6188/TS6189。
+  for (source, offset) in [
+    ("1_", 1),
+    ("123_", 3),
+    ("1__0", 2),
+    ("0_1", 1),
+    ("0_", 1),
+    ("1_.5", 1),
+    ("1._5", 2),
+    ("1.5_", 3),
+    ("1_e1", 1),
+    ("1e_1", 2),
+    ("1e1_", 3),
+    ("1e+_1", 3),
+    (".5_", 2),
+    ("0x_1", 2),
+    ("0x1__F", 4),
+    ("0b1_", 3),
+    ("0o_7", 2),
+  ] {
+    let error = Lexer::new(source).next().unwrap_err();
+    assert_eq!(
+      (error.offset, error.kind),
+      (offset, ParseErrorKind::InvalidNumericSeparator),
+      "{source:?}"
+    );
+  }
+}
+
+#[test]
+fn rejects_missing_numeric_digits() {
+  // ES2026 §12.9.3：进制前缀和 ExponentIndicator 后至少一位数字。对应 tsc `scanner.go` 的
+  // TS1124（Digit expected）、TS1125、TS1177、TS1178。
+  for (source, offset) in [
+    ("0x", 2),
+    ("0X", 2),
+    ("0xG", 2),
+    ("0o", 2),
+    ("0o8", 2),
+    ("0b", 2),
+    ("0b2", 2),
+    ("1e", 2),
+    ("1E", 2),
+    ("1e+", 3),
+    ("1e-", 3),
+    ("1ex", 2),
+    ("1.e", 3),
+    (".5e", 3),
+  ] {
+    let error = Lexer::new(source).next().unwrap_err();
+    assert_eq!(
+      (error.offset, error.kind),
+      (offset, ParseErrorKind::ExpectedDigit),
+      "{source:?}"
+    );
+  }
+}
+
+#[test]
+fn rejects_identifier_or_digit_after_other_numeric_forms() {
+  // ES2026 §12.9.3：紧跟 NumericLiteral 的字符不能是 IdentifierStart 或 DecimalDigit。
+  // BigInt 只能是整数形式，`1.5n`、`1e3n` 是语法错误。
+  for (source, offset) in [
+    ("1.5x", 3),
+    ("1.n", 2),
+    ("1.5n", 3),
+    (".5n", 2),
+    ("1e3n", 3),
+    ("1e3x", 3),
+    ("0x1G", 3),
+    ("0x1g", 3),
+    ("0b12", 3),
+    ("0o78", 3),
+    ("0o7x", 3),
+    ("0b1_02", 5),
+  ] {
+    let error = Lexer::new(source).next().unwrap_err();
+    assert_eq!(
+      (error.offset, error.kind),
+      (offset, ParseErrorKind::IdentifierStartAfterNumericLiteral),
+      "{source:?}"
+    );
+  }
+}
+
+#[test]
+fn reports_bigint_literals_as_unsupported() {
+  // ES2026 §12.9.3 BigIntLiteralSuffix：整数形式后的 `n`。BigInt 的值表示待定。
   for (source, offset) in [
     ("123n", 3),
     ("0n", 1),
-    ("1e5", 1),
-    ("1E5", 1),
-    ("1_000", 1),
-    ("123_", 3),
-    ("0x1F", 1),
-    ("0X1F", 1),
-    ("0o17", 1),
-    ("0O17", 1),
-    ("0b10", 1),
-    ("0B10", 1),
+    ("1_000n", 5),
+    ("0x1Fn", 4),
+    ("0o17n", 4),
+    ("0b10n", 4),
   ] {
     let error = Lexer::new(source).next().unwrap_err();
     assert_eq!(
@@ -255,8 +378,11 @@ fn reports_identifier_escape_errors() {
 
 #[test]
 fn validates_string_escapes_before_returning_the_token() {
-  use ParseErrorKind::{InvalidUnicodeEscape, ShortUnicodeEscape, Unsupported, UnterminatedEscape};
-  use UnsupportedSyntax::{BracedUnicodeEscape, Escape, LineContinuation, SurrogateEscape};
+  use ParseErrorKind::{
+    InvalidHexEscape, InvalidUnicodeEscape, ShortUnicodeEscape, UnicodeEscapeOutOfRange,
+    Unsupported, UnterminatedEscape,
+  };
+  use UnsupportedSyntax::{LegacyOctalEscape, SurrogateEscape};
 
   // Escape errors point at the backslash, except a backslash at EOF, which
   // reports the missing escape character after it.
@@ -267,12 +393,20 @@ fn validates_string_escapes_before_returning_the_token() {
     (r"'ab\u12'", 3, ShortUnicodeEscape),
     (r#""\u12""#, 1, ShortUnicodeEscape),
     (r"'\u12", 1, ShortUnicodeEscape),
-    (r"'\u{41}'", 1, Unsupported(BracedUnicodeEscape)),
+    (r"'\u{}'", 1, InvalidUnicodeEscape),
+    (r"'\u{4G}'", 1, InvalidUnicodeEscape),
+    (r"'\u{41'", 1, ShortUnicodeEscape),
+    (r"'\u{41", 1, ShortUnicodeEscape),
+    (r"'\u{110000}'", 1, UnicodeEscapeOutOfRange),
+    (r"'\u{FFFFFFFFFFFF}'", 1, UnicodeEscapeOutOfRange),
+    (r"'\x'", 1, InvalidHexEscape),
+    (r"'ab\x4'", 3, InvalidHexEscape),
+    (r"'\xG0'", 1, InvalidHexEscape),
+    (r"'\x", 1, InvalidHexEscape),
     (r"'\uD800'", 1, Unsupported(SurrogateEscape)),
-    (r"'ab\q'", 3, Unsupported(Escape('q'))),
-    ("'a\\\nb'", 2, Unsupported(LineContinuation)),
-    ("'a\\\r\nb'", 2, Unsupported(LineContinuation)),
-    ("'a\\\u{2028}b'", 2, Unsupported(LineContinuation)),
+    // 高代理项后的 `\u` 自身格式错误时，诊断指向第二个反斜杠。
+    (r"'\uD83D\u12'", 7, ShortUnicodeEscape),
+    (r"'ab\7'", 3, Unsupported(LegacyOctalEscape('7'))),
     ("'abc\\", 5, UnterminatedEscape),
   ] {
     let error = Lexer::new(source).next().unwrap_err();
@@ -285,6 +419,10 @@ fn validates_string_escapes_before_returning_the_token() {
     (r#""a\"b""#, true),
     (r"'\\'", true),
     (r"'\u0041'", true),
+    // ES2026 §12.9.4：LS、PS 可以不转义直接出现在字符串中。
+    ("'a\u{2028}b\u{2029}'", false),
+    ("'a\\\r\nb'", true),
+    (r"'\u{1F600}'", true),
   ] {
     let mut lexer = Lexer::new(source);
     let token = lexer.next().unwrap();
@@ -651,51 +789,47 @@ fn lexes_member_access_punctuators() {
 }
 
 #[test]
-fn dots_that_belong_to_decimal_literals_are_unsupported() {
-  // ES2026 §12.9.3 DecimalLiteral: `1.`, `1.5`, `1.e3` and `.5`. A `.` directly after a
-  // decimal integer belongs to the literal, so `1..x` is `1.` followed by `.x`, not a
-  // member access; `1 .x` is.
-  for (source, offset) in [
-    ("1.5", 1),
-    ("1.", 1),
-    ("1.e3", 1),
-    ("1..x", 1),
-    ("0.x", 1),
-    (".5", 0),
-    ("a .5", 2),
-  ] {
+fn dots_after_decimal_digits_belong_to_the_literal() {
+  // ES2026 §12.9.3 DecimalLiteral：`1.`、`1.5`、`1.e3` 和 `.5`。紧跟十进制整数的 `.` 属于字面量，
+  // 所以 `1..x` 是 `1.` 后接 `.x`，而不是成员访问；`1 .x` 才是。
+  use TokenKind::{Dot, Ident, Number};
+  let cases: [LexerCase<'_>; 7] = [
+    ("1.5", &[(Number, 0, 3)]),
+    ("1.", &[(Number, 0, 2)]),
+    ("1.e3", &[(Number, 0, 4)]),
+    ("1..x", &[(Number, 0, 2), (Dot, 2, 3), (Ident, 3, 4)]),
+    ("1.5.x", &[(Number, 0, 3), (Dot, 3, 4), (Ident, 4, 5)]),
+    ("1 .x", &[(Number, 0, 1), (Dot, 2, 3), (Ident, 3, 4)]),
+    ("a .5", &[(Ident, 0, 1), (Number, 2, 4)]),
+  ];
+  for (source, expected) in cases {
     let mut lexer = Lexer::new(source);
-    let error = loop {
-      match lexer.next() {
-        Ok(token) => assert_ne!(token.kind, TokenKind::Eof, "{source:?}"),
-        Err(error) => break error,
-      }
-    };
-    assert_eq!(
-      (error.offset, error.kind),
-      (
-        offset,
-        ParseErrorKind::Unsupported(UnsupportedSyntax::NumericLiteral)
-      ),
-      "{source:?}"
-    );
+    for &(kind, start, end) in expected {
+      let token = lexer.next().unwrap();
+      assert_eq!(
+        (token.kind, token.span),
+        (kind, Span::new(start, end)),
+        "{source:?}"
+      );
+    }
+    assert_eq!(lexer.next().unwrap().kind, TokenKind::Eof, "{source:?}");
   }
+
+  // `0.x`：`0.` 之后紧跟 IdentifierStart
+  let error = Lexer::new("0.x").next().unwrap_err();
+  assert_eq!(
+    (error.offset, error.kind),
+    (2, ParseErrorKind::IdentifierStartAfterNumericLiteral)
+  );
 }
 
 #[test]
 fn question_before_decimal_digit_is_not_optional_chaining() {
   // ES2026 §12.8：`?.` 之后是十进制数字时只切出 `?`，`.5` 属于后面的数字字面量。
-  // 小数尚未支持，因此在 `.` 处报 NumericLiteral，而不是切出 `?.`。
   let mut lexer = Lexer::new("?.5");
-  let question = lexer.next().unwrap();
-  assert_eq!(
-    (question.kind, question.span),
-    (TokenKind::Question, Span::new(0, 1))
-  );
-  let error = lexer.next().unwrap_err();
-  assert_eq!(error.offset, 1);
-  assert_eq!(
-    error.kind,
-    ParseErrorKind::Unsupported(UnsupportedSyntax::NumericLiteral)
-  );
+  for (kind, start, end) in [(TokenKind::Question, 0, 1), (TokenKind::Number, 1, 3)] {
+    let token = lexer.next().unwrap();
+    assert_eq!((token.kind, token.span), (kind, Span::new(start, end)));
+  }
+  assert_eq!(lexer.next().unwrap().kind, TokenKind::Eof);
 }

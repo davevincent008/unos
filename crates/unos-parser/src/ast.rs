@@ -223,6 +223,10 @@ pub enum KeywordTypeKind {
 pub enum VariableKind {
   /// A `var` declaration.
   Var,
+  /// A `let` declaration.
+  Let,
+  /// A `const` declaration.
+  Const,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

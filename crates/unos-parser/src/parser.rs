@@ -3,6 +3,8 @@ mod expression;
 mod function;
 mod identifier;
 mod lexer;
+mod numeric_literal;
+mod scope;
 mod statement;
 mod string_literal;
 mod token_kind;
@@ -14,6 +16,7 @@ use bumpalo::Bump;
 pub use error::{ParseError, ParseErrorKind, UnsupportedSyntax};
 use identifier::{NameContext, NameRole, decode_identifier_into, is_name_token, validate_name};
 use lexer::{Lexer, Token};
+use scope::Binding;
 use statement::StatementList;
 use string_literal::decode_string_into;
 pub use token_kind::TokenKind;
@@ -141,6 +144,9 @@ pub fn parse_with_options<'src, 'arena>(
     },
     ast: Ast::new(source, arena),
     list_scratch: Vec::new(),
+    bindings: Vec::new(),
+    lexical_bindings: 0,
+    numeric_scratch: String::new(),
     name_context: NameContext {
       strict: options.language == Language::TypeScript || options.source_type == SourceType::Module,
       await_reserved: options.source_type == SourceType::Module,
@@ -171,6 +177,13 @@ struct Parser<'src, 'arena> {
   /// 出错时不截断：parser 遇到第一个错误就返回并丢弃 Parser。以后加入错误恢复或
   /// 试探回溯时，回退点必须把它截断回记录的长度。
   list_scratch: Vec<NodeId>,
+  /// 当前位置可见作用域的声明名，用于重复声明的早期错误，见 [`scope`]。只在 JavaScript
+  /// 模式下记录，整次解析复用同一块内存。
+  bindings: Vec<Binding>,
+  /// `bindings` 中词法名的个数，退出作用域时据此判断本层有没有词法名。
+  lexical_bindings: usize,
+  /// 去掉数字分隔符后的十进制原文，整次解析复用同一块内存。
+  numeric_scratch: String,
   /// 当前位置的名称规则，由语言、目标符号和所在函数决定
   name_context: NameContext,
   /// 是否位于函数的参数或函数体内
@@ -244,8 +257,9 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     // 顶层节点 ID 先压在 list_scratch 栈底，等函数参数和函数体的子列表写完后，
     // 再把顶层列表连续写入 AST。
     let top = self.list_scratch.len();
-
+    let scope = self.enter_scope();
     self.statement_list(StatementList::Program)?;
+    self.exit_function_scope(scope)?;
     let range = self.flush_list(top);
     let root = self.ast.add_node(
       NodeData::Program { statements: range },

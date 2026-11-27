@@ -36,65 +36,59 @@ fn at(source: &str, needle: &str) -> usize {
 }
 
 #[test]
-fn string_surrogate_escape() {
-  // Stage 3: JavaScript string values contain UTF-16 code units, including lone surrogates.
+fn string_lone_surrogate_escape() {
+  // ES2026 §12.9.4.2 SV: string values are UTF-16 code units, so lone surrogates are
+  // valid. The UTF-8 string pool cannot represent them yet; surrogate pairs are supported.
   let prefix = "function f() { return ";
-  let source = format!(r"{prefix}'\uD800'; }}");
-  assert_current_error(
-    &source,
-    prefix.len() + 1,
-    UnsupportedSyntax::SurrogateEscape,
-  );
-}
-
-#[test]
-fn string_non_escape_character() {
-  // Stage 3: NonEscapeCharacter permits \q and produces the string value "q".
-  let prefix = "function f() { return ";
-  let source = format!(r"{prefix}'\q'; }}");
-  assert_current_error(&source, prefix.len() + 1, UnsupportedSyntax::Escape('q'));
-}
-
-#[test]
-fn string_braced_unicode_escape() {
-  // Stage 3: `\u{...}` is a valid string escape, not a malformed `\uXXXX`.
-  let prefix = "function f() { return ";
-  for literal in [r"'\u{41}'", r"'a\u{1F600}'"] {
+  for (literal, backslash) in [
+    (r"'\uD800'", 1),
+    (r"'\u{DC00}'", 1),
+    (r"'\uDE00\uD83D'", 1),
+    (r"'a\uD83Dx'", 2),
+    (r"'\uD83DA'", 1),
+  ] {
     let source = format!("{prefix}{literal}; }}");
     assert_current_error(
       &source,
-      prefix.len() + literal.find('\\').unwrap(),
-      UnsupportedSyntax::BracedUnicodeEscape,
+      prefix.len() + backslash,
+      UnsupportedSyntax::SurrogateEscape,
     );
   }
 }
 
 #[test]
-fn string_line_continuation() {
-  // Stage 3: a backslash before a line terminator contributes nothing to the value.
-  let prefix = "function f() { return 'a";
-  for newline in ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}"] {
+fn string_legacy_octal_escape() {
+  // ES2026 §12.9.4 LegacyOctalEscapeSequence and NonOctalDecimalEscapeSequence are valid
+  // in non-strict code; strict code (§12.9.4.1) and tsc (TS1487, TS1488) reject them.
+  // They wait for the directive prologue.
+  let prefix = "var a = ";
+  for (literal, digit) in [
+    (r"'\1'", '1'),
+    (r"'\00'", '0'),
+    (r"'\08'", '0'),
+    (r"'\8'", '8'),
+  ] {
+    let source = format!("{prefix}{literal};");
     assert_current_error(
-      &format!("{prefix}\\{newline}b'; }}"),
-      prefix.len(),
-      UnsupportedSyntax::LineContinuation,
+      &source,
+      prefix.len() + 1,
+      UnsupportedSyntax::LegacyOctalEscape(digit),
     );
   }
 }
 
 #[test]
-fn other_numeric_literal_forms() {
-  // ES2026 §12.9.3: decimals, exponents, BigInt, separators and radix prefixes.
+fn bigint_literals() {
+  // ES2026 §12.9.3 BigIntLiteralSuffix: `n` after an integer form. The BigInt value
+  // representation is not decided yet.
   let prefix = "var x = ";
   for (literal, suffix) in [
-    (".5", "."),
-    ("1.5", "."),
-    ("1e3", "e"),
     ("10n", "n"),
-    ("1_000", "_"),
-    ("0x1F", "x"),
-    ("0o17", "o"),
-    ("0b10", "b"),
+    ("0n", "n"),
+    ("1_0n", "n"),
+    ("0x1Fn", "n"),
+    ("0o17n", "n"),
+    ("0b10n", "n"),
   ] {
     let source = format!("{prefix}{literal};");
     assert_current_error(
@@ -420,21 +414,19 @@ fn statements_after_a_postfix_update_and_a_line_break() {
 #[test]
 fn statement_forms_next_to_expression_statements() {
   // Valid statements that share a prefix with an expression statement.
-  // - ES2026 §14.3.1 LexicalDeclaration and the §14.5 lookahead `let [`; a line break after
-  //   `let` does not end the declaration.
+  // - ES2026 §14.3.1 LexicalDeclaration with a binding pattern (§14.3.3); the §14.5 lookahead
+  //   `let [` and `let {` start a declaration, not an expression.
   // - ES2026 §14.13 LabelledStatement; the label and `:` may be separated by a line break.
   // - ES2026 §11.2.1 Use Strict Directive in sloppy Script code and function bodies.
   // - ES2026 §14.2 Block containing a function declaration (§14.2.1, Annex B.3.2).
   // - ES2026 §15.8 `async function` declarations.
   use UnsupportedSyntax::{
-    LabelledStatement, LexicalDeclaration, Statement, TopLevelStatement, UseStrictDirective,
+    BindingPattern, LabelledStatement, Statement, TopLevelStatement, UseStrictDirective,
   };
   for (source, offset, syntax) in [
-    ("let x;", 0, LexicalDeclaration),
-    ("let [a] = b;", 0, LexicalDeclaration),
-    ("let {a} = b;", 0, LexicalDeclaration),
-    ("let\nx = 1;", 0, LexicalDeclaration),
-    ("{ let x; }", 2, LexicalDeclaration),
+    ("let [a] = b;", 4, BindingPattern),
+    ("let {a} = b;", 4, BindingPattern),
+    ("const [a] = b;", 6, BindingPattern),
     ("a: b;", 1, LabelledStatement),
     ("a\n: b;", 2, LabelledStatement),
     ("function f() { a: b; }", 16, LabelledStatement),

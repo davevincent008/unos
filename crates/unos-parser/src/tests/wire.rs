@@ -9,8 +9,10 @@ fn read_u32(bytes: &[u8], offset: usize) -> u32 {
 
 #[test]
 fn encodes_number_values_as_little_endian_f64() {
-  let cases: [(String, f64); 5] = [
+  let cases: [(String, f64); 7] = [
     ("0".into(), 0.0),
+    ("0.1".into(), 0.1),
+    ("0x1_F".into(), 31.0),
     ("42".into(), 42.0),
     ("4294967297".into(), 4_294_967_297.0),
     ("9007199254740993".into(), 9_007_199_254_740_992.0),
@@ -143,6 +145,29 @@ fn encodes_multiple_declarators_with_optional_initializers() {
     [1, 4, 5]
   );
   assert_eq!(bytes.len(), extras + 3 * 4);
+}
+
+#[test]
+fn encodes_every_variable_declaration_kind() {
+  // VariableDeclaration 的第一个 payload 字：1 = var，2 = let，3 = const。
+  let arena = Bump::new();
+  let ast = parse("var a; let b; const c = 1;", &arena).unwrap();
+  let bytes = ast.to_wire_bytes().unwrap();
+  let kinds: Vec<u32> = ast
+    .node_data()
+    .iter()
+    .enumerate()
+    .filter(|(_, data)| matches!(data, NodeData::VariableDeclaration { .. }))
+    .map(|(id, _)| {
+      let record = 24 + id * 36;
+      assert_eq!(
+        read_u32(&bytes, record),
+        WireTag::VariableDeclaration as u32
+      );
+      read_u32(&bytes, record + 12)
+    })
+    .collect();
+  assert_eq!(kinds, [1, 2, 3]);
 }
 
 #[test]
