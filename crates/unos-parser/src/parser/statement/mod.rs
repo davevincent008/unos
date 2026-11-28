@@ -67,8 +67,8 @@ impl Parser<'_, '_> {
   pub(super) fn statement_list(&mut self, list: StatementList) -> Result<(), ParseError> {
     // 指令序言只影响非严格代码：TypeScript 和 Module 本来就是严格模式，`"use strict"` 在
     // 其中只是普通的表达式语句，不必逐条检查。
-    let mut prologue = matches!(list, StatementList::Program | StatementList::FunctionBody)
-      && !self.name_context.strict;
+    let mut prologue =
+      matches!(list, StatementList::Program | StatementList::FunctionBody) && !self.strict();
     while !list.at_end(self.current_token.kind) {
       let statement = self.statement_list_item(list)?;
       if prologue {
@@ -195,8 +195,8 @@ impl Parser<'_, '_> {
   #[cold]
   fn function_in_statement_position(&self, if_clause: bool) -> Result<NodeId, ParseError> {
     // 合法但尚未支持：TypeScript 的任意子句，或 JavaScript 中 Annex B.3.3 放宽的 `if` 子句。
-    let valid = self.is_ts()
-      || (if_clause && !self.name_context.strict && self.peek_token()?.kind != TokenKind::Star);
+    let valid =
+      self.is_ts() || (if_clause && !self.strict() && self.peek_token()?.kind != TokenKind::Star);
     Err(if valid {
       self.unsupported_statement()
     } else {
@@ -459,7 +459,7 @@ impl Parser<'_, '_> {
   ///
   /// TypeScript main `tsc/internal/parser/parser.go` 的 `parseWithStatement`。
   fn with_statement(&mut self) -> Result<NodeId, ParseError> {
-    if self.name_context.strict {
+    if self.strict() {
       return Err(self.with_in_strict_mode());
     }
     self.with_nesting_depth(|parser| {

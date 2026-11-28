@@ -1,4 +1,4 @@
-use super::{ParseError, ParseErrorKind, TokenKind};
+use super::{Context, ParseError, ParseErrorKind, TokenKind};
 use bumpalo::collections::String as ArenaString;
 
 /// 由同一份词表生成 [`keyword_kind`] 和 [`is_keyword_kind`]，两者不会不同步。
@@ -249,30 +249,20 @@ pub(super) enum NameRole {
   Reference,
 }
 
-/// 当前位置的名称规则，由 parser 按语言、目标符号和所在函数计算。
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct NameContext {
-  /// 严格模式代码：TypeScript 模式或 Module。
-  pub(super) strict: bool,
-  /// `await` 不能用作名称：JavaScript 的 Module 全文，TypeScript 的 Module 顶层。
-  pub(super) await_reserved: bool,
-  /// `yield` 不能用作名称的 [Yield] 上下文（generator 函数体）。generator 尚未支持，目前总为 `false`。
-  pub(super) yield_reserved: bool,
-}
-
+/// 按当前位置的 [`Context`] 校验名称：严格模式、`[Await]`/Module 与 `[Yield]` 决定哪些词是保留字。
 pub(super) fn validate_name(
   name: &str,
   role: NameRole,
-  context: NameContext,
+  context: Context,
 ) -> Result<(), ParseErrorKind> {
   if role == NameRole::IdentifierName {
     return Ok(());
   }
 
-  let strict = context.strict;
+  let strict = context.contains(Context::STRICT);
   let reserved = match name {
-    "await" => context.await_reserved,
-    "yield" => strict || context.yield_reserved,
+    "await" => context.await_reserved(),
+    "yield" => strict || context.contains(Context::YIELD),
     "implements" | "interface" | "let" | "package" | "private" | "protected" | "public"
     | "static" => strict,
     _ => keyword_kind(name).is_some(),

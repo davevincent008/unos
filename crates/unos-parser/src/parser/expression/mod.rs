@@ -1,7 +1,7 @@
 use super::numeric_literal::numeric_value;
 use super::{
-  Context, Language, NameRole, ParseError, ParseErrorKind, Parser, SourceType, TokenKind,
-  UnsupportedSyntax, decode_string_into, is_name_token,
+  Context, Language, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
+  decode_string_into, is_name_token,
 };
 use crate::ast::{AssignmentOp, BinaryOp, NodeData, NodeId, Span, TextRef, UnaryOp, UpdateOp};
 
@@ -410,7 +410,7 @@ impl Parser<'_, '_> {
     let start = self.current_token.span.start;
     self.advance()?;
     let argument = self.expression_bp(PREFIX_BINDING_POWER, false)?;
-    if operator == UnaryOp::Delete && self.name_context.strict {
+    if operator == UnaryOp::Delete && self.strict() {
       self.validate_delete_operand(argument)?;
     }
     let span = Span {
@@ -577,7 +577,7 @@ impl Parser<'_, '_> {
     match target {
       // 严格模式代码中 `eval`、`arguments` 不是 simple。
       NodeData::Identifier { .. } => {
-        if self.name_context.strict && self.restricted_identifier(target_id).is_some() {
+        if self.strict() && self.restricted_identifier(target_id).is_some() {
           AssignmentTargetType::RestrictedIdentifier(target_id)
         } else {
           AssignmentTargetType::Simple
@@ -588,9 +588,7 @@ impl Parser<'_, '_> {
       }
       // Normative Optional 规则（Annex B.3.9）：浏览器宿主中非严格代码的调用是 web-compat，
       // 严格代码中是 invalid。
-      NodeData::CallExpression { .. } if !self.name_context.strict => {
-        AssignmentTargetType::WebCompat
-      }
+      NodeData::CallExpression { .. } if !self.strict() => AssignmentTargetType::WebCompat,
       _ => AssignmentTargetType::Invalid,
     }
   }
@@ -817,11 +815,9 @@ impl Parser<'_, '_> {
 
         Ok(self.ast.add_node(NodeData::NumberLiteral { value }, span))
       }
-      // Module 顶层的 `await` 可能开始 top-level await 表达式（ES2026 §16.2.1 与 §15.8）。
-      TokenKind::Await
-        if self.options.source_type == SourceType::Module
-          && !self.context.contains(Context::FUNCTION) =>
-      {
+      // `[Await]` 中的 `await` 可能开始 AwaitExpression：目前只有 Module 顶层的 top-level await
+      // （ES2026 §16.2.1 与 §15.8）。
+      TokenKind::Await if self.context.contains(Context::AWAIT) => {
         Err(self.unsupported(UnsupportedSyntax::ExpressionStart(TokenKind::Await)))
       }
       // 完整语法中可以开始表达式、但尚未支持的 token：`this`、`new`、函数和类表达式、`super`、

@@ -4,25 +4,12 @@ use super::*;
 
 #[test]
 fn contextual_name_rules() {
-  let sloppy = NameContext::default();
-  let strict = NameContext {
-    strict: true,
-    ..sloppy
-  };
-  // The parser computes a Module context as strict code with `await` reserved.
-  let module = NameContext {
-    strict: true,
-    await_reserved: true,
-    ..sloppy
-  };
-  let await_context = NameContext {
-    await_reserved: true,
-    ..sloppy
-  };
-  let yield_context = NameContext {
-    yield_reserved: true,
-    ..sloppy
-  };
+  let sloppy = Context::default();
+  let strict = sloppy.with(Context::STRICT);
+  // JavaScript Module 的顶层：严格模式、`[Await]`，且 `await` 全文保留。
+  let module = Context::STRICT.with(Context::AWAIT).with(Context::MODULE);
+  let await_context = sloppy.with(Context::AWAIT);
+  let yield_context = sloppy.with(Context::YIELD);
 
   for role in [NameRole::Binding, NameRole::Reference] {
     for (name, context, allowed) in [
@@ -82,11 +69,7 @@ fn contextual_name_rules() {
 
 #[test]
 fn identifier_name_allows_reserved_property_names() {
-  let context = NameContext {
-    strict: true,
-    await_reserved: true,
-    yield_reserved: true,
-  };
+  let context = Context::STRICT.with(Context::AWAIT).with(Context::YIELD);
 
   for raw in [
     "if",

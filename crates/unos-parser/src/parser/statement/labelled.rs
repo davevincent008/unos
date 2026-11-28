@@ -149,7 +149,7 @@ impl Parser<'_, '_> {
   /// 形式需要嵌套函数，尚未支持。
   #[cold]
   fn labelled_function(&self, position: StatementPosition) -> Result<ParseError, ParseError> {
-    let valid = !self.name_context.strict
+    let valid = !self.strict()
       && position == StatementPosition::ListItem
       && self.peek_token()?.kind != TokenKind::Star;
     Ok(if valid {

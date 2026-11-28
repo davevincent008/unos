@@ -32,7 +32,7 @@
 - [ ] 子节点列表支持空位（数组 elision，如 `NO_NODE` 哨兵），更多节点支持可选子节点（`Option<NodeId>` 已借 `NonZeroU32` 压缩为 4 字节）
 - [ ] Arena：补测试验证外部 `Bump::reset()` 后的多文件批处理复用（其余纪律见 `AGENTS.md`）
 - [x] 顶层与函数体共用 StatementList
-- [ ] 名称与语法上下文：`in`、`yield`、`await`、`return`、`default`、strict、类、`super`、`new.target`、`static {}`、ambient；`yield_reserved` 目前恒为 `false`
+- [ ] 名称与语法上下文：`in`、`yield`、`await`、`return`、`default`、strict、类、`super`、`new.target`、`static {}`、ambient；严格模式、`[Await]`（Module 顶层）、`[Yield]` 已是 `Context` 位，`Context::YIELD` 目前从不设置
 - [ ] cover grammar：对象/数组字面量与模式、括号表达式与箭头参数、`async (...)` 调用与 async 箭头头
 - [ ] 回溯检查点：以纯标量水位线 O(1) 回滚 lexer、当前 token、`node_data`、`node_spans`、extras、字符串池、`list_scratch`、上下文、深度；限定回溯范围并禁止失败路径堆分配
 - [x] parser 驱动的重扫描：运算符位置的 `>`（合并成 `>=`、`>>` 等）

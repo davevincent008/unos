@@ -14,7 +14,7 @@ use crate::DEFAULT_MAX_NESTING_DEPTH;
 use crate::ast::{Ast, NodeData, NodeId, NodeRange, Span, TextRef};
 use bumpalo::Bump;
 pub use error::{ParseError, ParseErrorKind, UnsupportedSyntax};
-use identifier::{NameContext, NameRole, decode_identifier_into, is_name_token, validate_name};
+use identifier::{NameRole, decode_identifier_into, is_name_token, validate_name};
 use lexer::{Lexer, Token};
 use scope::Binding;
 use statement::StatementList;
@@ -147,12 +147,7 @@ pub fn parse_with_options<'src, 'arena>(
     bindings: Vec::new(),
     lexical_bindings: 0,
     numeric_scratch: String::new(),
-    name_context: NameContext {
-      strict: options.language == Language::TypeScript || options.source_type == SourceType::Module,
-      await_reserved: options.source_type == SourceType::Module,
-      yield_reserved: false,
-    },
-    context: Context(0),
+    context: Context::initial(options),
     labels: Vec::new(),
     label_base: 0,
     options,
@@ -167,7 +162,8 @@ pub fn parse_with_options<'src, 'arena>(
 /// 语句与表达式的上下文标志，打包在一个字节里。
 ///
 /// 函数边界、循环体、`switch` 与 `for` 头部各自设置或清除其中几位，结束时整体恢复外层的值
-/// （见 [`Parser::with_context`]），保存与恢复都只是一个字节的读写。
+/// （见 [`Parser::with_context`]），保存与恢复都只是一个字节的读写。名称规则（严格模式、
+/// `await`、`yield` 能否作名称）也由这里的位决定，见 [`validate_name`]。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Context(u8);
 
@@ -182,7 +178,42 @@ impl Context {
   /// for-in。括号、实参、计算成员和条件表达式的 `?` 分支恢复为 `[+In]`，见
   /// [`Parser::with_in_allowed`]。
   const DISALLOW_IN: Self = Self(1 << 3);
+  /// 严格模式代码：TypeScript 模式始终严格，JavaScript 的 Module 也是（ES2026 §11.2.2）。
+  /// 跨越函数边界保留。
+  const STRICT: Self = Self(1 << 4);
+  /// JavaScript 的 Module：`await` 在全文都不能用作名称（ES2026 §13.1.1），跨越函数边界保留。
+  /// TypeScript 不设这一位：tsc 只在模块顶层保留 `await`（binder.go 的
+  /// `checkContextualIdentifier` 与 ast/utilities.go 的 `IsInTopLevelContext`）。
+  const MODULE: Self = Self(1 << 5);
+  /// `[Await]`（ES2026 §5.1.5 文法参数）：`await` 不能用作名称，可能开始 AwaitExpression。
+  /// 目前只在 Module 顶层设置，以后还有 async 函数体；普通函数的边界清除它。
+  const AWAIT: Self = Self(1 << 6);
+  /// `[Yield]`：generator 函数体中 `yield` 不能用作名称。generator 尚未支持，目前从不设置。
+  const YIELD: Self = Self(1 << 7);
 
+  /// 解析开始时顶层的上下文，由语言和目标符号决定。
+  fn initial(options: ParseOptions) -> Self {
+    let module = options.source_type == SourceType::Module;
+    let mut context = Self::default();
+    if options.language == Language::TypeScript || module {
+      context = context.with(Self::STRICT);
+    }
+    if module {
+      context = context.with(Self::AWAIT);
+      if options.language == Language::JavaScript {
+        context = context.with(Self::MODULE);
+      }
+    }
+    context
+  }
+
+  /// `await` 是否不能用作名称：`[Await]` 上下文或 JavaScript 的 Module 中。
+  #[inline]
+  const fn await_reserved(self) -> bool {
+    self.contains(Self::AWAIT.with(Self::MODULE))
+  }
+
+  /// 是否含 `flag` 中的任意一位。
   #[inline]
   const fn contains(self, flag: Self) -> bool {
     self.0 & flag.0 != 0
@@ -196,6 +227,12 @@ impl Context {
   #[inline]
   const fn without(self, flag: Self) -> Self {
     Self(self.0 & !flag.0)
+  }
+
+  /// 只保留 `flag` 中的位。
+  #[inline]
+  const fn only(self, flag: Self) -> Self {
+    Self(self.0 & flag.0)
   }
 }
 
@@ -220,9 +257,7 @@ struct Parser<'src, 'arena> {
   lexical_bindings: usize,
   /// 去掉数字分隔符后的十进制原文，整次解析复用同一块内存。
   numeric_scratch: String,
-  /// 当前位置的名称规则，由语言、目标符号和所在函数决定
-  name_context: NameContext,
-  /// 函数、循环、`switch` 与 `[~In]` 上下文，见 [`Context`]。
+  /// 函数、循环、`switch`、严格模式与 `[In]`、`[Await]`、`[Yield]` 文法参数，见 [`Context`]。
   context: Context,
   /// 外层标签语句的标签，由外到内排列，整次解析复用同一块内存。见 [`statement::Label`]。
   labels: Vec<statement::Label>,
@@ -258,6 +293,12 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     let span = self.current_token.span;
     self.advance()?;
     Ok(span)
+  }
+
+  /// 当前位置是否为严格模式代码。
+  #[inline]
+  fn strict(&self) -> bool {
+    self.context.contains(Context::STRICT)
   }
 
   /// 是否为 TypeScript 模式。TS 专有分支先判断它，再做额外扫描或前瞻，不给 JavaScript 热路径加税。
@@ -348,7 +389,7 @@ impl<'src, 'arena> Parser<'src, 'arena> {
       TextRef::Source(token.span)
     };
 
-    validate_name(self.ast.text(text), role, self.name_context).map_err(|kind| ParseError {
+    validate_name(self.ast.text(text), role, self.context).map_err(|kind| ParseError {
       offset: token.span.start as usize,
       kind,
     })?;

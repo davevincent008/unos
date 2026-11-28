@@ -6,7 +6,7 @@
 
 use crate::ast::{AssignmentOp, NodeData, NodeId, TextRef, UpdateOp};
 use crate::parser::{
-  NameContext, NameRole, ParseError, ParseErrorKind, Parser, Token, TokenKind, UnsupportedSyntax,
+  Context, NameRole, ParseError, ParseErrorKind, Parser, Token, TokenKind, UnsupportedSyntax,
   is_name_token, validate_name,
 };
 
@@ -179,11 +179,12 @@ impl Parser<'_, '_> {
   /// `token` 能否作 `async x =>` 的参数名。含转义的名称不在这里解码，视为可以，
   /// 这样只会把个别非法输入报成尚未支持。
   fn can_bind_async_arrow_parameter(&self, token: Token) -> bool {
-    let context = NameContext {
-      // ES2026 §15.9：AsyncArrowBindingIdentifier 带 [+Await]。tsc 的
-      // tryParseAsyncSimpleArrowFunctionExpression 不在 await 上下文中解析参数，不能断定非法。
-      await_reserved: !self.is_ts(),
-      ..self.name_context
+    // ES2026 §15.9：AsyncArrowBindingIdentifier 带 [+Await]。tsc 的
+    // tryParseAsyncSimpleArrowFunctionExpression 不在 await 上下文中解析参数，不能断定非法。
+    let context = if self.is_ts() {
+      self.context.without(Context::AWAIT)
+    } else {
+      self.context.with(Context::AWAIT)
     };
     token.contains_escape
       || validate_name(self.ast.source_text(token.span), NameRole::Binding, context).is_ok()

@@ -1,5 +1,6 @@
 use super::{
-  NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
+  Context, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
+  is_name_token,
 };
 use crate::ast::{KeywordTypeKind, NodeData, NodeId, Span};
 use crate::parser::Token;
@@ -514,8 +515,8 @@ impl Parser<'_, '_> {
       // JSDoc 的 `!T`
       | TokenKind::Bang
       | TokenKind::QuestionQuestion => true,
-      TokenKind::Await => !self.name_context.await_reserved,
-      TokenKind::Yield => !self.name_context.yield_reserved,
+      TokenKind::Await => !self.context.await_reserved(),
+      TokenKind::Yield => !self.context.contains(Context::YIELD),
       // 负数字面量类型，如 `-1`
       TokenKind::Minus => self.peek_token()?.kind == TokenKind::Number,
       _ => false,

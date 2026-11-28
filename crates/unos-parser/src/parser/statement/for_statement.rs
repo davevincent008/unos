@@ -1,7 +1,6 @@
 use crate::ast::{AssignmentOp, NodeData, NodeId, Span, VariableKind};
 use crate::parser::{
-  Context, ParseError, ParseErrorKind, Parser, SourceType, TokenKind, UnsupportedSyntax,
-  is_name_token,
+  Context, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
 };
 
 impl Parser<'_, '_> {
@@ -22,8 +21,8 @@ impl Parser<'_, '_> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::For)?.start;
       if parser.current_token.kind == TokenKind::Await
-        && !parser.context.contains(Context::FUNCTION)
-        && (parser.is_ts() || parser.options.source_type == SourceType::Module)
+        && (parser.context.contains(Context::AWAIT)
+          || (parser.is_ts() && !parser.context.contains(Context::FUNCTION)))
       {
         return Err(parser.unsupported(UnsupportedSyntax::ForAwait));
       }
@@ -186,7 +185,7 @@ impl Parser<'_, '_> {
     else {
       return Ok(());
     };
-    let annex_b = !of && kind == VariableKind::Var && !self.is_ts() && !self.name_context.strict;
+    let annex_b = !of && kind == VariableKind::Var && !self.is_ts() && !self.strict();
     Err(if annex_b {
       ParseError {
         offset: self.ast.span(binding).start as usize,

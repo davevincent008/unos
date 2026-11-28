@@ -43,20 +43,19 @@ impl Parser<'_, '_> {
     &mut self,
     parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
   ) -> Result<T, ParseError> {
-    let outer = (self.name_context, self.context, self.label_base);
-    // 函数边界只保留 FUNCTION 一位：`break`、`continue` 不能跨越函数边界（ES2026 §14.8.1、
-    // §14.9.1 的 ContainsUndefinedContinueTarget / ContainsUndefinedBreakTarget 不进入函数体），
-    // 参数与函数体也回到 `[+In]`。外层的标签不参与 §14.13.1 ContainsDuplicateLabels 的检查。
-    self.context = Context::FUNCTION;
-    self.label_base = self.labels.len();
-    if self.is_ts() {
-      // TypeScript 只在模块顶层保留 `await`（binder.go 的 checkContextualIdentifier 与
-      // ast/utilities.go 的 IsInTopLevelContext）；普通函数的参数和函数体不在 await 上下文中。
-      // JavaScript 的 Module 中 `await` 处处保留（ES2026 §13.1.1），无需改动。
-      self.name_context.await_reserved = false;
-    }
-    let result = parse(self);
-    (self.name_context, self.context, self.label_base) = outer;
+    // 函数边界只保留严格模式与 JavaScript Module 两位，再设置 FUNCTION：
+    // - `break`、`continue` 不能跨越函数边界（ES2026 §14.8.1、§14.9.1 的
+    //   ContainsUndefinedContinueTarget / ContainsUndefinedBreakTarget 不进入函数体）。
+    // - 参数与函数体回到 `[+In]`；普通函数不在 `[Await]`、`[Yield]` 中。JavaScript Module 中
+    //   `await` 仍是保留字（`Context::MODULE`），TypeScript 的函数内可以用作名称。
+    // - 外层的标签不参与 §14.13.1 ContainsDuplicateLabels 的检查。
+    let inner = self
+      .context
+      .only(Context::STRICT.with(Context::MODULE))
+      .with(Context::FUNCTION);
+    let label_base = std::mem::replace(&mut self.label_base, self.labels.len());
+    let result = self.with_context(inner, parse);
+    self.label_base = label_base;
     result
   }
 
@@ -90,7 +89,7 @@ impl Parser<'_, '_> {
       _ => {}
     }
     self.expect(TokenKind::RParen)?;
-    if !typescript && self.name_context.strict {
+    if !typescript && self.strict() {
       self.check_duplicate_parameters(top)?;
     }
     let parameters = self.flush_list(top);
@@ -202,8 +201,7 @@ impl Parser<'_, '_> {
       let name = self.ast.source_text(next.span);
       !next.line_break_before
         && is_name_token(next.kind)
-        && (next.contains_escape
-          || validate_name(name, NameRole::Binding, self.name_context).is_ok())
+        && (next.contains_escape || validate_name(name, NameRole::Binding, self.context).is_ok())
     })
   }
 }
