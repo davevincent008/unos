@@ -138,6 +138,18 @@ pub enum ParseErrorKind {
   LetInLexicalBinding,
   /// `const` 声明缺少初始化（ES2026 §14.3.1.1；tsc 的 TS1155）；位置是绑定名。
   MissingConstInitializer,
+  /// for-in/of 的头部声明了多个变量（ES2026 §14.7.5 只允许一个 ForBinding；tsc 的 TS1091、
+  /// TS1188）；位置是第二个声明符。
+  ForInOfMultipleDeclarations,
+  /// for-in/of 的头部声明带初始化（ES2026 §14.7.5；tsc 的 TS1189、TS1190）；位置是绑定名。
+  /// 非严格 JavaScript 中 `for (var x = a in b)` 属于 Annex B.3.5，报尚未支持。
+  ForInOfInitializer,
+  /// for-of 的左侧表达式以 `let` 开头（ES2026 §14.7.5 `[lookahead ∉ { let, async of }]`）；
+  /// 位置是左侧的起点。
+  ForOfLeftStartsWithLet,
+  /// for-of 的左侧是标识符 `async`（ES2026 §14.7.5 的同一前瞻限制；tsc checker
+  /// `checkGrammarForInOrForOfStatement` 的 TS1106）；位置是 `async`。
+  ForOfLeftIsAsync,
 
   /// 输入用到了尚未实现的语法，合法与否未知。
   Unsupported(UnsupportedSyntax),
@@ -200,6 +212,10 @@ pub enum UnsupportedSyntax {
   /// catch 块中与 catch 参数同名的 `var` 声明：只有支持 Annex B.3.4 VariableStatements in
   /// Catch Blocks 的宿主接受（ES2026 §14.15.1 的 normative-optional 条款，不限严格性）。
   CatchParameterVar,
+  /// `for await`：await 上下文（async 函数与 Module 顶层）尚未实现。
+  ForAwait,
+  /// Annex B.3.5 Initializers in ForIn Statement Heads：非严格代码中的 `for (var x = a in b)`。
+  ForInInitializer,
   /// 参数列表中的其他形式，例如尾逗号、默认值、TypeScript 的 `this` 参数；字段是遇到的 token。
   Parameter(TokenKind),
 
@@ -334,6 +350,18 @@ impl fmt::Display for ParseErrorKind {
         f.write_str("'let' cannot be a name in 'let' or 'const' declarations")
       }
       Self::MissingConstInitializer => f.write_str("'const' declarations must be initialized"),
+      Self::ForInOfMultipleDeclarations => {
+        f.write_str("only a single variable declaration is allowed in a 'for...in' or 'for...of' statement")
+      }
+      Self::ForInOfInitializer => f.write_str(
+        "the variable declaration of a 'for...in' or 'for...of' statement cannot have an initializer",
+      ),
+      Self::ForOfLeftStartsWithLet => {
+        f.write_str("the left-hand side of a 'for...of' statement cannot start with 'let'")
+      }
+      Self::ForOfLeftIsAsync => {
+        f.write_str("the left-hand side of a 'for...of' statement may not be 'async'")
+      }
       Self::Unsupported(syntax) => syntax.fmt(f),
     }
   }
@@ -366,6 +394,10 @@ impl fmt::Display for UnsupportedSyntax {
       Self::BindingPattern => f.write_str("destructuring patterns are not supported yet"),
       Self::CatchParameterVar => {
         f.write_str("`var` declarations that redeclare a catch parameter are not supported yet")
+      }
+      Self::ForAwait => f.write_str("'for await' loops are not supported yet"),
+      Self::ForInInitializer => {
+        f.write_str("initializers in 'for...in' heads (Annex B) are not supported yet")
       }
       Self::Parameter(found) => write!(f, "parameters with {found} are not supported yet"),
       Self::Operator(operator) => write!(f, "operator {operator} is not supported yet"),

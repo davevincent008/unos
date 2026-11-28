@@ -439,7 +439,6 @@ fn statement_forms_next_to_expression_statements() {
     ("async function f() {}", 6, UnsupportedSyntax::AsyncFunction),
     ("using x = a;", 0, TopLevelStatement),
     ("await using x = a;", 0, TopLevelStatement),
-    ("function f() { for (;;) {} }", 15, Statement),
   ] {
     assert_current_error(source, offset, syntax);
   }
@@ -652,4 +651,63 @@ fn annex_b_var_redeclaring_catch_parameter() {
       ParseErrorKind::Unsupported(UnsupportedSyntax::CatchParameterVar)
     )
   );
+}
+
+#[test]
+fn for_statement_forms_waiting_for_other_features() {
+  // ES2026 Annex B.3.5 Initializers in ForIn Statement Heads：非严格代码中
+  // `for (var BindingIdentifier Initializer in Expression)` 合法，严格代码与 TS 拒绝（见
+  // for_statement.rs）。
+  // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/statements/for-in
+  for source in [
+    "for (var a = 0 in o) ;",
+    "function f() { for (var a = b in c) ; }",
+  ] {
+    assert_current_error(
+      source,
+      at(source, "a ="),
+      UnsupportedSyntax::ForInInitializer,
+    );
+  }
+  // ES2026 §14.7.5 ForBinding 的 BindingPattern 与 ForDeclaration 的解构（§14.3.3）。
+  for source in [
+    "for (var [a] of b) ;",
+    "for (let {a} in b) ;",
+    "for (const [a] = b;;) ;",
+  ] {
+    assert_current_error(
+      source,
+      source.find(['[', '{']).unwrap(),
+      UnsupportedSyntax::BindingPattern,
+    );
+  }
+  let arena = Bump::new();
+  // `for await` 在 Module 顶层合法（ES2026 §14.7.5 `[+Await]`、§16.2 Module 顶层是 await 上下文）；
+  // tsc 的 TS1431/TS1432 取决于文件是否为模块与 `module`/`target` 选项。
+  let module = ParseOptions {
+    language: Language::JavaScript,
+    source_type: SourceType::Module,
+    ..ParseOptions::default()
+  };
+  for options in [module, ParseOptions::default()] {
+    let error = parse_with_options("for await (x of xs) ;", &arena, options).unwrap_err();
+    assert_eq!(
+      (error.offset, error.kind),
+      (4, ParseErrorKind::Unsupported(UnsupportedSyntax::ForAwait)),
+      "{options:?}"
+    );
+  }
+  // TypeScript 的 `using` 声明（tsc `parseForOrForInOrForOfStatement` 的
+  // `nextTokenIsBindingIdentifierOrStartOfDestructuringOnSameLineDisallowOf`）。
+  for source in ["for (using x of xs) ;", "for (using x = a;;) ;"] {
+    let error = parse_with_options(source, &arena, ParseOptions::default()).unwrap_err();
+    assert_eq!(
+      (error.offset, error.kind),
+      (
+        5,
+        ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelStatement)
+      ),
+      "{source:?}"
+    );
+  }
 }

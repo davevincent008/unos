@@ -468,6 +468,30 @@ impl<'src, 'arena> Ast<'src, 'arena> {
           fields[1] = body.index();
           WireTag::CatchClause
         }
+        NodeData::ForStatement {
+          init,
+          test,
+          update,
+          body,
+        } => {
+          fields[0] = init.map_or(NO_NODE, |id| id.index());
+          fields[1] = test.map_or(NO_NODE, |id| id.index());
+          fields[2] = update.map_or(NO_NODE, |id| id.index());
+          fields[3] = body.index();
+          WireTag::ForStatement
+        }
+        NodeData::ForInStatement { left, right, body } => {
+          fields[0] = left.index();
+          fields[1] = right.index();
+          fields[2] = body.index();
+          WireTag::ForInStatement
+        }
+        NodeData::ForOfStatement { left, right, body } => {
+          fields[0] = left.index();
+          fields[1] = right.index();
+          fields[2] = body.index();
+          WireTag::ForOfStatement
+        }
       };
 
       // 先在栈上拼好整条定长记录，再一次追加，每条记录只检查一次容量。

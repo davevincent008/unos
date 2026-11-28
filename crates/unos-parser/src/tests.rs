@@ -6,6 +6,7 @@ mod debug_tree;
 mod diagnostics;
 mod early_errors;
 mod expressions;
+mod for_statement;
 mod identifiers;
 mod js_wire;
 mod labels;

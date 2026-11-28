@@ -76,6 +76,14 @@ pub fn build_workloads() -> Vec<Workload> {
     "while (g) with (h) if (i) continue; else j();\n",
   )
   .repeat(10_000);
+  // `for` 的三种形式：普通 `for` 的初始化在 `[~In]` 中解析，`let` 头部建立块作用域（JavaScript
+  // 在体结束时查重），for-in/of 的左侧走声明或赋值目标检查；括号中的 `in` 恢复 `[+In]`。
+  let fors = concat!(
+    "for (let i = 0, n = a.length; i < n; i++) { b += a[i]; if (c) continue; }\n",
+    "for (var k in o) for (const v of o[k]) f(v, (k in p));\n",
+    "for (x.y of z) ; for (;;) break;\n",
+  )
+  .repeat(10_000);
   vec![
     Workload {
       name: "arithmetic-js",
@@ -235,6 +243,16 @@ pub fn build_workloads() -> Vec<Workload> {
       name: "with-js",
       source: withs,
       options: javascript,
+    },
+    Workload {
+      name: "for-js",
+      source: fors.clone(),
+      options: javascript,
+    },
+    Workload {
+      name: "for-ts",
+      source: fors,
+      options: typescript,
     },
     Workload {
       name: "relational-js",

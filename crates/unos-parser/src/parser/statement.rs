@@ -1,8 +1,8 @@
 use super::{
-  Language, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
+  Language, NameRole, ParseError, ParseErrorKind, Parser, SourceType, TokenKind, UnsupportedSyntax,
   is_name_token,
 };
-use crate::ast::{NodeData, NodeId, NodeRange, Span, TextRef, VariableKind};
+use crate::ast::{AssignmentOp, NodeData, NodeId, NodeRange, Span, TextRef, VariableKind};
 
 /// 语句列表所在的位置，决定它以哪个 token 结束、能包含哪些声明、有没有指令序言。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,7 +174,8 @@ impl Parser<'_, '_> {
       TokenKind::Const => self.const_in_statement_position(),
       // 尚未支持的语句和声明关键字。必须先于表达式语句：表达式会把关键字当成保留字名称，
       // 报告确定的语法错误。JavaScript 中 `enum` 总是保留字，按表达式解析时报保留字错误。
-      TokenKind::Export | TokenKind::For | TokenKind::Import => Err(self.unsupported_statement()),
+      TokenKind::For => self.for_statement(),
+      TokenKind::Export | TokenKind::Import => Err(self.unsupported_statement()),
       TokenKind::Enum if self.options.language == Language::TypeScript => {
         Err(self.unsupported_statement())
       }
@@ -397,7 +398,7 @@ impl Parser<'_, '_> {
     match self.current_token.kind {
       TokenKind::Function => return Err(self.labelled_function(position)?),
       // 循环的 label set 包含直接标记它的整串标签（§14.7.1.2 LoopEvaluation、§14.13.4
-      // LabelledEvaluation）。`for` 尚未支持，由 `statement` 报告。
+      // LabelledEvaluation）。
       TokenKind::While | TokenKind::Do | TokenKind::For => {
         for label in &mut self.labels[chain..] {
           label.iteration = true;
@@ -608,6 +609,249 @@ impl Parser<'_, '_> {
           .add_node(NodeData::WhileStatement { test, body }, Span { start, end }),
       )
     })
+  }
+
+  /// ES2026 §14.7.4 ForStatement 与 §14.7.5 ForInOfStatement。
+  ///
+  /// 头部第一项是 `var`/`let`/`const` 声明或 `[~In]` 表达式，之后的 `in`、`of` 或 `;` 决定
+  /// 语句的形式，与 TypeScript main `tsc/internal/parser/parser.go` 的
+  /// `parseForOrForInOrForOfStatement` 相同，一遍解析，没有回溯。
+  ///
+  /// - 头部的 `;` 不做自动插入（§12.10.1 规则之外的限制）。
+  /// - 整条语句是一个词法作用域：§14.7.4.1、§14.7.5.1 要求 `let`/`const` 的绑定名不重复、不与
+  ///   体的 VarDeclaredNames 相交，由 `scope` 模块在体结束时检查；`var` 名照常上传到外层。
+  /// - 体按 [`StatementPosition::Body`] 解析，IsLabelledFunction 与声明都被拒绝。
+  /// - `for await` 需要 await 上下文：JS Module 与 TS 顶层报尚未支持；其他位置不在 await 上下文
+  ///   中，`await` 处报缺少 `(`（tsc checker `checkGrammarForInOrForOfStatement` 在函数内报
+  ///   TS1103）。
+  fn for_statement(&mut self) -> Result<NodeId, ParseError> {
+    self.with_nesting_depth(|parser| {
+      let start = parser.expect(TokenKind::For)?.start;
+      if parser.current_token.kind == TokenKind::Await
+        && !parser.in_function
+        && (parser.options.language == Language::TypeScript
+          || parser.options.source_type == SourceType::Module)
+      {
+        return Err(parser.unsupported(UnsupportedSyntax::ForAwait));
+      }
+      parser.expect(TokenKind::LParen)?;
+      let scope = parser.enter_scope();
+      let statement = parser.for_head_and_body(start)?;
+      parser.exit_block_scope(scope)?;
+      Ok(statement)
+    })
+  }
+
+  /// [`Self::for_statement`] 中 `(` 之后的部分。
+  fn for_head_and_body(&mut self, start: u32) -> Result<NodeId, ParseError> {
+    let kind = match self.current_token.kind {
+      TokenKind::Var => Some(VariableKind::Var),
+      TokenKind::Const => Some(VariableKind::Const),
+      // `let in` 不开始声明：`in` 是保留字，不能作绑定名，非严格代码中 `let` 是 for-in 的左侧。
+      TokenKind::Ident
+        if self.at_let_declaration()? && self.peek_token()?.kind != TokenKind::In =>
+      {
+        Some(VariableKind::Let)
+      }
+      _ => None,
+    };
+    if kind.is_none() && self.at_using_declaration()? {
+      return Err(self.unsupported_statement());
+    }
+    let head_start = self.current_token.span.start;
+    // ES2026 §14.7.5 for-of 的 `[lookahead ∉ { let, async of }]`：记下表达式是否以未转义的
+    // `let` 开头；`async of` 在 `of` 处由 `check_for_of_left` 判断。
+    let starts_with_let = kind.is_none() && self.at_contextual_keyword("let");
+    let outer = std::mem::replace(&mut self.in_disallowed, true);
+    let init = match kind {
+      Some(kind) => self
+        .declaration_list(kind, true)
+        .map(|(declarations, end)| {
+          let span = Span {
+            start: head_start,
+            end,
+          };
+          Some((
+            self
+              .ast
+              .add_node(NodeData::VariableDeclaration { kind, declarations }, span),
+            Some(kind),
+          ))
+        }),
+      None if self.current_token.kind == TokenKind::Semi => Ok(None),
+      None => self.expression().map(|expression| Some((expression, None))),
+    };
+    self.in_disallowed = outer;
+    let init = init?;
+
+    let of = self.at_contextual_keyword("of");
+    if let Some((left, kind)) = init
+      && (of || self.current_token.kind == TokenKind::In)
+    {
+      match kind {
+        Some(kind) => self.check_for_in_of_declaration(left, kind, of)?,
+        None if of => self.check_for_of_left(left, starts_with_let)?,
+        None => {}
+      }
+      if self.options.language == Language::JavaScript && kind.is_none() {
+        self.validate_assignment_target(AssignmentOp::Assign, left)?;
+      }
+      self.advance()?;
+      // for-in 的右侧是 Expression，for-of 是 AssignmentExpression，都是 `[+In]`。
+      let right = if of {
+        self.assignment_expression()?
+      } else {
+        self.expression()?
+      };
+      self.expect_after_expression(TokenKind::RParen)?;
+      let body = self.loop_body()?;
+      let span = Span {
+        start,
+        end: self.ast.span(body).end,
+      };
+      let data = if of {
+        NodeData::ForOfStatement { left, right, body }
+      } else {
+        NodeData::ForInStatement { left, right, body }
+      };
+      return Ok(self.ast.add_node(data, span));
+    }
+
+    if let Some((declaration, Some(VariableKind::Const))) = init {
+      self.check_const_initializers(declaration)?;
+    }
+    let init = init.map(|(init, _)| init);
+    self.expect_after_expression(TokenKind::Semi)?;
+    let test = if self.current_token.kind == TokenKind::Semi {
+      None
+    } else {
+      Some(self.expression()?)
+    };
+    self.expect_after_expression(TokenKind::Semi)?;
+    let update = if self.current_token.kind == TokenKind::RParen {
+      None
+    } else {
+      Some(self.expression()?)
+    };
+    self.expect_after_expression(TokenKind::RParen)?;
+    let body = self.loop_body()?;
+    let span = Span {
+      start,
+      end: self.ast.span(body).end,
+    };
+    Ok(self.ast.add_node(
+      NodeData::ForStatement {
+        init,
+        test,
+        update,
+        body,
+      },
+      span,
+    ))
+  }
+
+  /// TypeScript 中 `for` 头部的 `using x`（显式资源管理，ES2026 未收录）。tsc 用
+  /// `nextTokenIsBindingIdentifierOrStartOfDestructuringOnSameLineDisallowOf` 判断：`using`
+  /// 之后同一行是名称（`of` 除外）、`{` 或 `[`。JavaScript 中 `using` 只是标识符。
+  fn at_using_declaration(&self) -> Result<bool, ParseError> {
+    if self.options.language != Language::TypeScript || !self.at_contextual_keyword("using") {
+      return Ok(false);
+    }
+    let next = self.peek_token()?;
+    if next.line_break_before {
+      return Ok(false);
+    }
+    Ok(match next.kind {
+      TokenKind::LBrace | TokenKind::LBracket => true,
+      TokenKind::Ident => self.ast.source_text(next.span) != "of",
+      kind => is_name_token(kind),
+    })
+  }
+
+  /// for-in/of 头部的声明（§14.7.5 `var ForBinding` 与 ForDeclaration）：恰好一个声明符，且不带
+  /// 初始化。tsc checker `checkGrammarForInOrForOfStatement` 报 TS1091/TS1188（多个声明符，位置
+  /// 是第二个声明符）与 TS1189/TS1190（初始化，位置是绑定名）。
+  ///
+  /// 例外是 Annex B.3.5：非严格 JavaScript 中 `for (var x = a in b)` 合法，报尚未支持。
+  fn check_for_in_of_declaration(
+    &self,
+    declaration: NodeId,
+    kind: VariableKind,
+    of: bool,
+  ) -> Result<(), ParseError> {
+    let NodeData::VariableDeclaration { declarations, .. } = self.ast.data(declaration) else {
+      unreachable!("for heads with a keyword are declarations");
+    };
+    let declarators = self.ast.children(declarations);
+    if let [_, second, ..] = declarators {
+      return Err(ParseError {
+        offset: self.ast.span(*second).start as usize,
+        kind: ParseErrorKind::ForInOfMultipleDeclarations,
+      });
+    }
+    let NodeData::VariableDeclarator {
+      binding,
+      initializer: Some(_),
+    } = self.ast.data(declarators[0])
+    else {
+      return Ok(());
+    };
+    let annex_b = !of
+      && kind == VariableKind::Var
+      && self.options.language == Language::JavaScript
+      && !self.name_context.strict;
+    Err(if annex_b {
+      ParseError {
+        offset: self.ast.span(binding).start as usize,
+        kind: ParseErrorKind::Unsupported(UnsupportedSyntax::ForInInitializer),
+      }
+    } else {
+      self.lexical_binding_error(binding, ParseErrorKind::ForInOfInitializer)
+    })
+  }
+
+  /// for-of 左侧表达式的 `[lookahead ∉ { let, async of }]`（§14.7.5）。tsc checker 的
+  /// `checkGrammarForInOrForOfStatement` 对左侧为标识符 `async` 报 TS1106；TS 始终严格，`let`
+  /// 已作为保留字被拒绝。括号中的 `(async)`、`(let)` 不受限制。
+  ///
+  /// 当前 token 是 `of`。`async of =>` 是 async 箭头函数（§15.9 要求 `async` 与参数之间不换行），
+  /// 报尚未支持。
+  fn check_for_of_left(&self, left: NodeId, starts_with_let: bool) -> Result<(), ParseError> {
+    let offset = self.ast.span(left).start as usize;
+    if starts_with_let {
+      return Err(ParseError {
+        offset,
+        kind: ParseErrorKind::ForOfLeftStartsWithLet,
+      });
+    }
+    if !self.is_async_identifier(left) {
+      return Ok(());
+    }
+    let of = self.current_token;
+    if !of.line_break_before && self.peek_token()?.kind == TokenKind::Arrow {
+      return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
+    }
+    Err(ParseError {
+      offset,
+      kind: ParseErrorKind::ForOfLeftIsAsync,
+    })
+  }
+
+  /// 普通 `for` 头部的 `const` 声明符都要有初始化（§14.3.1.1；tsc 的 TS1155）。
+  fn check_const_initializers(&self, declaration: NodeId) -> Result<(), ParseError> {
+    let NodeData::VariableDeclaration { declarations, .. } = self.ast.data(declaration) else {
+      unreachable!("const for heads are declarations");
+    };
+    for &declarator in self.ast.children(declarations) {
+      if let NodeData::VariableDeclarator {
+        binding,
+        initializer: None,
+      } = self.ast.data(declarator)
+      {
+        return Err(self.lexical_binding_error(binding, ParseErrorKind::MissingConstInitializer));
+      }
+    }
+    Ok(())
   }
 
   /// ES2026 §14.11 WithStatement：`with ( Expression ) Statement`。
@@ -1058,28 +1302,39 @@ impl Parser<'_, '_> {
   /// `tsc/internal/parser/parser.go` 的 `parseVariableStatement`。
   fn variable_declaration(&mut self, kind: VariableKind) -> Result<NodeId, ParseError> {
     let start = self.current_token.span.start;
+    let (declarations, last_end) = self.declaration_list(kind, false)?;
+    let end = self.statement_semicolon()?.unwrap_or(last_end);
+    Ok(self.ast.add_node(
+      NodeData::VariableDeclaration { kind, declarations },
+      Span { start, end },
+    ))
+  }
+
+  /// 跳过 `var`、`let` 或 `const`，解析逗号分隔的声明符，返回声明符列表和最后一个声明符的
+  /// 结束位置。不消费结尾的分号。
+  ///
+  /// `for_head` 为真时位于 `for` 头部：`const` 缺少初始化的检查留给调用方，因为 for-in/of 的
+  /// 声明不能有初始化（见 [`Self::for_statement`]）。
+  fn declaration_list(
+    &mut self,
+    kind: VariableKind,
+    for_head: bool,
+  ) -> Result<(NodeRange, u32), ParseError> {
     self.advance()?;
     // Future initializers, such as function bodies and object literals, will
     // append their own child lists. Collect the siblings here and append them
     // to extras together once the list is complete.
     let top = self.list_scratch.len();
     let last = loop {
-      let declarator = self.variable_declarator(kind)?;
+      let declarator = self.variable_declarator(kind, for_head)?;
       self.list_scratch.push(declarator);
       if self.current_token.kind != TokenKind::Comma {
         break declarator;
       }
       self.advance()?;
     };
-    let declarations = self.flush_list(top);
-    let end = match self.statement_semicolon()? {
-      Some(end) => end,
-      None => self.ast.span(last).end,
-    };
-    Ok(self.ast.add_node(
-      NodeData::VariableDeclaration { kind, declarations },
-      Span { start, end },
-    ))
+    let last_end = self.ast.span(last).end;
+    Ok((self.flush_list(top), last_end))
   }
 
   /// 一个声明符：绑定名和可选的初始化。
@@ -1088,7 +1343,11 @@ impl Parser<'_, '_> {
   /// `l\u0065t` 同样拒绝），`const` 必须有初始化。tsc 由 `tsc/internal/checker/grammarchecks.go`
   /// 的 `checkGrammarNameInLetOrConstDeclarations`（TS2480）和 `checkGrammarVariableDeclaration`
   /// （TS1155）报告；TypeScript 始终是严格模式，`let` 作名称先由名称校验报保留字。
-  fn variable_declarator(&mut self, kind: VariableKind) -> Result<NodeId, ParseError> {
+  fn variable_declarator(
+    &mut self,
+    kind: VariableKind,
+    for_head: bool,
+  ) -> Result<NodeId, ParseError> {
     if matches!(
       self.current_token.kind,
       TokenKind::LBrace | TokenKind::LBracket
@@ -1109,7 +1368,7 @@ impl Parser<'_, '_> {
     let initializer = if self.current_token.kind == TokenKind::Equal {
       self.advance()?;
       Some(self.assignment_expression()?)
-    } else if kind == VariableKind::Const {
+    } else if kind == VariableKind::Const && !for_head {
       return Err(self.lexical_binding_error(binding, ParseErrorKind::MissingConstInitializer));
     } else {
       None

@@ -428,6 +428,27 @@ pub enum NodeData {
     param: Option<NodeId>,
     body: NodeId,
   },
+  /// `for (init; test; update) body`（ES2026 §14.7.4）。`init` 是 VariableDeclaration 节点或
+  /// 表达式；三项都可以省略。
+  ForStatement {
+    init: Option<NodeId>,
+    test: Option<NodeId>,
+    update: Option<NodeId>,
+    body: NodeId,
+  },
+  /// `for (left in right) body`（ES2026 §14.7.5）。`left` 是只有一个声明符且没有初始值的
+  /// VariableDeclaration 节点，或者赋值目标表达式。
+  ForInStatement {
+    left: NodeId,
+    right: NodeId,
+    body: NodeId,
+  },
+  /// `for (left of right) body`（ES2026 §14.7.5），`left` 与 ForInStatement 相同。
+  ForOfStatement {
+    left: NodeId,
+    right: NodeId,
+    body: NodeId,
+  },
 }
 
 // 扁平 AST 的每个节点都存一份 NodeData，最大的变体决定所有节点的大小。

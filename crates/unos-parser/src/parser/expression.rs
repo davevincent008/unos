@@ -125,6 +125,19 @@ impl Parser<'_, '_> {
     result
   }
 
+  /// 在 `[+In]` 上下文中运行 `parse`，结束后恢复外层的 [`Parser::in_disallowed`]。
+  ///
+  /// 只有 `for` 头部会把它设为 `true`；其余位置原本就是 `[+In]`，这里只多一次读写。
+  pub(super) fn with_in_allowed<T>(
+    &mut self,
+    parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+  ) -> Result<T, ParseError> {
+    let outer = std::mem::replace(&mut self.in_disallowed, false);
+    let result = parse(self);
+    self.in_disallowed = outer;
+    result
+  }
+
   fn binary_expression(&mut self, min_bp: u8, binary_parent: bool) -> Result<NodeId, ParseError> {
     let mut left = self.prefix()?;
     loop {
@@ -135,7 +148,12 @@ impl Parser<'_, '_> {
         self.current_token = self.lexer.rescan_greater_than(self.current_token);
       }
       let kind = self.current_token.kind;
-      let Some((operator, left_bp, right_bp)) = Self::infix_binding_power(kind) else {
+      // `[~In]` 中 `in` 不是运算符，二元运算链在它之前结束（见 `Parser::in_disallowed`）。
+      let operator = match Self::infix_binding_power(kind) {
+        Some((BinaryOp::In, ..)) if self.in_disallowed => None,
+        operator => operator,
+      };
+      let Some((operator, left_bp, right_bp)) = operator else {
         // 二元运算链到此结束。条件、赋值和逗号的优先级都低于全部二元运算符，
         // 只在这个分支里判断，不增加二元运算链的开销。
         if kind == TokenKind::Arrow {
@@ -236,7 +254,8 @@ impl Parser<'_, '_> {
     {
       return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
     }
-    let consequent = self.assignment_expression()?;
+    // ConditionalExpression 的 `?` 分支是 AssignmentExpression[+In]，`:` 分支沿用外层参数。
+    let consequent = self.with_in_allowed(Self::assignment_expression)?;
     self.expect_after_expression(TokenKind::Colon)?;
     let alternate = self.assignment_expression()?;
     let span = Span {
@@ -513,7 +532,7 @@ impl Parser<'_, '_> {
   /// - TypeScript：binder.go 的 `checkStrictModeBinaryExpression` 只对直接作左侧的 `eval`、
   ///   `arguments` 报 TS1100；`1 = 2`、`f() = 1`、`(a + b) = 1` 的 TS2364 由 checker 的
   ///   `checkReferenceExpression` 报告，不是语法诊断。
-  fn validate_assignment_target(
+  pub(super) fn validate_assignment_target(
     &self,
     operator: AssignmentOp,
     left: NodeId,
@@ -677,7 +696,7 @@ impl Parser<'_, '_> {
   /// （`parseElementAccessExpressionRest`）。
   fn computed_member(&mut self, object: NodeId) -> Result<NodeId, ParseError> {
     self.expect(TokenKind::LBracket)?;
-    let property = self.expression()?;
+    let property = self.with_in_allowed(Self::expression)?;
     let end = self.expect_after_expression(TokenKind::RBracket)?.end;
     let span = Span {
       start: self.ast.span(object).start,
@@ -695,7 +714,7 @@ impl Parser<'_, '_> {
     self.expect(TokenKind::LParen)?;
     let top = self.list_scratch.len();
     let end = self
-      .call_arguments()
+      .with_in_allowed(Self::call_arguments)
       .map_err(|error| self.async_arrow_head_error(callee, error))?;
     let arguments = self.flush_list(top);
     let span = Span {
@@ -751,7 +770,7 @@ impl Parser<'_, '_> {
   }
 
   /// `id` 是否为未转义拼写的标识符 `async`；含转义的拼写不是 `async`（ES2026 §5.1.5）。
-  fn is_async_identifier(&self, id: NodeId) -> bool {
+  pub(super) fn is_async_identifier(&self, id: NodeId) -> bool {
     matches!(
       self.ast.data(id),
       NodeData::Identifier { text: text @ TextRef::Source(_) } if self.ast.text(text) == "async"
@@ -771,14 +790,20 @@ impl Parser<'_, '_> {
         if self.options.language == Language::TypeScript && self.at_modifier_arrow_parameter() {
           return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
         }
-        // 与 `self.expression()` 等价，只是逗号链由这里接上，以便检查后续参数。
-        let first = self.expression_bp(SEQUENCE_ITEM_BINDING_POWER, false)?;
-        let expression = if self.current_token.kind == TokenKind::Comma {
-          self.sequence(first, true)?
-        } else {
-          first
-        };
-        let end = self.expect_after_expression(TokenKind::RParen)?.end;
+        // 与 `self.expression()` 等价，只是逗号链由这里接上，以便检查后续参数。括号内是
+        // Expression[+In]。
+        let (expression, end) = self.with_in_allowed(|parser| {
+          let first = parser.expression_bp(SEQUENCE_ITEM_BINDING_POWER, false)?;
+          let expression = if parser.current_token.kind == TokenKind::Comma {
+            parser.sequence(first, true)?
+          } else {
+            first
+          };
+          Ok((
+            expression,
+            parser.expect_after_expression(TokenKind::RParen)?.end,
+          ))
+        })?;
         Ok(self.ast.add_node(
           NodeData::ParenthesizedExpression { expression },
           Span { start, end },

@@ -74,6 +74,9 @@ const TAG = Object.freeze({
     TryStatement: 37,
     CatchClause: 38,
     WithStatement: 39,
+    ForStatement: 40,
+    ForInStatement: 41,
+    ForOfStatement: 42,
 });
 const NO_NODE = 0xffff_ffff;
 // ignoreBOM: true keeps a leading U+FEFF; by default every decode() call strips it as a BOM.
@@ -438,6 +441,26 @@ function walk(id, depth = 0) {
             emit(pad + "WithStatement");
             walk(field(id, 0), depth + 1);
             walk(field(id, 1), depth + 1);
+            break;
+        case TAG.ForStatement: {
+            emit(pad + "ForStatement");
+            const labels = ["Init:", "Test:", "Update:"];
+            for (let slot = 0; slot < 3; slot++) {
+                const part = field(id, slot);
+                if (part !== NO_NODE) {
+                    emit(pad + "  " + labels[slot]);
+                    walk(part, depth + 2);
+                }
+            }
+            walk(field(id, 3), depth + 1);
+            break;
+        }
+        case TAG.ForInStatement:
+        case TAG.ForOfStatement:
+            emit(pad + (tag === TAG.ForInStatement ? "ForInStatement" : "ForOfStatement"));
+            walk(field(id, 0), depth + 1);
+            walk(field(id, 1), depth + 1);
+            walk(field(id, 2), depth + 1);
             break;
         default:
             throw new Error(`unknown tag ${tag}`);

@@ -436,6 +436,30 @@ fn encodes_with_statement_object_and_body() {
 }
 
 #[test]
+fn encodes_for_statements_with_no_node_for_absent_parts() {
+  let arena = Bump::new();
+  let record = |bytes: &[u8], id: usize| -> [u32; 9] {
+    std::array::from_fn(|i| read_u32(bytes, 24 + id * 36 + i * 4))
+  };
+  // 节点 0、1 是 `a` 和空语句 `;`，节点 2 是 ForStatement。
+  let bytes = parse("for (; a;) ;", &arena)
+    .unwrap()
+    .to_wire_bytes()
+    .unwrap();
+  assert_eq!(
+    record(&bytes, 2),
+    [40, 0, 12, u32::MAX, 0, u32::MAX, 1, 0, 0]
+  );
+  // 节点 0–3 是 `x`、`o`、`;` 与 ForInStatement；4–7 是 `y`、`p`、`;` 与 ForOfStatement。
+  let bytes = parse("for (x in o) ; for (y of p) ;", &arena)
+    .unwrap()
+    .to_wire_bytes()
+    .unwrap();
+  assert_eq!(record(&bytes, 3), [41, 0, 14, 0, 1, 2, 0, 0, 0]);
+  assert_eq!(record(&bytes, 7), [42, 15, 29, 4, 5, 6, 0, 0, 0]);
+}
+
+#[test]
 fn readme_wire_tables_list_every_tag() {
   // README.md and README.zh-CN.md document the wire contract; keep their tag tables in sync
   // with `WireTag`, the single source of tag numbers.

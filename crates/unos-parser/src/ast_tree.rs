@@ -340,6 +340,33 @@ impl fmt::Debug for NodeTree<'_, '_, '_> {
         .field("param", &param.map(node))
         .field("body", &node(body))
         .finish(),
+      NodeData::ForStatement {
+        init,
+        test,
+        update,
+        body,
+      } => f
+        .debug_struct("ForStatement")
+        .field("span", &span)
+        .field("init", &init.map(node))
+        .field("test", &test.map(node))
+        .field("update", &update.map(node))
+        .field("body", &node(body))
+        .finish(),
+      NodeData::ForInStatement { left, right, body } => f
+        .debug_struct("ForInStatement")
+        .field("span", &span)
+        .field("left", &node(left))
+        .field("right", &node(right))
+        .field("body", &node(body))
+        .finish(),
+      NodeData::ForOfStatement { left, right, body } => f
+        .debug_struct("ForOfStatement")
+        .field("span", &span)
+        .field("left", &node(left))
+        .field("right", &node(right))
+        .field("body", &node(body))
+        .finish(),
     }
   }
 }

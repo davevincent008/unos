@@ -157,6 +157,7 @@ pub fn parse_with_options<'src, 'arena>(
     label_base: 0,
     in_iteration: false,
     in_switch: false,
+    in_disallowed: false,
     options,
     depth: 0,
   };
@@ -166,6 +167,10 @@ pub fn parse_with_options<'src, 'arena>(
   Ok(parser.ast)
 }
 
+#[expect(
+  clippy::struct_excessive_bools,
+  reason = "各上下文标志在函数边界、循环、switch 与 for 头部分别保存和恢复，彼此独立"
+)]
 struct Parser<'src, 'arena> {
   lexer: Lexer<'src>,
   /// lexer提供的最新Token
@@ -199,6 +204,10 @@ struct Parser<'src, 'arena> {
   in_iteration: bool,
   /// 是否位于 `switch` 的 CaseBlock 内、且中间没有函数边界：不带标签的 `break` 此时也合法
   in_switch: bool,
+  /// 是否在 `[~In]` 上下文中（ES2026 §5.1.5 文法参数）：`for` 头部的初始化项不把 `in` 当作
+  /// 二元运算符，留给 for-in。括号、实参、计算成员和条件表达式的 `?` 分支恢复为 `[+In]`，
+  /// 见 [`Self::with_in_allowed`]。
+  in_disallowed: bool,
   options: ParseOptions,
   /// 当前表达式与嵌套语句的层数，不超过 `options.max_nesting_depth`
   depth: u32,

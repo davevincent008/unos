@@ -64,4 +64,7 @@ wire_tags! {
   TryStatement = 37,
   CatchClause = 38,
   WithStatement = 39,
+  ForStatement = 40,
+  ForInStatement = 41,
+  ForOfStatement = 42,
 }
