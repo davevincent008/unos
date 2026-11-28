@@ -137,6 +137,14 @@ fn build_workloads() -> Vec<Workload> {
     "a: b: c: while (f) { block: { if (g) break block; continue a; } }\n",
   )
   .repeat(10_000);
+  // 每个 `case` 测试表达式之后按 `:` 结束子句语句列表；CaseBlock 是一个词法作用域，JavaScript
+  // 在 `}` 处查重（含跨子句的 `let`），`break` 同时检查循环与 `switch` 上下文。TypeScript
+  // 不记录声明名，用同一输入对照。
+  let switches = concat!(
+    "switch (a) { case 1: case 2: f(); break; case b + c: let d = e; g(d); break; default: h(); }\n",
+    "while (i) switch (j) { case k: continue; default: { break; } }\n",
+  )
+  .repeat(10_000);
   vec![
     Workload {
       name: "arithmetic-js",
@@ -270,6 +278,16 @@ fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "labels-ts",
       source: labels,
+      options: typescript,
+    },
+    Workload {
+      name: "switch-js",
+      source: switches.clone(),
+      options: javascript,
+    },
+    Workload {
+      name: "switch-ts",
+      source: switches,
       options: typescript,
     },
     Workload {
