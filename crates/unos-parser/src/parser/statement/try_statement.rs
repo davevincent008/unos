@@ -1,5 +1,5 @@
 use super::StatementList;
-use crate::ast::{NodeData, NodeId, Span, VariableKind};
+use crate::ast::{NodeData, NodeId, VariableKind};
 use crate::parser::{NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
 
 impl Parser<'_, '_> {
@@ -26,15 +26,13 @@ impl Parser<'_, '_> {
       } else {
         None
       };
-      let last = finalizer.or(handler).unwrap_or(block);
-      let end = parser.ast.span(last).end;
-      Ok(parser.ast.add_node(
+      Ok(parser.finish(
+        start,
         NodeData::TryStatement {
           block,
           handler,
           finalizer,
         },
-        Span { start, end },
       ))
     })
   }
@@ -75,12 +73,7 @@ impl Parser<'_, '_> {
       None
     };
     let body = self.catch_block(param)?;
-    let end = self.ast.span(body).end;
-    Ok(
-      self
-        .ast
-        .add_node(NodeData::CatchClause { param, body }, Span { start, end }),
-    )
+    Ok(self.finish(start, NodeData::CatchClause { param, body }))
   }
 
   /// catch 的块：与 [`Self::block_statement`] 相同，结束时另外检查与参数 `param` 的冲突。
@@ -97,13 +90,9 @@ impl Parser<'_, '_> {
         parser.check_catch_parameter_lexical(param, top)?;
       }
       parser.exit_catch_scope(scope, param)?;
-      let end = parser.expect(TokenKind::RBrace)?.end;
+      parser.expect(TokenKind::RBrace)?;
       let body = parser.flush_list(top);
-      Ok(
-        parser
-          .ast
-          .add_node(NodeData::BlockStatement { body }, Span { start, end }),
-      )
+      Ok(parser.finish(start, NodeData::BlockStatement { body }))
     })
   }
 

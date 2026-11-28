@@ -1,5 +1,5 @@
 use super::StatementList;
-use crate::ast::{NodeData, NodeId, NodeRange, Span};
+use crate::ast::{NodeData, NodeId, NodeRange};
 use crate::parser::{Context, ParseError, ParseErrorKind, Parser, TokenKind};
 
 impl Parser<'_, '_> {
@@ -20,16 +20,16 @@ impl Parser<'_, '_> {
   pub(super) fn switch_statement(&mut self) -> Result<NodeId, ParseError> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::Switch)?.start;
-      let (discriminant, _) = parser.parenthesized_condition()?;
+      let discriminant = parser.parenthesized_condition()?;
       parser.expect(TokenKind::LBrace)?;
       let cases = parser.with_context(parser.context.with(Context::SWITCH), Self::case_block)?;
-      let end = parser.expect(TokenKind::RBrace)?.end;
-      Ok(parser.ast.add_node(
+      parser.expect(TokenKind::RBrace)?;
+      Ok(parser.finish(
+        start,
         NodeData::SwitchStatement {
           discriminant,
           cases,
         },
-        Span { start, end },
       ))
     })
   }
@@ -41,12 +41,12 @@ impl Parser<'_, '_> {
     let mut has_default = false;
     loop {
       let keyword = self.current_token;
-      let (test, colon_end) = match keyword.kind {
+      let test = match keyword.kind {
         TokenKind::Case => {
           self.advance()?;
           let test = self.expression()?;
-          let colon = self.expect_after_expression(TokenKind::Colon)?;
-          (Some(test), colon.end)
+          self.expect_after_expression(TokenKind::Colon)?;
+          Some(test)
         }
         TokenKind::Default => {
           if has_default {
@@ -54,7 +54,8 @@ impl Parser<'_, '_> {
           }
           has_default = true;
           self.advance()?;
-          (None, self.expect(TokenKind::Colon)?.end)
+          self.expect(TokenKind::Colon)?;
+          None
         }
         TokenKind::RBrace => break,
         found => {
@@ -64,19 +65,13 @@ impl Parser<'_, '_> {
           }));
         }
       };
-      // 空子句结束于 `:`。
+      // 子句结束于最后一条语句；空子句结束于 `:`。
       let statements = self.list_scratch.len();
       self.statement_list(StatementList::CaseClause)?;
-      let end = self.list_scratch[statements..]
-        .last()
-        .map_or(colon_end, |&last| self.ast.span(last).end);
       let consequent = self.flush_list(statements);
-      let clause = self.ast.add_node(
+      let clause = self.finish(
+        keyword.span.start,
         NodeData::SwitchCase { test, consequent },
-        Span {
-          start: keyword.span.start,
-          end,
-        },
       );
       self.list_scratch.push(clause);
     }

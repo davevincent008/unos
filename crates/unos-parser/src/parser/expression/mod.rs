@@ -180,17 +180,13 @@ impl Parser<'_, '_> {
       if matches!(operator, BinaryOp::NullishCoalesce | BinaryOp::LogicalOr) {
         self.check_nullish_mixing(operator, left, right, min_bp, binary_parent)?;
       }
-      let span = Span {
-        start: self.ast.span(left).start,
-        end: self.ast.span(right).end,
-      };
-      left = self.ast.add_node(
+      left = self.finish(
+        self.ast.span(left).start,
         NodeData::BinaryExpression {
           operator,
           left,
           right,
         },
-        span,
       );
     }
 
@@ -225,17 +221,13 @@ impl Parser<'_, '_> {
     self.validate_assignment_target(operator, left)?;
     self.advance()?;
     let right = self.expression_bp(ASSIGNMENT_BINDING_POWER, true)?;
-    let span = Span {
-      start: self.ast.span(left).start,
-      end: self.ast.span(right).end,
-    };
-    Ok(self.ast.add_node(
+    Ok(self.finish(
+      self.ast.span(left).start,
       NodeData::AssignmentExpression {
         operator,
         left,
         right,
       },
-      span,
     ))
   }
 
@@ -258,17 +250,13 @@ impl Parser<'_, '_> {
     let consequent = self.with_in_allowed(Self::assignment_expression)?;
     self.expect_after_expression(TokenKind::Colon)?;
     let alternate = self.assignment_expression()?;
-    let span = Span {
-      start: self.ast.span(test).start,
-      end: self.ast.span(alternate).end,
-    };
-    Ok(self.ast.add_node(
+    Ok(self.finish(
+      self.ast.span(test).start,
       NodeData::ConditionalExpression {
         test,
         consequent,
         alternate,
       },
-      span,
     ))
   }
 
@@ -282,7 +270,6 @@ impl Parser<'_, '_> {
   fn sequence(&mut self, first: NodeId, in_parentheses: bool) -> Result<NodeId, ParseError> {
     let top = self.list_scratch.len();
     self.list_scratch.push(first);
-    let mut last = first;
     while self.current_token.kind == TokenKind::Comma {
       self.advance()?;
       if in_parentheses && self.is_ts() && self.at_modifier_arrow_parameter() {
@@ -296,19 +283,12 @@ impl Parser<'_, '_> {
         self.list_scratch.truncate(top);
         return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
       }
-      last = self.expression_bp(ASSIGNMENT_BINDING_POWER, true)?;
-      self.list_scratch.push(last);
+      let item = self.expression_bp(ASSIGNMENT_BINDING_POWER, true)?;
+      self.list_scratch.push(item);
     }
-    let span = Span {
-      start: self.ast.span(first).start,
-      end: self.ast.span(last).end,
-    };
+    let start = self.ast.span(first).start;
     let expressions = self.flush_list(top);
-    Ok(
-      self
-        .ast
-        .add_node(NodeData::SequenceExpression { expressions }, span),
-    )
+    Ok(self.finish(start, NodeData::SequenceExpression { expressions }))
   }
 
   /// 拒绝未加括号的 `??` 与 `||`、`&&` 混用，只在解析完 `??` 或 `||` 的右操作数之后调用。
@@ -413,15 +393,7 @@ impl Parser<'_, '_> {
     if operator == UnaryOp::Delete && self.strict() {
       self.validate_delete_operand(argument)?;
     }
-    let span = Span {
-      start,
-      end: self.ast.span(argument).end,
-    };
-    Ok(
-      self
-        .ast
-        .add_node(NodeData::UnaryExpression { operator, argument }, span),
-    )
+    Ok(self.finish(start, NodeData::UnaryExpression { operator, argument }))
   }
 
   /// 严格代码中 `delete` 的操作数不能是标识符引用，只在严格代码中调用。
@@ -669,15 +641,10 @@ impl Parser<'_, '_> {
       });
     }
     let property = self.identifier(NameRole::IdentifierName)?;
-    let span = Span {
-      start: self.ast.span(object).start,
-      end: token.span.end,
-    };
-    Ok(
-      self
-        .ast
-        .add_node(NodeData::StaticMemberExpression { object, property }, span),
-    )
+    Ok(self.finish(
+      self.ast.span(object).start,
+      NodeData::StaticMemberExpression { object, property },
+    ))
   }
 
   /// `object [ Expression ]`。空的 `a[]` 是语法错误，tsc 报 TS1011
@@ -685,14 +652,10 @@ impl Parser<'_, '_> {
   fn computed_member(&mut self, object: NodeId) -> Result<NodeId, ParseError> {
     self.expect(TokenKind::LBracket)?;
     let property = self.with_in_allowed(Self::expression)?;
-    let end = self.expect_after_expression(TokenKind::RBracket)?.end;
-    let span = Span {
-      start: self.ast.span(object).start,
-      end,
-    };
-    Ok(self.ast.add_node(
+    self.expect_after_expression(TokenKind::RBracket)?;
+    Ok(self.finish(
+      self.ast.span(object).start,
       NodeData::ComputedMemberExpression { object, property },
-      span,
     ))
   }
 
@@ -701,23 +664,18 @@ impl Parser<'_, '_> {
   fn call(&mut self, callee: NodeId) -> Result<NodeId, ParseError> {
     self.expect(TokenKind::LParen)?;
     let top = self.list_scratch.len();
-    let end = self
+    self
       .with_in_allowed(Self::call_arguments)
       .map_err(|error| self.async_arrow_head_error(callee, error))?;
     let arguments = self.flush_list(top);
-    let span = Span {
-      start: self.ast.span(callee).start,
-      end,
-    };
-    Ok(
-      self
-        .ast
-        .add_node(NodeData::CallExpression { callee, arguments }, span),
-    )
+    Ok(self.finish(
+      self.ast.span(callee).start,
+      NodeData::CallExpression { callee, arguments },
+    ))
   }
 
-  /// 把实参压入 `list_scratch`，消费 `)` 并返回它的结束位置。
-  fn call_arguments(&mut self) -> Result<u32, ParseError> {
+  /// 把实参压入 `list_scratch`，消费 `)`。
+  fn call_arguments(&mut self) -> Result<(), ParseError> {
     while self.current_token.kind != TokenKind::RParen {
       let argument = self.assignment_expression()?;
       self.list_scratch.push(argument);
@@ -726,7 +684,8 @@ impl Parser<'_, '_> {
       }
       self.advance()?;
     }
-    Ok(self.expect_after_expression(TokenKind::RParen)?.end)
+    self.expect_after_expression(TokenKind::RParen)?;
+    Ok(())
   }
 
   /// `id` 是否为未转义拼写的标识符 `async`；含转义的拼写不是 `async`（ES2026 §5.1.5）。
@@ -752,22 +711,17 @@ impl Parser<'_, '_> {
         }
         // 与 `self.expression()` 等价，只是逗号链由这里接上，以便检查后续参数。括号内是
         // Expression[+In]。
-        let (expression, end) = self.with_in_allowed(|parser| {
+        let expression = self.with_in_allowed(|parser| {
           let first = parser.expression_bp(SEQUENCE_ITEM_BINDING_POWER, false)?;
           let expression = if parser.current_token.kind == TokenKind::Comma {
             parser.sequence(first, true)?
           } else {
             first
           };
-          Ok((
-            expression,
-            parser.expect_after_expression(TokenKind::RParen)?.end,
-          ))
+          parser.expect_after_expression(TokenKind::RParen)?;
+          Ok(expression)
         })?;
-        Ok(self.ast.add_node(
-          NodeData::ParenthesizedExpression { expression },
-          Span { start, end },
-        ))
+        Ok(self.finish(start, NodeData::ParenthesizedExpression { expression }))
       }
 
       TokenKind::True | TokenKind::False => {

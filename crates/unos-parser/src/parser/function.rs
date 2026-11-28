@@ -2,7 +2,7 @@ use super::{
   Context, NameRole, ParseError, ParseErrorKind, Parser, SourceType, StatementList, TokenKind,
   UnsupportedSyntax, is_name_token, validate_name,
 };
-use crate::ast::{NodeData, NodeId, NodeRange, Span};
+use crate::ast::{NodeData, NodeId, NodeRange};
 
 /// 检查参数重名时，不超过这个长度的参数列表逐对比较，更长的列表改用排序。
 ///
@@ -27,14 +27,14 @@ impl Parser<'_, '_> {
     if self.current_token.kind == TokenKind::Less && self.is_ts() {
       return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
     }
-    let (parameters, body, end) = self.in_function(Self::parameters_and_body)?;
-    Ok(self.ast.add_node(
+    let (parameters, body) = self.in_function(Self::parameters_and_body)?;
+    Ok(self.finish(
+      start,
       NodeData::FunctionDeclaration {
         name,
         parameters,
         body,
       },
-      Span { start, end },
     ))
   }
 
@@ -59,8 +59,8 @@ impl Parser<'_, '_> {
     result
   }
 
-  /// 解析 `(参数) { 函数体 }`，返回参数列表、函数体语句列表和右花括号的结束位置。
-  fn parameters_and_body(&mut self) -> Result<(NodeRange, NodeRange, u32), ParseError> {
+  /// 解析 `(参数) { 函数体 }`，返回参数列表和函数体语句列表。
+  fn parameters_and_body(&mut self) -> Result<(NodeRange, NodeRange), ParseError> {
     self.expect(TokenKind::LParen)?;
     let typescript = self.is_ts();
     let top = self.list_scratch.len();
@@ -118,9 +118,9 @@ impl Parser<'_, '_> {
     // 参数列表已截断回 top，函数体从同一位置开始收集。
     self.statement_list(StatementList::FunctionBody)?;
     self.exit_function_scope(scope)?;
-    let end = self.expect(TokenKind::RBrace)?.end;
+    self.expect(TokenKind::RBrace)?;
     let body = self.flush_list(top);
-    Ok((parameters, body, end))
+    Ok((parameters, body))
   }
 
   /// 严格模式代码中，参数列表 `list_scratch[top..]` 不能有重名（ES2026 §15.2.1 把

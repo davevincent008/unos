@@ -1,4 +1,4 @@
-use crate::ast::{NodeData, NodeId, NodeRange, Span, VariableKind};
+use crate::ast::{NodeData, NodeId, NodeRange, VariableKind};
 use crate::parser::{NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
 
 impl Parser<'_, '_> {
@@ -10,18 +10,12 @@ impl Parser<'_, '_> {
   /// `tsc/internal/parser/parser.go` 的 `parseVariableStatement`。
   pub(super) fn variable_declaration(&mut self, kind: VariableKind) -> Result<NodeId, ParseError> {
     let start = self.current_token.span.start;
-    let (declarations, last) = self.declaration_list(kind, false)?;
-    let end = match self.statement_semicolon()? {
-      Some(end) => end,
-      None => self.ast.span(last).end,
-    };
-    Ok(self.ast.add_node(
-      NodeData::VariableDeclaration { kind, declarations },
-      Span { start, end },
-    ))
+    let declarations = self.declaration_list(kind, false)?;
+    self.statement_semicolon()?;
+    Ok(self.finish(start, NodeData::VariableDeclaration { kind, declarations }))
   }
 
-  /// 跳过 `var`、`let` 或 `const`，解析逗号分隔的声明符，返回声明符列表和最后一个声明符。
+  /// 跳过 `var`、`let` 或 `const`，解析逗号分隔的声明符，返回声明符列表。
   /// 不消费结尾的分号。
   ///
   /// `for_head` 为真时位于 `for` 头部：`const` 缺少初始化的检查留给调用方，因为 for-in/of 的
@@ -30,21 +24,21 @@ impl Parser<'_, '_> {
     &mut self,
     kind: VariableKind,
     for_head: bool,
-  ) -> Result<(NodeRange, NodeId), ParseError> {
+  ) -> Result<NodeRange, ParseError> {
     self.advance()?;
     // Future initializers, such as function bodies and object literals, will
     // append their own child lists. Collect the siblings here and append them
     // to extras together once the list is complete.
     let top = self.list_scratch.len();
-    let last = loop {
+    loop {
       let declarator = self.variable_declarator(kind, for_head)?;
       self.list_scratch.push(declarator);
       if self.current_token.kind != TokenKind::Comma {
-        break declarator;
+        break;
       }
       self.advance()?;
-    };
-    Ok((self.flush_list(top), last))
+    }
+    Ok(self.flush_list(top))
   }
 
   /// 一个声明符：绑定名和可选的初始化。
@@ -64,6 +58,7 @@ impl Parser<'_, '_> {
     ) {
       return Err(self.unsupported(UnsupportedSyntax::BindingPattern));
     }
+    let start = self.current_token.span.start;
     let binding = self.identifier(NameRole::Binding)?;
     let lexical = kind != VariableKind::Var;
     if lexical && self.binding_is_let(binding) {
@@ -73,7 +68,6 @@ impl Parser<'_, '_> {
     if self.is_ts() && self.current_token.kind == TokenKind::Colon {
       return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
     }
-    let binding_span = self.ast.span(binding);
     let initializer = if self.current_token.kind == TokenKind::Equal {
       self.advance()?;
       Some(self.assignment_expression()?)
@@ -82,15 +76,11 @@ impl Parser<'_, '_> {
     } else {
       None
     };
-    let end = initializer.map_or(binding_span.end, |id| self.ast.span(id).end);
-    Ok(self.ast.add_node(
+    Ok(self.finish(
+      start,
       NodeData::VariableDeclarator {
         binding,
         initializer,
-      },
-      Span {
-        start: binding_span.start,
-        end,
       },
     ))
   }

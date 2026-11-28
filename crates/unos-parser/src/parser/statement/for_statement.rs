@@ -1,4 +1,4 @@
-use crate::ast::{AssignmentOp, NodeData, NodeId, Span, VariableKind};
+use crate::ast::{AssignmentOp, NodeData, NodeId, VariableKind};
 use crate::parser::{
   Context, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
 };
@@ -58,14 +58,11 @@ impl Parser<'_, '_> {
       self.context.with(Context::DISALLOW_IN),
       |parser| match kind {
         Some(kind) => {
-          let (declarations, last) = parser.declaration_list(kind, true)?;
-          let span = Span {
-            start: head_start,
-            end: parser.ast.span(last).end,
-          };
-          let declaration = parser
-            .ast
-            .add_node(NodeData::VariableDeclaration { kind, declarations }, span);
+          let declarations = parser.declaration_list(kind, true)?;
+          let declaration = parser.finish(
+            head_start,
+            NodeData::VariableDeclaration { kind, declarations },
+          );
           Ok(Some((declaration, Some(kind))))
         }
         None if parser.current_token.kind == TokenKind::Semi => Ok(None),
@@ -94,16 +91,12 @@ impl Parser<'_, '_> {
       };
       self.expect_after_expression(TokenKind::RParen)?;
       let body = self.loop_body()?;
-      let span = Span {
-        start,
-        end: self.ast.span(body).end,
-      };
       let data = if of {
         NodeData::ForOfStatement { left, right, body }
       } else {
         NodeData::ForInStatement { left, right, body }
       };
-      return Ok(self.ast.add_node(data, span));
+      return Ok(self.finish(start, data));
     }
 
     if let Some((declaration, Some(VariableKind::Const))) = init {
@@ -124,18 +117,14 @@ impl Parser<'_, '_> {
     };
     self.expect_after_expression(TokenKind::RParen)?;
     let body = self.loop_body()?;
-    let span = Span {
+    Ok(self.finish(
       start,
-      end: self.ast.span(body).end,
-    };
-    Ok(self.ast.add_node(
       NodeData::ForStatement {
         init,
         test,
         update,
         body,
       },
-      span,
     ))
   }
 

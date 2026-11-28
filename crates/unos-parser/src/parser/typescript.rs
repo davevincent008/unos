@@ -2,7 +2,7 @@ use super::{
   Context, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
   is_name_token,
 };
-use crate::ast::{KeywordTypeKind, NodeData, NodeId, Span};
+use crate::ast::{KeywordTypeKind, NodeData, NodeId};
 use crate::parser::Token;
 use crate::parser::lexer::Lexer;
 
@@ -384,12 +384,9 @@ impl Parser<'_, '_> {
       let member = self.property_signature()?;
       self.list_scratch.push(member);
     }
-    let end = self.expect(TokenKind::RBrace)?.end;
+    self.expect(TokenKind::RBrace)?;
     let members = self.flush_list(top);
-    Ok(self.ast.add_node(
-      NodeData::InterfaceDeclaration { name, members },
-      Span { start, end },
-    ))
+    Ok(self.finish(start, NodeData::InterfaceDeclaration { name, members }))
   }
 
   fn property_signature(&mut self) -> Result<NodeId, ParseError> {
@@ -429,28 +426,19 @@ impl Parser<'_, '_> {
     ) {
       return Err(self.unsupported(UnsupportedSyntax::Type));
     }
-    let type_end = self.ast.span(ty).end;
-    let end = match self.current_token.kind {
-      TokenKind::Comma | TokenKind::Semi => {
-        let end = self.current_token.span.end;
-        self.advance()?;
-        end
-      }
-      TokenKind::RBrace | TokenKind::Eof => type_end,
-      _ if self.current_token.line_break_before => type_end,
+    // 显式的分隔符计入成员；靠 `}`、源码末尾或换行分隔时成员结束于类型。
+    match self.current_token.kind {
+      TokenKind::Comma | TokenKind::Semi => self.advance()?,
+      TokenKind::RBrace | TokenKind::Eof => {}
+      _ if self.current_token.line_break_before => {}
       // 同一行的 `extends` 开始条件类型 `A extends B ? C : D`
       TokenKind::Extends => return Err(self.unsupported(UnsupportedSyntax::ConditionalType)),
       _ => return Err(self.error(ParseErrorKind::ExpectedMemberSeparator)),
-    };
-    let span = Span {
-      start: self.ast.span(name).start,
-      end,
-    };
-    Ok(
-      self
-        .ast
-        .add_node(NodeData::PropertySignature { name, ty }, span),
-    )
+    }
+    Ok(self.finish(
+      self.ast.span(name).start,
+      NodeData::PropertySignature { name, ty },
+    ))
   }
 
   /// 解析一个类型，目前只支持 `string`、`number`、`boolean` 关键字类型。

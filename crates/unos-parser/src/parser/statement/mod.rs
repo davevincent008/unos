@@ -2,7 +2,7 @@ use super::{
   Context, Language, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
   is_name_token,
 };
-use crate::ast::{NodeData, NodeId, Span, TextRef, VariableKind};
+use crate::ast::{NodeData, NodeId, TextRef, VariableKind};
 
 mod declaration;
 mod for_statement;
@@ -327,17 +327,12 @@ impl Parser<'_, '_> {
     {
       return self.labelled_statement(expression, position);
     }
-    let end = match self.statement_semicolon() {
-      Ok(end) => end,
-      Err(error) => return Err(self.expression_statement_error(expression, error)),
-    };
-    let span = self.ast.span(expression);
-    Ok(self.ast.add_node(
+    if let Err(error) = self.statement_semicolon() {
+      return Err(self.expression_statement_error(expression, error));
+    }
+    Ok(self.finish(
+      self.ast.span(expression).start,
       NodeData::ExpressionStatement { expression },
-      Span {
-        start: span.start,
-        end: end.unwrap_or(span.end),
-      },
     ))
   }
 
@@ -396,13 +391,9 @@ impl Parser<'_, '_> {
       let scope = parser.enter_scope();
       parser.statement_list(StatementList::Block)?;
       parser.exit_block_scope(scope)?;
-      let end = parser.expect(TokenKind::RBrace)?.end;
+      parser.expect(TokenKind::RBrace)?;
       let body = parser.flush_list(top);
-      Ok(
-        parser
-          .ast
-          .add_node(NodeData::BlockStatement { body }, Span { start, end }),
-      )
+      Ok(parser.finish(start, NodeData::BlockStatement { body }))
     })
   }
 
@@ -413,7 +404,7 @@ impl Parser<'_, '_> {
   fn if_statement(&mut self) -> Result<NodeId, ParseError> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::If)?.start;
-      let (test, _) = parser.parenthesized_condition()?;
+      let test = parser.parenthesized_condition()?;
       let consequent = parser.statement(StatementPosition::IfClause)?;
       let alternate = if parser.current_token.kind == TokenKind::Else {
         parser.advance()?;
@@ -421,14 +412,13 @@ impl Parser<'_, '_> {
       } else {
         None
       };
-      let end = parser.ast.span(alternate.unwrap_or(consequent)).end;
-      Ok(parser.ast.add_node(
+      Ok(parser.finish(
+        start,
         NodeData::IfStatement {
           test,
           consequent,
           alternate,
         },
-        Span { start, end },
       ))
     })
   }
@@ -437,14 +427,9 @@ impl Parser<'_, '_> {
   fn while_statement(&mut self) -> Result<NodeId, ParseError> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::While)?.start;
-      let (test, _) = parser.parenthesized_condition()?;
+      let test = parser.parenthesized_condition()?;
       let body = parser.loop_body()?;
-      let end = parser.ast.span(body).end;
-      Ok(
-        parser
-          .ast
-          .add_node(NodeData::WhileStatement { test, body }, Span { start, end }),
-      )
+      Ok(parser.finish(start, NodeData::WhileStatement { test, body }))
     })
   }
 
@@ -464,13 +449,9 @@ impl Parser<'_, '_> {
     }
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::With)?.start;
-      let (object, _) = parser.parenthesized_condition()?;
+      let object = parser.parenthesized_condition()?;
       let body = parser.statement(StatementPosition::Body)?;
-      let end = parser.ast.span(body).end;
-      Ok(parser.ast.add_node(
-        NodeData::WithStatement { object, body },
-        Span { start, end },
-      ))
+      Ok(parser.finish(start, NodeData::WithStatement { object, body }))
     })
   }
 
@@ -489,27 +470,23 @@ impl Parser<'_, '_> {
       let start = parser.expect(TokenKind::Do)?.start;
       let body = parser.loop_body()?;
       parser.expect(TokenKind::While)?;
-      let (test, mut end) = parser.parenthesized_condition()?;
+      let test = parser.parenthesized_condition()?;
       if parser.current_token.kind == TokenKind::Semi {
-        end = parser.current_token.span.end;
         parser.advance()?;
       }
-      Ok(parser.ast.add_node(
-        NodeData::DoWhileStatement { body, test },
-        Span { start, end },
-      ))
+      Ok(parser.finish(start, NodeData::DoWhileStatement { body, test }))
     })
   }
 
-  /// 解析 `( Expression )`，返回表达式和 `)` 的结束位置。
+  /// 解析 `( Expression )`，返回其中的表达式。
   ///
   /// 条件后的 `)` 与其他表达式后的 `)` 一样由 [`Self::expect_after_expression`] 判定：
   /// 能延续表达式但尚未实现的 token（如 `async x => x`、TS 的 `as`）报 `Unsupported`。
-  fn parenthesized_condition(&mut self) -> Result<(NodeId, u32), ParseError> {
+  fn parenthesized_condition(&mut self) -> Result<NodeId, ParseError> {
     self.expect(TokenKind::LParen)?;
     let test = self.expression()?;
-    let end = self.expect_after_expression(TokenKind::RParen)?.end;
-    Ok((test, end))
+    self.expect_after_expression(TokenKind::RParen)?;
+    Ok(test)
   }
 
   /// 在循环上下文中解析循环体，结束后恢复外层上下文。
@@ -532,30 +509,15 @@ impl Parser<'_, '_> {
       });
     }
     let argument = self.expression()?;
-    let end = match self.statement_semicolon()? {
-      Some(end) => end,
-      None => self.ast.span(argument).end,
-    };
-    Ok(self.ast.add_node(
-      NodeData::ThrowStatement { argument },
-      Span {
-        start: keyword.start,
-        end,
-      },
-    ))
+    self.statement_semicolon()?;
+    Ok(self.finish(keyword.start, NodeData::ThrowStatement { argument }))
   }
 
   /// ES2026 §14.16 DebuggerStatement：`debugger ;`。
   fn debugger_statement(&mut self) -> Result<NodeId, ParseError> {
     let keyword = self.expect(TokenKind::Debugger)?;
-    let end = self.statement_semicolon()?.unwrap_or(keyword.end);
-    Ok(self.ast.add_node(
-      NodeData::DebuggerStatement,
-      Span {
-        start: keyword.start,
-        end,
-      },
-    ))
+    self.statement_semicolon()?;
+    Ok(self.finish(keyword.start, NodeData::DebuggerStatement))
   }
 
   /// ES2026 §14.8 ContinueStatement 与 §14.9 BreakStatement。
@@ -612,20 +574,13 @@ impl Parser<'_, '_> {
         },
       });
     }
-    let last = label.map_or(keyword.span.end, |label| self.ast.span(label).end);
-    let end = self.statement_semicolon()?.unwrap_or(last);
+    self.statement_semicolon()?;
     let data = if is_break {
       NodeData::BreakStatement { label }
     } else {
       NodeData::ContinueStatement { label }
     };
-    Ok(self.ast.add_node(
-      data,
-      Span {
-        start: keyword.span.start,
-        end,
-      },
-    ))
+    Ok(self.finish(keyword.span.start, data))
   }
 
   fn return_statement(&mut self) -> Result<NodeId, ParseError> {
@@ -641,36 +596,25 @@ impl Parser<'_, '_> {
     } else {
       Some(self.expression()?)
     };
-    let end = match self.statement_semicolon()? {
-      Some(end) => end,
-      None => argument.map_or(keyword.end, |id| self.ast.span(id).end),
-    };
-
-    Ok(self.ast.add_node(
-      NodeData::ReturnStatement { argument },
-      Span {
-        start: keyword.start,
-        end,
-      },
-    ))
+    self.statement_semicolon()?;
+    Ok(self.finish(keyword.start, NodeData::ReturnStatement { argument }))
   }
 
   /// 结束一条以分号结尾的语句。
   ///
-  /// 遇到显式的 `;` 时消费它并返回它的结束位置。在 `}`、源码末尾或换行之前自动插入分号
-  /// （ES2026 §12.10.1 规则 1、2），不消费 token，返回 `None`；插入的分号不占源码，
-  /// 调用方以语句最后一个 token 的结束位置作为语句结尾。
+  /// 遇到显式的 `;` 时消费它。在 `}`、源码末尾或换行之前自动插入分号（ES2026 §12.10.1
+  /// 规则 1、2），不消费 token；插入的分号不占源码。两种情况下 [`Self::finish`] 都以最后一个
+  /// 已消费 token 的结尾作为语句结尾。
   ///
   /// 能延续表达式的 token（运算符、`?`、`,`、赋值运算符等）已经被表达式解析消费；
   /// 尚未支持的延续由表达式解析或 lexer 报告，不会到达这里。
-  fn statement_semicolon(&mut self) -> Result<Option<u32>, ParseError> {
+  fn statement_semicolon(&mut self) -> Result<(), ParseError> {
     let token = self.current_token;
     if token.kind == TokenKind::Semi {
-      self.advance()?;
-      return Ok(Some(token.span.end));
+      return self.advance();
     }
     if matches!(token.kind, TokenKind::RBrace | TokenKind::Eof) || token.line_break_before {
-      return Ok(None);
+      return Ok(());
     }
     Err(self.unexpected_after_expression(TokenKind::Semi))
   }

@@ -142,6 +142,7 @@ pub fn parse_with_options<'src, 'arena>(
       line_break_before: false,
       contains_escape: false,
     },
+    prev_token_end: 0,
     ast: Ast::new(source, arena),
     list_scratch: Vec::new(),
     bindings: Vec::new(),
@@ -240,6 +241,11 @@ struct Parser<'src, 'arena> {
   lexer: Lexer<'src>,
   /// lexer提供的最新Token
   current_token: Token,
+  /// 最后一个已消费 token 的结束位置，由 [`Self::advance`] 维护。
+  ///
+  /// 节点在最后一个 token 被消费后才加入（见 [`Self::finish`]），所以它就是节点的结尾：显式的
+  /// `;`、`)`、`]`，或自动插入分号时语句最后一个 token。不必再回读子节点的 Span。
+  prev_token_end: u32,
   ast: Ast<'src, 'arena>,
   /// 所有子节点列表共用的暂存栈，整次解析复用同一块内存。
   ///
@@ -278,6 +284,7 @@ impl<'src, 'arena> Parser<'src, 'arena> {
 
   /// 前进到下一个词法token
   fn advance(&mut self) -> Result<(), ParseError> {
+    self.prev_token_end = self.current_token.span.end;
     self.current_token = self.lexer.next()?;
     Ok(())
   }
@@ -305,6 +312,17 @@ impl<'src, 'arena> Parser<'src, 'arena> {
   #[inline]
   fn is_ts(&self) -> bool {
     self.options.language == Language::TypeScript
+  }
+
+  /// 加入从 `start` 到最后一个已消费 token 结尾的节点。调用前须已消费节点的全部 token，
+  /// 且尚未预读之后的 token。
+  #[inline]
+  fn finish(&mut self, start: u32, data: NodeData) -> NodeId {
+    let span = Span {
+      start,
+      end: self.prev_token_end,
+    };
+    self.ast.add_node(data, span)
   }
 
   #[cold]
