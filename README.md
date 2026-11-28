@@ -8,12 +8,13 @@ A Rust lexer, parser, and AST experiment targeting JavaScript and TypeScript. Th
 
 ## Workspace and library
 
-The Cargo workspace contains two packages that share dependencies and a root lockfile:
+The Cargo workspace contains three packages that share dependencies and a root lockfile:
 
 ```text
 crates/
   unos-parser/  # Library: AST, lexer, parser, diagnostics, wire encoding, tests
   unos/         # Demo binary and AST printer
+  unos-bench/   # CodSpeed benchmarks (bench target only)
 js/read.mjs     # JavaScript wire reader
 ```
 
@@ -60,7 +61,7 @@ cargo nextest run --workspace --locked --no-tests fail -E 'test(tests::strings::
 cargo nextest run --workspace --locked --no-tests fail -E 'test(parser::lexer::tests::)'
 ```
 
-Nextest does not run documentation tests; run those separately with `cargo test --workspace --doc --locked`. If Bacon is installed, `bacon run` runs the demo and `bacon test` uses the repository's nextest job to rerun workspace tests while editing. Before and after changing a hot path, run `cargo run --release --locked -p unos --example bench_parse`; it reports parse and wire-encoding times and arena usage for fixed inputs.
+Nextest does not run documentation tests; run those separately with `cargo test --workspace --doc --locked`. If Bacon is installed, `bacon run` runs the demo and `bacon test` uses the repository's nextest job to rerun workspace tests while editing. Before and after changing a hot path, run `cargo run --release --locked -p unos --example bench_parse`; it reports parse and wire-encoding times and arena usage for fixed inputs. `cargo run --release --locked -p unos --example bench_ci -- --base HEAD --format commit` compares the working tree against a baseline commit using deterministic metrics only: Callgrind instruction counts and arena bytes. It requires Valgrind, and its output can go straight into the commit message.
 
 ## Development checks and CI
 
@@ -72,7 +73,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 ```
 
-The GitHub Actions CI workflow runs on pull requests targeting `main`, pushes to `main`, and manual dispatch. It runs workspace tests, including the Rust/JavaScript wire checks, on Linux and Windows with Node.js 26. Ubuntu also checks formatting, treats Clippy and rustdoc warnings as errors, runs the demo, the JavaScript reader, and the TypeScript interface example, and compares release `bench_parse` instruction counts (via Callgrind), interleaved wall times, and arena memory against the baseline commit. The workflow caches Cargo builds and cancels superseded runs on the same branch. Automatic releases are not configured.
+The GitHub Actions CI workflow runs on pull requests targeting `main`, pushes to `main`, and manual dispatch. It runs workspace tests, including the Rust/JavaScript wire checks, on Linux and Windows with Node.js 26. Ubuntu also checks formatting, treats Clippy and rustdoc warnings as errors, runs the demo, the JavaScript reader, and the TypeScript interface example. The workflow caches Cargo builds and cancels superseded runs on the same branch. Automatic releases are not configured. A separate CodSpeed workflow runs on the same triggers and measures parse and wire encoding per workload in simulation mode (Valgrind instruction counts); CodSpeed keeps the history and comments on pull requests.
 
 ## Current syntax support
 

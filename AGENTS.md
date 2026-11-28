@@ -47,7 +47,7 @@
    - 需要区分语言模式时，JS 和 TS 两种模式各验证一次，例如类型注解在 JS 模式被拒绝、在 TS 模式生成 AST；TSX 中 JSX 与泛型、类型断言的歧义要有专门用例。修复问题时保留最小复现。
    - 规范允许但未实现的输入放进 pending 测试，实现后迁为正例。这类输入必须报 `ParseErrorKind::Unsupported(..)`；只有能确定输入非法时才报语法错误种类，`is_syntax_error()` 据此区分两者。
    - 出处写在测试注释里，沿用现有的 `ES2026 §x` 和固定提交链接格式。
-6. **更新文档并验证。** 同步中英文 README 的支持子集，然后运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` 和 `cargo test --workspace --locked`。涉及热路径、AST 布局或 wire 时，同步维护 `bench_parse` 对应 workload，并以 GitHub CI 的基准对比结果验收。
+6. **更新文档并验证。** 同步中英文 README 的支持子集，然后运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` 和 `cargo test --workspace --locked`。涉及热路径、AST 布局或 wire 时，同步维护 `bench_parse` 对应 workload（`crates/unos/examples/bench_parse/workloads.rs`），提交前运行 `cargo run --release --locked -p unos --example bench_ci -- --base HEAD --format commit`，把输出写进本次提交说明；推送后查看 CodSpeed 报告。
 
 ### 性能与体验规则
 
@@ -61,7 +61,7 @@
 - **紧凑布局与缓存局部性。** 严守编译期大小断言：`size_of::<NodeData>() <= 24`（加 8 字节 `Span` 恰好每条 64B 缓存行容纳 2 个节点）与 `size_of::<Token>() <= 16`（保持 `Copy`，禁止往 `Token` 塞解码值或堆类型）。大载荷或低频可选字段放入 `extras` 或子节点；子枚举保持 1 字节紧凑表示，多个布尔修饰符（如 `async`、`generator`、`readonly`、`declare`）打包为位标志，禁止堆砌 `bool` 字段。
 - **冷热分离与内联纪律。** 跨模块高频短函数（如 `Ast::add_node`、`is_identifier_start`、`is_identifier_part`）显式标注 `#[inline]`，防止新增枚举变体改变 codegen unit 划分导致意外失联。确定的报错与 `Unsupported` 构造路径标注 `#[cold]`，将错误格式化和 `String` 分配隔离在热循环与指令缓存之外；严禁给常规语法必经的校验路径误标 `#[cold]`。
 - **模式隔离与跨端协议契约。** TS、JSX 与 Annex B 的额外分支不得给纯 JS 热路径加税：先判断语言模式或轻量前件，再做额外扫描或前瞻（参照 `at_interface_declaration`）。Wire 协议保持 4 字节对齐的定长记录与 `try_reserve_exact` 单次预留写入；JS 读取端基于二进制视图（`DataView` / `TypedArray`）按需访问，不为遍历创建逐节点包装对象，纯 ASCII 源码免除额外偏移换算表开销。原生解析、wire 编码与 JS 读取须分项独立计量，不得混算。
-- **体验零热路径税与 CI 实测准绳。** 优秀体验不能向热路径收税：AST 统一用左闭右开 UTF-8 字节 `Span` 精确定位，行列号与 UTF-16 偏移仅在诊断展示或调用方查询时惰性换算；任意畸形或超深输入均须返回结构化 `ParseError`（严格区分语法错误、`Unsupported` 与实现上限），绝不 panic。本地电脑测试受调频与调度噪声影响仅作开发参考，**性能数据统一以 GitHub CI 的 `benchmark` 任务结果为准**（同一 Linux Runner 内对比基线与当前提交的 Valgrind Callgrind 退休指令数 `Ir`、同机正反交替采样耗时中位数，以及确定性的 `Bump::allocated_bytes()` 内存用量）。修改热路径、AST 布局或 wire 时，把 CI 对比结果记入提交说明或相关注释（参照 `identifier.rs` 中 `reserved_words!` 的注释）；无 CI 实测数据不得声称提速，接受指令数或 Arena 内存回退须说明理由。
+- **体验零热路径税与确定性实测准绳。** 优秀体验不能向热路径收税：AST 统一用左闭右开 UTF-8 字节 `Span` 精确定位，行列号与 UTF-16 偏移仅在诊断展示或调用方查询时惰性换算；任意畸形或超深输入均须返回结构化 `ParseError`（严格区分语法错误、`Unsupported` 与实现上限），绝不 panic。**性能结论只依据确定性指标**：Valgrind Callgrind 退休指令数 `Ir` 与 `Bump::allocated_bytes()` 内存用量；耗时受调频与调度噪声影响，只作参考。修改热路径、AST 布局或 wire 时，用 `bench_ci --base <基线> --format commit` 在本地对比，把输出写进同一个提交的说明，不再单独做 `docs(bench)` 补充提交，也不在 workload 注释里追加 CI run 号。CI 侧由 CodSpeed（`.github/workflows/codspeed.yml`，simulation 模式）记录每次推送的分场景 `Ir`，历史与回归以 CodSpeed 报告为准。无确定性实测数据不得声称提速，接受指令数或 Arena 内存回退须说明理由。
 
 ### 验收
 

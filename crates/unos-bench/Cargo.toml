@@ -1,0 +1,22 @@
+[package]
+name = "unos-bench"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "CodSpeed benchmarks for the unos parser"
+# 只有 bench 目标：`cargo test` 不会编译 CodSpeed 及其依赖。
+autobenches = false
+
+[[bench]]
+name = "parse"
+harness = false
+
+[dependencies]
+bumpalo.workspace = true
+unos-parser.workspace = true
+# CodSpeed 的 divan 兼容层：CI simulation 模式计指令数，本地退化为 divan wall-clock。
+divan = { package = "codspeed-divan-compat", version = "=6.1.0" }
+
+[lints]
+workspace = true

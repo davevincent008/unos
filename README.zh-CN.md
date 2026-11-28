@@ -8,12 +8,13 @@
 
 ## Workspace 和解析库
 
-Cargo workspace 包含两个包，共享依赖和根目录的锁文件：
+Cargo workspace 包含三个包，共享依赖和根目录的锁文件：
 
 ```text
 crates/
   unos-parser/  # 解析库：AST、lexer、parser、诊断、wire 编码和测试
   unos/         # 演示程序和 AST 打印器
+  unos-bench/   # CodSpeed 基准（只有 bench 目标）
 js/read.mjs     # JavaScript wire 读取器
 ```
 
@@ -60,7 +61,7 @@ cargo nextest run --workspace --locked --no-tests fail -E 'test(tests::strings::
 cargo nextest run --workspace --locked --no-tests fail -E 'test(parser::lexer::tests::)'
 ```
 
-Nextest 不运行文档测试，需另行执行 `cargo test --workspace --doc --locked`。安装 Bacon 后，`bacon run` 运行演示程序，`bacon test` 调用仓库配置的 nextest 任务，在编辑时自动重跑 workspace 测试。修改热路径前后运行 `cargo run --release --locked -p unos --example bench_parse`，它在固定输入上报告解析耗时、wire 编码耗时和 arena 用量。
+Nextest 不运行文档测试，需另行执行 `cargo test --workspace --doc --locked`。安装 Bacon 后，`bacon run` 运行演示程序，`bacon test` 调用仓库配置的 nextest 任务，在编辑时自动重跑 workspace 测试。修改热路径前后运行 `cargo run --release --locked -p unos --example bench_parse`，它在固定输入上报告解析耗时、wire 编码耗时和 arena 用量。`cargo run --release --locked -p unos --example bench_ci -- --base HEAD --format commit` 只用确定性指标（Callgrind 指令数和 arena 字节数）对比工作区与基线提交，需要 Valgrind，输出可直接写进提交说明。
 
 ## 开发检查和 CI
 
@@ -72,7 +73,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 ```
 
-GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发时运行。它使用 Node.js 26，在 Linux 和 Windows 上运行 workspace 测试，包括 Rust/JavaScript wire 验证。还会检查格式、将 Clippy 和 rustdoc 警告视为错误，依次运行 demo、JavaScript 读取器和 TypeScript 接口示例，并在 Linux 上用 release 构建对比当前提交与基线提交在 `bench_parse` 上的 Callgrind 指令数、同机交替采样耗时和 arena 内存用量。工作流缓存 Cargo 构建结果，并取消同一分支上已被新运行取代的任务。目前没有配置自动发布。
+GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发时运行。它使用 Node.js 26，在 Linux 和 Windows 上运行 workspace 测试，包括 Rust/JavaScript wire 验证。还会检查格式、将 Clippy 和 rustdoc 警告视为错误，依次运行 demo、JavaScript 读取器和 TypeScript 接口示例。工作流缓存 Cargo 构建结果，并取消同一分支上已被新运行取代的任务。目前没有配置自动发布。另有 CodSpeed 工作流，触发条件相同，以 simulation 模式（Valgrind 指令计数）按 workload 分别测量解析与 wire 编码；历史记录和 PR 评论由 CodSpeed 提供。
 
 ## 当前支持的语法
 
