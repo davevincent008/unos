@@ -152,12 +152,9 @@ pub fn parse_with_options<'src, 'arena>(
       await_reserved: options.source_type == SourceType::Module,
       yield_reserved: false,
     },
-    in_function: false,
+    context: Context(0),
     labels: Vec::new(),
     label_base: 0,
-    in_iteration: false,
-    in_switch: false,
-    in_disallowed: false,
     options,
     depth: 0,
   };
@@ -167,10 +164,41 @@ pub fn parse_with_options<'src, 'arena>(
   Ok(parser.ast)
 }
 
-#[expect(
-  clippy::struct_excessive_bools,
-  reason = "各上下文标志在函数边界、循环、switch 与 for 头部分别保存和恢复，彼此独立"
-)]
+/// 语句与表达式的上下文标志，打包在一个字节里。
+///
+/// 函数边界、循环体、`switch` 与 `for` 头部各自设置或清除其中几位，结束时整体恢复外层的值
+/// （见 [`Parser::with_context`]），保存与恢复都只是一个字节的读写。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Context(u8);
+
+impl Context {
+  /// 位于函数的参数或函数体内。
+  const FUNCTION: Self = Self(1);
+  /// 位于循环体内、且中间没有函数边界：不带标签的 `break`、`continue` 只在此时合法。
+  const ITERATION: Self = Self(1 << 1);
+  /// 位于 `switch` 的 CaseBlock 内、且中间没有函数边界：不带标签的 `break` 此时也合法。
+  const SWITCH: Self = Self(1 << 2);
+  /// `[~In]`（ES2026 §5.1.5 文法参数）：`for` 头部的初始化项不把 `in` 当作二元运算符，留给
+  /// for-in。括号、实参、计算成员和条件表达式的 `?` 分支恢复为 `[+In]`，见
+  /// [`Parser::with_in_allowed`]。
+  const DISALLOW_IN: Self = Self(1 << 3);
+
+  #[inline]
+  const fn contains(self, flag: Self) -> bool {
+    self.0 & flag.0 != 0
+  }
+
+  #[inline]
+  const fn with(self, flag: Self) -> Self {
+    Self(self.0 | flag.0)
+  }
+
+  #[inline]
+  const fn without(self, flag: Self) -> Self {
+    Self(self.0 & !flag.0)
+  }
+}
+
 struct Parser<'src, 'arena> {
   lexer: Lexer<'src>,
   /// lexer提供的最新Token
@@ -194,20 +222,12 @@ struct Parser<'src, 'arena> {
   numeric_scratch: String,
   /// 当前位置的名称规则，由语言、目标符号和所在函数决定
   name_context: NameContext,
-  /// 是否位于函数的参数或函数体内
-  in_function: bool,
+  /// 函数、循环、`switch` 与 `[~In]` 上下文，见 [`Context`]。
+  context: Context,
   /// 外层标签语句的标签，由外到内排列，整次解析复用同一块内存。见 [`statement::Label`]。
   labels: Vec<statement::Label>,
   /// 当前函数的第一个标签在 `labels` 中的下标：标签的查找不跨越函数边界。
   label_base: usize,
-  /// 是否位于循环体内、且中间没有函数边界：不带标签的 `break`、`continue` 只在此时合法
-  in_iteration: bool,
-  /// 是否位于 `switch` 的 CaseBlock 内、且中间没有函数边界：不带标签的 `break` 此时也合法
-  in_switch: bool,
-  /// 是否在 `[~In]` 上下文中（ES2026 §5.1.5 文法参数）：`for` 头部的初始化项不把 `in` 当作
-  /// 二元运算符，留给 for-in。括号、实参、计算成员和条件表达式的 `?` 分支恢复为 `[+In]`，
-  /// 见 [`Self::with_in_allowed`]。
-  in_disallowed: bool,
   options: ParseOptions,
   /// 当前表达式与嵌套语句的层数，不超过 `options.max_nesting_depth`
   depth: u32,
@@ -248,6 +268,19 @@ impl<'src, 'arena> Parser<'src, 'arena> {
   /// 预读下一个 token，不改变解析位置。Lexer 只有源码引用和游标，克隆没有堆分配。
   fn peek_token(&self) -> Result<Token, ParseError> {
     self.lexer.clone().next()
+  }
+
+  /// 在上下文 `context` 中运行 `parse`，结束后（无论成败）恢复外层的 [`Context`]。
+  #[inline]
+  fn with_context<T>(
+    &mut self,
+    context: Context,
+    parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+  ) -> Result<T, ParseError> {
+    let outer = std::mem::replace(&mut self.context, context);
+    let result = parse(self);
+    self.context = outer;
+    result
   }
 
   /// 当前 token 是否为未转义拼写的上下文关键字 `word`，例如 TypeScript 的 `interface`。

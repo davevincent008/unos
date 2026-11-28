@@ -1,6 +1,6 @@
 use super::{
-  Language, NameRole, ParseError, ParseErrorKind, Parser, SourceType, TokenKind, UnsupportedSyntax,
-  is_name_token,
+  Context, Language, NameRole, ParseError, ParseErrorKind, Parser, SourceType, TokenKind,
+  UnsupportedSyntax, is_name_token,
 };
 use crate::ast::{AssignmentOp, NodeData, NodeId, NodeRange, Span, TextRef, VariableKind};
 
@@ -143,7 +143,7 @@ impl Parser<'_, '_> {
   fn statement(&mut self, position: StatementPosition) -> Result<NodeId, ParseError> {
     match self.current_token.kind {
       TokenKind::Var => self.variable_declaration(VariableKind::Var),
-      TokenKind::Return if self.in_function => self.return_statement(),
+      TokenKind::Return if self.context.contains(Context::FUNCTION) => self.return_statement(),
       TokenKind::Return => Err(self.error(ParseErrorKind::ReturnOutsideFunction)),
       TokenKind::Ident => self.identifier_statement(None, position),
       // `yield`、`await` 后紧跟 `:` 只能是标签：AwaitExpression 和 YieldExpression 的操作数不能以
@@ -217,7 +217,7 @@ impl Parser<'_, '_> {
   /// 按所在位置报告尚未支持的语句。
   #[cold]
   fn unsupported_statement(&self) -> ParseError {
-    self.unsupported(if self.in_function {
+    self.unsupported(if self.context.contains(Context::FUNCTION) {
       UnsupportedSyntax::Statement
     } else {
       UnsupportedSyntax::TopLevelStatement
@@ -628,7 +628,7 @@ impl Parser<'_, '_> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::For)?.start;
       if parser.current_token.kind == TokenKind::Await
-        && !parser.in_function
+        && !parser.context.contains(Context::FUNCTION)
         && (parser.options.language == Language::TypeScript
           || parser.options.source_type == SourceType::Module)
       {
@@ -662,27 +662,24 @@ impl Parser<'_, '_> {
     // ES2026 §14.7.5 for-of 的 `[lookahead ∉ { let, async of }]`：记下表达式是否以未转义的
     // `let` 开头；`async of` 在 `of` 处由 `check_for_of_left` 判断。
     let starts_with_let = kind.is_none() && self.at_contextual_keyword("let");
-    let outer = std::mem::replace(&mut self.in_disallowed, true);
-    let init = match kind {
-      Some(kind) => self
-        .declaration_list(kind, true)
-        .map(|(declarations, end)| {
+    let init = self.with_context(
+      self.context.with(Context::DISALLOW_IN),
+      |parser| match kind {
+        Some(kind) => {
+          let (declarations, last) = parser.declaration_list(kind, true)?;
           let span = Span {
             start: head_start,
-            end,
+            end: parser.ast.span(last).end,
           };
-          Some((
-            self
-              .ast
-              .add_node(NodeData::VariableDeclaration { kind, declarations }, span),
-            Some(kind),
-          ))
-        }),
-      None if self.current_token.kind == TokenKind::Semi => Ok(None),
-      None => self.expression().map(|expression| Some((expression, None))),
-    };
-    self.in_disallowed = outer;
-    let init = init?;
+          let declaration = parser
+            .ast
+            .add_node(NodeData::VariableDeclaration { kind, declarations }, span);
+          Ok(Some((declaration, Some(kind))))
+        }
+        None if parser.current_token.kind == TokenKind::Semi => Ok(None),
+        None => Ok(Some((parser.expression()?, None))),
+      },
+    )?;
 
     let of = self.at_contextual_keyword("of");
     if let Some((left, kind)) = init
@@ -926,10 +923,7 @@ impl Parser<'_, '_> {
       let start = parser.expect(TokenKind::Switch)?.start;
       let (discriminant, _) = parser.parenthesized_condition()?;
       parser.expect(TokenKind::LBrace)?;
-      let outer = std::mem::replace(&mut parser.in_switch, true);
-      let cases = parser.case_block();
-      parser.in_switch = outer;
-      let cases = cases?;
+      let cases = parser.with_context(parser.context.with(Context::SWITCH), Self::case_block)?;
       let end = parser.expect(TokenKind::RBrace)?.end;
       Ok(parser.ast.add_node(
         NodeData::SwitchStatement {
@@ -1155,10 +1149,9 @@ impl Parser<'_, '_> {
 
   /// 在循环上下文中解析循环体，结束后恢复外层上下文。
   fn loop_body(&mut self) -> Result<NodeId, ParseError> {
-    let outer = std::mem::replace(&mut self.in_iteration, true);
-    let body = self.statement(StatementPosition::Body);
-    self.in_iteration = outer;
-    body
+    self.with_context(self.context.with(Context::ITERATION), |parser| {
+      parser.statement(StatementPosition::Body)
+    })
   }
 
   /// ES2026 §14.14 ThrowStatement：`throw [no LineTerminator here] Expression ;`。
@@ -1206,8 +1199,8 @@ impl Parser<'_, '_> {
   /// 分号，下一行是新语句。
   ///
   /// 早期错误（§14.8.1、§14.9.1）：
-  /// - 不带标签的 `continue` 只能在循环内（[`Parser::in_iteration`]），`break` 只能在循环或
-  ///   `switch` 内（另看 [`Parser::in_switch`]）。
+  /// - 不带标签的 `continue` 只能在循环内（[`Context::ITERATION`]），`break` 只能在循环或
+  ///   `switch` 内（另看 [`Context::SWITCH`]）。
   /// - `break label` 的标签必须标记外层语句，`continue label` 的标签必须属于外层循环的 label set。
   ///   外层标签数不超过嵌套深度上限，线性查找。
   /// - 两者都不能跨越函数边界。
@@ -1238,7 +1231,10 @@ impl Parser<'_, '_> {
           .find(|outer| self.identifier_text(outer.label) == name)
           .is_some_and(|outer| is_break || outer.iteration)
       }
-      None => self.in_iteration || (is_break && self.in_switch),
+      None => {
+        self.context.contains(Context::ITERATION)
+          || (is_break && self.context.contains(Context::SWITCH))
+      }
     };
     if !valid {
       return Err(ParseError {
@@ -1302,16 +1298,19 @@ impl Parser<'_, '_> {
   /// `tsc/internal/parser/parser.go` 的 `parseVariableStatement`。
   fn variable_declaration(&mut self, kind: VariableKind) -> Result<NodeId, ParseError> {
     let start = self.current_token.span.start;
-    let (declarations, last_end) = self.declaration_list(kind, false)?;
-    let end = self.statement_semicolon()?.unwrap_or(last_end);
+    let (declarations, last) = self.declaration_list(kind, false)?;
+    let end = match self.statement_semicolon()? {
+      Some(end) => end,
+      None => self.ast.span(last).end,
+    };
     Ok(self.ast.add_node(
       NodeData::VariableDeclaration { kind, declarations },
       Span { start, end },
     ))
   }
 
-  /// 跳过 `var`、`let` 或 `const`，解析逗号分隔的声明符，返回声明符列表和最后一个声明符的
-  /// 结束位置。不消费结尾的分号。
+  /// 跳过 `var`、`let` 或 `const`，解析逗号分隔的声明符，返回声明符列表和最后一个声明符。
+  /// 不消费结尾的分号。
   ///
   /// `for_head` 为真时位于 `for` 头部：`const` 缺少初始化的检查留给调用方，因为 for-in/of 的
   /// 声明不能有初始化（见 [`Self::for_statement`]）。
@@ -1319,7 +1318,7 @@ impl Parser<'_, '_> {
     &mut self,
     kind: VariableKind,
     for_head: bool,
-  ) -> Result<(NodeRange, u32), ParseError> {
+  ) -> Result<(NodeRange, NodeId), ParseError> {
     self.advance()?;
     // Future initializers, such as function bodies and object literals, will
     // append their own child lists. Collect the siblings here and append them
@@ -1333,8 +1332,7 @@ impl Parser<'_, '_> {
       }
       self.advance()?;
     };
-    let last_end = self.ast.span(last).end;
-    Ok((self.flush_list(top), last_end))
+    Ok((self.flush_list(top), last))
   }
 
   /// 一个声明符：绑定名和可选的初始化。

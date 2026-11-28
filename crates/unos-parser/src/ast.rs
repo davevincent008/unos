@@ -525,6 +525,7 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   /// # Panics
   ///
   /// `id` 不属于这棵 AST 时 panic。
+  #[inline]
   pub fn data(&self, id: NodeId) -> NodeData {
     self.node_data[id.index() as usize]
   }
@@ -533,6 +534,7 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   /// # Panics
   ///
   /// `id` 不属于这棵 AST 时 panic。
+  #[inline]
   pub fn span(&self, id: NodeId) -> Span {
     self.node_spans[id.index() as usize]
   }
@@ -549,6 +551,10 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   /// # Panics
   ///
   /// `reference` 不属于这棵 AST 时可能 panic。
+  ///
+  /// 跨模块的高频短函数，显式内联：未标注时，加入 `for` 语句后的 codegen 划分让参数查重排序的比较
+  /// 闭包不再内联它，`bench_parse` 共有场景的 Callgrind 解析 Ir 多出约 1100 万。
+  #[inline]
   pub fn text(&self, reference: TextRef) -> &str {
     match reference {
       TextRef::Source(span) => self.source_text(span),
@@ -563,6 +569,7 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   /// # Panics
   ///
   /// `range` 不属于这棵 AST 时 panic。
+  #[inline]
   pub fn children(&self, range: NodeRange) -> &[NodeId] {
     let s = range.start as usize;
     &self.extras[s..s + range.len as usize]

@@ -1,6 +1,6 @@
 use super::numeric_literal::numeric_value;
 use super::{
-  Language, NameContext, NameRole, ParseError, ParseErrorKind, Parser, SourceType, Token,
+  Context, Language, NameContext, NameRole, ParseError, ParseErrorKind, Parser, SourceType, Token,
   TokenKind, UnsupportedSyntax, decode_string_into, is_name_token, validate_name,
 };
 use crate::ast::{AssignmentOp, BinaryOp, NodeData, NodeId, Span, TextRef, UnaryOp, UpdateOp};
@@ -125,17 +125,15 @@ impl Parser<'_, '_> {
     result
   }
 
-  /// 在 `[+In]` 上下文中运行 `parse`，结束后恢复外层的 [`Parser::in_disallowed`]。
+  /// 在 `[+In]` 上下文中运行 `parse`，结束后恢复外层的 [`Context::DISALLOW_IN`]。
   ///
-  /// 只有 `for` 头部会把它设为 `true`；其余位置原本就是 `[+In]`，这里只多一次读写。
+  /// 只有 `for` 头部会设置这一位；其余位置原本就是 `[+In]`，这里只多一个字节的读写。
+  #[inline]
   pub(super) fn with_in_allowed<T>(
     &mut self,
     parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
   ) -> Result<T, ParseError> {
-    let outer = std::mem::replace(&mut self.in_disallowed, false);
-    let result = parse(self);
-    self.in_disallowed = outer;
-    result
+    self.with_context(self.context.without(Context::DISALLOW_IN), parse)
   }
 
   fn binary_expression(&mut self, min_bp: u8, binary_parent: bool) -> Result<NodeId, ParseError> {
@@ -148,9 +146,9 @@ impl Parser<'_, '_> {
         self.current_token = self.lexer.rescan_greater_than(self.current_token);
       }
       let kind = self.current_token.kind;
-      // `[~In]` 中 `in` 不是运算符，二元运算链在它之前结束（见 `Parser::in_disallowed`）。
+      // `[~In]` 中 `in` 不是运算符，二元运算链在它之前结束（见 `Context::DISALLOW_IN`）。
       let operator = match Self::infix_binding_power(kind) {
-        Some((BinaryOp::In, ..)) if self.in_disallowed => None,
+        Some((BinaryOp::In, ..)) if self.context.contains(Context::DISALLOW_IN) => None,
         operator => operator,
       };
       let Some((operator, left_bp, right_bp)) = operator else {
@@ -532,6 +530,7 @@ impl Parser<'_, '_> {
   /// - TypeScript：binder.go 的 `checkStrictModeBinaryExpression` 只对直接作左侧的 `eval`、
   ///   `arguments` 报 TS1100；`1 = 2`、`f() = 1`、`(a + b) = 1` 的 TS2364 由 checker 的
   ///   `checkReferenceExpression` 报告，不是语法诊断。
+  #[inline]
   pub(super) fn validate_assignment_target(
     &self,
     operator: AssignmentOp,
@@ -856,7 +855,10 @@ impl Parser<'_, '_> {
         Ok(self.ast.add_node(NodeData::NumberLiteral { value }, span))
       }
       // Module 顶层的 `await` 可能开始 top-level await 表达式（ES2026 §16.2.1 与 §15.8）。
-      TokenKind::Await if self.options.source_type == SourceType::Module && !self.in_function => {
+      TokenKind::Await
+        if self.options.source_type == SourceType::Module
+          && !self.context.contains(Context::FUNCTION) =>
+      {
         Err(self.unsupported(UnsupportedSyntax::ExpressionStart(TokenKind::Await)))
       }
       // 完整语法中可以开始表达式、但尚未支持的 token：`this`、`new`、函数和类表达式、`super`、

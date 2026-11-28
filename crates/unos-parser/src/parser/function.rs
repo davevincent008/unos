@@ -1,6 +1,6 @@
 use super::{
-  Language, NameRole, ParseError, ParseErrorKind, Parser, SourceType, StatementList, TokenKind,
-  UnsupportedSyntax, is_name_token, validate_name,
+  Context, Language, NameRole, ParseError, ParseErrorKind, Parser, SourceType, StatementList,
+  TokenKind, UnsupportedSyntax, is_name_token, validate_name,
 };
 use crate::ast::{NodeData, NodeId, NodeRange, Span};
 
@@ -43,19 +43,11 @@ impl Parser<'_, '_> {
     &mut self,
     parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
   ) -> Result<T, ParseError> {
-    let outer = (
-      self.name_context,
-      self.in_function,
-      self.in_iteration,
-      self.in_switch,
-      self.label_base,
-    );
-    self.in_function = true;
-    // `break`、`continue` 不能跨越函数边界（ES2026 §14.8.1、§14.9.1 的
-    // ContainsUndefinedContinueTarget / ContainsUndefinedBreakTarget 不进入函数体），
-    // 外层的标签也不参与 §14.13.1 ContainsDuplicateLabels 的检查。
-    self.in_iteration = false;
-    self.in_switch = false;
+    let outer = (self.name_context, self.context, self.label_base);
+    // 函数边界只保留 FUNCTION 一位：`break`、`continue` 不能跨越函数边界（ES2026 §14.8.1、
+    // §14.9.1 的 ContainsUndefinedContinueTarget / ContainsUndefinedBreakTarget 不进入函数体），
+    // 参数与函数体也回到 `[+In]`。外层的标签不参与 §14.13.1 ContainsDuplicateLabels 的检查。
+    self.context = Context::FUNCTION;
     self.label_base = self.labels.len();
     if self.options.language == Language::TypeScript {
       // TypeScript 只在模块顶层保留 `await`（binder.go 的 checkContextualIdentifier 与
@@ -64,13 +56,7 @@ impl Parser<'_, '_> {
       self.name_context.await_reserved = false;
     }
     let result = parse(self);
-    (
-      self.name_context,
-      self.in_function,
-      self.in_iteration,
-      self.in_switch,
-      self.label_base,
-    ) = outer;
+    (self.name_context, self.context, self.label_base) = outer;
     result
   }
 
