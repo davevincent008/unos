@@ -116,6 +116,9 @@ pub enum ParseErrorKind {
   /// `switch` 中出现第二个 `default` 子句（ES2026 §14.12 CaseBlock 至多一个 DefaultClause；tsc
   /// checker 的 `checkSwitchStatement` 报 TS1113）；位置是第二个 `default`。
   DuplicateDefaultClause,
+  /// `try` 块之后既没有 `catch` 也没有 `finally`（ES2026 §14.15；tsc `parseTryStatement` 的
+  /// TS1472）；位置是 `try` 块之后的 token。
+  MissingCatchOrFinally,
   /// `throw` 与表达式之间换行（ES2026 §14.14 `[no LineTerminator here]`；tsc 的 TS1142）；
   /// 位置是 `throw` 的结束处。
   LineBreakAfterThrow,
@@ -124,7 +127,9 @@ pub enum ParseErrorKind {
   DeclarationInStatementPosition,
   /// 同一作用域中的名称重复声明，且至少一处是 `let`、`const` 或 Module 顶层函数这类词法声明
   /// （ES2026 §14.2.1、§15.2.1、§16.1.1、§16.2.1.1）；位置是冲突中靠后的绑定名。
-  /// 只在 JavaScript 模式下报告：tsc 的 TS2451、TS2300 来自 binder 的符号表，不是语法诊断。
+  /// 一般只在 JavaScript 模式下报告：tsc 的 TS2451、TS2300 来自 binder 的符号表，不是语法诊断。
+  /// 例外是 catch 块直接声明的 `let`、`const` 与 catch 参数同名（ES2026 §14.15.1），tsc 的
+  /// `checkCatchClause` 用 `grammarErrorOnNode` 报 TS2492，两种模式都报告。
   Redeclaration { name: String },
   /// `let` 或 `const` 声明的绑定名是 `let`（ES2026 §14.3.1.1；tsc 的 TS2480）。
   LetInLexicalBinding,
@@ -189,6 +194,9 @@ pub enum UnsupportedSyntax {
   GeneratorDeclaration,
   /// 解构绑定模式，例如 `var {a} = b`。
   BindingPattern,
+  /// catch 块中与 catch 参数同名的 `var` 声明：只有支持 Annex B.3.4 VariableStatements in
+  /// Catch Blocks 的宿主接受（ES2026 §14.15.1 的 normative-optional 条款，不限严格性）。
+  CatchParameterVar,
   /// 参数列表中的其他形式，例如尾逗号、默认值、TypeScript 的 `this` 参数；字段是遇到的 token。
   Parameter(TokenKind),
 
@@ -312,6 +320,7 @@ impl fmt::Display for ParseErrorKind {
       Self::DuplicateDefaultClause => {
         f.write_str("a 'default' clause cannot appear more than once in a 'switch' statement")
       }
+      Self::MissingCatchOrFinally => f.write_str("'catch' or 'finally' expected"),
       Self::LineBreakAfterThrow => f.write_str("line break is not permitted after 'throw'"),
       Self::DeclarationInStatementPosition => {
         f.write_str("a declaration cannot be the body of a statement")
@@ -351,6 +360,9 @@ impl fmt::Display for UnsupportedSyntax {
       }
       Self::GeneratorDeclaration => f.write_str("generator declarations are not supported yet"),
       Self::BindingPattern => f.write_str("destructuring patterns are not supported yet"),
+      Self::CatchParameterVar => {
+        f.write_str("`var` declarations that redeclare a catch parameter are not supported yet")
+      }
       Self::Parameter(found) => write!(f, "parameters with {found} are not supported yet"),
       Self::Operator(operator) => write!(f, "operator {operator} is not supported yet"),
       Self::ExpressionStart(found) => {
@@ -451,6 +463,7 @@ mod tests {
       ParseErrorKind::NestingTooDeep { limit: 1 },
       ParseErrorKind::Unsupported(UnsupportedSyntax::Statement),
       ParseErrorKind::Unsupported(UnsupportedSyntax::Character('@')),
+      ParseErrorKind::Unsupported(UnsupportedSyntax::CatchParameterVar),
     ] {
       assert!(!kind.is_syntax_error(), "{kind:?}");
     }
@@ -467,6 +480,7 @@ mod tests {
       ParseErrorKind::ReservedWordAsIdentifier {
         name: "if".to_owned(),
       },
+      ParseErrorKind::MissingCatchOrFinally,
     ] {
       assert!(kind.is_syntax_error(), "{kind:?}");
     }

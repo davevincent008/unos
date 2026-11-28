@@ -19,6 +19,7 @@ mod relational_and_shift;
 mod statements;
 mod strings;
 mod switch;
+mod try_statement;
 mod typescript;
 mod unary;
 mod wire;

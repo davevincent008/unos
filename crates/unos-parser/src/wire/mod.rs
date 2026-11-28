@@ -449,6 +449,21 @@ impl<'src, 'arena> Ast<'src, 'arena> {
           fields[2] = consequent.len;
           WireTag::SwitchCase
         }
+        NodeData::TryStatement {
+          block,
+          handler,
+          finalizer,
+        } => {
+          fields[0] = block.0;
+          fields[1] = handler.map_or(NO_NODE, |id| id.0);
+          fields[2] = finalizer.map_or(NO_NODE, |id| id.0);
+          WireTag::TryStatement
+        }
+        NodeData::CatchClause { param, body } => {
+          fields[0] = param.map_or(NO_NODE, |id| id.0);
+          fields[1] = body.0;
+          WireTag::CatchClause
+        }
       };
 
       // 先在栈上拼好整条定长记录，再一次追加，每条记录只检查一次容量。

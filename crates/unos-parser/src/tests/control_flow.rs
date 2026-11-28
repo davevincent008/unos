@@ -351,7 +351,7 @@ fn declarations_are_not_statements() {
     }
   }
 
-  // JavaScript：函数声明只在非严格代码的 `if` 子句中由 Annex B.3.4 放宽（见 pending_support.rs），
+  // JavaScript：函数声明只在非严格代码的 `if` 子句中由 Annex B.3.3 放宽（见 pending_support.rs），
   // 循环体、严格代码、generator 和 async 函数都不行。
   let script = options(Language::JavaScript);
   for source in [

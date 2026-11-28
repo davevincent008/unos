@@ -317,6 +317,23 @@ impl fmt::Debug for NodeTree<'_, '_, '_> {
         .field("test", &test.map(node))
         .field("consequent", &list(consequent))
         .finish(),
+      NodeData::TryStatement {
+        block,
+        handler,
+        finalizer,
+      } => f
+        .debug_struct("TryStatement")
+        .field("span", &span)
+        .field("block", &node(block))
+        .field("handler", &handler.map(node))
+        .field("finalizer", &finalizer.map(node))
+        .finish(),
+      NodeData::CatchClause { param, body } => f
+        .debug_struct("CatchClause")
+        .field("span", &span)
+        .field("param", &param.map(node))
+        .field("body", &node(body))
+        .finish(),
     }
   }
 }

@@ -22,7 +22,7 @@ pub(super) enum StatementList {
 pub(super) enum StatementPosition {
   /// 语句列表中的一项。标签语句的体沿用标签语句所在的位置。
   ListItem,
-  /// `if` 的子句：Annex B.3.4 在非严格代码中允许那里出现普通函数声明。
+  /// `if` 的子句：Annex B.3.3 在非严格代码中允许那里出现普通函数声明。
   IfClause,
   /// 循环体。
   LoopBody,
@@ -136,7 +136,7 @@ impl Parser<'_, '_> {
   /// ES2026 §14 Statement：语句列表中的语句，以及 `if`、循环的子句。
   ///
   /// 子句不能是声明（[`ParseErrorKind::DeclarationInStatementPosition`]）。`position` 为
-  /// [`StatementPosition::IfClause`] 时，Annex B.3.4 在非严格代码中允许那里出现函数声明。
+  /// [`StatementPosition::IfClause`] 时，Annex B.3.3 在非严格代码中允许那里出现函数声明。
   ///
   /// 嵌套的语句（块、`if`、循环）各加一层嵌套深度，深层嵌套不会耗尽线程栈。
   fn statement(&mut self, position: StatementPosition) -> Result<NodeId, ParseError> {
@@ -164,6 +164,7 @@ impl Parser<'_, '_> {
       TokenKind::Debugger => self.debugger_statement(),
       TokenKind::Break | TokenKind::Continue => self.break_or_continue_statement(),
       TokenKind::Switch => self.switch_statement(),
+      TokenKind::Try => self.try_statement(),
       TokenKind::Function => {
         self.function_in_statement_position(position == StatementPosition::IfClause)
       }
@@ -171,7 +172,7 @@ impl Parser<'_, '_> {
       TokenKind::Const => self.const_in_statement_position(),
       // 尚未支持的语句和声明关键字。必须先于表达式语句：表达式会把关键字当成保留字名称，
       // 报告确定的语法错误。JavaScript 中 `enum` 总是保留字，按表达式解析时报保留字错误。
-      TokenKind::Export | TokenKind::For | TokenKind::Import | TokenKind::Try | TokenKind::With => {
+      TokenKind::Export | TokenKind::For | TokenKind::Import | TokenKind::With => {
         Err(self.unsupported_statement())
       }
       TokenKind::Enum if self.options.language == Language::TypeScript => {
@@ -184,14 +185,14 @@ impl Parser<'_, '_> {
   /// 子句位置的 `function`，总是返回错误。
   ///
   /// - JavaScript：ES2026 §14 的 Statement 不含函数声明，ExpressionStatement 的前瞻限制也排除
-  ///   `function`，所以是语法错误。例外是 Annex B.3.4：非严格代码中 `if` 的子句可以是普通函数
+  ///   `function`，所以是语法错误。例外是 Annex B.3.3：非严格代码中 `if` 的子句可以是普通函数
   ///   声明（不含 generator），它的语义尚未实现，报尚未支持。
   /// - TypeScript：`tsc/internal/parser/parser.go` 的 `parseStatement` 在任何语句位置都解析
   ///   函数声明，binder 中针对块内函数的 `getStrictModeBlockScopeFunctionDeclarationMessage`
   ///   没有调用方，没有语法诊断；嵌套函数尚未支持，报尚未支持。
   #[cold]
   fn function_in_statement_position(&self, if_clause: bool) -> Result<NodeId, ParseError> {
-    // 合法但尚未支持：TypeScript 的任意子句，或 JavaScript 中 Annex B.3.4 放宽的 `if` 子句。
+    // 合法但尚未支持：TypeScript 的任意子句，或 JavaScript 中 Annex B.3.3 放宽的 `if` 子句。
     let valid = self.options.language == Language::TypeScript
       || (if_clause && !self.name_context.strict && self.peek_token()?.kind != TokenKind::Star);
     Err(if valid {
@@ -718,6 +719,152 @@ impl Parser<'_, '_> {
   #[cold]
   fn duplicate_default_clause(&self) -> ParseError {
     self.error(ParseErrorKind::DuplicateDefaultClause)
+  }
+
+  /// ES2026 §14.15 TryStatement：`try Block Catch`、`try Block Finally` 或
+  /// `try Block Catch Finally`。
+  ///
+  /// 两者都缺时报 [`ParseErrorKind::MissingCatchOrFinally`]（tsc `parseTryStatement` 的
+  /// TS1472）。`try`、`finally` 的块与普通块语句相同，各计一层嵌套深度；整条语句再计一层。
+  /// TypeScript main `tsc/internal/parser/parser.go` 的 `parseTryStatement`、`parseCatchClause`。
+  fn try_statement(&mut self) -> Result<NodeId, ParseError> {
+    self.with_nesting_depth(|parser| {
+      let start = parser.expect(TokenKind::Try)?.start;
+      let block = parser.block_statement()?;
+      let handler = if parser.current_token.kind == TokenKind::Catch {
+        Some(parser.catch_clause()?)
+      } else {
+        None
+      };
+      let finalizer = if parser.current_token.kind == TokenKind::Finally {
+        parser.advance()?;
+        Some(parser.block_statement()?)
+      } else if handler.is_none() {
+        return Err(parser.missing_catch_or_finally());
+      } else {
+        None
+      };
+      let last = finalizer.or(handler).unwrap_or(block);
+      let end = parser.ast.span(last).end;
+      Ok(parser.ast.add_node(
+        NodeData::TryStatement {
+          block,
+          handler,
+          finalizer,
+        },
+        Span { start, end },
+      ))
+    })
+  }
+
+  #[cold]
+  fn missing_catch_or_finally(&self) -> ParseError {
+    self.error(ParseErrorKind::MissingCatchOrFinally)
+  }
+
+  /// ES2026 §14.15 Catch：`catch ( CatchParameter ) Block` 或省略绑定的 `catch Block`。
+  ///
+  /// CatchParameter 目前只支持 BindingIdentifier，解构模式报尚未支持；TypeScript 的类型注解
+  /// 报尚未支持。初始值 `catch (e = 1)` 两种模式都是语法错误（JS 文法；tsc 的 TS1197），
+  /// 由 `expect(RParen)` 报告。
+  ///
+  /// 参数与 catch 块的早期错误（§14.15.1）：
+  /// - 与块直接声明的 `let`、`const` 同名是语法错误。tsc `checkCatchClause` 用
+  ///   `grammarErrorOnNode` 报 TS2492，只看块的 locals 中的块级变量，两种模式都报告。
+  /// - 与块中（含内层块）的 `var` 同名：只在支持 Annex B.3.4 的宿主合法，JavaScript 报尚未
+  ///   支持；tsc 不报语法诊断。
+  fn catch_clause(&mut self) -> Result<NodeId, ParseError> {
+    let start = self.expect(TokenKind::Catch)?.start;
+    let param = if self.current_token.kind == TokenKind::LParen {
+      self.advance()?;
+      if matches!(
+        self.current_token.kind,
+        TokenKind::LBrace | TokenKind::LBracket
+      ) {
+        return Err(self.unsupported(UnsupportedSyntax::BindingPattern));
+      }
+      let param = self.identifier(NameRole::Binding)?;
+      if self.options.language == Language::TypeScript
+        && self.current_token.kind == TokenKind::Colon
+      {
+        return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
+      }
+      self.expect(TokenKind::RParen)?;
+      Some(param)
+    } else {
+      None
+    };
+    let body = self.catch_block(param)?;
+    let end = self.ast.span(body).end;
+    Ok(
+      self
+        .ast
+        .add_node(NodeData::CatchClause { param, body }, Span { start, end }),
+    )
+  }
+
+  /// catch 的块：与 [`Self::block_statement`] 相同，结束时另外检查与参数 `param` 的冲突。
+  fn catch_block(&mut self, param: Option<NodeId>) -> Result<NodeId, ParseError> {
+    let Some(param) = param else {
+      return self.block_statement();
+    };
+    self.with_nesting_depth(|parser| {
+      let start = parser.expect(TokenKind::LBrace)?.start;
+      let top = parser.list_scratch.len();
+      let scope = parser.enter_scope();
+      parser.statement_list(StatementList::Block)?;
+      if parser.options.language == Language::TypeScript {
+        parser.check_catch_parameter_lexical(param, top)?;
+      }
+      parser.exit_catch_scope(scope, param)?;
+      let end = parser.expect(TokenKind::RBrace)?.end;
+      let body = parser.flush_list(top);
+      Ok(
+        parser
+          .ast
+          .add_node(NodeData::BlockStatement { body }, Span { start, end }),
+      )
+    })
+  }
+
+  /// TypeScript 模式不记录声明名表（见 `scope` 模块），TS2492 改为扫描 catch 块直接的
+  /// `let`、`const` 声明（`list_scratch[top..]`）。每个声明名只比较一次，`O(n)`。
+  fn check_catch_parameter_lexical(&self, param: NodeId, top: usize) -> Result<(), ParseError> {
+    let name = |id: NodeId| match self.ast.data(id) {
+      NodeData::Identifier { text } => self.ast.text(text),
+      other => unreachable!("binding names are identifiers, got {other:?}"),
+    };
+    let param_name = name(param);
+    for &statement in &self.list_scratch[top..] {
+      let NodeData::VariableDeclaration { kind, declarations } = self.ast.data(statement) else {
+        continue;
+      };
+      if kind == VariableKind::Var {
+        continue;
+      }
+      for &declarator in self.ast.children(declarations) {
+        let NodeData::VariableDeclarator { binding, .. } = self.ast.data(declarator) else {
+          unreachable!("declarations are declarators");
+        };
+        if name(binding) == param_name {
+          return Err(self.catch_parameter_redeclaration(binding));
+        }
+      }
+    }
+    Ok(())
+  }
+
+  #[cold]
+  fn catch_parameter_redeclaration(&self, binding: NodeId) -> ParseError {
+    let NodeData::Identifier { text } = self.ast.data(binding) else {
+      unreachable!("binding names are identifiers");
+    };
+    ParseError {
+      offset: self.ast.span(binding).start as usize,
+      kind: ParseErrorKind::Redeclaration {
+        name: self.ast.text(text).to_owned(),
+      },
+    }
   }
 
   /// 解析 `( Expression )`，返回表达式和 `)` 的结束位置。

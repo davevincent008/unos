@@ -389,6 +389,36 @@ fn encodes_switch_cases_with_no_node_for_default() {
 }
 
 #[test]
+fn encodes_try_statements_with_no_node_for_absent_parts() {
+  let record = |bytes: &[u8], id: usize| -> [u32; 9] {
+    std::array::from_fn(|i| read_u32(bytes, 24 + id * 36 + i * 4))
+  };
+  let arena = Bump::new();
+  // 节点 0、1、3 依次是 try 块、catch 块和 finally 块；省略绑定的 catch 参数为 `0xFFFFFFFF`。
+  let bytes = parse("try {} catch {} finally {}", &arena)
+    .unwrap()
+    .to_wire_bytes()
+    .unwrap();
+  assert_eq!(record(&bytes, 2), [38, 7, 15, u32::MAX, 1, 0, 0, 0, 0]);
+  assert_eq!(record(&bytes, 4), [37, 0, 26, 0, 2, 3, 0, 0, 0]);
+
+  // 节点 0、1 是 try 块和 `e`，没有 finally 块。
+  let bytes = parse("try {} catch (e) {}", &arena)
+    .unwrap()
+    .to_wire_bytes()
+    .unwrap();
+  assert_eq!(record(&bytes, 3), [38, 7, 19, 1, 2, 0, 0, 0, 0]);
+  assert_eq!(record(&bytes, 4), [37, 0, 19, 0, 3, u32::MAX, 0, 0, 0]);
+
+  // 没有 catch 子句。
+  let bytes = parse("try {} finally {}", &arena)
+    .unwrap()
+    .to_wire_bytes()
+    .unwrap();
+  assert_eq!(record(&bytes, 2), [37, 0, 17, 0, u32::MAX, 1, 0, 0, 0]);
+}
+
+#[test]
 fn readme_wire_tables_list_every_tag() {
   // README.md and README.zh-CN.md document the wire contract; keep their tag tables in sync
   // with `WireTag`, the single source of tag numbers.

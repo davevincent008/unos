@@ -61,4 +61,6 @@ wire_tags! {
   LabeledStatement = 34,
   SwitchStatement = 35,
   SwitchCase = 36,
+  TryStatement = 37,
+  CatchClause = 38,
 }

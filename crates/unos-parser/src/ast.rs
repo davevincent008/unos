@@ -379,6 +379,19 @@ pub enum NodeData {
     test: Option<NodeId>,
     consequent: NodeRange,
   },
+  /// `try block handler finalizer`（ES2026 §14.15）。`block` 与 `finalizer` 是 BlockStatement
+  /// 节点，`handler` 是 CatchClause 节点；二者至少有一个。
+  TryStatement {
+    block: NodeId,
+    handler: Option<NodeId>,
+    finalizer: Option<NodeId>,
+  },
+  /// `catch (param) body` 或省略绑定的 `catch body`（ES2026 §14.15）。`param` 是 Identifier
+  /// 节点，`body` 是 BlockStatement 节点。
+  CatchClause {
+    param: Option<NodeId>,
+    body: NodeId,
+  },
 }
 
 // 扁平 AST 的每个节点都存一份 NodeData，最大的变体决定所有节点的大小。

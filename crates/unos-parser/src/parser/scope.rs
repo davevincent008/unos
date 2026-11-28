@@ -13,7 +13,7 @@
 //! 继续参与外层的检查。因此一个 var 名会在每层含词法声明的外层块里各被检查一次，层数受
 //! `max_nesting_depth` 约束。
 
-use super::{ParseError, ParseErrorKind, Parser};
+use super::{ParseError, ParseErrorKind, Parser, UnsupportedSyntax};
 use crate::ast::{NodeData, NodeId};
 
 /// 查重时不超过这个长度的名表逐对比较，更长的名表改用排序，与参数查重相同。
@@ -97,6 +97,58 @@ impl Parser<'_, '_> {
     self.bindings.truncate(write);
     self.lexical_bindings = mark.lexical;
     Ok(())
+  }
+
+  /// 结束带参数的 catch 块作用域（ES2026 §14.15.1）。参数不进入声明名表，也不向外传。
+  ///
+  /// 退出前，`bindings[mark..]` 恰好是 catch 块的 LexicallyDeclaredNames（内层块的词法名已在
+  /// 内层退出时丢弃）与 VarDeclaredNames（含内层块提升上来的 var 名）。
+  /// 先报确定的语法错误：参数与本层词法名同名，再是块内自身的重复声明；参数与 var 名同名只在
+  /// 支持 Annex B.3.4 的宿主中合法，最后报尚未支持。每项只比较一次，`O(n)`。
+  pub(super) fn exit_catch_scope(
+    &mut self,
+    mark: ScopeMark,
+    param: NodeId,
+  ) -> Result<(), ParseError> {
+    if !self.checks_redeclaration() {
+      return Ok(());
+    }
+    if self.lexical_bindings != mark.lexical
+      && let Some(binding) = self.find_binding(mark.bindings, param, true)
+    {
+      return Err(self.redeclaration(binding));
+    }
+    self.exit_block_scope(mark)?;
+    // 退出后本层只剩 var 名。
+    match self.find_binding(mark.bindings, param, false) {
+      Some(binding) => Err(self.catch_parameter_var(binding)),
+      None => Ok(()),
+    }
+  }
+
+  /// `bindings[top..]` 中第一个与 `name`（`Identifier` 节点）同名、种类为 `lexical` 的项。
+  fn find_binding(&self, top: usize, name: NodeId, lexical: bool) -> Option<Binding> {
+    let ast = &self.ast;
+    let text = |id: NodeId| match ast.data(id) {
+      NodeData::Identifier { text } => ast.text(text),
+      other => unreachable!("binding names are identifiers, got {other:?}"),
+    };
+    let wanted = text(name);
+    let hash = name_hash(wanted);
+    self.bindings[top..]
+      .iter()
+      .find(|binding| {
+        binding.lexical == lexical && binding.hash == hash && text(binding.name) == wanted
+      })
+      .copied()
+  }
+
+  #[cold]
+  fn catch_parameter_var(&self, binding: Binding) -> ParseError {
+    ParseError {
+      offset: self.ast.span(binding.name).start as usize,
+      kind: ParseErrorKind::Unsupported(UnsupportedSyntax::CatchParameterVar),
+    }
   }
 
   /// 结束函数体或顶层：检查本层的名称后全部丢弃，var 名不再向外传。

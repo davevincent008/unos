@@ -71,6 +71,8 @@ const TAG = Object.freeze({
     LabeledStatement: 34,
     SwitchStatement: 35,
     SwitchCase: 36,
+    TryStatement: 37,
+    CatchClause: 38,
 });
 const NO_NODE = 0xffff_ffff;
 // ignoreBOM: true keeps a leading U+FEFF; by default every decode() call strips it as a BOM.
@@ -410,6 +412,25 @@ function walk(id, depth = 0) {
             }
             emit(pad + "  Consequent:");
             walkList(id, 1, 2, depth + 2);
+            break;
+        }
+        case TAG.TryStatement: {
+            emit(pad + "TryStatement");
+            walk(field(id, 0), depth + 1);
+            const handler = field(id, 1);
+            if (handler !== NO_NODE) walk(handler, depth + 1);
+            const finalizer = field(id, 2);
+            if (finalizer !== NO_NODE) {
+                emit(pad + "  Finally:");
+                walk(finalizer, depth + 2);
+            }
+            break;
+        }
+        case TAG.CatchClause: {
+            const param = field(id, 0);
+            emit(pad + "CatchClause");
+            if (param !== NO_NODE) walk(param, depth + 1);
+            walk(field(id, 1), depth + 1);
             break;
         }
         default:

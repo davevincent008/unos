@@ -2,7 +2,7 @@
 
 本文件只做导航与排序，不是规范清单。当前支持的语法以 README 为准，待支持的具体输入以 pending 测试为准，规则出处写在测试注释里（见 `AGENTS.md`）。每完成一项就打勾（`[ ]` 改为 `[x]`），不删除该项，并把对应 pending 用例迁为正例。
 
-现状：能解析顶层 `var`、`function`、TS `interface`，函数体内的 `var`、`return`，语句列表中的 `let`、`const`（含 JS 模式下的重复声明早期错误），任意位置的表达式语句、空语句和块语句，`if`/`else`、`while`、`do`–`while`、`switch`、`throw`、`debugger` 和不带标签的 `break`/`continue`，以及字面量（数字含小数、指数、进制前缀和分隔符，BigInt 除外）、标识符、括号、成员访问 `a.b`、`a[b]`、调用、除私有名称 `#x in o` 外的二元运算（TS 中可能是类型实参的 `<` 报 `Unsupported`）、前缀一元运算 `+ - ! ~ typeof void delete`（含严格模式 `delete` 标识符的早期错误）和 `++ --`，以及赋值（含复合与逻辑赋值）、条件和逗号表达式。标签语句与带标签的 `break`/`continue`（含标签集早期错误）也已支持。
+现状：能解析顶层 `var`、`function`、TS `interface`，函数体内的 `var`、`return`，语句列表中的 `let`、`const`（含 JS 模式下的重复声明早期错误），任意位置的表达式语句、空语句和块语句，`if`/`else`、`while`、`do`–`while`、`switch`、`try`（标识符或省略的 catch 绑定）、`throw`、`debugger` 和不带标签的 `break`/`continue`，以及字面量（数字含小数、指数、进制前缀和分隔符，BigInt 除外）、标识符、括号、成员访问 `a.b`、`a[b]`、调用、除私有名称 `#x in o` 外的二元运算（TS 中可能是类型实参的 `<` 报 `Unsupported`）、前缀一元运算 `+ - ! ~ typeof void delete`（含严格模式 `delete` 标识符的早期错误）和 `++ --`，以及赋值（含复合与逻辑赋值）、条件和逗号表达式。标签语句与带标签的 `break`/`continue`（含标签集早期错误）也已支持。
 
 ## P0 缺陷：合法输入被报成语法错误
 
@@ -39,7 +39,7 @@
 - [ ] parser 驱动的重扫描：正则（`/`、`/=`）、模板续段（`}`）、类型中 `<<` / `<<=` 与 `??`（JSDoc `?`）的拆分、JSX 文本与属性
 - [x] 嵌套深度覆盖块语句（与表达式共用计数）
 - [x] 嵌套深度覆盖 `if`、`while`、`do`
-- [ ] 嵌套深度覆盖其余嵌套语句（`for`、`try` 等；标签与 `switch` 已计入）、复合表达式（数组、对象、函数、类、箭头、模板插值）、类型、模式和 JSX
+- [ ] 嵌套深度覆盖其余嵌套语句（`for` 等；标签、`switch` 与 `try` 已计入）、复合表达式（数组、对象、函数、类、箭头、模板插值）、类型、模式和 JSX
 - [x] JS 声明名表（`parser/scope.rs`）：在顶层、函数体和块检查 `LexicallyDeclaredNames` 查重及与 `VarDeclaredNames` 的冲突
 - [ ] 早期错误所需的标签集和私有名称表（标签集已完成：`Parser::labels`；私有名称表待做）
 - [ ] 惰性诊断位置换算：非热路径按需将 UTF-8 字节偏移换算为行列号与 UTF-16 偏移
@@ -89,14 +89,15 @@
 - [x] `if`、`while`、`do`、`throw`、`debugger`，以及循环内不带标签的 `break`、`continue`；子句位置的声明按两种模式分别拒绝
 - [ ] 全部 `for` 形式（普通 `for` 含 `[In]` 上下文与 `let [` 前瞻、`for-in`、`for-of`、`for-await-of` 及 `for (async of ...)` 歧义）
 - [x] `switch`（跨 `case` 共享词法作用域查重、至多一个 `default`、`break` 合法而 `continue` 不合法）；子句中的函数与 class 声明随块级函数待支持
-- [ ] `try`（含可选 `catch` 绑定与 `catch` 作用域规则）、`with`（严格模式禁止）
+- [x] `try`（含可选 `catch` 绑定与 `catch` 作用域规则）；解构与带类型注解的 catch 参数随解构绑定和类型注解待支持
+- [ ] `with`（严格模式禁止）
 - [x] 标签语句与带标签的 `break`/`continue`（函数边界清空标签集、禁止嵌套同名标签、`continue label` 目标限制、严格/非严格 `LabelledItem`）
 - [ ] 嵌套与块级函数声明、async 与 generator 函数声明
 - [ ] `class`：继承（`extends LeftHandSideExpression`）、方法、访问器、字段、私有成员、`static {}` 静态块，及 `constructor` / `static prototype` / 私有名称 / `delete this.#x` 等早期错误
 - [ ] `import` / `export`（default、命名、命名空间、字符串导出名、re-export）、import attributes（`with { ... }`）、top-level await，及 `ExportedNames` / `ExportedBindings` 早期错误
 - [x] JS 重复声明早期错误：覆盖 `let`、`const` 与同一作用域中的词法声明、`var`、函数参数及 Module 顶层函数的名称冲突
 - [ ] 其余早期错误：随 `class` 和块级函数补齐声明查重，并覆盖 `super`、解构与赋值目标、`"use strict"` 与非简单参数
-- [ ] Annex B.3（仅 JS 非严格代码）：B.3.1 标签内的函数声明、B.3.2 块级函数声明、B.3.3 `if` 子句中的函数声明、B.3.4 catch 块中与参数同名的 `var`、B.3.5 `for (var x = … in …)` 初始值
+- [ ] Annex B.3（仅 JS；除 B.3.4 外只用于非严格代码）：B.3.1 标签内的函数声明、B.3.2 块级函数声明、B.3.3 `if` 子句中的函数声明、B.3.4 catch 块中与参数同名的 `var`（不限严格性，目前报 `Unsupported(CatchParameterVar)`）、B.3.5 `for (var x = … in …)` 初始值
 
 ## P5 TypeScript
 
@@ -126,7 +127,7 @@
 ## 建议顺序
 
 1. **P0 与基础设施收尾**：修复 P0 误报；推进 Lexer ASCII 字节快路径与批量解码，完善 `NodeData` 位标志/可选子节点与列表空位布局。
-2. **补齐 JS 基础语法与词法**：BigInt、孤立代理项、遗留八进制、模板、正则、PrivateIdentifier；推进其余控制流（`for`、`try`）。
+2. **补齐 JS 基础语法与词法**：BigInt、孤立代理项、遗留八进制、模板、正则、PrivateIdentifier；推进其余控制流（`for`、`with`）。
 3. **完成完整 JS 与早期错误**：cover grammar、数组/对象、箭头函数、解构、`class`、Module，以及 class 与块级函数的声明查重、私有成员、`"use strict"` 追溯校验与 Annex B。
 4. **推进 TypeScript**：类型注解与基础/复合类型、类型实参/断言/泛型箭头（含回溯检查点），再到 TS 声明、模块扩展与语法类诊断。
 5. **完成 JSX/TSX 与声明文件**：JSX 词法/语法、TSX 歧义消解、`.d.ts` ambient 规则。

@@ -447,7 +447,7 @@ fn statement_forms_next_to_expression_statements() {
 
 #[test]
 fn annex_b_function_declarations_in_if_clauses() {
-  // ES2026 Annex B.3.4 FunctionDeclarations in IfStatement Statement Clauses：非严格代码中
+  // ES2026 Annex B.3.3 FunctionDeclarations in IfStatement Statement Clauses：非严格代码中
   // `if` 的子句可以是普通函数声明（不含 generator 和 async）。严格代码中的拒绝见 control_flow.rs。
   // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/statements/if
   for source in [
@@ -579,4 +579,77 @@ fn typescript_assertions_in_case_tests() {
       "{source:?}"
     );
   }
+}
+
+#[test]
+fn catch_parameter_forms() {
+  // ES2026 §14.15：CatchParameter 可以是 BindingPattern（§14.3.3）；TypeScript main
+  // `parseCatchClause` 用 `parseVariableDeclaration` 解析参数，允许类型注解（`checkCatchClause`
+  // 只对 `any`、`unknown` 之外的类型报 TS1196，需要类型信息）。尚未支持。
+  for language in [Language::JavaScript, Language::TypeScript] {
+    for (source, syntax) in [
+      ("try {} catch ({a}) {}", UnsupportedSyntax::BindingPattern),
+      ("try {} catch ([a]) {}", UnsupportedSyntax::BindingPattern),
+    ] {
+      let arena = Bump::new();
+      let options = ParseOptions {
+        language,
+        ..ParseOptions::default()
+      };
+      let error = parse_with_options(source, &arena, options).unwrap_err();
+      assert_eq!(
+        (error.offset, error.kind),
+        (14, ParseErrorKind::Unsupported(syntax)),
+        "{language:?} {source:?}"
+      );
+    }
+  }
+  let arena = Bump::new();
+  for source in ["try {} catch (e: unknown) {}", "try {} catch (e: any) {}"] {
+    let error = parse_with_options(source, &arena, ParseOptions::default()).unwrap_err();
+    assert_eq!(
+      (error.offset, error.kind),
+      (
+        at(source, ":"),
+        ParseErrorKind::Unsupported(UnsupportedSyntax::TypeAnnotation)
+      ),
+      "{source:?}"
+    );
+  }
+}
+
+#[test]
+fn annex_b_var_redeclaring_catch_parameter() {
+  // ES2026 §14.15.1 的 normative-optional 条款与 Annex B.3.4 VariableStatements in Catch Blocks：
+  // 支持该特性的宿主（Web 浏览器）中，catch 块的 `var` 可以与 BindingIdentifier 形式的参数同名，
+  // 不限严格性；VarDeclaredNames 包含内层块中的 `var`。tsc 接受，见 try_statement.rs。
+  // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/statements/try
+  for source in [
+    "try {} catch (e) { var e; }",
+    "try {} catch (e) { var a, e = 1; }",
+    "try {} catch (e) { { var e; } }",
+    "try {} catch (e) { if (a) var e; }",
+    "function f() { try {} catch (e) { var e; } }",
+  ] {
+    assert_current_error(
+      source,
+      source.rfind("e;").or_else(|| source.rfind("e =")).unwrap(),
+      UnsupportedSyntax::CatchParameterVar,
+    );
+  }
+  let module = ParseOptions {
+    language: Language::JavaScript,
+    source_type: SourceType::Module,
+    ..ParseOptions::default()
+  };
+  let arena = Bump::new();
+  let source = "try {} catch (e) { var e; }";
+  let error = parse_with_options(source, &arena, module).unwrap_err();
+  assert_eq!(
+    (error.offset, error.kind),
+    (
+      source.rfind('e').unwrap(),
+      ParseErrorKind::Unsupported(UnsupportedSyntax::CatchParameterVar)
+    )
+  );
 }

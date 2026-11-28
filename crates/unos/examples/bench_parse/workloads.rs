@@ -62,6 +62,13 @@ pub fn build_workloads() -> Vec<Workload> {
     "while (i) switch (j) { case k: continue; default: { break; } }\n",
   )
   .repeat(10_000);
+  // `try` 的三个块各走一次块语句；带参数的 catch 块结束时，JavaScript 还要在声明名表中查找与
+  // 参数同名的 `let` 和 `var`，TypeScript 改为扫描块的直接语句。省略绑定的 catch 走普通块路径。
+  let tries = concat!(
+    "try { a(); let b = c; } catch (e) { const d = e; f(d); var g; } finally { h(); }\n",
+    "while (i) try { if (j) break; } catch { continue; }\n",
+  )
+  .repeat(10_000);
   vec![
     Workload {
       name: "arithmetic-js",
@@ -205,6 +212,16 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "switch-ts",
       source: switches,
+      options: typescript,
+    },
+    Workload {
+      name: "try-js",
+      source: tries.clone(),
+      options: javascript,
+    },
+    Workload {
+      name: "try-ts",
+      source: tries,
       options: typescript,
     },
     Workload {
