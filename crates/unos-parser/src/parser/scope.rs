@@ -14,7 +14,7 @@
 //! `max_nesting_depth` 约束。
 
 use super::{ParseError, ParseErrorKind, Parser, UnsupportedSyntax};
-use crate::ast::{NodeData, NodeId};
+use crate::ast::NodeId;
 
 /// 查重时不超过这个长度的名表逐对比较，更长的名表改用排序，与参数查重相同。
 const SHORT_BINDING_LIST: usize = super::function::SHORT_PARAMETER_LIST;
@@ -56,10 +56,7 @@ impl Parser<'_, '_> {
     if !self.checks_redeclaration() {
       return;
     }
-    let NodeData::Identifier { text } = self.ast.data(name) else {
-      unreachable!("binding names are identifiers");
-    };
-    let hash = name_hash(self.ast.text(text));
+    let hash = name_hash(self.ast.identifier_name(name));
     self.bindings.push(Binding {
       hash,
       name,
@@ -70,7 +67,7 @@ impl Parser<'_, '_> {
 
   #[inline]
   fn checks_redeclaration(&self) -> bool {
-    self.options.language == super::Language::JavaScript
+    !self.is_ts()
   }
 
   pub(super) fn enter_scope(&self) -> ScopeMark {
@@ -129,16 +126,14 @@ impl Parser<'_, '_> {
   /// `bindings[top..]` 中第一个与 `name`（`Identifier` 节点）同名、种类为 `lexical` 的项。
   fn find_binding(&self, top: usize, name: NodeId, lexical: bool) -> Option<Binding> {
     let ast = &self.ast;
-    let text = |id: NodeId| match ast.data(id) {
-      NodeData::Identifier { text } => ast.text(text),
-      other => unreachable!("binding names are identifiers, got {other:?}"),
-    };
-    let wanted = text(name);
+    let wanted = ast.identifier_name(name);
     let hash = name_hash(wanted);
     self.bindings[top..]
       .iter()
       .find(|binding| {
-        binding.lexical == lexical && binding.hash == hash && text(binding.name) == wanted
+        binding.lexical == lexical
+          && binding.hash == hash
+          && ast.identifier_name(binding.name) == wanted
       })
       .copied()
   }
@@ -168,10 +163,7 @@ impl Parser<'_, '_> {
   /// 按（散列值、名称、节点编号）排序后逐组检查，`O(n log n)`，检查完截断回原长度，不另外分配。
   fn check_redeclarations(&mut self, top: usize) -> Result<(), ParseError> {
     let ast = &self.ast;
-    let name = |binding: Binding| match ast.data(binding.name) {
-      NodeData::Identifier { text } => ast.text(text),
-      other => unreachable!("binding names are identifiers, got {other:?}"),
-    };
+    let name = |binding: Binding| ast.identifier_name(binding.name);
     let same_name = |a: Binding, b: Binding| a.hash == b.hash && name(a) == name(b);
     let list = &self.bindings[top..];
     let conflict = if list.len() <= SHORT_BINDING_LIST {
@@ -214,13 +206,10 @@ impl Parser<'_, '_> {
 
   #[cold]
   fn redeclaration(&self, binding: Binding) -> ParseError {
-    let NodeData::Identifier { text } = self.ast.data(binding.name) else {
-      unreachable!("binding names are identifiers");
-    };
     ParseError {
       offset: self.ast.span(binding.name).start as usize,
       kind: ParseErrorKind::Redeclaration {
-        name: self.ast.text(text).to_owned(),
+        name: self.ast.identifier_name(binding.name).to_owned(),
       },
     }
   }

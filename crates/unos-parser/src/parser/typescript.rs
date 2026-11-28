@@ -1,6 +1,5 @@
 use super::{
-  Language, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
-  is_name_token,
+  NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
 };
 use crate::ast::{KeywordTypeKind, NodeData, NodeId, Span};
 use crate::parser::Token;
@@ -354,7 +353,7 @@ impl Parser<'_, '_> {
   /// （binder.go 的 `checkContextualIdentifier`）；Module 顶层的 `await` 也在名称处报错，
   /// 与 `reparseTopLevelAwait` 在 [Await] 上下文中重新解析后的位置一致。
   pub(super) fn at_interface_declaration(&self) -> Result<bool, ParseError> {
-    if self.options.language != Language::TypeScript || !self.at_contextual_keyword("interface") {
+    if !self.is_ts() || !self.at_contextual_keyword("interface") {
       return Ok(false);
     }
     let next = self.peek_token()?;

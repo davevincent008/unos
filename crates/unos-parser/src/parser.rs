@@ -260,6 +260,12 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     Ok(span)
   }
 
+  /// 是否为 TypeScript 模式。TS 专有分支先判断它，再做额外扫描或前瞻，不给 JavaScript 热路径加税。
+  #[inline]
+  fn is_ts(&self) -> bool {
+    self.options.language == Language::TypeScript
+  }
+
   #[cold]
   fn unsupported(&self, syntax: UnsupportedSyntax) -> ParseError {
     self.error(ParseErrorKind::Unsupported(syntax))

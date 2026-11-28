@@ -1,0 +1,161 @@
+use super::{Label, StatementPosition};
+use crate::ast::{NodeData, NodeId, Span};
+use crate::parser::{NameRole, ParseError, ParseErrorKind, Parser, TokenKind};
+
+impl Parser<'_, '_> {
+  /// ES2026 §14.13 LabelledStatement：`LabelIdentifier : LabelledItem`。
+  ///
+  /// `first` 是已按表达式解析的第一个标签，当前 token 是它之后的 `:`。紧随其后的一串
+  /// `b: c: …` 在这里用循环吸收，不经过表达式解析；只有标签语句才多一次预读，普通表达式
+  /// 语句没有额外开销。每个标签计一层嵌套深度，标签链形成的 AST 深度因此同样受
+  /// [`ParseOptions::max_nesting_depth`](crate::ParseOptions::max_nesting_depth) 约束。
+  ///
+  /// 早期错误：
+  /// - §14.13.1 ContainsDuplicateLabels：外层（同一函数内）已有同名标签。按解码后的值比较。
+  ///   每个标签线性扫描外层标签，外层标签数不超过嵌套深度上限。
+  /// - LabelledItem 中的函数声明见 [`Self::labelled_function`]；其余声明由
+  ///   [`Self::statement`] 按子句规则拒绝。TypeScript 另见 [`Self::at_labelled_declaration`]。
+  ///
+  /// TypeScript main `tsc/internal/parser/parser.go` 的 `parseExpressionOrLabeledStatement`，
+  /// 重复标签由 checker 的 `checkLabeledStatement` 用 `grammarErrorOnNode` 报 TS1114。
+  pub(super) fn labelled_statement(
+    &mut self,
+    first: NodeId,
+    position: StatementPosition,
+  ) -> Result<NodeId, ParseError> {
+    let chain = self.labels.len();
+    let depth = self.depth;
+    let result = self.labelled_chain(first, position, chain);
+    self.labels.truncate(chain);
+    self.depth = depth;
+    result
+  }
+
+  /// [`Self::labelled_statement`] 的主体；调用方负责弹出标签、恢复深度。
+  fn labelled_chain(
+    &mut self,
+    first: NodeId,
+    position: StatementPosition,
+    chain: usize,
+  ) -> Result<NodeId, ParseError> {
+    let mut label = first;
+    loop {
+      self.push_label(label)?;
+      self.expect(TokenKind::Colon)?;
+      if !(matches!(
+        self.current_token.kind,
+        TokenKind::Ident | TokenKind::Yield | TokenKind::Await
+      ) && self.peek_token()?.kind == TokenKind::Colon)
+      {
+        break;
+      }
+      // LabelIdentifier 的名称规则与 IdentifierReference 相同（ES2026 §13.1.1）。
+      label = self.identifier(NameRole::Reference)?;
+    }
+    if self.is_ts() && self.at_labelled_declaration()? {
+      return Err(ParseError {
+        offset: self.ast.span(label).start as usize,
+        kind: ParseErrorKind::LabelNotAllowedHere,
+      });
+    }
+    match self.current_token.kind {
+      TokenKind::Function => return Err(self.labelled_function(position)?),
+      // 循环的 label set 包含直接标记它的整串标签（§14.7.1.2 LoopEvaluation、§14.13.4
+      // LabelledEvaluation）。
+      TokenKind::While | TokenKind::Do | TokenKind::For => {
+        for label in &mut self.labels[chain..] {
+          label.iteration = true;
+        }
+      }
+      _ => {}
+    }
+    let mut body = self.statement(position)?;
+    let end = self.ast.span(body).end;
+    for label in self.labels[chain..].iter().rev() {
+      let start = self.ast.span(label.label).start;
+      body = self.ast.add_node(
+        NodeData::LabeledStatement {
+          label: label.label,
+          body,
+        },
+        Span { start, end },
+      );
+    }
+    Ok(body)
+  }
+
+  /// 检查 §14.13.1 ContainsDuplicateLabels 后压入一个标签，并加一层嵌套深度。
+  fn push_label(&mut self, label: NodeId) -> Result<(), ParseError> {
+    let name = self.ast.identifier_name(label);
+    if self.labels[self.label_base..]
+      .iter()
+      .any(|outer| self.ast.identifier_name(outer.label) == name)
+    {
+      return Err(self.duplicate_label(label));
+    }
+    let limit = self.options.max_nesting_depth;
+    if self.depth == limit {
+      return Err(ParseError {
+        offset: self.ast.span(label).start as usize,
+        kind: ParseErrorKind::NestingTooDeep { limit },
+      });
+    }
+    self.depth += 1;
+    self.labels.push(Label {
+      label,
+      iteration: false,
+    });
+    Ok(())
+  }
+
+  #[cold]
+  fn duplicate_label(&self, label: NodeId) -> ParseError {
+    ParseError {
+      offset: self.ast.span(label).start as usize,
+      kind: ParseErrorKind::DuplicateLabel {
+        name: self.ast.identifier_name(label).to_owned(),
+      },
+    }
+  }
+
+  /// TypeScript 中标签之后是否是声明或 `var` 语句。
+  ///
+  /// TypeScript main `tsc/internal/binder/binder.go` 的 `checkStrictModeLabeledStatement` 对
+  /// `ast.IsDeclarationStatement` 或 `ast.IsVariableStatement` 的体报 TS1344（TS 7 始终严格，
+  /// 不再判断严格性），指向直接标记它的标签。JavaScript 接受 `a: var x;`（ES2026 §14.13 的
+  /// LabelledItem 包含 VariableStatement）。这里只覆盖已能识别的声明开头；`type`、`namespace`、
+  /// `import` 等其余声明仍由 [`Self::statement`] 报尚未支持。
+  fn at_labelled_declaration(&self) -> Result<bool, ParseError> {
+    Ok(match self.current_token.kind {
+      TokenKind::Var
+      | TokenKind::Const
+      | TokenKind::Function
+      | TokenKind::Class
+      | TokenKind::Enum => true,
+      TokenKind::Ident => {
+        self.at_let_declaration()?
+          || self.at_async_function()?
+          || self.at_interface_declaration()?
+      }
+      _ => false,
+    })
+  }
+
+  /// JavaScript 中标签之后的 `function`，总是返回错误。
+  ///
+  /// LabelledItem 只含 FunctionDeclaration，不含 generator 与 async 函数（ES2026 §14.13）。
+  /// 函数声明本身也是早期错误（§14.13.1），只有 Annex B.3.1 在非严格代码中放宽；循环体和 `if`
+  /// 子句中的带标签函数仍是语法错误（§14.7.1.1、§14.6.1 的 IsLabelledFunction）。放宽后合法的
+  /// 形式需要嵌套函数，尚未支持。
+  #[cold]
+  fn labelled_function(&self, position: StatementPosition) -> Result<ParseError, ParseError> {
+    let valid = !self.name_context.strict
+      && position == StatementPosition::ListItem
+      && self.peek_token()?.kind != TokenKind::Star;
+    Ok(if valid {
+      self.unsupported_statement()
+    } else {
+      self.error(ParseErrorKind::DeclarationInStatementPosition)
+    })
+  }
+}

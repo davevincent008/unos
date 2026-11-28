@@ -1,7 +1,7 @@
 use super::numeric_literal::numeric_value;
 use super::{
-  Context, Language, NameContext, NameRole, ParseError, ParseErrorKind, Parser, SourceType, Token,
-  TokenKind, UnsupportedSyntax, decode_string_into, is_name_token, validate_name,
+  Context, Language, NameRole, ParseError, ParseErrorKind, Parser, SourceType, TokenKind,
+  UnsupportedSyntax, decode_string_into, is_name_token,
 };
 use crate::ast::{AssignmentOp, BinaryOp, NodeData, NodeId, Span, TextRef, UnaryOp, UpdateOp};
 
@@ -15,6 +15,8 @@ const ASSIGNMENT_BINDING_POWER: u8 = 2;
 /// 低于赋值层判断（[`Parser::nullish_parent_unchecked`]），所以不能直接用赋值层的下限。
 const SEQUENCE_ITEM_BINDING_POWER: u8 = 1;
 const PREFIX_BINDING_POWER: u8 = 40;
+
+mod unsupported;
 
 /// ES2026 §8.6.4 AssignmentTargetType 在当前子集中的取值。
 enum AssignmentTargetType {
@@ -243,7 +245,7 @@ impl Parser<'_, '_> {
     // TypeScript main `parser.go` 的 `isParenthesizedArrowFunctionExpressionWorker`：
     // `(a?:`、`(a?,`、`(a?=`、`(a?)` 一定是带可选参数的箭头函数。这里看不到 `(`，只要求
     // 条件是单个标识符；`a ? : b` 这类非法输入因此也报尚未支持。JavaScript 没有可选参数。
-    if self.options.language == Language::TypeScript
+    if self.is_ts()
       && matches!(
         self.current_token.kind,
         TokenKind::Colon | TokenKind::Comma | TokenKind::Equal | TokenKind::RParen
@@ -283,10 +285,7 @@ impl Parser<'_, '_> {
     let mut last = first;
     while self.current_token.kind == TokenKind::Comma {
       self.advance()?;
-      if in_parentheses
-        && self.options.language == Language::TypeScript
-        && self.at_modifier_arrow_parameter()
-      {
+      if in_parentheses && self.is_ts() && self.at_modifier_arrow_parameter() {
         self.list_scratch.truncate(top);
         return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
       }
@@ -336,15 +335,11 @@ impl Parser<'_, '_> {
     let left_operator = binary(left);
     let conflict = if operator == LogicalOr {
       (left_operator == Some(NullishCoalesce)).then_some(left)
-    } else if self.options.language == Language::TypeScript
-      && self.nullish_parent_unchecked(min_bp, binary_parent)
-    {
+    } else if self.is_ts() && self.nullish_parent_unchecked(min_bp, binary_parent) {
       None
     } else if matches!(left_operator, Some(LogicalOr | LogicalAnd)) {
       Some(left)
-    } else if binary(right) == Some(LogicalAnd)
-      && (self.options.language == Language::JavaScript || left_operator.is_none())
-    {
+    } else if binary(right) == Some(LogicalAnd) && (!self.is_ts() || left_operator.is_none()) {
       Some(right)
     } else {
       None
@@ -437,7 +432,7 @@ impl Parser<'_, '_> {
   /// 括号，且不论上下文都报 TS1102；因此 TS 模式拒绝 `delete x`、接受 `delete (x)`。
   fn validate_delete_operand(&self, argument: NodeId) -> Result<(), ParseError> {
     let mut operand = argument;
-    if self.options.language == Language::JavaScript {
+    if !self.is_ts() {
       while let NodeData::ParenthesizedExpression { expression } = self.ast.data(operand) {
         operand = expression;
       }
@@ -490,7 +485,7 @@ impl Parser<'_, '_> {
   }
 
   fn validate_update_target(&self, argument: NodeId, offset: usize) -> Result<(), ParseError> {
-    if self.options.language == Language::TypeScript {
+    if self.is_ts() {
       // binder.go 的 checkStrictModeEvalOrArguments 只检查直接作操作数的标识符；
       // 调用、字面量等操作数的 TS2357 由 checker 的类型检查报告，不是语法诊断。
       return match self.restricted_identifier(argument) {
@@ -551,7 +546,7 @@ impl Parser<'_, '_> {
     ) {
       return Err(invalid());
     }
-    if self.options.language == Language::TypeScript {
+    if self.is_ts() {
       return match self.restricted_identifier(left) {
         Some(name) => Err(self.restricted_target(
           left,
@@ -640,17 +635,13 @@ impl Parser<'_, '_> {
         // TypeScript 的类型实参 `f<T>(x)`、`a<T>`：tsc 在这里试探 `tryParseTypeArgumentsInExpression`。
         // 先判断语言，JavaScript 的 `<` 不做额外工作。
         TokenKind::Less | TokenKind::LessLess
-          if self.options.language == Language::TypeScript
-            && self.may_start_type_arguments_in_expression() =>
+          if self.is_ts() && self.may_start_type_arguments_in_expression() =>
         {
           return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
         }
         // TypeScript 的非空断言 `a!`：parser.go 的 `parseMemberExpressionRest` 在没有 `?.` 且
         // `!` 之前没有换行时生成 NonNullExpression。JavaScript 中这里的 `!` 是语法错误。
-        TokenKind::Bang
-          if self.options.language == Language::TypeScript
-            && !self.current_token.line_break_before =>
-        {
+        TokenKind::Bang if self.is_ts() && !self.current_token.line_break_before => {
           return Err(self.unsupported(UnsupportedSyntax::Operator(TokenKind::Bang)));
         }
         _ => return Ok(expression),
@@ -669,7 +660,7 @@ impl Parser<'_, '_> {
     // 位于同一行时（`a.\nb in c`、`a.\nb as T`），tsc 在 `.` 之后报 TS1003 Identifier expected。
     // ES2026 没有这条限制，JavaScript 模式不检查。
     if token.line_break_before
-      && self.options.language == Language::TypeScript
+      && self.is_ts()
       && self
         .peek_token()
         .is_ok_and(|next| is_name_token(next.kind) && !next.line_break_before)
@@ -740,34 +731,6 @@ impl Parser<'_, '_> {
     Ok(self.expect_after_expression(TokenKind::RParen)?.end)
   }
 
-  /// `async (…)` 在完整语法中可能是 async 箭头函数的参数列表（ES2026 §15.9
-  /// CoverCallExpressionAndAsyncArrowHead）。TypeScript 的参数还可以带 `public` 等修饰符：
-  /// 按实参解析时，`public`、`private`、`protected` 是严格模式保留字，`readonly`、`override`
-  /// 之后缺少 `)`。这两种情况报尚未支持，不报语法错误。
-  ///
-  /// 只在出错时调用，不增加成功路径的开销。JavaScript 的箭头参数要么是合法实参，要么在
-  /// 其他位置报尚未支持（默认值、解构、rest），不需要这条例外。
-  #[cold]
-  fn async_arrow_head_error(&self, callee: NodeId, error: ParseError) -> ParseError {
-    let modifier_like = match &error.kind {
-      ParseErrorKind::UnexpectedToken {
-        expected: TokenKind::RParen,
-        ..
-      } => true,
-      ParseErrorKind::ReservedWordAsIdentifier { name } => {
-        matches!(name.as_str(), "public" | "private" | "protected")
-      }
-      _ => false,
-    };
-    if self.options.language == Language::TypeScript
-      && modifier_like
-      && self.is_async_identifier(callee)
-    {
-      return self.unsupported(UnsupportedSyntax::ArrowFunction);
-    }
-    error
-  }
-
   /// `id` 是否为未转义拼写的标识符 `async`；含转义的拼写不是 `async`（ES2026 §5.1.5）。
   pub(super) fn is_async_identifier(&self, id: NodeId) -> bool {
     matches!(
@@ -786,7 +749,7 @@ impl Parser<'_, '_> {
           // `() => …` 的空参数列表
           return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
         }
-        if self.options.language == Language::TypeScript && self.at_modifier_arrow_parameter() {
+        if self.is_ts() && self.at_modifier_arrow_parameter() {
           return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
         }
         // 与 `self.expression()` 等价，只是逗号链由这里接上，以便检查后续参数。括号内是
@@ -879,7 +842,7 @@ impl Parser<'_, '_> {
       // TypeScript 的尖括号类型断言 `<T>x` 和泛型箭头函数 `<T>(x) => x`（parser.go 的
       // `parseSimpleUnaryExpression`、`isParenthesizedArrowFunctionExpressionWorker`）。JavaScript
       // 中 `<` 不能开始表达式；JSX 还没有语言选项。
-      TokenKind::Less if self.options.language == Language::TypeScript => {
+      TokenKind::Less if self.is_ts() => {
         Err(self.unsupported(UnsupportedSyntax::ExpressionStart(TokenKind::Less)))
       }
       // 这个分支必须位于 True、`False`、`Null` 字面量分支之后，否则普通字面量会被送进名称校验
@@ -916,158 +879,5 @@ impl Parser<'_, '_> {
     let span = self.current_token.span;
     self.advance()?;
     Ok(span)
-  }
-
-  /// 表达式之后没有遇到 `expected`。
-  ///
-  /// 当前子集只认识一部分能接在表达式后面的 token。完整语法中可能延续表达式的 token
-  /// 报尚未支持；其余 token 确实不能出现在这里，报 [`ParseErrorKind::UnexpectedToken`]。
-  #[cold]
-  pub(super) fn unexpected_after_expression(&self, expected: TokenKind) -> ParseError {
-    let token = self.current_token;
-    let typescript = self.options.language == Language::TypeScript;
-    let syntax = if let Some(syntax) = self.async_expression() {
-      // 必须先于 `as`、`satisfies`：`async as => as` 是箭头函数。
-      Some(syntax)
-    } else if typescript
-      && !token.line_break_before
-      && (self.at_contextual_keyword("as") || self.at_contextual_keyword("satisfies"))
-    {
-      Some(UnsupportedSyntax::TypeAssertion)
-    } else if typescript && expected == TokenKind::RParen && token.kind == TokenKind::Colon {
-      // `(a: T) => …`、`(a, b: T) => …` 的参数类型注解。
-      Some(UnsupportedSyntax::ArrowFunction)
-    } else if typescript && token.kind == TokenKind::Colon && self.after_arrow_parameters() {
-      // `(a): T => …`、`(a, b = 1): T => …`、`async (a): T => …` 的返回类型注解。
-      Some(UnsupportedSyntax::ArrowFunction)
-    } else {
-      None
-    };
-    self.error(syntax.map_or(
-      ParseErrorKind::UnexpectedToken {
-        expected,
-        found: token.kind,
-      },
-      ParseErrorKind::Unsupported,
-    ))
-  }
-
-  /// 刚解析完的表达式中最后一个 AssignmentExpression 位置上的子表达式；没有初始值的声明项
-  /// 返回 `None`。
-  ///
-  /// 子节点先于父节点加入，因此最后一个节点是表达式的根；变量声明中是刚结束的声明项。
-  /// 再沿右边缘进入赋值的右侧、条件的 `alternate` 和逗号表达式的最后一项：这些位置都能
-  /// 放箭头函数，`x = async y => y`、`a, (b): T => b` 都合法。
-  fn last_expression(&self) -> Option<NodeId> {
-    let id = self.ast.last_node()?;
-    debug_assert!(self.ast.span(id).end <= self.current_token.span.start);
-    let mut id = match self.ast.data(id) {
-      NodeData::VariableDeclarator { initializer, .. } => initializer?,
-      _ => id,
-    };
-    loop {
-      id = match self.ast.data(id) {
-        NodeData::AssignmentExpression { right, .. } => right,
-        NodeData::ConditionalExpression { alternate, .. } => alternate,
-        NodeData::SequenceExpression { expressions } => *self.ast.children(expressions).last()?,
-        _ => return Some(id),
-      };
-    }
-  }
-
-  /// 刚解析完的表达式是否可能是箭头函数的参数列表：括号内是一个参数或逗号分隔的多个参数，
-  /// 或以未转义的 `async` 为被调用者的调用 `async(…)`（ES2026 §15.9
-  /// CoverCallExpressionAndAsyncArrowHead）。参数是标识符，或带默认值的标识符 `a = 1`。
-  ///
-  /// 箭头函数不能作运算符的操作数，所以只看 [`Self::last_expression`]。对应 TypeScript main
-  /// `tsc/internal/parser/parser.go` 的 `isParenthesizedArrowFunctionExpressionWorker`：`(a,`、
-  /// `(a=`、`(a)` 开头时按箭头函数试探解析。
-  #[cold]
-  fn after_arrow_parameters(&self) -> bool {
-    let Some(id) = self.last_expression() else {
-      return false;
-    };
-    let parameter = |id: NodeId| match self.ast.data(id) {
-      NodeData::Identifier { .. } => true,
-      NodeData::AssignmentExpression {
-        operator: AssignmentOp::Assign,
-        left,
-        ..
-      } => matches!(self.ast.data(left), NodeData::Identifier { .. }),
-      _ => false,
-    };
-    match self.ast.data(id) {
-      NodeData::ParenthesizedExpression { expression } => match self.ast.data(expression) {
-        NodeData::SequenceExpression { expressions } => self
-          .ast
-          .children(expressions)
-          .iter()
-          .all(|&id| parameter(id)),
-        _ => parameter(expression),
-      },
-      NodeData::CallExpression { callee, .. } => self.is_async_identifier(callee),
-      _ => false,
-    }
-  }
-
-  /// 刚解析完的表达式以未转义的 `async` 结尾、当前 token 使它成为尚未支持的 async 函数或
-  /// async 箭头函数时，返回对应的语法。
-  ///
-  /// 为了性能：`async` 在成功路径上就是普通标识符，`primary` 不为每个名称多做一次比较。只有
-  /// 表达式之后出现意外 token、解析必然中止时，才沿最后一个表达式的右边缘找回 `async`；循环
-  /// 步数不超过表达式嵌套上限，至多预读一个 token，没有回溯。
-  ///
-  /// - `async function`（ES2026 §15.6、§15.8）是 PrimaryExpression，可以作运算符的操作数。
-  /// - `async x =>`（ES2026 §15.9）是 AssignmentExpression，不能作运算符的操作数。
-  ///
-  /// TypeScript main `tsc/internal/parser/parser.go` 的 `nextTokenIsFunctionKeywordOnSameLine` 和
-  /// `nextIsUnParenthesizedAsyncArrowFunction` 有同样的换行限制。
-  #[cold]
-  fn async_expression(&self) -> Option<UnsupportedSyntax> {
-    let token = self.current_token;
-    if token.line_break_before || !is_name_token(token.kind) {
-      return None;
-    }
-    let mut id = self.last_expression()?;
-    let mut operand = false;
-    let text = loop {
-      id = match self.ast.data(id) {
-        NodeData::Identifier { text } => break text,
-        NodeData::BinaryExpression { right, .. } => right,
-        NodeData::UnaryExpression { argument, .. }
-        | NodeData::UpdateExpression {
-          operator: UpdateOp::PrefixIncrement | UpdateOp::PrefixDecrement,
-          argument,
-        } => argument,
-        _ => return None,
-      };
-      operand = true;
-    };
-    // ES2026 §5.1.5：含转义的拼写不是 `async`，它的文本在字符串池中。
-    if !matches!(text, TextRef::Source(_)) || self.ast.text(text) != "async" {
-      return None;
-    }
-    if token.kind == TokenKind::Function {
-      return Some(UnsupportedSyntax::AsyncFunction);
-    }
-    if operand || !self.can_bind_async_arrow_parameter(token) {
-      return None;
-    }
-    let arrow = self.peek_token().ok()?;
-    (arrow.kind == TokenKind::Arrow && !arrow.line_break_before)
-      .then_some(UnsupportedSyntax::ArrowFunction)
-  }
-
-  /// `token` 能否作 `async x =>` 的参数名。含转义的名称不在这里解码，视为可以，
-  /// 这样只会把个别非法输入报成尚未支持。
-  fn can_bind_async_arrow_parameter(&self, token: Token) -> bool {
-    let context = NameContext {
-      // ES2026 §15.9：AsyncArrowBindingIdentifier 带 [+Await]。tsc 的
-      // tryParseAsyncSimpleArrowFunctionExpression 不在 await 上下文中解析参数，不能断定非法。
-      await_reserved: self.options.language == Language::JavaScript,
-      ..self.name_context
-    };
-    token.contains_escape
-      || validate_name(self.ast.source_text(token.span), NameRole::Binding, context).is_ok()
   }
 }

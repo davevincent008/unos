@@ -1,6 +1,6 @@
 use super::{
-  Context, Language, NameRole, ParseError, ParseErrorKind, Parser, SourceType, StatementList,
-  TokenKind, UnsupportedSyntax, is_name_token, validate_name,
+  Context, NameRole, ParseError, ParseErrorKind, Parser, SourceType, StatementList, TokenKind,
+  UnsupportedSyntax, is_name_token, validate_name,
 };
 use crate::ast::{NodeData, NodeId, NodeRange, Span};
 
@@ -24,7 +24,7 @@ impl Parser<'_, '_> {
     // 在 Module 中是词法名（§16.2.1.1 的 LexicallyDeclaredNames 包含 HoistableDeclaration）。
     self.declare(name, self.options.source_type == SourceType::Module);
     // parser.go 的 `parseFunctionDeclaration` 调用 `parseTypeParameters`。
-    if self.current_token.kind == TokenKind::Less && self.options.language == Language::TypeScript {
+    if self.current_token.kind == TokenKind::Less && self.is_ts() {
       return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
     }
     let (parameters, body, end) = self.in_function(Self::parameters_and_body)?;
@@ -49,7 +49,7 @@ impl Parser<'_, '_> {
     // 参数与函数体也回到 `[+In]`。外层的标签不参与 §14.13.1 ContainsDuplicateLabels 的检查。
     self.context = Context::FUNCTION;
     self.label_base = self.labels.len();
-    if self.options.language == Language::TypeScript {
+    if self.is_ts() {
       // TypeScript 只在模块顶层保留 `await`（binder.go 的 checkContextualIdentifier 与
       // ast/utilities.go 的 IsInTopLevelContext）；普通函数的参数和函数体不在 await 上下文中。
       // JavaScript 的 Module 中 `await` 处处保留（ES2026 §13.1.1），无需改动。
@@ -63,7 +63,7 @@ impl Parser<'_, '_> {
   /// 解析 `(参数) { 函数体 }`，返回参数列表、函数体语句列表和右花括号的结束位置。
   fn parameters_and_body(&mut self) -> Result<(NodeRange, NodeRange, u32), ParseError> {
     self.expect(TokenKind::LParen)?;
-    let typescript = self.options.language == Language::TypeScript;
+    let typescript = self.is_ts();
     let top = self.list_scratch.len();
     if self.current_token.kind != TokenKind::RParen {
       loop {
@@ -132,10 +132,7 @@ impl Parser<'_, '_> {
   /// 不另外分配内存。有多组重名时报告源码中最早出现的第二个同名参数。
   fn check_duplicate_parameters(&mut self, top: usize) -> Result<(), ParseError> {
     let ast = &self.ast;
-    let name = |id: NodeId| match ast.data(id) {
-      NodeData::Identifier { text } => ast.text(text),
-      other => unreachable!("parameters are identifiers, got {other:?}"),
-    };
+    let name = |id: NodeId| ast.identifier_name(id);
     let params = &self.list_scratch[top..];
     let duplicate = if params.len() <= SHORT_PARAMETER_LIST {
       // 按源码顺序找第一个与前面某个参数同名的参数
@@ -179,12 +176,10 @@ impl Parser<'_, '_> {
       // 只在逗号之后到达这里：尾逗号（ES2026 §15.1 FormalParameters）
       TokenKind::RParen => Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::RParen))),
       // TypeScript 的 `this` 参数
-      TokenKind::This if self.options.language == Language::TypeScript => {
+      TokenKind::This if self.is_ts() => {
         Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::This)))
       }
-      TokenKind::Ident
-        if self.options.language == Language::TypeScript && self.at_parameter_modifier() =>
-      {
+      TokenKind::Ident if self.is_ts() && self.at_parameter_modifier() => {
         Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::Ident)))
       }
       _ => self.identifier(NameRole::Binding),

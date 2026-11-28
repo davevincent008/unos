@@ -564,6 +564,20 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       }
     }
   }
+  /// Identifier 节点的名称：不含转义时是源码原文，含转义时是解码后的值。
+  ///
+  /// 绑定名、标签和参数在解析器里都是 Identifier 节点，查重和早期错误统一经这里取名称。
+  ///
+  /// # Panics
+  ///
+  /// `id` 不是 Identifier 节点时 panic。
+  #[inline]
+  pub(crate) fn identifier_name(&self, id: NodeId) -> &str {
+    match self.data(id) {
+      NodeData::Identifier { text } => self.text(text),
+      other => unreachable!("expected an identifier, got {other:?}"),
+    }
+  }
   /// 一段子节点列表，例如 `Program` 的语句或函数的参数。
   ///
   /// # Panics
