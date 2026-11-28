@@ -140,6 +140,11 @@ fn build_workloads() -> Vec<Workload> {
   // 每个 `case` 测试表达式之后按 `:` 结束子句语句列表；CaseBlock 是一个词法作用域，JavaScript
   // 在 `}` 处查重（含跨子句的 `let`），`break` 同时检查循环与 `switch` 上下文。TypeScript
   // 不记录声明名，用同一输入对照。
+  //
+  // 引入时的 CI 基准（`185e6d0` 对比 `84824fb`，run 46097264325）：switch-js 解析 10.90 ms、
+  // switch-ts 10.85 ms，编码均 0.95 ms，Arena 均 28090240 B；JS 的声明名查重在噪声内。
+  // 基线不含这两个场景，总 Ir 解析 +16.92%、编码 +15.44% 全部来自新增输入；两个提交间解析器
+  // 代码未变，其余 24 个场景解析 -1.95%、编码 +1.41%（几何平均）按采样噪声处理，Arena 不变。
   let switches = concat!(
     "switch (a) { case 1: case 2: f(); break; case b + c: let d = e; g(d); break; default: h(); }\n",
     "while (i) switch (j) { case k: continue; default: { break; } }\n",
