@@ -213,7 +213,18 @@ fn git(root: &Path) -> Command {
   cmd
 }
 
-fn build_bench_parse(manifest: &Path, target_dir: &Path) -> Result<PathBuf, String> {
+/// 两侧都把源码根目录重映射为同一前缀：panic 位置等路径字符串会嵌入二进制，
+/// 不重映射时 worktree 与工作区路径长度不同，相同代码也会差出几百条 Ir。
+fn build_bench_parse(source_root: &Path, target_dir: &Path) -> Result<PathBuf, String> {
+  let mut rustflags = env::var("RUSTFLAGS").unwrap_or_default();
+  if !rustflags.is_empty() {
+    rustflags.push(' ');
+  }
+  let _ = write!(
+    rustflags,
+    "--remap-path-prefix={}=/unos",
+    source_root.display()
+  );
   run_inherit(
     Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
       .args([
@@ -226,8 +237,9 @@ fn build_bench_parse(manifest: &Path, target_dir: &Path) -> Result<PathBuf, Stri
         "bench_parse",
       ])
       .arg("--manifest-path")
-      .arg(manifest)
-      .env("CARGO_TARGET_DIR", target_dir),
+      .arg(source_root.join("Cargo.toml"))
+      .env("CARGO_TARGET_DIR", target_dir)
+      .env("RUSTFLAGS", rustflags),
   )?;
   let mut bin = target_dir.join("release/examples/bench_parse");
   bin.set_extension(env::consts::EXE_EXTENSION);
@@ -258,7 +270,7 @@ fn build_from_rev(rev: &str) -> Result<(PathBuf, PathBuf, String, String), Strin
     )?;
   }
   eprintln!("bench_ci: building baseline {short}");
-  let baseline = build_bench_parse(&worktree.join("Cargo.toml"), &bench_dir.join("base-target"));
+  let baseline = build_bench_parse(&worktree, &bench_dir.join("base-target"));
   // 构建目录长期保留，worktree 每次用完即删。
   let removed = run_capture(
     git(&root)
@@ -269,7 +281,8 @@ fn build_from_rev(rev: &str) -> Result<(PathBuf, PathBuf, String, String), Strin
   removed?;
 
   eprintln!("bench_ci: building candidate (working tree)");
-  let candidate = build_bench_parse(&root.join("Cargo.toml"), &root.join("target"))?;
+  // RUSTFLAGS 不同，单独的构建目录避免和日常 release 构建互相使缓存失效。
+  let candidate = build_bench_parse(&root, &bench_dir.join("head-target"))?;
   let head_label = if dirty {
     format!("{head_short}+工作区")
   } else {
