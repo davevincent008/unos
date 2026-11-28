@@ -40,6 +40,8 @@
 
 1. **查现状。** 阅读相关实现、测试和 README 中的当前子集。
 2. **定规则和出处。** 写明规则所在层（lexer、parser 或早期错误）、适用的语言模式和上下文，并给出证据：ECMA-262 章节号，或 TS `main` 上的文件路径、函数名加 fixture/基线路径。找不到证据时不猜测预期，先问用户。
+   - 早期错误的措辞逐字核对，不凭记忆：例如 §14.7.5.1 要求 for-in/of 左侧的 AssignmentTargetType 不是 *invalid*（非严格代码中的调用属于 web-compat，可以接受），与“必须是 simple”不同。tc39.es 的规范页过大，网页抓取工具只能读到目录；用 `curl` 把 `https://tc39.es/ecma262/2026/multipage/<页面>.html` 下载到临时目录，再按 `<emu-clause id="sec-…">` 截取章节正文。
+   - TS 的诊断要确认产生位置（parser、binder，还是 checker 的 `checkGrammar*`/`grammarError*`）。例如 TS2406 是 checker 的普通诊断，TS 模式因此接受 `for (a + b in c)`。
 3. **定性能方案。** 按下文“性能与体验规则”审视扫描方式、复杂度、内存分配、数据布局与热路径影响。
 4. **实现并同步共享结构。** 新增或修改 AST 节点时，在同一提交中更新 `ast.rs`、`ast_tree.rs`、`wire/wire_tag.rs`、`wire/mod.rs`、`js/read.mjs`、`tests/wire.rs`、`tests/js_wire.rs`，以及中英文 README 的 wire 表。新增 token 或诊断时，同样检查全部使用方。发布到 crates.io 之前，wire 布局可以直接做不兼容修改，`VERSION` 保持 1，不递增，也不保留旧版本兼容。
 5. **补测试。** lexer、parser 和早期错误的测试分层存放，层内按语法功能拆分。
@@ -59,9 +61,11 @@
 - **Cover Grammar 优先与零成本回溯。** 对象/数组解构与箭头参数等歧义优先采用 Cover Grammar 一遍解析并原地改写节点，避免回退重扫。短前瞻用克隆 `Lexer`（如 `peek_token`）零分配完成；TS/TSX 确需试探回溯的歧义（泛型箭头、泛型调用、类型断言与 JSX）必须限定回溯范围、用纯标量水位线快照 O(1) 截断回滚全部状态（lexer 游标、`current_token`、`node_data`、`node_spans`、`extras`、`string_pool`、`list_scratch`、`depth`），试探失败路径严禁构造含堆分配的诊断，并必须配套深层嵌套反退化测试。
 - **Arena 纪律与零隐式分配。** 禁止新增按 token、按节点或按次试探的堆分配；解析期暂存缓冲应复用同一块内存，外部传入的 `Bump` 须保持可 `reset()` 以支持多文件批处理复用物理内存。仅含转义的文本解码入 `string_pool`，其余一律零拷贝借用源码。同一 `Bump` 中多个 `ArenaVec` 交错扩容无法原地扩展（见 `Ast::new`）：新增并行数组必须按源码长度合理预留容量；未来的注释、token 流等可选产物在未开启时必须保持零分配、零收集开销。
 - **紧凑布局与缓存局部性。** 严守编译期大小断言：`size_of::<NodeData>() <= 24`（加 8 字节 `Span` 恰好每条 64B 缓存行容纳 2 个节点）与 `size_of::<Token>() <= 16`（保持 `Copy`，禁止往 `Token` 塞解码值或堆类型）。大载荷或低频可选字段放入 `extras` 或子节点；子枚举保持 1 字节紧凑表示，多个布尔修饰符（如 `async`、`generator`、`readonly`、`declare`）打包为位标志，禁止堆砌 `bool` 字段。
-- **冷热分离与内联纪律。** 跨模块高频短函数（如 `Ast::add_node`、`is_identifier_start`、`is_identifier_part`）显式标注 `#[inline]`，防止新增枚举变体改变 codegen unit 划分导致意外失联。确定的报错与 `Unsupported` 构造路径标注 `#[cold]`，将错误格式化和 `String` 分配隔离在热循环与指令缓存之外；严禁给常规语法必经的校验路径误标 `#[cold]`。
+- **冷热分离与内联纪律。** 跨模块高频短函数（如 `Ast::add_node`、`Ast::text`、`Ast::data`、`is_identifier_start`、`is_identifier_part`）显式标注 `#[inline]`，防止新增枚举变体改变 codegen unit 划分导致意外失联。把热路径代码拆成新函数，或让已有函数多一处调用方（如 `validate_assignment_target`）之后，它往往不再内联；这类改动必须逐函数核对 Ir（方法见下文“定位回退”）。`#[inline]` 只在实测有效时保留，注释里写的数字必须是实测值：拆出的 `declaration_list` 标注 `#[inline]` 后 Ir 毫无变化，真正起作用的是推迟读取 Span。确定的报错与 `Unsupported` 构造路径标注 `#[cold]`，将错误格式化和 `String` 分配隔离在热循环与指令缓存之外；严禁给常规语法必经的校验路径误标 `#[cold]`。
 - **模式隔离与跨端协议契约。** TS、JSX 与 Annex B 的额外分支不得给纯 JS 热路径加税：先判断语言模式或轻量前件，再做额外扫描或前瞻（参照 `at_interface_declaration`）。Wire 协议保持 4 字节对齐的定长记录与 `try_reserve_exact` 单次预留写入；JS 读取端基于二进制视图（`DataView` / `TypedArray`）按需访问，不为遍历创建逐节点包装对象，纯 ASCII 源码免除额外偏移换算表开销。原生解析、wire 编码与 JS 读取须分项独立计量，不得混算。
 - **体验零热路径税与确定性实测准绳。** 优秀体验不能向热路径收税：AST 统一用左闭右开 UTF-8 字节 `Span` 精确定位，行列号与 UTF-16 偏移仅在诊断展示或调用方查询时惰性换算；任意畸形或超深输入均须返回结构化 `ParseError`（严格区分语法错误、`Unsupported` 与实现上限），绝不 panic。**性能结论只依据确定性指标**：Valgrind Callgrind 退休指令数 `Ir` 与 `Bump::allocated_bytes()` 内存用量；耗时受调频与调度噪声影响，只作参考。修改热路径、AST 布局或 wire 时，用 `bench_ci --base <基线> --format commit` 在本地对比，把输出写进同一个提交的说明（只比较同机两侧的差值：不同 CPU 与 glibc 的绝对 `Ir` 不同，本地与 CI 相差约 0.1%～0.5%），不再单独做 `docs(bench)` 补充提交，也不在 workload 注释里追加 CI run 号。CI 侧由 CodSpeed（`.github/workflows/codspeed.yml`，simulation 模式）记录每次推送的分场景 `Ir`，历史与回归以 CodSpeed 报告为准。无确定性实测数据不得声称提速，接受指令数或 Arena 内存回退须说明理由。
+- **定位回退。** `bench_ci` 只给出总量，新增 workload 时总量里包含新场景。判断已有场景有没有回退，要临时去掉新场景，再与基线对比一次。确有回退时逐函数比较：用 `git worktree` 检出基线，两侧都带 `RUSTFLAGS=--remap-path-prefix=<源码根>=/unos` 构建 `bench_parse`，各自运行 `valgrind --tool=callgrind … --once=parse`（`--once=wire` 同理），再用 `callgrind_annotate --inclusive=no` 按函数名对齐求差；用 `--tree=caller` 查是哪个调用方让某个函数的开销变多。需要精确到源码行时，两侧都加 `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` 构建，并把输出文件中的 `/unos/` 替换回各自的源码路径，再用 `--auto=yes` 注释源码。逻辑未变、只在单个循环里多出约每节点一条指令（例如 `to_wire_bytes` 的 `match` 多了分支）是代码生成变化，写明后可以接受，不靠反复调整代码布局去碰运气。
+- **解析上下文用位标志。** 函数、循环、`switch`、`[~In]` 等上下文位放在 `Parser::context`（一个字节的 `Context`），用 `with_context` 整体保存与恢复，不再给 `Parser` 加 `bool` 字段。以后的 `[Yield]`、`[Await]`、`[Return]` 等文法参数同样加一位；`[~In]` 这类参数还要在所有 `[+In]` 的子位置（括号、实参、计算成员、条件表达式的 `?` 分支等）恢复，并补嵌套用例。前瞻时注意 `is_name_token` 对保留字也返回真：`let in` 中的 `in` 不能作绑定名。
 
 ### 验收
 
