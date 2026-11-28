@@ -59,4 +59,6 @@ wire_tags! {
   BreakStatement = 32,
   ContinueStatement = 33,
   LabeledStatement = 34,
+  SwitchStatement = 35,
+  SwitchCase = 36,
 }

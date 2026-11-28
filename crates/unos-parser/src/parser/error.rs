@@ -113,6 +113,9 @@ pub enum ParseErrorKind {
   /// TypeScript 中标签语句的体是声明或 `var` 语句（tsc binder 的
   /// `checkStrictModeLabeledStatement` 报 TS1344）；位置是直接标记该声明的标签。
   LabelNotAllowedHere,
+  /// `switch` 中出现第二个 `default` 子句（ES2026 §14.12 CaseBlock 至多一个 DefaultClause；tsc
+  /// checker 的 `checkSwitchStatement` 报 TS1113）；位置是第二个 `default`。
+  DuplicateDefaultClause,
   /// `throw` 与表达式之间换行（ES2026 §14.14 `[no LineTerminator here]`；tsc 的 TS1142）；
   /// 位置是 `throw` 的结束处。
   LineBreakAfterThrow,
@@ -306,6 +309,9 @@ impl fmt::Display for ParseErrorKind {
         f.write_str("'continue' must target the label of an enclosing loop")
       }
       Self::LabelNotAllowedHere => f.write_str("a label is not allowed here"),
+      Self::DuplicateDefaultClause => {
+        f.write_str("a 'default' clause cannot appear more than once in a 'switch' statement")
+      }
       Self::LineBreakAfterThrow => f.write_str("line break is not permitted after 'throw'"),
       Self::DeclarationInStatementPosition => {
         f.write_str("a declaration cannot be the body of a statement")

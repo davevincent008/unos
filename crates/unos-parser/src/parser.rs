@@ -156,6 +156,7 @@ pub fn parse_with_options<'src, 'arena>(
     labels: Vec::new(),
     label_base: 0,
     in_iteration: false,
+    in_switch: false,
     options,
     depth: 0,
   };
@@ -196,6 +197,8 @@ struct Parser<'src, 'arena> {
   label_base: usize,
   /// 是否位于循环体内、且中间没有函数边界：不带标签的 `break`、`continue` 只在此时合法
   in_iteration: bool,
+  /// 是否位于 `switch` 的 CaseBlock 内、且中间没有函数边界：不带标签的 `break` 此时也合法
+  in_switch: bool,
   options: ParseOptions,
   /// 当前表达式与嵌套语句的层数，不超过 `options.max_nesting_depth`
   depth: u32,

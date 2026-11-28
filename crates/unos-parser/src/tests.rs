@@ -18,6 +18,7 @@ mod programs;
 mod relational_and_shift;
 mod statements;
 mod strings;
+mod switch;
 mod typescript;
 mod unary;
 mod wire;

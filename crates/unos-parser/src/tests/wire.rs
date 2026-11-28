@@ -368,6 +368,27 @@ fn encodes_member_and_call_expressions() {
 }
 
 #[test]
+fn encodes_switch_cases_with_no_node_for_default() {
+  let source = "switch (a) { case 1: b; default: }";
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+  let bytes = ast.to_wire_bytes().unwrap();
+  let record =
+    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 24 + id * 36 + i * 4)) };
+
+  // 节点 0–3 依次是 `a`、`1`、`b` 和 `b;`。`case` 子句的语句列表是 extras[0..1]，`default`
+  // 子句为空（`0xFFFFFFFF` 表示没有测试），`switch` 的子句列表是 extras[1..3]。
+  assert_eq!(record(4), [36, 13, 23, 1, 0, 1, 0, 0, 0]);
+  assert_eq!(record(5), [36, 24, 32, u32::MAX, 1, 0, 0, 0, 0]);
+  assert_eq!(record(6), [35, 0, 34, 0, 1, 2, 0, 0, 0]);
+  let extras = 24 + 8 * 36;
+  assert_eq!(
+    [0, 4, 8].map(|offset| read_u32(&bytes, extras + offset)),
+    [3, 4, 5]
+  );
+}
+
+#[test]
 fn readme_wire_tables_list_every_tag() {
   // README.md and README.zh-CN.md document the wire contract; keep their tag tables in sync
   // with `WireTag`, the single source of tag numbers.

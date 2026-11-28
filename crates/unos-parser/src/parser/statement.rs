@@ -2,7 +2,7 @@ use super::{
   Language, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
   is_name_token,
 };
-use crate::ast::{NodeData, NodeId, Span, TextRef, VariableKind};
+use crate::ast::{NodeData, NodeId, NodeRange, Span, TextRef, VariableKind};
 
 /// 语句列表所在的位置，决定它以哪个 token 结束、能包含哪些声明、有没有指令序言。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +13,8 @@ pub(super) enum StatementList {
   FunctionBody,
   /// 块语句，以 `}` 结束，没有指令序言（ES2026 §11.2.1 只列出脚本、模块和函数体）。
   Block,
+  /// `switch` 的 `case`/`default` 子句，在下一个 `case`、`default` 或 `}` 前结束，没有指令序言。
+  CaseClause,
 }
 
 /// [`Parser::statement`] 所在的位置。
@@ -37,10 +39,16 @@ pub(super) struct Label {
 }
 
 impl StatementList {
-  fn end(self) -> TokenKind {
+  /// `kind` 是否结束这个列表。除 `case` 子句外都只比较一种 token。
+  #[inline]
+  fn at_end(self, kind: TokenKind) -> bool {
     match self {
-      Self::Program => TokenKind::Eof,
-      Self::FunctionBody | Self::Block => TokenKind::RBrace,
+      Self::Program => kind == TokenKind::Eof,
+      Self::FunctionBody | Self::Block => kind == TokenKind::RBrace,
+      Self::CaseClause => matches!(
+        kind,
+        TokenKind::RBrace | TokenKind::Case | TokenKind::Default
+      ),
     }
   }
 }
@@ -50,11 +58,11 @@ impl Parser<'_, '_> {
   ///
   /// 调用方记录 `top` 并负责 [`Self::flush_list`]。
   pub(super) fn statement_list(&mut self, list: StatementList) -> Result<(), ParseError> {
-    let end = list.end();
     // 指令序言只影响非严格代码：TypeScript 和 Module 本来就是严格模式，`"use strict"` 在
     // 其中只是普通的表达式语句，不必逐条检查。
-    let mut prologue = list != StatementList::Block && !self.name_context.strict;
-    while self.current_token.kind != end {
+    let mut prologue = matches!(list, StatementList::Program | StatementList::FunctionBody)
+      && !self.name_context.strict;
+    while !list.at_end(self.current_token.kind) {
       let statement = self.statement_list_item(list)?;
       if prologue {
         prologue = self.directive(statement)?;
@@ -99,7 +107,7 @@ impl Parser<'_, '_> {
       // Annex B.3.2 的语义，与嵌套函数一起待支持。
       TokenKind::Function if list == StatementList::Program => self.function_declaration(),
       TokenKind::Ident => self.identifier_statement(Some(list), StatementPosition::ListItem),
-      TokenKind::Eof if list == StatementList::Block => {
+      TokenKind::Eof if matches!(list, StatementList::Block | StatementList::CaseClause) => {
         Err(self.error(ParseErrorKind::UnexpectedToken {
           expected: TokenKind::RBrace,
           found: TokenKind::Eof,
@@ -155,6 +163,7 @@ impl Parser<'_, '_> {
       TokenKind::Throw => self.throw_statement(),
       TokenKind::Debugger => self.debugger_statement(),
       TokenKind::Break | TokenKind::Continue => self.break_or_continue_statement(),
+      TokenKind::Switch => self.switch_statement(),
       TokenKind::Function => {
         self.function_in_statement_position(position == StatementPosition::IfClause)
       }
@@ -162,12 +171,9 @@ impl Parser<'_, '_> {
       TokenKind::Const => self.const_in_statement_position(),
       // 尚未支持的语句和声明关键字。必须先于表达式语句：表达式会把关键字当成保留字名称，
       // 报告确定的语法错误。JavaScript 中 `enum` 总是保留字，按表达式解析时报保留字错误。
-      TokenKind::Export
-      | TokenKind::For
-      | TokenKind::Import
-      | TokenKind::Switch
-      | TokenKind::Try
-      | TokenKind::With => Err(self.unsupported_statement()),
+      TokenKind::Export | TokenKind::For | TokenKind::Import | TokenKind::Try | TokenKind::With => {
+        Err(self.unsupported_statement())
+      }
       TokenKind::Enum if self.options.language == Language::TypeScript => {
         Err(self.unsupported_statement())
       }
@@ -625,6 +631,95 @@ impl Parser<'_, '_> {
     })
   }
 
+  /// ES2026 §14.12 SwitchStatement：`switch ( Expression ) CaseBlock`，CaseBlock 为
+  /// `{ CaseClauses? DefaultClause? CaseClauses? }`。
+  ///
+  /// - 至多一个 `default`：JavaScript 由文法保证；tsc 照常解析多个 `default`，由 checker 的
+  ///   `checkSwitchStatement` 用 `grammarErrorOnNode` 对第二个报 TS1113。两种模式都报
+  ///   [`ParseErrorKind::DuplicateDefaultClause`]，位置是第二个 `default`。
+  /// - 整个 CaseBlock 是一个词法作用域（§14.12.1）：各子句的词法声明互相查重，var 名继续
+  ///   上传给外层，与块语句共用 `scope` 模块。
+  /// - 不带标签的 `break` 在 CaseBlock 内合法，`continue` 仍需外层循环（§14.8.1、§14.9.1）。
+  ///   判别式不在 CaseBlock 内。
+  ///
+  /// CaseBlock 中不以 `case`、`default` 开头的 token 报 `UnexpectedToken { expected: Case }`
+  /// （tsc `parseList(PCSwitchClauses, …)` 的 TS1130）。TypeScript main
+  /// `tsc/internal/parser/parser.go` 的 `parseSwitchStatement`、`parseCaseBlock`。
+  fn switch_statement(&mut self) -> Result<NodeId, ParseError> {
+    self.with_nesting_depth(|parser| {
+      let start = parser.expect(TokenKind::Switch)?.start;
+      let (discriminant, _) = parser.parenthesized_condition()?;
+      parser.expect(TokenKind::LBrace)?;
+      let outer = std::mem::replace(&mut parser.in_switch, true);
+      let cases = parser.case_block();
+      parser.in_switch = outer;
+      let cases = cases?;
+      let end = parser.expect(TokenKind::RBrace)?.end;
+      Ok(parser.ast.add_node(
+        NodeData::SwitchStatement {
+          discriminant,
+          cases,
+        },
+        Span { start, end },
+      ))
+    })
+  }
+
+  /// CaseBlock 中 `{` 与 `}` 之间的子句，不消费 `}`。
+  fn case_block(&mut self) -> Result<NodeRange, ParseError> {
+    let top = self.list_scratch.len();
+    let scope = self.enter_scope();
+    let mut has_default = false;
+    loop {
+      let keyword = self.current_token;
+      let (test, colon_end) = match keyword.kind {
+        TokenKind::Case => {
+          self.advance()?;
+          let test = self.expression()?;
+          let colon = self.expect_after_expression(TokenKind::Colon)?;
+          (Some(test), colon.end)
+        }
+        TokenKind::Default => {
+          if has_default {
+            return Err(self.duplicate_default_clause());
+          }
+          has_default = true;
+          self.advance()?;
+          (None, self.expect(TokenKind::Colon)?.end)
+        }
+        TokenKind::RBrace => break,
+        found => {
+          return Err(self.error(ParseErrorKind::UnexpectedToken {
+            expected: TokenKind::Case,
+            found,
+          }));
+        }
+      };
+      // 空子句结束于 `:`。
+      let statements = self.list_scratch.len();
+      self.statement_list(StatementList::CaseClause)?;
+      let end = self.list_scratch[statements..]
+        .last()
+        .map_or(colon_end, |&last| self.ast.span(last).end);
+      let consequent = self.flush_list(statements);
+      let clause = self.ast.add_node(
+        NodeData::SwitchCase { test, consequent },
+        Span {
+          start: keyword.span.start,
+          end,
+        },
+      );
+      self.list_scratch.push(clause);
+    }
+    self.exit_block_scope(scope)?;
+    Ok(self.flush_list(top))
+  }
+
+  #[cold]
+  fn duplicate_default_clause(&self) -> ParseError {
+    self.error(ParseErrorKind::DuplicateDefaultClause)
+  }
+
   /// 解析 `( Expression )`，返回表达式和 `)` 的结束位置。
   ///
   /// 条件后的 `)` 与其他表达式后的 `)` 一样由 [`Self::expect_after_expression`] 判定：
@@ -689,8 +784,8 @@ impl Parser<'_, '_> {
   /// 分号，下一行是新语句。
   ///
   /// 早期错误（§14.8.1、§14.9.1）：
-  /// - 不带标签的 `continue` 只能在循环内，`break` 只能在循环或 `switch` 内。`switch` 尚未支持，
-  ///   因此两者目前都只看 [`Parser::in_iteration`]。
+  /// - 不带标签的 `continue` 只能在循环内（[`Parser::in_iteration`]），`break` 只能在循环或
+  ///   `switch` 内（另看 [`Parser::in_switch`]）。
   /// - `break label` 的标签必须标记外层语句，`continue label` 的标签必须属于外层循环的 label set。
   ///   外层标签数不超过嵌套深度上限，线性查找。
   /// - 两者都不能跨越函数边界。
@@ -721,7 +816,7 @@ impl Parser<'_, '_> {
           .find(|outer| self.identifier_text(outer.label) == name)
           .is_some_and(|outer| is_break || outer.iteration)
       }
-      None => self.in_iteration,
+      None => self.in_iteration || (is_break && self.in_switch),
     };
     if !valid {
       return Err(ParseError {

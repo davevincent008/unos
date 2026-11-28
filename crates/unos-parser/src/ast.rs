@@ -367,6 +367,18 @@ pub enum NodeData {
     label: NodeId,
     body: NodeId,
   },
+  /// `switch (discriminant) { cases }`（ES2026 §14.12）。`cases` 是按源码顺序排列的
+  /// SwitchCase 节点，其中至多一个 `default`。
+  SwitchStatement {
+    discriminant: NodeId,
+    cases: NodeRange,
+  },
+  /// `case test: consequent` 或 `default: consequent`（ES2026 §14.12），`test` 为 `None` 表示
+  /// `default`。`consequent` 可以为空，空子句贯穿到下一个子句。
+  SwitchCase {
+    test: Option<NodeId>,
+    consequent: NodeRange,
+  },
 }
 
 // 扁平 AST 的每个节点都存一份 NodeData，最大的变体决定所有节点的大小。

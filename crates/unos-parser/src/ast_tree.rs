@@ -302,6 +302,21 @@ impl fmt::Debug for NodeTree<'_, '_, '_> {
         .field("label", &node(label))
         .field("body", &node(body))
         .finish(),
+      NodeData::SwitchStatement {
+        discriminant,
+        cases,
+      } => f
+        .debug_struct("SwitchStatement")
+        .field("span", &span)
+        .field("discriminant", &node(discriminant))
+        .field("cases", &list(cases))
+        .finish(),
+      NodeData::SwitchCase { test, consequent } => f
+        .debug_struct("SwitchCase")
+        .field("span", &span)
+        .field("test", &test.map(node))
+        .field("consequent", &list(consequent))
+        .finish(),
     }
   }
 }

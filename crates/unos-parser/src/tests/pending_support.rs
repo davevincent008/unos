@@ -511,3 +511,72 @@ fn typescript_functions_in_statement_position() {
     );
   }
 }
+
+#[test]
+fn declarations_in_case_clauses() {
+  // ES2026 §14.12：CaseClause 的 StatementList 可以含函数和 class 声明，与块相同（§14.12.1、
+  // Annex B.3.2 的块级函数语义）；TypeScript 的接口声明同样可以出现在子句中。尚未支持。
+  for (language, source, needle) in [
+    (
+      Language::JavaScript,
+      "switch (a) { case 1: function f() {} }",
+      "function",
+    ),
+    (
+      Language::JavaScript,
+      "switch (a) { default: class C {} }",
+      "class",
+    ),
+    (
+      Language::TypeScript,
+      "switch (a) { case 1: function f() {} }",
+      "function",
+    ),
+    (
+      Language::TypeScript,
+      "switch (a) { default: interface I {} }",
+      "interface",
+    ),
+  ] {
+    let arena = Bump::new();
+    let options = ParseOptions {
+      language,
+      ..ParseOptions::default()
+    };
+    let error = parse_with_options(source, &arena, options).unwrap_err();
+    assert_eq!(
+      (error.offset, error.kind),
+      (
+        at(source, needle),
+        ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelStatement)
+      ),
+      "{language:?} {source:?}"
+    );
+  }
+}
+
+#[test]
+fn typescript_assertions_in_case_tests() {
+  // TypeScript main `parseCaseClause` 用 `parseExpressionAllowIn` 解析测试表达式，`as`、
+  // `satisfies` 断言可以出现在 `:` 之前。类型断言尚未支持，由 `expect_after_expression` 报告。
+  let options = ParseOptions {
+    language: Language::TypeScript,
+    ..ParseOptions::default()
+  };
+  for (source, needle) in [
+    ("switch (a) { case b as T: }", "as T"),
+    ("switch (a) { case b satisfies T: }", "satisfies"),
+    ("switch (a as T) {}", "as T"),
+  ] {
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, options).unwrap_err();
+    assert_eq!(
+      (error.offset, error.kind),
+      (
+        at(source, needle),
+        ParseErrorKind::Unsupported(UnsupportedSyntax::TypeAssertion)
+      ),
+      "{source:?}"
+    );
+  }
+}

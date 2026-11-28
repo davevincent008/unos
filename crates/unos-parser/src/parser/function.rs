@@ -47,6 +47,7 @@ impl Parser<'_, '_> {
       self.name_context,
       self.in_function,
       self.in_iteration,
+      self.in_switch,
       self.label_base,
     );
     self.in_function = true;
@@ -54,6 +55,7 @@ impl Parser<'_, '_> {
     // ContainsUndefinedContinueTarget / ContainsUndefinedBreakTarget 不进入函数体），
     // 外层的标签也不参与 §14.13.1 ContainsDuplicateLabels 的检查。
     self.in_iteration = false;
+    self.in_switch = false;
     self.label_base = self.labels.len();
     if self.options.language == Language::TypeScript {
       // TypeScript 只在模块顶层保留 `await`（binder.go 的 checkContextualIdentifier 与
@@ -66,6 +68,7 @@ impl Parser<'_, '_> {
       self.name_context,
       self.in_function,
       self.in_iteration,
+      self.in_switch,
       self.label_base,
     ) = outer;
     result
