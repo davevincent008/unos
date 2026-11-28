@@ -23,6 +23,7 @@ mod try_statement;
 mod typescript;
 mod unary;
 mod wire;
+mod with_statement;
 
 use crate::ast::{Ast, NodeData, NodeId, VariableKind};
 use crate::{Language, ParseError, ParseOptions, parse_with_options};

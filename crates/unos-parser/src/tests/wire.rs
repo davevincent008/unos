@@ -1,6 +1,7 @@
 use crate::ast::NodeData;
-use crate::parser::parse;
+use crate::parser::{parse, parse_with_options};
 use crate::wire::WireTag;
+use crate::{Language, ParseOptions};
 use bumpalo::Bump;
 
 fn read_u32(bytes: &[u8], offset: usize) -> u32 {
@@ -416,6 +417,22 @@ fn encodes_try_statements_with_no_node_for_absent_parts() {
     .to_wire_bytes()
     .unwrap();
   assert_eq!(record(&bytes, 2), [37, 0, 17, 0, u32::MAX, 1, 0, 0, 0]);
+}
+
+#[test]
+fn encodes_with_statement_object_and_body() {
+  let arena = Bump::new();
+  let options = ParseOptions {
+    language: Language::JavaScript,
+    ..ParseOptions::default()
+  };
+  // 节点 0、1 是 `o` 和空语句 `;`。
+  let bytes = parse_with_options("with (o) ;", &arena, options)
+    .unwrap()
+    .to_wire_bytes()
+    .unwrap();
+  let record: [u32; 9] = std::array::from_fn(|i| read_u32(&bytes, 24 + 2 * 36 + i * 4));
+  assert_eq!(record, [39, 0, 10, 0, 1, 0, 0, 0, 0]);
 }
 
 #[test]

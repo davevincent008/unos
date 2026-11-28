@@ -1,6 +1,7 @@
 use crate::ast::{NodeData, TextRef};
-use crate::parser::parse;
+use crate::parser::{parse, parse_with_options};
 use crate::wire::WireTag;
+use crate::{Language, ParseOptions};
 use bumpalo::Bump;
 use std::fs;
 use std::io::ErrorKind;
@@ -723,19 +724,52 @@ fn javascript_reads_every_wire_tag() {
     "  return ++width + width++ + --height + height--;\n",
     "}\n",
   );
+  // `with` is a syntax error in strict code, so it lives in a separate sloppy JavaScript Script.
+  let sloppy_source = "with (shape) area();\n";
   let arena = Bump::new();
   let ast = parse(source, &arena).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
+  let javascript = ParseOptions {
+    language: Language::JavaScript,
+    ..ParseOptions::default()
+  };
+  let sloppy_bytes = parse_with_options(sloppy_source, &arena, javascript)
+    .unwrap()
+    .to_wire_bytes()
+    .unwrap();
 
-  let nodes = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
-  let tags: std::collections::BTreeSet<u32> = (0..nodes)
-    .map(|id| {
-      let record = 24 + id * 36;
-      u32::from_le_bytes(bytes[record..record + 4].try_into().unwrap())
-    })
-    .collect();
+  let tags_of = |bytes: &[u8]| {
+    let nodes = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    (0..nodes)
+      .map(|id| {
+        let record = 24 + id * 36;
+        u32::from_le_bytes(bytes[record..record + 4].try_into().unwrap())
+      })
+      .collect::<std::collections::BTreeSet<u32>>()
+  };
+  let mut tags = tags_of(&bytes);
+  tags.extend(tags_of(&sloppy_bytes));
   let all: std::collections::BTreeSet<u32> = WireTag::ALL.iter().map(|&tag| tag as u32).collect();
-  assert_eq!(tags, all, "the fixture must contain every wire tag");
+  assert_eq!(tags, all, "the fixtures must contain every wire tag");
+
+  let output = TempDir::new().run_reader_with_source(&sloppy_bytes, sloppy_source);
+  assert!(
+    output.status.success(),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    concat!(
+      "Program\n",
+      "  WithStatement\n",
+      "    Identifier(\"shape\")\n",
+      "    ExpressionStatement\n",
+      "      CallExpression\n",
+      "        Identifier(\"area\")\n",
+      "        Arguments:\n",
+    )
+  );
 
   let output = TempDir::new().run_reader_with_source(&bytes, source);
   assert!(

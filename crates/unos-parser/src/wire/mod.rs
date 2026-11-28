@@ -416,6 +416,11 @@ impl<'src, 'arena> Ast<'src, 'arena> {
           fields[1] = test.0;
           WireTag::DoWhileStatement
         }
+        NodeData::WithStatement { object, body } => {
+          fields[0] = object.0;
+          fields[1] = body.0;
+          WireTag::WithStatement
+        }
         NodeData::ThrowStatement { argument } => {
           fields[0] = argument.0;
           WireTag::ThrowStatement

@@ -24,8 +24,9 @@ pub(super) enum StatementPosition {
   ListItem,
   /// `if` 的子句：Annex B.3.3 在非严格代码中允许那里出现普通函数声明。
   IfClause,
-  /// 循环体。
-  LoopBody,
+  /// 循环体或 `with` 的体：与 `if` 子句不同，没有 Annex B 的函数声明放宽，带标签的函数
+  /// 也是语法错误（ES2026 §14.7.1.1、§14.11.1 的 IsLabelledFunction）。
+  Body,
 }
 
 /// 外层标签语句的一个标签（ES2026 §14.13）。
@@ -165,6 +166,7 @@ impl Parser<'_, '_> {
       TokenKind::Break | TokenKind::Continue => self.break_or_continue_statement(),
       TokenKind::Switch => self.switch_statement(),
       TokenKind::Try => self.try_statement(),
+      TokenKind::With => self.with_statement(),
       TokenKind::Function => {
         self.function_in_statement_position(position == StatementPosition::IfClause)
       }
@@ -172,9 +174,7 @@ impl Parser<'_, '_> {
       TokenKind::Const => self.const_in_statement_position(),
       // 尚未支持的语句和声明关键字。必须先于表达式语句：表达式会把关键字当成保留字名称，
       // 报告确定的语法错误。JavaScript 中 `enum` 总是保留字，按表达式解析时报保留字错误。
-      TokenKind::Export | TokenKind::For | TokenKind::Import | TokenKind::With => {
-        Err(self.unsupported_statement())
-      }
+      TokenKind::Export | TokenKind::For | TokenKind::Import => Err(self.unsupported_statement()),
       TokenKind::Enum if self.options.language == Language::TypeScript => {
         Err(self.unsupported_statement())
       }
@@ -610,6 +610,37 @@ impl Parser<'_, '_> {
     })
   }
 
+  /// ES2026 §14.11 WithStatement：`with ( Expression ) Statement`。
+  ///
+  /// - §14.11.1：严格模式代码中是语法错误，在 `with` 处立即报告。TypeScript 的 binder
+  ///   `checkStrictModeWithStatement` 不判断严格性，总是对首个 token 报 TS1101，与 TS 始终严格
+  ///   一致；binder 诊断只在没有解析错误时出现，验收只要求拒绝，所以提前报告不改变结果。
+  /// - §14.11.1：IsLabelledFunction(Statement) 为真是语法错误，体按 [`StatementPosition::Body`]
+  ///   解析。
+  /// - `with` 不建立词法作用域，也不改变循环、`switch` 与标签上下文。
+  ///
+  /// TypeScript main `tsc/internal/parser/parser.go` 的 `parseWithStatement`。
+  fn with_statement(&mut self) -> Result<NodeId, ParseError> {
+    if self.name_context.strict {
+      return Err(self.with_in_strict_mode());
+    }
+    self.with_nesting_depth(|parser| {
+      let start = parser.expect(TokenKind::With)?.start;
+      let (object, _) = parser.parenthesized_condition()?;
+      let body = parser.statement(StatementPosition::Body)?;
+      let end = parser.ast.span(body).end;
+      Ok(parser.ast.add_node(
+        NodeData::WithStatement { object, body },
+        Span { start, end },
+      ))
+    })
+  }
+
+  #[cold]
+  fn with_in_strict_mode(&self) -> ParseError {
+    self.error(ParseErrorKind::WithInStrictMode)
+  }
+
   /// ES2026 §14.7.2 DoWhileStatement：`do Statement while ( Expression ) ;`。
   ///
   /// 结尾的分号总可以省略：§12.10.1 规则 1 的第三种情况在 `)` 之后为 do-while 插入分号，
@@ -881,7 +912,7 @@ impl Parser<'_, '_> {
   /// 在循环上下文中解析循环体，结束后恢复外层上下文。
   fn loop_body(&mut self) -> Result<NodeId, ParseError> {
     let outer = std::mem::replace(&mut self.in_iteration, true);
-    let body = self.statement(StatementPosition::LoopBody);
+    let body = self.statement(StatementPosition::Body);
     self.in_iteration = outer;
     body
   }

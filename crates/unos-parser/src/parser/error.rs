@@ -122,6 +122,9 @@ pub enum ParseErrorKind {
   /// `throw` 与表达式之间换行（ES2026 §14.14 `[no LineTerminator here]`；tsc 的 TS1142）；
   /// 位置是 `throw` 的结束处。
   LineBreakAfterThrow,
+  /// 严格模式代码中的 `with` 语句（ES2026 §14.11.1）；TypeScript 中总是报告（tsc binder 的
+  /// `checkStrictModeWithStatement` 报 TS1101）。位置是 `with`。
+  WithInStrictMode,
   /// 声明出现在只允许 Statement 的位置，例如 `if (a) const x = 1;`、`while (a) class C {}`
   /// （ES2026 §14 Statement 不含声明；tsc 的 TS1156）。
   DeclarationInStatementPosition,
@@ -322,6 +325,7 @@ impl fmt::Display for ParseErrorKind {
       }
       Self::MissingCatchOrFinally => f.write_str("'catch' or 'finally' expected"),
       Self::LineBreakAfterThrow => f.write_str("line break is not permitted after 'throw'"),
+      Self::WithInStrictMode => f.write_str("'with' statements are not allowed in strict code"),
       Self::DeclarationInStatementPosition => {
         f.write_str("a declaration cannot be the body of a statement")
       }

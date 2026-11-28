@@ -69,6 +69,13 @@ pub fn build_workloads() -> Vec<Workload> {
     "while (i) try { if (j) break; } catch { continue; }\n",
   )
   .repeat(10_000);
+  // `with` 只在非严格 Script 中合法（ES2026 §14.11.1），严格代码在关键字处即报错，没有 TS 对照。
+  // 对象表达式与体各走一次条件与语句路径，循环内的 `with` 保留 `continue` 上下文。
+  let withs = concat!(
+    "with (a) { b = c; with (d.e) f(); }\n",
+    "while (g) with (h) if (i) continue; else j();\n",
+  )
+  .repeat(10_000);
   vec![
     Workload {
       name: "arithmetic-js",
@@ -223,6 +230,11 @@ pub fn build_workloads() -> Vec<Workload> {
       name: "try-ts",
       source: tries,
       options: typescript,
+    },
+    Workload {
+      name: "with-js",
+      source: withs,
+      options: javascript,
     },
     Workload {
       name: "relational-js",

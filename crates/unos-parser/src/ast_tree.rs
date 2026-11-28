@@ -277,6 +277,12 @@ impl fmt::Debug for NodeTree<'_, '_, '_> {
         .field("body", &node(body))
         .field("test", &node(test))
         .finish(),
+      NodeData::WithStatement { object, body } => f
+        .debug_struct("WithStatement")
+        .field("span", &span)
+        .field("object", &node(object))
+        .field("body", &node(body))
+        .finish(),
       NodeData::ThrowStatement { argument } => f
         .debug_struct("ThrowStatement")
         .field("span", &span)

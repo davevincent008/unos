@@ -73,6 +73,7 @@ const TAG = Object.freeze({
     SwitchCase: 36,
     TryStatement: 37,
     CatchClause: 38,
+    WithStatement: 39,
 });
 const NO_NODE = 0xffff_ffff;
 // ignoreBOM: true keeps a leading U+FEFF; by default every decode() call strips it as a BOM.
@@ -433,6 +434,11 @@ function walk(id, depth = 0) {
             walk(field(id, 1), depth + 1);
             break;
         }
+        case TAG.WithStatement:
+            emit(pad + "WithStatement");
+            walk(field(id, 0), depth + 1);
+            walk(field(id, 1), depth + 1);
+            break;
         default:
             throw new Error(`unknown tag ${tag}`);
     }

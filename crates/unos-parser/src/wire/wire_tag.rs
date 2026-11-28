@@ -63,4 +63,5 @@ wire_tags! {
   SwitchCase = 36,
   TryStatement = 37,
   CatchClause = 38,
+  WithStatement = 39,
 }

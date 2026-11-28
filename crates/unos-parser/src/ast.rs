@@ -348,6 +348,11 @@ pub enum NodeData {
     body: NodeId,
     test: NodeId,
   },
+  /// `with (object) body`（ES2026 §14.11），只出现在非严格代码中。
+  WithStatement {
+    object: NodeId,
+    body: NodeId,
+  },
   /// `throw argument;`（ES2026 §14.14）
   ThrowStatement {
     argument: NodeId,
