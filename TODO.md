@@ -35,6 +35,7 @@
 - [ ] 名称与语法上下文：`in`、`yield`、`await`、`return`、`default`、strict、类、`super`、`new.target`、`static {}`、ambient；严格模式、`[Await]`（Module 顶层）、`[Yield]` 已是 `Context` 位，`Context::YIELD` 目前从不设置
 - [ ] cover grammar：对象/数组字面量与模式、括号表达式与箭头参数、`async (...)` 调用与 async 箭头头
 - [ ] 回溯检查点：以纯标量水位线 O(1) 回滚 lexer、当前 token、`node_data`、`node_spans`、extras、字符串池、`list_scratch`、上下文、深度；限定回溯范围并禁止失败路径堆分配
+- [ ] `ParseError` 体积：现为 40 字节（`ParseErrorKind` 含 `String`），每层 `Result<NodeId, ParseError>` 都经内存返回。原型把 `kind` 改为 `Box` 后解析 Ir -0.42%，但每个错误都要堆分配，与上一条“失败路径禁止堆分配”冲突；随回溯检查点一起改为不含 `String` 的小型 `Copy` 诊断（名称按 offset 惰性取回）
 - [x] parser 驱动的重扫描：运算符位置的 `>`（合并成 `>=`、`>>` 等）
 - [ ] parser 驱动的重扫描：正则（`/`、`/=`）、模板续段（`}`）、类型中 `<<` / `<<=` 与 `??`（JSDoc `?`）的拆分、JSX 文本与属性
 - [x] 嵌套深度覆盖块语句（与表达式共用计数）
