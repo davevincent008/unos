@@ -1,94 +1,100 @@
-use super::{AggregatedWorkload, CallgrindTotals, SampleRow, render_report};
+use super::{CallgrindTotals, Comparison, Matched, Single, Timing, render_commit, render_markdown};
+
+fn ir(parse_ir: u64, wire_ir: u64) -> CallgrindTotals {
+  CallgrindTotals { parse_ir, wire_ir }
+}
+
+fn matched(name: &str, base_arena: usize, head_arena: usize) -> Matched {
+  Matched {
+    name: name.into(),
+    base_arena,
+    head_arena,
+    timing: None,
+  }
+}
+
+fn comparison(matched: Vec<Matched>, head_only: Vec<Single>, base_only: Vec<Single>) -> Comparison {
+  Comparison {
+    base_label: "abc1234".into(),
+    head_label: "def5678+工作区".into(),
+    rounds: None,
+    base_ir: ir(200, 500),
+    head_ir: ir(180, 600),
+    matched,
+    head_only,
+    base_only,
+  }
+}
 
 #[test]
-fn compares_shared_workloads_and_lists_new_workloads_separately() {
-  let first = AggregatedWorkload {
-    base_parse_ns: 2_000_000,
-    head_parse_ns: 1_000_000,
-    base_wire_ns: 1_000_000,
-    head_wire_ns: 1_000_000,
-    base_arena: 200,
-    head_arena: 100,
-  };
-  let second = AggregatedWorkload {
-    base_parse_ns: 4_000_000,
-    head_parse_ns: 4_000_000,
-    base_wire_ns: 1_000_000,
-    head_wire_ns: 1_440_000,
-    base_arena: 200,
-    head_arena: 300,
-  };
-  let added = SampleRow {
+fn commit_summary_reports_unchanged_arena() {
+  let c = comparison(
+    vec![matched("a-js", 128, 128), matched("b-js", 64, 64)],
+    vec![],
+    vec![],
+  );
+  let text = render_commit(&c);
+
+  assert!(text.starts_with("bench（本地 Callgrind，abc1234 → def5678+工作区）：\n"));
+  assert!(text.contains("- Ir：解析 200 → 180（-10.00%），编码 500 → 600（+20.00%）\n"));
+  assert!(text.contains("- Arena：2 个共有场景全部与基线相同\n"));
+  assert!(!text.contains("含场景增减"));
+}
+
+#[test]
+fn commit_summary_lists_changed_arena() {
+  let c = comparison(
+    vec![matched("a-js", 200, 100), matched("b-js", 64, 64)],
+    vec![],
+    vec![],
+  );
+  let text = render_commit(&c);
+
+  assert!(text.contains("- Arena：2 个共有场景中 1 个变化：a-js 200 → 100（-50.00%）\n"));
+  assert!(!text.contains("b-js"));
+}
+
+#[test]
+fn commit_summary_lists_added_and_removed_workloads() {
+  let added = Single {
     name: "new-js".into(),
-    parse_ns: 80_000_000,
-    wire_ns: 50_000_000,
-    arena_bytes: 5000,
+    arena: 5000,
+    timing: None,
   };
-  let report = render_report(
-    "abc1234",
-    "def5678",
-    3,
-    Ok((
-      CallgrindTotals {
-        parse_ir: 200,
-        wire_ir: 500,
-      },
-      CallgrindTotals {
-        parse_ir: 180,
-        wire_ir: 600,
-      },
-    )),
-    &[("first-js".into(), first), ("second-js".into(), second)],
-    &[added],
-  );
+  let removed = Single {
+    name: "old-js".into(),
+    arena: 10,
+    timing: None,
+  };
+  let c = comparison(vec![matched("a-js", 1, 1)], vec![added], vec![removed]);
+  let text = render_commit(&c);
 
-  // 两个共有场景等权，几何平均分别为 sqrt(0.5 × 1) 和 sqrt(1 × 1.44)。
-  assert!(report.contains("解析耗时整体下降 29.29%，Wire 编码耗时整体上升 20.00%"));
-  assert!(report.contains("Arena 分配量增加 1 个场景，减少 1 个，持平 0 个"));
-  assert!(report.contains("| 解析 | 200 | 180 | -10.00% |"));
-  assert!(report.contains("| Wire 编码 | 500 | 600 | +20.00% |"));
-  let (comparison, additions) = report.split_once("### 当前版本新增的场景").unwrap();
-  assert!(!comparison.contains("`new-js`"));
-  assert!(additions.contains("| `new-js` | 80.000 | 50.000 | 5000 |"));
+  assert!(text.contains("（+20.00%），含场景增减\n"));
+  assert!(text.contains("- 新增场景：new-js（Arena 5000 B）\n"));
+  assert!(text.contains("- 移除场景：old-js（Arena 10 B）\n"));
 }
 
 #[test]
-fn reports_identical_arena_bytes_and_explains_missing_instructions() {
-  let workload = AggregatedWorkload {
-    base_parse_ns: 1_000_000,
-    head_parse_ns: 1_000_000,
-    base_wire_ns: 1_000_000,
-    head_wire_ns: 1_000_000,
-    base_arena: 128,
-    head_arena: 128,
-  };
-  let reason = "基线版本缺少 `--once`";
-  let report = render_report(
-    "old",
-    "new",
-    3,
-    Err(reason),
-    &[("same-js".into(), workload)],
-    &[],
-  );
+fn markdown_report_shows_timing_only_when_sampled() {
+  let mut c = comparison(vec![matched("a-js", 128, 128)], vec![], vec![]);
+  let plain = render_markdown(&c);
+  assert!(plain.contains("| 解析 | 200 | 180 | -10.00% |"));
+  assert!(plain.contains("| `a-js` | 128 | 128 | 0.00% |\n"));
+  assert!(!plain.contains("几何平均"));
 
-  assert!(report.contains(reason));
-  assert!(!report.contains("### CPU 指令数"));
-  assert!(report.contains("全部 1 个场景的 Arena 分配量均与基线相同"));
-  assert!(report.contains("128 | 128 | 0.00%"));
-}
-
-#[test]
-fn avoids_claiming_a_change_without_any_shared_workloads() {
-  let added = SampleRow {
-    name: "only-js".into(),
-    parse_ns: 10_000,
-    wire_ns: 2_000,
-    arena_bytes: 64,
-  };
-  let report = render_report("old", "new", 3, Err("缺少 Valgrind"), &[], &[added]);
-
-  assert!(report.contains("| `only-js` | 0.010 | 0.002 | 64 |"));
-  assert!(report.contains("两个版本没有共有场景"));
-  assert!(!report.contains("### 各场景耗时与内存"));
+  c.rounds = Some(3);
+  c.matched[0].timing = Some((
+    Timing {
+      parse_ns: 2_000_000,
+      wire_ns: 1_000_000,
+    },
+    Timing {
+      parse_ns: 1_000_000,
+      wire_ns: 1_440_000,
+    },
+  ));
+  let timed = render_markdown(&c);
+  assert!(timed.contains("交替采样 3 轮"));
+  assert!(timed.contains("解析下降 50.00%，Wire 编码上升 44.00%"));
+  assert!(timed.contains("| `a-js` | 128 | 128 | 0.00% | -50.00% | +44.00% |\n"));
 }

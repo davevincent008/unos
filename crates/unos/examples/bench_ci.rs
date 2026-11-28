@@ -1,19 +1,24 @@
-//! GitHub CI 自包含性能对比器：在同一台机器上对比基线与当前版本的 `bench_parse`。
+//! 本地确定性性能对比器：对比基线提交与当前工作区的 `bench_parse`。
 //!
-//! 同时采集三类指标：
-//! 1. 确定性内存：每个 workload 解析一次后的 `Bump::allocated_bytes()`；
-//! 2. 确定性 CPU 指令数（Linux 安装了 `valgrind` 且两侧二进制均支持 `--once` 时）：
-//!    通过 Callgrind 门控函数分别统计纯解析（`parse Ir`）与纯 wire 编码（`wire Ir`）退休指令数；
-//! 3. 同机正反交替采样耗时（`A -> B` / `B -> A` 多轮中位数）：抵消虚拟机热漂移与瞬时抖动。
+//! 默认只采集确定性指标，结果可以直接写进同一个提交的说明：
+//! 1. CPU 指令数：通过 Valgrind Callgrind 门控函数分别统计纯解析（`parse Ir`）与纯 wire 编码
+//!    （`wire Ir`）退休指令数；
+//! 2. 内存：每个 workload 解析一次后的 `Bump::allocated_bytes()`。
+//!
+//! `--timing` 额外做同机正反交替采样（`A -> B` / `B -> A` 多轮中位数），本地耗时受调频与调度噪声
+//! 影响，只作参考。CI 侧的长期记录由 CodSpeed（`.github/workflows/codspeed.yml`）负责。
 //!
 //! 用法：
-//!   `cargo run --release --locked -p unos --example bench_ci -- --baseline <bin_a> --candidate <bin_b> [--rounds N] [--base-label REV] [--head-label REV]`
+//!   `cargo run --release --locked -p unos --example bench_ci -- [--base REV] [--format markdown|commit] [--timing [--rounds N]]`
+//!   `cargo run --release --locked -p unos --example bench_ci -- --baseline <bin_a> --candidate <bin_b> [...]`
+//!
+//! `--base` 默认为 `HEAD`：在 `target/bench/` 下用 git worktree 构建基线，候选版本取当前工作区
+//! （含未提交改动）。基线的构建目录长期保留，重复运行只做增量构建。
 
 use std::collections::BTreeMap;
 use std::env;
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -21,21 +26,31 @@ use std::process::{Command, ExitCode};
 #[path = "bench_ci/tests.rs"]
 mod tests;
 
-const DEFAULT_TSV_ROUNDS: usize = 7;
-const DEFAULT_LEGACY_ROUNDS: usize = 3;
+const DEFAULT_ROUNDS: usize = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BinaryProtocol {
-  TsvAndOnce,
-  LegacyHuman,
+enum Format {
+  Markdown,
+  Commit,
+}
+
+enum Target {
+  /// 从 git 修订构建基线，候选版本取当前工作区。
+  Base(String),
+  /// 直接对比两个现成的 `bench_parse` 二进制。
+  Binaries {
+    baseline: PathBuf,
+    candidate: PathBuf,
+  },
 }
 
 struct Args {
-  baseline: PathBuf,
-  candidate: PathBuf,
-  rounds: Option<usize>,
-  base_label: String,
-  head_label: String,
+  target: Target,
+  format: Format,
+  timing: bool,
+  rounds: usize,
+  base_label: Option<String>,
+  head_label: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -46,30 +61,85 @@ struct SampleRow {
   arena_bytes: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CallgrindTotals {
   parse_ir: u64,
   wire_ir: u64,
 }
 
+/// 一侧的耗时中位数（纳秒）。
+#[derive(Clone, Copy, Debug)]
+struct Timing {
+  parse_ns: u128,
+  wire_ns: u128,
+}
+
+/// 两侧共有的场景。
+#[derive(Clone, Debug)]
+struct Matched {
+  name: String,
+  base_arena: usize,
+  head_arena: usize,
+  /// `(基线, 当前)`，只在 `--timing` 时存在。
+  timing: Option<(Timing, Timing)>,
+}
+
+/// 只在一侧存在的场景。
+#[derive(Clone, Debug)]
+struct Single {
+  name: String,
+  arena: usize,
+  timing: Option<Timing>,
+}
+
+struct Comparison {
+  base_label: String,
+  head_label: String,
+  /// 交替采样轮数，只在 `--timing` 时存在。
+  rounds: Option<usize>,
+  base_ir: CallgrindTotals,
+  head_ir: CallgrindTotals,
+  matched: Vec<Matched>,
+  head_only: Vec<Single>,
+  base_only: Vec<Single>,
+}
+
 fn parse_args() -> Result<Args, String> {
+  let mut base: Option<String> = None;
   let mut baseline: Option<PathBuf> = None;
   let mut candidate: Option<PathBuf> = None;
+  let mut format = Format::Markdown;
+  let mut timing = false;
   let mut rounds: Option<usize> = None;
-  let mut base_label = "baseline".to_owned();
-  let mut head_label = "candidate".to_owned();
+  let mut base_label = None;
+  let mut head_label = None;
 
   let mut iter = env::args().skip(1);
   while let Some(arg) = iter.next() {
     match arg.as_str() {
+      "--base" => base = Some(iter.next().ok_or("missing value for --base")?),
       "--baseline" => {
-        let value = iter.next().ok_or("missing value for --baseline")?;
-        baseline = Some(PathBuf::from(value));
+        baseline = Some(PathBuf::from(
+          iter.next().ok_or("missing value for --baseline")?,
+        ));
       }
       "--candidate" => {
-        let value = iter.next().ok_or("missing value for --candidate")?;
-        candidate = Some(PathBuf::from(value));
+        candidate = Some(PathBuf::from(
+          iter.next().ok_or("missing value for --candidate")?,
+        ));
       }
+      "--format" => {
+        format = match iter.next().as_deref() {
+          Some("markdown") => Format::Markdown,
+          Some("commit") => Format::Commit,
+          other => {
+            return Err(format!(
+              "--format expects markdown or commit, got {other:?}"
+            ));
+          }
+        };
+      }
+      "--timing" => timing = true,
       "--rounds" => {
         let raw = iter.next().ok_or("missing value for --rounds")?;
         let parsed = raw
@@ -80,36 +150,132 @@ fn parse_args() -> Result<Args, String> {
         }
         rounds = Some(parsed);
       }
-      "--base-label" => {
-        base_label = iter.next().ok_or("missing value for --base-label")?;
-      }
-      "--head-label" => {
-        head_label = iter.next().ok_or("missing value for --head-label")?;
-      }
+      "--base-label" => base_label = Some(iter.next().ok_or("missing value for --base-label")?),
+      "--head-label" => head_label = Some(iter.next().ok_or("missing value for --head-label")?),
       other => return Err(format!("unknown argument: {other}")),
     }
   }
 
+  if rounds.is_some() && !timing {
+    return Err("--rounds only applies together with --timing".to_owned());
+  }
+  let target = match (base, baseline, candidate) {
+    (Some(_), Some(_), _) | (Some(_), _, Some(_)) => {
+      return Err("--base cannot be combined with --baseline/--candidate".to_owned());
+    }
+    (base, None, None) => Target::Base(base.unwrap_or_else(|| "HEAD".to_owned())),
+    (None, Some(baseline), Some(candidate)) => Target::Binaries {
+      baseline,
+      candidate,
+    },
+    (None, _, _) => return Err("--baseline and --candidate must be given together".to_owned()),
+  };
+
   Ok(Args {
-    baseline: baseline.ok_or("missing required --baseline <path>")?,
-    candidate: candidate.ok_or("missing required --candidate <path>")?,
-    rounds,
+    target,
+    format,
+    timing,
+    rounds: rounds.unwrap_or(DEFAULT_ROUNDS),
     base_label,
     head_label,
   })
 }
 
-fn detect_protocol(bin: &Path) -> Result<BinaryProtocol, String> {
-  // 新版 `--once=noop` 正常退出且不打印任何标准输出；旧版不解析参数，会直接输出完整人类可读表格。
-  let output = Command::new(bin)
-    .arg("--once=noop")
+/// 运行命令并返回去掉首尾空白的标准输出；失败时附带标准错误。
+fn run_capture(cmd: &mut Command) -> Result<String, String> {
+  let output = cmd
     .output()
-    .map_err(|err| format!("failed to execute {}: {err}", bin.display()))?;
-  if output.status.success() && output.stdout.is_empty() {
-    Ok(BinaryProtocol::TsvAndOnce)
-  } else {
-    Ok(BinaryProtocol::LegacyHuman)
+    .map_err(|err| format!("failed to run {cmd:?}: {err}"))?;
+  if !output.status.success() {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    return Err(format!("{cmd:?} exited with {}: {stderr}", output.status));
   }
+  String::from_utf8(output.stdout)
+    .map(|text| text.trim().to_owned())
+    .map_err(|err| format!("non-UTF-8 output from {cmd:?}: {err}"))
+}
+
+/// 运行命令，输出直接交给终端（用于 cargo 构建进度）。
+fn run_inherit(cmd: &mut Command) -> Result<(), String> {
+  let status = cmd
+    .status()
+    .map_err(|err| format!("failed to run {cmd:?}: {err}"))?;
+  if status.success() {
+    Ok(())
+  } else {
+    Err(format!("{cmd:?} exited with {status}"))
+  }
+}
+
+fn git(root: &Path) -> Command {
+  let mut cmd = Command::new("git");
+  cmd.arg("-C").arg(root);
+  cmd
+}
+
+fn build_bench_parse(manifest: &Path, target_dir: &Path) -> Result<PathBuf, String> {
+  run_inherit(
+    Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+      .args([
+        "build",
+        "--release",
+        "--locked",
+        "-p",
+        "unos",
+        "--example",
+        "bench_parse",
+      ])
+      .arg("--manifest-path")
+      .arg(manifest)
+      .env("CARGO_TARGET_DIR", target_dir),
+  )?;
+  let mut bin = target_dir.join("release/examples/bench_parse");
+  bin.set_extension(env::consts::EXE_EXTENSION);
+  Ok(bin)
+}
+
+/// 在 `target/bench/` 下构建基线与当前工作区的 `bench_parse`，返回 `(基线, 当前, 基线标签, 当前标签)`。
+fn build_from_rev(rev: &str) -> Result<(PathBuf, PathBuf, String, String), String> {
+  let root = PathBuf::from(run_capture(
+    Command::new("git").args(["rev-parse", "--show-toplevel"]),
+  )?);
+  let sha = run_capture(git(&root).args(["rev-parse", "--verify", &format!("{rev}^{{commit}}")]))?;
+  let short = run_capture(git(&root).args(["rev-parse", "--short", &sha]))?;
+  let head_short = run_capture(git(&root).args(["rev-parse", "--short", "HEAD"]))?;
+  let dirty =
+    !run_capture(git(&root).args(["status", "--porcelain", "--untracked-files=no"]))?.is_empty();
+
+  let bench_dir = root.join("target/bench");
+  let worktree = bench_dir.join(format!("base-{short}"));
+  if !worktree.join("Cargo.toml").is_file() {
+    // 清理上次异常退出留下的登记，再重新检出。
+    run_capture(git(&root).args(["worktree", "prune"]))?;
+    run_capture(
+      git(&root)
+        .args(["worktree", "add", "--detach"])
+        .arg(&worktree)
+        .arg(&sha),
+    )?;
+  }
+  eprintln!("bench_ci: building baseline {short}");
+  let baseline = build_bench_parse(&worktree.join("Cargo.toml"), &bench_dir.join("base-target"));
+  // 构建目录长期保留，worktree 每次用完即删。
+  let removed = run_capture(
+    git(&root)
+      .args(["worktree", "remove", "--force"])
+      .arg(&worktree),
+  );
+  let baseline = baseline?;
+  removed?;
+
+  eprintln!("bench_ci: building candidate (working tree)");
+  let candidate = build_bench_parse(&root.join("Cargo.toml"), &root.join("target"))?;
+  let head_label = if dirty {
+    format!("{head_short}+工作区")
+  } else {
+    head_short
+  };
+  Ok((baseline, candidate, short, head_label))
 }
 
 fn parse_tsv_output(stdout: &str) -> Result<Vec<SampleRow>, String> {
@@ -148,92 +314,22 @@ fn parse_tsv_output(stdout: &str) -> Result<Vec<SampleRow>, String> {
   Ok(rows)
 }
 
-#[expect(
-  clippy::cast_possible_truncation,
-  reason = "benchmark milliseconds in human output are positive and well within u128 nanoseconds"
-)]
-fn millis_str_to_ns(token: &str) -> Result<u128, String> {
-  let ms = token
-    .parse::<f64>()
-    .map_err(|_| format!("invalid milliseconds token: {token:?}"))?;
-  if !ms.is_finite() || ms < 0.0 {
-    return Err(format!("non-finite milliseconds token: {token:?}"));
-  }
-  Ok((ms * 1_000_000.0).round() as u128)
+fn run_one_round(bin: &Path, warmups: &str, samples: &str) -> Result<Vec<SampleRow>, String> {
+  let stdout =
+    run_capture(Command::new(bin).args(["--tsv", "--warmups", warmups, "--samples", samples]))?;
+  parse_tsv_output(&stdout)
 }
 
-fn parse_legacy_human_output(stdout: &str) -> Result<Vec<SampleRow>, String> {
-  // 旧版格式：`arithmetic-js  parse    6.123 ms  wire   1.234 ms  arena  16000000 B`
-  let mut rows = Vec::new();
-  for line in stdout.lines() {
-    let tokens: Vec<&str> = line.split_whitespace().collect();
-    if tokens.is_empty() {
-      continue;
-    }
-    if tokens.len() == 10
-      && tokens[1] == "parse"
-      && tokens[3] == "ms"
-      && tokens[4] == "wire"
-      && tokens[6] == "ms"
-      && tokens[7] == "arena"
-      && tokens[9] == "B"
-    {
-      let arena_bytes = tokens[8]
-        .parse::<usize>()
-        .map_err(|_| format!("invalid arena bytes in line: {line:?}"))?;
-      rows.push(SampleRow {
-        name: tokens[0].to_owned(),
-        parse_ns: millis_str_to_ns(tokens[2])?,
-        wire_ns: millis_str_to_ns(tokens[5])?,
-        arena_bytes,
-      });
-    } else {
-      return Err(format!("unrecognized legacy benchmark line: {line:?}"));
-    }
-  }
-  if rows.is_empty() {
-    return Err("legacy benchmark produced no rows".to_owned());
-  }
-  Ok(rows)
-}
-
-fn run_one_round(
-  bin: &Path,
-  protocol: BinaryProtocol,
-  legacy_cadence: bool,
-) -> Result<Vec<SampleRow>, String> {
-  let mut cmd = Command::new(bin);
-  if protocol == BinaryProtocol::TsvAndOnce {
-    if legacy_cadence {
-      cmd.args(["--tsv", "--warmups", "5", "--samples", "30"]);
-    } else {
-      cmd.args(["--tsv", "--warmups", "2", "--samples", "9"]);
-    }
-  }
-  let output = cmd
-    .output()
-    .map_err(|err| format!("failed to run {}: {err}", bin.display()))?;
-  if !output.status.success() {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    return Err(format!(
-      "{} exited with {}: {stderr}",
-      bin.display(),
-      output.status
-    ));
-  }
-  let stdout = String::from_utf8(output.stdout)
-    .map_err(|err| format!("non-UTF-8 stdout from {}: {err}", bin.display()))?;
-  match protocol {
-    BinaryProtocol::TsvAndOnce => parse_tsv_output(&stdout),
-    BinaryProtocol::LegacyHuman => parse_legacy_human_output(&stdout),
-  }
-}
-
-fn has_valgrind() -> bool {
-  Command::new("valgrind")
+fn require_valgrind() -> Result<(), String> {
+  let available = Command::new("valgrind")
     .arg("--version")
     .output()
-    .is_ok_and(|out| out.status.success())
+    .is_ok_and(|out| out.status.success());
+  if available {
+    Ok(())
+  } else {
+    Err("valgrind not found; install it first (e.g. `sudo apt-get install -y valgrind`)".to_owned())
+  }
 }
 
 fn parse_callgrind_summary(path: &Path) -> Result<u64, String> {
@@ -262,23 +358,13 @@ fn run_callgrind_once(
   let _ = fs::remove_file(out_file);
   let mut cmd = Command::new("valgrind");
   cmd.arg("--tool=callgrind");
-  let out_arg = format!("--callgrind-out-file={}", out_file.display());
-  cmd.arg(out_arg);
+  cmd.arg(format!("--callgrind-out-file={}", out_file.display()));
   if let Some(pattern) = toggle_pattern {
     cmd.arg("--instr-atstart=no");
     cmd.arg(format!("--toggle-collect={pattern}"));
   }
   cmd.arg(bin).arg(once_arg);
-  let output = cmd
-    .output()
-    .map_err(|err| format!("failed to invoke valgrind: {err}"))?;
-  if !output.status.success() {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    return Err(format!(
-      "valgrind failed on {} {once_arg}: {stderr}",
-      bin.display()
-    ));
-  }
+  run_capture(&mut cmd)?;
   let ir = parse_callgrind_summary(out_file)?;
   let _ = fs::remove_file(out_file);
   Ok(ir)
@@ -370,280 +456,318 @@ fn describe_geomean(pairs: impl Iterator<Item = (u128, u128)>) -> String {
   format!("{direction} {:.2}%", pct.abs())
 }
 
-struct AggregatedWorkload {
-  base_parse_ns: u128,
-  head_parse_ns: u128,
-  base_wire_ns: u128,
-  head_wire_ns: u128,
-  base_arena: usize,
-  head_arena: usize,
+/// 一侧多轮采样的汇总：场景顺序、Arena 与耗时样本。
+#[derive(Default)]
+struct Samples {
+  order: Vec<String>,
+  arena: BTreeMap<String, usize>,
+  parse_ns: BTreeMap<String, Vec<u128>>,
+  wire_ns: BTreeMap<String, Vec<u128>>,
+}
+
+impl Samples {
+  fn push(&mut self, rows: Vec<SampleRow>) {
+    for row in rows {
+      if !self.arena.contains_key(&row.name) {
+        self.order.push(row.name.clone());
+      }
+      self.arena.insert(row.name.clone(), row.arena_bytes);
+      self
+        .parse_ns
+        .entry(row.name.clone())
+        .or_default()
+        .push(row.parse_ns);
+      self.wire_ns.entry(row.name).or_default().push(row.wire_ns);
+    }
+  }
+
+  fn timing(&mut self, name: &str) -> Timing {
+    Timing {
+      parse_ns: median_u128(self.parse_ns.get_mut(name).expect("parse samples")),
+      wire_ns: median_u128(self.wire_ns.get_mut(name).expect("wire samples")),
+    }
+  }
+}
+
+fn compare(
+  base: &mut Samples,
+  head: &mut Samples,
+  timing: bool,
+) -> (Vec<Matched>, Vec<Single>, Vec<Single>) {
+  let mut matched = Vec::new();
+  let mut head_only = Vec::new();
+  for name in head.order.clone() {
+    let head_arena = head.arena[&name];
+    let head_timing = timing.then(|| head.timing(&name));
+    if let Some(&base_arena) = base.arena.get(&name) {
+      let base_timing = timing.then(|| base.timing(&name));
+      matched.push(Matched {
+        name,
+        base_arena,
+        head_arena,
+        timing: base_timing.zip(head_timing),
+      });
+    } else {
+      head_only.push(Single {
+        name,
+        arena: head_arena,
+        timing: head_timing,
+      });
+    }
+  }
+  let mut base_only = Vec::new();
+  for name in base.order.clone() {
+    if !head.arena.contains_key(&name) {
+      base_only.push(Single {
+        timing: timing.then(|| base.timing(&name)),
+        arena: base.arena[&name],
+        name,
+      });
+    }
+  }
+  (matched, head_only, base_only)
 }
 
 fn run() -> Result<(), String> {
   let args = parse_args()?;
-  let base_proto = detect_protocol(&args.baseline)?;
-  let head_proto = detect_protocol(&args.candidate)?;
+  require_valgrind()?;
 
-  let both_modern =
-    base_proto == BinaryProtocol::TsvAndOnce && head_proto == BinaryProtocol::TsvAndOnce;
-  let legacy_cadence = !both_modern;
-  let rounds = args.rounds.unwrap_or(if both_modern {
-    DEFAULT_TSV_ROUNDS
-  } else {
-    DEFAULT_LEGACY_ROUNDS
-  });
-
-  let callgrind = if base_proto == BinaryProtocol::LegacyHuman {
-    Err("基线版本不支持分阶段采集（`--once`）")
-  } else if head_proto == BinaryProtocol::LegacyHuman {
-    Err("当前版本不支持分阶段采集（`--once`）")
-  } else if has_valgrind() {
-    let base_cg = collect_callgrind(&args.baseline, "base")?;
-    let head_cg = collect_callgrind(&args.candidate, "head")?;
-    Ok((base_cg, head_cg))
-  } else {
-    Err("本机无法运行 Valgrind")
+  let (baseline, candidate, base_label, head_label) = match args.target {
+    Target::Base(rev) => build_from_rev(&rev)?,
+    Target::Binaries {
+      baseline,
+      candidate,
+    } => (
+      baseline,
+      candidate,
+      "baseline".to_owned(),
+      "candidate".to_owned(),
+    ),
   };
+  let base_label = args.base_label.unwrap_or(base_label);
+  let head_label = args.head_label.unwrap_or(head_label);
 
-  let mut order: Vec<String> = Vec::new();
-  let mut base_parse_samples: BTreeMap<String, Vec<u128>> = BTreeMap::new();
-  let mut head_parse_samples: BTreeMap<String, Vec<u128>> = BTreeMap::new();
-  let mut base_wire_samples: BTreeMap<String, Vec<u128>> = BTreeMap::new();
-  let mut head_wire_samples: BTreeMap<String, Vec<u128>> = BTreeMap::new();
-  let mut base_arenas: BTreeMap<String, usize> = BTreeMap::new();
-  let mut head_arenas: BTreeMap<String, usize> = BTreeMap::new();
+  eprintln!("bench_ci: collecting Callgrind instruction counts");
+  let base_ir = collect_callgrind(&baseline, "base")?;
+  let head_ir = collect_callgrind(&candidate, "head")?;
 
-  for round in 0..rounds {
-    let (base_rows, head_rows) = if round % 2 == 0 {
-      let b = run_one_round(&args.baseline, base_proto, legacy_cadence)?;
-      let h = run_one_round(&args.candidate, head_proto, legacy_cadence)?;
-      (b, h)
-    } else {
-      let h = run_one_round(&args.candidate, head_proto, legacy_cadence)?;
-      let b = run_one_round(&args.baseline, base_proto, legacy_cadence)?;
-      (b, h)
-    };
-
-    if order.is_empty() {
-      for row in &head_rows {
-        order.push(row.name.clone());
+  let mut base = Samples::default();
+  let mut head = Samples::default();
+  if args.timing {
+    eprintln!("bench_ci: sampling wall time for {} rounds", args.rounds);
+    for round in 0..args.rounds {
+      // 正反交替，抵消热漂移与先后顺序带来的偏差。
+      if round % 2 == 0 {
+        base.push(run_one_round(&baseline, "2", "9")?);
+        head.push(run_one_round(&candidate, "2", "9")?);
+      } else {
+        head.push(run_one_round(&candidate, "2", "9")?);
+        base.push(run_one_round(&baseline, "2", "9")?);
       }
     }
-    for row in base_rows {
-      base_arenas.insert(row.name.clone(), row.arena_bytes);
-      base_parse_samples
-        .entry(row.name.clone())
-        .or_default()
-        .push(row.parse_ns);
-      base_wire_samples
-        .entry(row.name)
-        .or_default()
-        .push(row.wire_ns);
-    }
-    for row in head_rows {
-      head_arenas.insert(row.name.clone(), row.arena_bytes);
-      head_parse_samples
-        .entry(row.name.clone())
-        .or_default()
-        .push(row.parse_ns);
-      head_wire_samples
-        .entry(row.name)
-        .or_default()
-        .push(row.wire_ns);
-    }
+  } else {
+    // Arena 是确定性的，各跑一次即可。
+    base.push(run_one_round(&baseline, "0", "1")?);
+    head.push(run_one_round(&candidate, "0", "1")?);
   }
 
-  let mut matched: Vec<(String, AggregatedWorkload)> = Vec::new();
-  let mut head_only = Vec::new();
-
-  for name in &order {
-    let Some(hp_vec) = head_parse_samples.get_mut(name) else {
-      continue;
-    };
-    let hw_vec = head_wire_samples.get_mut(name).expect("head wire sample");
-    let head_parse_ns = median_u128(hp_vec);
-    let head_wire_ns = median_u128(hw_vec);
-    let head_arena = head_arenas[name];
-
-    if let (Some(bp_vec), Some(bw_vec)) = (
-      base_parse_samples.get_mut(name),
-      base_wire_samples.get_mut(name),
-    ) {
-      matched.push((
-        name.clone(),
-        AggregatedWorkload {
-          base_parse_ns: median_u128(bp_vec),
-          head_parse_ns,
-          base_wire_ns: median_u128(bw_vec),
-          head_wire_ns,
-          base_arena: base_arenas[name],
-          head_arena,
-        },
-      ));
-    } else {
-      head_only.push(SampleRow {
-        name: name.clone(),
-        parse_ns: head_parse_ns,
-        wire_ns: head_wire_ns,
-        arena_bytes: head_arena,
-      });
-    }
-  }
-
-  let report = render_report(
-    &args.base_label,
-    &args.head_label,
-    rounds,
-    callgrind,
-    &matched,
-    &head_only,
-  );
+  let (matched, head_only, base_only) = compare(&mut base, &mut head, args.timing);
+  let comparison = Comparison {
+    base_label,
+    head_label,
+    rounds: args.timing.then_some(args.rounds),
+    base_ir,
+    head_ir,
+    matched,
+    head_only,
+    base_only,
+  };
+  let report = match args.format {
+    Format::Markdown => render_markdown(&comparison),
+    Format::Commit => render_commit(&comparison),
+  };
   print!("{report}");
-
-  if let Ok(summary_path) = env::var("GITHUB_STEP_SUMMARY")
-    && !summary_path.is_empty()
-  {
-    let mut file = OpenOptions::new()
-      .create(true)
-      .append(true)
-      .open(&summary_path)
-      .map_err(|err| format!("failed to open GITHUB_STEP_SUMMARY ({summary_path}): {err}"))?;
-    file
-      .write_all(report.as_bytes())
-      .map_err(|err| format!("failed to write GITHUB_STEP_SUMMARY: {err}"))?;
-  }
-
   Ok(())
 }
 
-fn render_report(
-  base_label: &str,
-  head_label: &str,
-  rounds: usize,
-  callgrind: Result<(CallgrindTotals, CallgrindTotals), &str>,
-  matched: &[(String, AggregatedWorkload)],
-  head_only: &[SampleRow],
-) -> String {
+fn ir_delta(base: u64, head: u64) -> String {
+  format_delta(base.into(), head.into())
+}
+
+fn arena_delta(base: usize, head: usize) -> String {
+  format_delta(base as u128, head as u128)
+}
+
+fn render_markdown(c: &Comparison) -> String {
   let mut report = String::new();
   let _ = writeln!(report, "## 性能基准对比\n");
   let _ = writeln!(
     report,
-    "基线 `{base_label}` → 当前 `{head_label}`，在同一台机器上交替采样 {rounds} 轮。\n"
+    "基线 `{}` → 当前 `{}`。指令数（Ir）来自 Callgrind，Arena 为解析后的 \
+     `Bump::allocated_bytes()`，两者都是确定性指标。",
+    c.base_label, c.head_label
   );
-
-  let count = matched.len();
-  if count == 0 {
-    report.push_str("**本次结论**　两个版本没有共有场景，无法汇总耗时和 Arena 分配量的变化。\n\n");
-  } else {
-    let parse = describe_geomean(
-      matched
-        .iter()
-        .map(|(_, w)| (w.base_parse_ns, w.head_parse_ns)),
-    );
-    let wire = describe_geomean(
-      matched
-        .iter()
-        .map(|(_, w)| (w.base_wire_ns, w.head_wire_ns)),
-    );
+  if let Some(rounds) = c.rounds {
     let _ = writeln!(
       report,
-      "**本次结论**　{count} 个共有场景中，解析耗时整体{parse}，Wire 编码耗时整体{wire}。"
+      "耗时为同机正反交替采样 {rounds} 轮的中位数（ms），本地噪声较大，只作参考。"
     );
-    let increased = matched
-      .iter()
-      .filter(|(_, w)| w.head_arena > w.base_arena)
-      .count();
-    let decreased = matched
-      .iter()
-      .filter(|(_, w)| w.head_arena < w.base_arena)
-      .count();
-    if increased == 0 && decreased == 0 {
-      let _ = writeln!(report, "全部 {count} 个场景的 Arena 分配量均与基线相同。\n");
+  }
+  report.push_str("变化（Δ）=（当前 − 基线）÷ 基线，负值表示更少。\n");
+
+  report
+    .push_str("\n### CPU 指令数（Ir）\n\n| 阶段 | 基线 | 当前 | 变化 Δ |\n|---|---:|---:|---:|\n");
+  for (phase, b, h) in [
+    ("解析", c.base_ir.parse_ir, c.head_ir.parse_ir),
+    ("Wire 编码", c.base_ir.wire_ir, c.head_ir.wire_ir),
+  ] {
+    let _ = writeln!(report, "| {phase} | {b} | {h} | {} |", ir_delta(b, h));
+  }
+  if !c.head_only.is_empty() || !c.base_only.is_empty() {
+    report.push_str("\n> 两侧场景集合不同，总 Ir 的变化包含新增或移除的场景。\n");
+  }
+
+  if !c.matched.is_empty() {
+    if c.rounds.is_some() {
+      let parse = describe_geomean(
+        c.matched
+          .iter()
+          .filter_map(|m| m.timing.map(|(b, h)| (b.parse_ns, h.parse_ns))),
+      );
+      let wire = describe_geomean(
+        c.matched
+          .iter()
+          .filter_map(|m| m.timing.map(|(b, h)| (b.wire_ns, h.wire_ns))),
+      );
+      let _ = writeln!(report, "\n耗时几何平均：解析{parse}，Wire 编码{wire}。");
+      report.push_str(
+        "\n### 各场景\n\n\
+         | 测试场景 | 基线 Arena（B） | 当前 Arena（B） | Arena Δ | 解析 Δ | 编码 Δ |\n\
+         |---|---:|---:|---:|---:|---:|\n",
+      );
     } else {
-      let unchanged = count - increased - decreased;
-      let _ = writeln!(
-        report,
-        "Arena 分配量增加 {increased} 个场景，减少 {decreased} 个，持平 {unchanged} 个。\n"
+      report.push_str(
+        "\n### 各场景 Arena\n\n\
+         | 测试场景 | 基线（B） | 当前（B） | 变化 Δ |\n\
+         |---|---:|---:|---:|\n",
       );
     }
-  }
-  if let Err(reason) = callgrind {
-    let _ = writeln!(report, "> 本次缺少可比较的 CPU 指令数。{reason}。\n");
-  }
-
-  report.push_str(
-    "### 列说明\n\n\
-     | 列名 | 数值含义 |\n\
-     |---|---|\n\
-     | 测试场景 | 每行是一组基准输入。例如 `arithmetic-mjs` 表示以 JavaScript 模块模式解析算术表达式。 |\n\
-     | 基线 / 当前 | 同一指标在报告开头两个提交上的实测值。 |\n\
-     | 解析耗时（Parse，ms） | 将源码解析为抽象语法树（AST）的耗时中位数，单位为毫秒。 |\n\
-     | 编码耗时（Wire，ms） | 将已有 AST 编码为二进制的耗时中位数，只计编码阶段。 |\n\
-     | Arena 分配量（B） | 解析该场景后，解析器的 Arena 分配器持有的字节数。 |\n\
-     | 变化（Δ） | （当前值 − 基线值）÷ 基线值 × 100%。负值表示用时更短、分配更少或指令更少，正值表示增加。基线为零时显示「—」。 |\n",
-  );
-  if callgrind.is_ok() {
-    report.push_str("| 指令数（Ir） | Callgrind 对每个版本的全部场景各运行一次，分别统计解析和编码阶段执行的 CPU 指令总数。 |\n");
-  }
-  report.push_str("\n整体耗时变化取各共有场景「当前耗时 ÷ 基线耗时」的等权几何平均值，减 1 后换算为百分比。仅计两侧耗时均为正的场景。表中 Δ 按采样精度计算，再四舍五入显示。\n");
-
-  if let Ok((base, head)) = callgrind {
-    report.push_str(
-      "\n### CPU 指令数（Ir）\n\n| 阶段 | 基线 | 当前 | 变化 Δ |\n|---|---:|---:|---:|\n",
-    );
-    for (phase, b, h) in [
-      ("解析", base.parse_ir, head.parse_ir),
-      ("Wire 编码", base.wire_ir, head.wire_ir),
-    ] {
-      let _ = writeln!(
+    for m in &c.matched {
+      let _ = write!(
         report,
-        "| {phase} | {b} | {h} | {} |",
-        format_delta(b.into(), h.into())
+        "| `{}` | {} | {} | {} |",
+        m.name,
+        m.base_arena,
+        m.head_arena,
+        arena_delta(m.base_arena, m.head_arena)
       );
+      if let Some((b, h)) = m.timing {
+        let _ = write!(
+          report,
+          " {} | {} |",
+          format_delta(b.parse_ns, h.parse_ns),
+          format_delta(b.wire_ns, h.wire_ns)
+        );
+      }
+      report.push('\n');
     }
   }
 
-  if !matched.is_empty() {
-    report.push_str(
-      "\n### 各场景耗时与内存\n\n\
-       | 测试场景 | 基线解析（ms） | 当前解析（ms） | 解析 Δ | 基线编码（ms） | 当前编码（ms） | 编码 Δ | 基线 Arena（B） | 当前 Arena（B） | Arena Δ |\n\
-       |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
-    );
-    for (name, w) in matched {
-      let _ = writeln!(
-        report,
-        "| `{name}` | {:.3} | {:.3} | {} | {:.3} | {:.3} | {} | {} | {} | {} |",
-        ns_to_ms(w.base_parse_ns),
-        ns_to_ms(w.head_parse_ns),
-        format_delta(w.base_parse_ns, w.head_parse_ns),
-        ns_to_ms(w.base_wire_ns),
-        ns_to_ms(w.head_wire_ns),
-        format_delta(w.base_wire_ns, w.head_wire_ns),
-        w.base_arena,
-        w.head_arena,
-        format_delta(w.base_arena as u128, w.head_arena as u128)
-      );
+  for (title, rows) in [
+    ("当前版本新增的场景", &c.head_only),
+    ("基线独有的场景", &c.base_only),
+  ] {
+    if rows.is_empty() {
+      continue;
     }
-  }
-
-  if !head_only.is_empty() {
-    report.push_str(
-      "\n### 当前版本新增的场景\n\n\
-       | 测试场景 | 当前解析（ms） | 当前编码（ms） | 当前 Arena（B） |\n\
-       |---|---:|---:|---:|\n",
-    );
-    for row in head_only {
-      let _ = writeln!(
-        report,
-        "| `{}` | {:.3} | {:.3} | {} |",
-        row.name,
-        ns_to_ms(row.parse_ns),
-        ns_to_ms(row.wire_ns),
-        row.arena_bytes
-      );
+    let _ = writeln!(report, "\n### {title}\n");
+    if c.rounds.is_some() {
+      report
+        .push_str("| 测试场景 | Arena（B） | 解析（ms） | 编码（ms） |\n|---|---:|---:|---:|\n");
+    } else {
+      report.push_str("| 测试场景 | Arena（B） |\n|---|---:|\n");
+    }
+    for row in rows {
+      let _ = write!(report, "| `{}` | {} |", row.name, row.arena);
+      if let Some(t) = row.timing {
+        let _ = write!(
+          report,
+          " {:.3} | {:.3} |",
+          ns_to_ms(t.parse_ns),
+          ns_to_ms(t.wire_ns)
+        );
+      }
+      report.push('\n');
     }
   }
   report
+}
+
+/// 纯文本摘要，可直接粘进提交说明；只含确定性指标。
+fn render_commit(c: &Comparison) -> String {
+  let mut text = String::new();
+  let _ = writeln!(
+    text,
+    "bench（本地 Callgrind，{} → {}）：",
+    c.base_label, c.head_label
+  );
+  let _ = write!(
+    text,
+    "- Ir：解析 {} → {}（{}），编码 {} → {}（{}）",
+    c.base_ir.parse_ir,
+    c.head_ir.parse_ir,
+    ir_delta(c.base_ir.parse_ir, c.head_ir.parse_ir),
+    c.base_ir.wire_ir,
+    c.head_ir.wire_ir,
+    ir_delta(c.base_ir.wire_ir, c.head_ir.wire_ir),
+  );
+  if !c.head_only.is_empty() || !c.base_only.is_empty() {
+    text.push_str("，含场景增减");
+  }
+  text.push('\n');
+
+  let count = c.matched.len();
+  let changed: Vec<&Matched> = c
+    .matched
+    .iter()
+    .filter(|m| m.base_arena != m.head_arena)
+    .collect();
+  if count == 0 {
+    text.push_str("- Arena：没有共有场景\n");
+  } else if changed.is_empty() {
+    let _ = writeln!(text, "- Arena：{count} 个共有场景全部与基线相同");
+  } else {
+    let details: Vec<String> = changed
+      .iter()
+      .map(|m| {
+        format!(
+          "{} {} → {}（{}）",
+          m.name,
+          m.base_arena,
+          m.head_arena,
+          arena_delta(m.base_arena, m.head_arena)
+        )
+      })
+      .collect();
+    let _ = writeln!(
+      text,
+      "- Arena：{count} 个共有场景中 {} 个变化：{}",
+      changed.len(),
+      details.join("；")
+    );
+  }
+
+  for (label, rows) in [("新增场景", &c.head_only), ("移除场景", &c.base_only)] {
+    if rows.is_empty() {
+      continue;
+    }
+    let names: Vec<String> = rows
+      .iter()
+      .map(|row| format!("{}（Arena {} B）", row.name, row.arena))
+      .collect();
+    let _ = writeln!(text, "- {label}：{}", names.join("、"));
+  }
+  text
 }
 
 fn main() -> ExitCode {
