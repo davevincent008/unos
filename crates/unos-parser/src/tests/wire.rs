@@ -32,7 +32,7 @@ fn encodes_number_values_as_little_endian_f64() {
     assert_eq!(read_u32(&bytes, 4), 1);
     assert_eq!(read_u32(&bytes, 8) as usize, ast.node_count());
     assert_eq!(read_u32(&bytes, 16), 0);
-    assert_eq!(read_u32(&bytes, 20), ast.root().0);
+    assert_eq!(read_u32(&bytes, 20), ast.root().index());
 
     let extras = read_u32(&bytes, 12) as usize;
     assert_eq!(bytes.len(), 24 + ast.node_count() * 36 + extras * 4);
@@ -206,7 +206,7 @@ fn encodes_null_with_zero_payload() {
   assert_eq!(read_u32(&bytes, 4), 1);
   assert_eq!(read_u32(&bytes, 8) as usize, ast.node_count());
   assert_eq!(read_u32(&bytes, 16), 0);
-  assert_eq!(read_u32(&bytes, 20), ast.root().0);
+  assert_eq!(read_u32(&bytes, 20), ast.root().index());
 
   let extras = read_u32(&bytes, 12) as usize;
   assert_eq!(bytes.len(), 24 + ast.node_count() * 36 + extras * 4);

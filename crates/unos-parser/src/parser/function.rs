@@ -164,12 +164,12 @@ impl Parser<'_, '_> {
       self.list_scratch.extend_from_within(top..end);
       let names = &mut self.list_scratch[end..];
       // 节点编号按源码顺序递增，同名参数因此按出现顺序排列
-      names.sort_unstable_by(|&a, &b| name(a).cmp(name(b)).then(a.0.cmp(&b.0)));
+      names.sort_unstable_by(|&a, &b| name(a).cmp(name(b)).then(a.index().cmp(&b.index())));
       let duplicate = names
         .windows(2)
         .filter(|pair| name(pair[0]) == name(pair[1]))
         .map(|pair| pair[1])
-        .min_by_key(|id| id.0);
+        .min_by_key(|id| id.index());
       self.list_scratch.truncate(end);
       duplicate
     };

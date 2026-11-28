@@ -15,8 +15,7 @@ mod tests;
 
 pub(crate) use self::wire_tag::WireTag;
 use crate::ast::{
-  AssignmentOp, Ast, BinaryOp, KeywordTypeKind, NodeData, NodeId, TextRef, UnaryOp, UpdateOp,
-  VariableKind,
+  AssignmentOp, Ast, BinaryOp, KeywordTypeKind, NodeData, TextRef, UnaryOp, UpdateOp, VariableKind,
 };
 use std::collections::TryReserveError;
 use std::error::Error;
@@ -247,7 +246,7 @@ impl<'src, 'arena> Ast<'src, 'arena> {
     word(&mut out, layout.nodes);
     word(&mut out, layout.extras);
     word(&mut out, layout.pool_bytes);
-    word(&mut out, self.root().0);
+    word(&mut out, self.root().index());
     for (&data, &span) in self.node_data().iter().zip(self.node_spans()) {
       let mut fields = [0u32; 6];
 
@@ -264,7 +263,7 @@ impl<'src, 'arena> Ast<'src, 'arena> {
           parameters,
           body,
         } => {
-          fields[0] = name.0;
+          fields[0] = name.index();
           fields[1] = parameters.start;
           fields[2] = parameters.len;
           fields[3] = body.start;
@@ -276,14 +275,14 @@ impl<'src, 'arena> Ast<'src, 'arena> {
           WireTag::Identifier
         }
         NodeData::InterfaceDeclaration { name, members } => {
-          fields[0] = name.0;
+          fields[0] = name.index();
           fields[1] = members.start;
           fields[2] = members.len;
           WireTag::InterfaceDeclaration
         }
         NodeData::PropertySignature { name, ty } => {
-          fields[0] = name.0;
-          fields[1] = ty.0;
+          fields[0] = name.index();
+          fields[1] = ty.index();
           WireTag::PropertySignature
         }
         NodeData::KeywordType { kind } => {
@@ -313,8 +312,8 @@ impl<'src, 'arena> Ast<'src, 'arena> {
           binding,
           initializer,
         } => {
-          fields[0] = binding.0;
-          fields[1] = initializer.map_or(NO_NODE, |id| id.0);
+          fields[0] = binding.index();
+          fields[1] = initializer.map_or(NO_NODE, |id| id.index());
           WireTag::VariableDeclarator
         }
         NodeData::BinaryExpression {
@@ -322,47 +321,47 @@ impl<'src, 'arena> Ast<'src, 'arena> {
           left,
           right,
         } => {
-          fields[0] = left.0;
-          fields[1] = right.0;
+          fields[0] = left.index();
+          fields[1] = right.index();
           fields[2] = operator.wire_code();
           WireTag::BinaryExpression
         }
         NodeData::ParenthesizedExpression { expression } => {
-          fields[0] = expression.0;
+          fields[0] = expression.index();
           WireTag::ParenthesizedExpression
         }
         NodeData::UnaryExpression { operator, argument } => {
-          fields[0] = argument.0;
+          fields[0] = argument.index();
           fields[1] = operator.wire_code();
           WireTag::UnaryExpression
         }
         NodeData::UpdateExpression { operator, argument } => {
-          fields[0] = argument.0;
+          fields[0] = argument.index();
           fields[1] = operator.wire_code();
           WireTag::UpdateExpression
         }
         NodeData::ReturnStatement { argument } => {
-          fields[0] = argument.map_or(NO_NODE, |id| id.0);
+          fields[0] = argument.map_or(NO_NODE, |id| id.index());
           WireTag::ReturnStatement
         }
         NodeData::StaticMemberExpression { object, property } => {
-          fields[0] = object.0;
-          fields[1] = property.0;
+          fields[0] = object.index();
+          fields[1] = property.index();
           WireTag::StaticMemberExpression
         }
         NodeData::ComputedMemberExpression { object, property } => {
-          fields[0] = object.0;
-          fields[1] = property.0;
+          fields[0] = object.index();
+          fields[1] = property.index();
           WireTag::ComputedMemberExpression
         }
         NodeData::CallExpression { callee, arguments } => {
-          fields[0] = callee.0;
+          fields[0] = callee.index();
           fields[1] = arguments.start;
           fields[2] = arguments.len;
           WireTag::CallExpression
         }
         NodeData::ExpressionStatement { expression } => {
-          fields[0] = expression.0;
+          fields[0] = expression.index();
           WireTag::ExpressionStatement
         }
         NodeData::EmptyStatement => WireTag::EmptyStatement,
@@ -376,8 +375,8 @@ impl<'src, 'arena> Ast<'src, 'arena> {
           left,
           right,
         } => {
-          fields[0] = left.0;
-          fields[1] = right.0;
+          fields[0] = left.index();
+          fields[1] = right.index();
           fields[2] = operator.wire_code();
           WireTag::AssignmentExpression
         }
@@ -386,9 +385,9 @@ impl<'src, 'arena> Ast<'src, 'arena> {
           consequent,
           alternate,
         } => {
-          fields[0] = test.0;
-          fields[1] = consequent.0;
-          fields[2] = alternate.0;
+          fields[0] = test.index();
+          fields[1] = consequent.index();
+          fields[2] = alternate.index();
           WireTag::ConditionalExpression
         }
         NodeData::SequenceExpression { expressions } => {
@@ -401,55 +400,55 @@ impl<'src, 'arena> Ast<'src, 'arena> {
           consequent,
           alternate,
         } => {
-          fields[0] = test.0;
-          fields[1] = consequent.0;
-          fields[2] = alternate.map_or(NO_NODE, |id| id.0);
+          fields[0] = test.index();
+          fields[1] = consequent.index();
+          fields[2] = alternate.map_or(NO_NODE, |id| id.index());
           WireTag::IfStatement
         }
         NodeData::WhileStatement { test, body } => {
-          fields[0] = test.0;
-          fields[1] = body.0;
+          fields[0] = test.index();
+          fields[1] = body.index();
           WireTag::WhileStatement
         }
         NodeData::DoWhileStatement { body, test } => {
-          fields[0] = body.0;
-          fields[1] = test.0;
+          fields[0] = body.index();
+          fields[1] = test.index();
           WireTag::DoWhileStatement
         }
         NodeData::WithStatement { object, body } => {
-          fields[0] = object.0;
-          fields[1] = body.0;
+          fields[0] = object.index();
+          fields[1] = body.index();
           WireTag::WithStatement
         }
         NodeData::ThrowStatement { argument } => {
-          fields[0] = argument.0;
+          fields[0] = argument.index();
           WireTag::ThrowStatement
         }
         NodeData::DebuggerStatement => WireTag::DebuggerStatement,
         NodeData::BreakStatement { label } => {
-          fields[0] = label.map_or(NO_NODE, |id| id.0);
+          fields[0] = label.map_or(NO_NODE, |id| id.index());
           WireTag::BreakStatement
         }
         NodeData::ContinueStatement { label } => {
-          fields[0] = label.map_or(NO_NODE, |id| id.0);
+          fields[0] = label.map_or(NO_NODE, |id| id.index());
           WireTag::ContinueStatement
         }
         NodeData::LabeledStatement { label, body } => {
-          fields[0] = label.0;
-          fields[1] = body.0;
+          fields[0] = label.index();
+          fields[1] = body.index();
           WireTag::LabeledStatement
         }
         NodeData::SwitchStatement {
           discriminant,
           cases,
         } => {
-          fields[0] = discriminant.0;
+          fields[0] = discriminant.index();
           fields[1] = cases.start;
           fields[2] = cases.len;
           WireTag::SwitchStatement
         }
         NodeData::SwitchCase { test, consequent } => {
-          fields[0] = test.map_or(NO_NODE, |id| id.0);
+          fields[0] = test.map_or(NO_NODE, |id| id.index());
           fields[1] = consequent.start;
           fields[2] = consequent.len;
           WireTag::SwitchCase
@@ -459,14 +458,14 @@ impl<'src, 'arena> Ast<'src, 'arena> {
           handler,
           finalizer,
         } => {
-          fields[0] = block.0;
-          fields[1] = handler.map_or(NO_NODE, |id| id.0);
-          fields[2] = finalizer.map_or(NO_NODE, |id| id.0);
+          fields[0] = block.index();
+          fields[1] = handler.map_or(NO_NODE, |id| id.index());
+          fields[2] = finalizer.map_or(NO_NODE, |id| id.index());
           WireTag::TryStatement
         }
         NodeData::CatchClause { param, body } => {
-          fields[0] = param.map_or(NO_NODE, |id| id.0);
-          fields[1] = body.0;
+          fields[0] = param.map_or(NO_NODE, |id| id.index());
+          fields[1] = body.index();
           WireTag::CatchClause
         }
       };
@@ -480,8 +479,8 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       }
       out.extend_from_slice(&record);
     }
-    for &NodeId(id) in self.extras() {
-      word(&mut out, id);
+    for &node in self.extras() {
+      word(&mut out, node.index());
     }
     out.extend_from_slice(self.pool());
     Ok(out)

@@ -192,7 +192,7 @@ impl Parser<'_, '_> {
         a.hash
           .cmp(&b.hash)
           .then_with(|| name(a).cmp(name(b)))
-          .then(a.name.0.cmp(&b.name.0))
+          .then(a.name.index().cmp(&b.name.index()))
       });
       let conflict = sorted
         .chunk_by(|&a, &b| same_name(a, b))
@@ -202,7 +202,7 @@ impl Parser<'_, '_> {
           [_, rest @ ..] => rest.iter().find(|binding| binding.lexical).copied(),
           [] => None,
         })
-        .min_by_key(|binding| binding.name.0);
+        .min_by_key(|binding| binding.name.index());
       self.bindings.truncate(end);
       conflict
     };

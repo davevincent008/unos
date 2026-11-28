@@ -1,3 +1,5 @@
+use std::num::NonZeroU32;
+
 use bumpalo::{
   Bump,
   collections::{String as ArenaString, Vec as ArenaVec},
@@ -5,9 +7,38 @@ use bumpalo::{
 
 pub use crate::ast_tree::NodeTree;
 
-/// 内部元数据保存的是当前节点的数组下标
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NodeId(pub(crate) u32);
+/// 节点编号，对应 `node_data` 与 `node_spans` 的数组下标。
+///
+/// 内部存下标的按位取反：下标不会等于 `u32::MAX`（`Ast::add_node` 保证），取反后不为 0，
+/// `Option<NodeId>` 因此借用零值作 `None`，与 `NodeId` 同为 4 字节，可选子节点不额外占用
+/// `NodeData` 的空间。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct NodeId(NonZeroU32);
+
+const _: () = assert!(std::mem::size_of::<Option<NodeId>>() == 4);
+
+impl NodeId {
+  /// `index` 必须小于 `u32::MAX`。
+  #[inline]
+  pub(crate) const fn new(index: u32) -> Self {
+    match NonZeroU32::new(!index) {
+      Some(raw) => Self(raw),
+      None => panic!("node index must be below u32::MAX"),
+    }
+  }
+
+  /// 节点在 `node_data` 与 `node_spans` 中的下标。
+  #[inline]
+  pub(crate) const fn index(self) -> u32 {
+    !self.0.get()
+  }
+}
+
+impl std::fmt::Debug for NodeId {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_tuple("NodeId").field(&self.index()).finish()
+  }
+}
 
 /// 左闭右开的字节位置下标的范围
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -420,7 +451,7 @@ pub struct Ast<'src, 'arena> {
   /// 存放长度不固定的子节点列表
   /// 例如一个函数可能有多个参数；函数节点里不直接放一个独立的 Vec，而是保存：NodeRange { start, len }
   /// 它指向 extras 中连续的一段，里面的每个 NodeId 再指向具体节点
-  /// NodeId: 例如 NodeId(3) 对应 node_data[3] 和 node_spans[3]
+  /// 例如下标为 3 的 NodeId 对应 node_data[3] 和 node_spans[3]
   extras: ArenaVec<'arena, NodeId>,
   /// 存放需要额外保存的 UTF-8 文本，比如经过转义解码的字符串
   string_pool: ArenaString<'arena>,
@@ -474,7 +505,7 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   ///
   /// `id` 不属于这棵 AST 时 panic。
   pub fn data(&self, id: NodeId) -> NodeData {
-    self.node_data[id.0 as usize]
+    self.node_data[id.index() as usize]
   }
   /// 节点在源码中的字节范围。
   ///
@@ -482,7 +513,7 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   ///
   /// `id` 不属于这棵 AST 时 panic。
   pub fn span(&self, id: NodeId) -> Span {
-    self.node_spans[id.0 as usize]
+    self.node_spans[id.index() as usize]
   }
   /// `span` 覆盖的源码原文。
   ///
@@ -519,7 +550,7 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   /// 最后加入的节点。只供诊断冷路径使用，由节点数算出，不另存字段。
   pub(crate) fn last_node(&self) -> Option<NodeId> {
     let index = self.node_data.len().checked_sub(1)?;
-    u32::try_from(index).ok().map(NodeId)
+    u32::try_from(index).ok().map(NodeId::new)
   }
 
   /// 添加节点数据、节点span信息
@@ -531,7 +562,11 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   /// 降到 6.124 ms（改前 5.919 ms）。
   #[inline]
   pub(crate) fn add_node(&mut self, data: NodeData, span: Span) -> NodeId {
-    let id = NodeId(u32::try_from(self.node_data.len()).expect("AST node count must fit u32"));
+    let index = u32::try_from(self.node_data.len())
+      .ok()
+      .filter(|&index| index < u32::MAX)
+      .expect("AST node count must stay below u32::MAX");
+    let id = NodeId::new(index);
     self.node_data.push(data);
     self.node_spans.push(span);
     id
