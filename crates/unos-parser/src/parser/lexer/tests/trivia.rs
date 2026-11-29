@@ -37,9 +37,11 @@ fn line_sequences_and_trivia_flags() {
   for newline in ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}"] {
     let mut lexer = Lexer::new(newline);
 
-    assert!(lexer.consume_line_terminator());
-    assert_eq!(lexer.cursor, newline.len());
-    assert!(!lexer.consume_line_terminator());
+    let eof = lexer.next().unwrap();
+    assert_eq!(eof.kind, TokenKind::Eof);
+    assert!(eof.line_break_before);
+    assert_eq!(eof.span, Span::new(newline.len(), newline.len()));
+    assert!(!lexer.next().unwrap().line_break_before);
 
     for gap in [
       newline.to_owned(),
@@ -160,6 +162,7 @@ fn comments_skip_e2_prefixed_non_terminators() {
     "//—‧ x\n",
     "/*—‧*/",
     "/*—\u{2028}*/",
+    "/*\u{2028}—*x**/",
     "//—\u{2029}",
     "/** a * b **/",
   ] {
