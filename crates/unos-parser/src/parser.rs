@@ -140,7 +140,12 @@ pub fn parse_with_options<'src, 'arena>(
     lexer: Lexer::new(source).with_html_comments(
       options.language == Language::JavaScript && options.source_type == SourceType::Script,
     ),
-    current_token: Token::INITIAL,
+    current_token: Token {
+      kind: TokenKind::Eof,
+      span: Span::from_source_offsets(0, 0),
+      line_break_before: false,
+      contains_escape: false,
+    },
     prev_token_end: 0,
     ast: Ast::new(source, arena),
     list_scratch: Vec::new(),
@@ -292,7 +297,8 @@ impl<'src, 'arena> Parser<'src, 'arena> {
   /// 前进到下一个词法token
   fn advance(&mut self) -> Result<(), ParseError> {
     self.prev_token_end = self.current_token.span.end;
-    self.lexer.next_into(&mut self.current_token)
+    self.current_token = self.lexer.next()?;
+    Ok(())
   }
 
   /// 核对类型,返回当前Span,再向Lexer要下一枚Token

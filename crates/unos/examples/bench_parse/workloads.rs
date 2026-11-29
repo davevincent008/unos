@@ -24,13 +24,6 @@ pub fn build_workloads() -> Vec<Workload> {
   let arithmetic = "var a = b + c * d;\n".repeat(20_000);
   // 不写分号，每条语句靠换行或 `}` 前的自动分号插入结束；与对应的有分号输入对照。
   let arithmetic_asi = "var a = b + c * d\n".repeat(20_000);
-  // 短注释走频繁切换 token 的路径；长块分别覆盖找到首个换行前、后的扫描。
-  let short_comments = "var a = b /*注*/; // tail\n".repeat(64);
-  let long_comment_body = "abcdefgh".repeat(512);
-  let comments = format!(
-    "{short_comments}//{long_comment_body}\n/*{long_comment_body}*/\n/*\n{long_comment_body}*/\n"
-  )
-  .repeat(64);
   let functions_asi = "function f(a, b, c) { return a }\n".repeat(20_000);
   // Module 是严格模式代码，会对每个函数检查参数重名；Script 不检查，用作对照。函数名各不相同：
   // Module 顶层的函数声明是词法声明，同名会报 `Redeclaration`（ES2026 §16.2.1.1）。
@@ -128,11 +121,6 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "asi-js",
       source: arithmetic_asi,
-      options: javascript,
-    },
-    Workload {
-      name: "comments-js",
-      source: comments,
       options: javascript,
     },
     Workload {

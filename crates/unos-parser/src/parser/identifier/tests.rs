@@ -106,7 +106,7 @@ fn keyword_kind_rejects_near_misses() {
     "static",
     "变量",
   ] {
-    assert_eq!(keyword_kind(name.as_bytes()), None, "{name:?}");
+    assert_eq!(keyword_kind(name), None, "{name:?}");
   }
 }
 
@@ -177,11 +177,7 @@ fn unescaped_ident_validation_matches_validate_name() {
     "evals",
   ];
   for name in names {
-    assert_eq!(
-      keyword_kind(name.as_bytes()),
-      None,
-      "{name} is a keyword token"
-    );
+    assert_eq!(keyword_kind(name), None, "{name} is a keyword token");
     for context in contexts {
       for role in roles {
         assert_eq!(

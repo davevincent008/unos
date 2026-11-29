@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/davevincent008/unos/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/davevincent008/unos/actions/workflows/ci.yml)
 
-A Rust lexer, parser, and AST experiment targeting JavaScript and TypeScript. The long-term goal is a complete JavaScript and TypeScript parser, including JSX/TSX and TypeScript declaration files, with performance comparable to [Yuku](https://yuku.fyi/parser/ast/). The parser supports the JavaScript subset below and top-level TypeScript interfaces with required primitive properties. Same-machine comparisons with Yuku measure native parsing and wire encoding separately on syntax supported by both parsers.
+A Rust lexer, parser, and AST experiment targeting JavaScript and TypeScript. The long-term goal is a complete JavaScript and TypeScript parser, including JSX/TSX and TypeScript declaration files, with performance comparable to [Yuku](https://yuku.fyi/parser/ast/). The parser supports the JavaScript subset below and top-level TypeScript interfaces with required primitive properties. No comparative benchmark has been run. Static Pratt parsing, a flat AST, and arena allocation are design choices, not evidence of a performance advantage.
 
 ## Workspace and library
 
