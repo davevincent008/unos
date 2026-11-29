@@ -13,7 +13,7 @@ The Cargo workspace contains three packages that share dependencies and a root l
 ```text
 crates/
   unos-parser/  # Library: AST, lexer, parser, diagnostics, wire encoding, tests
-  unos/         # Demo binary and AST printer
+  unos/         # Demo binary, AST printer, and shared benchmark workloads
   unos-bench/   # CodSpeed benchmarks (bench target only)
 js/read.mjs     # JavaScript wire reader
 ```

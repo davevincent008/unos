@@ -18,5 +18,8 @@ unos-parser.workspace = true
 # CodSpeed 的 divan 兼容层：CI simulation 模式计指令数，本地退化为 divan wall-clock。
 divan = { package = "codspeed-divan-compat", version = "=6.1.0" }
 
+[dev-dependencies]
+unos = { path = "../unos" }
+
 [lints]
 workspace = true

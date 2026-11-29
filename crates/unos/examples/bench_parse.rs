@@ -14,11 +14,8 @@ use std::env;
 use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
+use unos_bench_workloads::{Workload, build_workloads};
 use unos_parser::parse_with_options;
-use workloads::{Workload, build_workloads};
-
-#[path = "bench_parse/workloads.rs"]
-mod workloads;
 
 const DEFAULT_WARMUPS: usize = 5;
 const DEFAULT_SAMPLES: usize = 30;

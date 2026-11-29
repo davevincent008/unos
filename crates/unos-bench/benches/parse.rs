@@ -7,11 +7,8 @@
 use bumpalo::Bump;
 use divan::{Bencher, black_box};
 use std::sync::OnceLock;
+use unos_bench_workloads::{Workload, build_workloads};
 use unos_parser::parse_with_options;
-use workloads::{Workload, build_workloads};
-
-#[path = "../../unos/examples/bench_parse/workloads.rs"]
-mod workloads;
 
 fn main() {
   divan::main();

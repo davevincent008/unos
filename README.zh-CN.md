@@ -13,7 +13,7 @@ Cargo workspace 包含三个包，共享依赖和根目录的锁文件：
 ```text
 crates/
   unos-parser/  # 解析库：AST、lexer、parser、诊断、wire 编码和测试
-  unos/         # 演示程序和 AST 打印器
+  unos/         # 演示程序、AST 打印器和共用的基准测试输入
   unos-bench/   # CodSpeed 基准（只有 bench 目标）
 js/read.mjs     # JavaScript wire 读取器
 ```

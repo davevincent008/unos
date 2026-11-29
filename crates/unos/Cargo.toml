@@ -6,6 +6,10 @@ repository.workspace = true
 publish.workspace = true
 description = "Demo of the unos JavaScript and TypeScript parser and AST wire format"
 
+[lib]
+name = "unos_bench_workloads"
+path = "examples/bench_parse/workloads.rs"
+
 [[example]]
 name = "bench_ci"
 test = true

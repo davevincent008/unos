@@ -526,6 +526,7 @@ version = "0.1.0"
 dependencies = [
  "bumpalo",
  "codspeed-divan-compat",
+ "unos",
  "unos-parser",
 ]
 
