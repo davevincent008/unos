@@ -194,6 +194,13 @@ fn run_stages(workloads: &[Workload], config: &Config) {
       black_box(&parsed);
     });
     println!("{}\tsyntax\t{}\t{}\t0", w.name, time.as_nanos(), bytes);
+    // 一遍完成作用域检查的根入口，与下面的 syntax+check 直接对比。
+    let full = measure(config.warmups, config.samples, || {
+      let arena = Bump::new();
+      let ast = parse_with_options(black_box(&w.source), &arena, w.options).unwrap();
+      black_box(&ast);
+    });
+    println!("{}\tparse\t{}\t{}\t0", w.name, full.as_nanos(), bytes);
     for pass in Pass::ALL {
       let mut model_bytes = 0;
       let separate = measure(config.warmups, config.samples, || {
