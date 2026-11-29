@@ -147,6 +147,16 @@
 4. [x] **让建模与检查共享一次遍历。** 为已有语法实现作用域、声明和引用的紧凑索引。在绑定可见性确定后解析前向引用，单列文件内未绑定的引用。用嵌套遮蔽、先引用后声明、解构以及 `obj.key` 对照 `obj[key]` 验证绑定。仅检查时不保留引用模型，纯解析不分配模型数据。建模开启检查时与独立检查逐例对齐。
 5. [x] **依据性能决定完整入口的实现。** 相同输入和编译选项下，按场景比较纯解析与原入口、解析加检查与原入口。纯解析以 24 个 JS 场景总 Ir 低于原入口为目标，同时审查单项回退。建模另报 Ir 和 Arena 字节，作用域暂存用的普通 `Vec` 单记峰值容量。A/B 的 3.50% 只作参照。本次在 24 个 JS 场景上实测，纯语法比原基线少 3.50% Ir，语法加独立检查比同版本一遍检查多 4.80% Ir。根入口沿用解析时检查，两条路径共享冲突判定逻辑。实现 PR 随附 `bench_ci --base HEAD --format commit` 对照和 CodSpeed 分场景结果。与 Yuku 横评时固定双方提交、语言模式和诊断范围，同一输入分别跑到 AST、完成检查、取得模型。
 
+后续（PR #9 review 提出，尚未开始）：
+
+- [ ] 绑定阶段提速：`analyze` 约为纯语法耗时的 50%～165%。先剖析 `semantic::model::Builder` 中每次出现都做的 SipHash 查表和 `finish` 的两遍查链；可在 lexer 中把标识符 intern 为 atom 编号，同时省掉 `Declarations` 的名称散列。
+- [ ] 由 `nodes!` 节点清单生成子节点遍历，`semantic/walk.rs` 只保留角色与作用域逻辑，避免每加一种语法都要同时修改 parser、walk 和 model。
+- [ ] 符号表：`SymbolId`、引用的读写区分、声明到引用的反向索引、文件内未绑定名称列表。在 `semantic` API 稳定前定下形态。
+- [ ] `var arguments`（无同名形参）的初值仍是 arguments 对象，当前模型解析为 `Declaration`，需对照 ES2026 §10.2.11 FunctionDeclarationInstantiation 再定。
+- [ ] 从 `parse_with_options` 取得 `Ast` 的调用方无法建立模型，考虑提供返回 `syntax::Parsed` 的一遍检查入口。
+- [ ] `ParseOptions` 字段公开且未标 `#[non_exhaustive]`，增加选项会破坏 crate 外的结构体字面量；与 `semantic::AnalyzeOptions` 一样改为 `Default` 加 `with_*`。
+- [ ] 声明类语法（class、import、`using`、块级函数）落地时，在 `Parser::scope_rules` 置位并同步 `semantic::scan_scope_rules`；debug 构建中两者不一致会断言失败。
+
 ## 建议顺序
 
 后续语法扩展沿用上述三阶段边界和分场景基准。

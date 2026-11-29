@@ -44,10 +44,26 @@ pub fn check(parsed: &Parsed<'_, '_>) -> Result<(), ParseError> {
   Ok(())
 }
 
-/// 是否在建模的同一次语法树遍历中报告作用域诊断。
+/// [`analyze`] 的选项。以后会增加字段，crate 外从 [`Default`] 开始用 `with_*` 方法设置。
+///
+/// ```
+/// let options = unos_parser::semantic::AnalyzeOptions::default().with_check(true);
+/// assert!(options.check);
+/// ```
 #[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
 pub struct AnalyzeOptions {
+  /// 是否在建模的同一次语法树遍历中报告作用域诊断。
   pub check: bool,
+}
+
+impl AnalyzeOptions {
+  /// 设置 [`Self::check`]。
+  #[must_use]
+  pub const fn with_check(mut self, check: bool) -> Self {
+    self.check = check;
+    self
+  }
 }
 
 /// 建立当前文件中显式声明和标识符引用的静态绑定模型。

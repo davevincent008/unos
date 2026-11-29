@@ -47,7 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 |---|---|
 | `parse`、`parse_with_options` | 在解析过程中完成现有检查，包括 JS 声明冲突，返回 AST 或首个诊断 |
 | `semantic::check(&parsed)` | 返回首个延后的作用域诊断及其 UTF-8 字节偏移 |
-| `semantic::analyze(&parsed, AnalyzeOptions { check })` | 生成文件内作用域和名称绑定模型。启用检查后，同一次 AST 遍历也会报告延后的诊断 |
+| `semantic::analyze(&parsed, AnalyzeOptions::default().with_check(check))` | 生成文件内作用域和名称绑定模型。启用检查后，同一次 AST 遍历也会报告延后的诊断 |
 
 用 `Semantic::name(node)` 查询名称，可区分显式声明、函数隐式的 `arguments`、未绑定名称和受 `with` 影响的动态查找。类型名与值名分开。静态属性名和标签不计作变量引用。运行 `cargo run --release --locked -p unos --example bench_parse -- --stages` 可分别测量预建树上的各阶段和从源码开始的各条路径，并查看 AST arena 和模型的保留容量。CodSpeed 单独跟踪各阶段指令数。
 

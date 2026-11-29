@@ -47,7 +47,7 @@ Use `syntax::parse(source, &arena, options)` when you need an AST. The returned 
 |---|---|
 | `parse`, `parse_with_options` | AST with the existing first-error diagnostics, including JS declaration conflicts, in one parsing pass |
 | `semantic::check(&parsed)` | First deferred scope diagnostic, including its UTF-8 byte offset |
-| `semantic::analyze(&parsed, AnalyzeOptions { check })` | File-local scopes and name bindings. Enabling `check` also reports the deferred diagnostics during the same AST walk |
+| `semantic::analyze(&parsed, AnalyzeOptions::default().with_check(check))` | File-local scopes and name bindings. Enabling `check` also reports the deferred diagnostics during the same AST walk |
 
 `Semantic::name(node)` distinguishes an explicit declaration, implicit function `arguments`, an unresolved name, and a lookup through `with`. Type and value names are separate. Static property names and labels do not create variable references. Run `cargo run --release --locked -p unos --example bench_parse -- --stages` to measure each stage on a prebuilt tree and each path from source. The output includes retained AST arena and model capacities. CodSpeed tracks stage instruction counts independently.
 

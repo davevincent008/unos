@@ -35,9 +35,7 @@ impl Pass {
       Self::Analyze | Self::AnalyzeChecked => {
         let model = semantic::analyze(
           black_box(tree),
-          AnalyzeOptions {
-            check: matches!(self, Self::AnalyzeChecked),
-          },
+          AnalyzeOptions::default().with_check(matches!(self, Self::AnalyzeChecked)),
         )
         .expect("benchmark builds model");
         black_box(&model).capacity_bytes()

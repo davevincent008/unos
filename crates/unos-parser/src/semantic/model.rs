@@ -24,6 +24,7 @@ impl ScopeId {
 
 /// 变量查找时跨越的作用域边界。参数环境与函数体分开，支持默认参数中的引用。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ScopeKind {
   Program,
   Block,
@@ -39,6 +40,7 @@ pub enum ScopeKind {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct Scope {
   pub owner: NodeId,
   pub parent: Option<ScopeId>,
@@ -47,6 +49,7 @@ pub struct Scope {
 
 /// TypeScript 的接口声明和运行时变量使用不同的名称空间。
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NameSpace {
   Value,
   Type,
@@ -54,6 +57,7 @@ pub enum NameSpace {
 
 /// 声明及引用只涉及当前文件。with 可能在运行时截获一次名称查找。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BindingResolution {
   Declaration(NodeId),
   ImplicitArguments(NodeId),
@@ -63,6 +67,7 @@ pub enum BindingResolution {
 
 /// 一个标识符出现的位置及其在本文件中的绑定。
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct Name {
   pub node: NodeId,
   /// 声明实际绑定的作用域，或引用发生的作用域。
