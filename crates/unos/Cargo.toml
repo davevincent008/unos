@@ -10,6 +10,10 @@ description = "Demo of the unos JavaScript and TypeScript parser and AST wire fo
 name = "bench_ci"
 test = true
 
+[[example]]
+name = "test262"
+test = true
+
 [dependencies]
 bumpalo.workspace = true
 unos-parser.workspace = true

@@ -120,7 +120,9 @@
 
 ## P7 验收与性能基线
 
-- [ ] Test262 运行器（用 Rust，沿用现有 Cargo 工作流）：解析 frontmatter（`flags`、`negative.phase: parse`、`features` 过滤），按 ES2026 与 `is_syntax_error()` 严格统计通过率
+- [x] Test262 运行器（`crates/unos/examples/test262.rs`）：解析 frontmatter（`flags`、`negative.phase: parse`、`features` 过滤），按 ES2026 与 `is_syntax_error()` 严格统计通过率，按目录、feature、模式与失败原因汇总；panic 或超时以非零状态退出
+- [ ] 修复 Test262 暴露的误判：async 箭头参数中嵌套箭头的 `await`（`language/expressions/async-arrow-function/await-as-param-*-nested-arrow-parameter-position.js`、`early-errors-arrow-await-in-formals-default.js` 被误收），首行 `-->` HTML 风格注释（`annexB/language/comments/single-line-html-close-first-line-*.js` 被误拒）
+- [ ] Test262 接入 CI：缓存固定提交的检出，跑运行器守住健壮性底线并记录通过率
 - [ ] TS 官方用例运行器（用 Rust，沿用现有 Cargo 工作流）：按 `@filename` 扩展名与 `@` 选项选模式，解析 `.errors.txt` 过滤语法类诊断并统计通过率
 - [ ] JavaScript、TypeScript、JSX/TSX、声明文件四条线各自的规则覆盖率与上游通过率统计，并清空全部 pending 测试
 - [ ] 性能基线与对标：随新语法扩充 `bench_parse` workload（含大文件与复杂语法），在 GitHub CI（Callgrind `Ir`、交替采样耗时、Arena 内存）持续跟踪，并独立计量原生解析、wire 编码与 JS 读取，与 Yuku 进行等工作量对比
