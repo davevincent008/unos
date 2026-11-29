@@ -28,7 +28,7 @@ impl Parser<'_, '_> {
       return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
     }
     let (parameters, body) = self.in_function(FunctionFlags::NONE, |parser| {
-      parser.parameters_and_body(true)
+      parser.parameters_and_body(true, false)
     })?;
     Ok(self.finish(
       start,
@@ -65,7 +65,7 @@ impl Parser<'_, '_> {
       if parser.current_token.kind == TokenKind::Less && parser.is_ts() {
         return Err(parser.unsupported(UnsupportedSyntax::TypeParameters));
       }
-      let (parameters, body) = parser.parameters_and_body(false)?;
+      let (parameters, body) = parser.parameters_and_body(false, false)?;
       Ok((name, parameters, body))
     })?;
     Ok(self.finish(
@@ -108,41 +108,45 @@ impl Parser<'_, '_> {
   /// 解析 `(参数) { 函数体 }`，返回参数列表和函数体语句列表。
   ///
   /// `declaration` 为真时是函数声明：TypeScript 中没有函数体的重载签名只能是声明
-  /// （parser.go 的 `parseFunctionBlockOrSemicolon`）；函数表达式必须有函数体。
-  fn parameters_and_body(
+  /// （parser.go 的 `parseFunctionBlockOrSemicolon`）；函数表达式必须有函数体。`unique` 为真时
+  /// 参数是 UniqueFormalParameters（方法），不论严格性都不能重名。
+  ///
+  /// 参数列表允许尾逗号，剩余参数之后除外（ES2026 §15.1 FormalParameters）。
+  pub(super) fn parameters_and_body(
     &mut self,
     declaration: bool,
+    unique: bool,
   ) -> Result<(NodeRange, NodeRange), ParseError> {
     self.expect(TokenKind::LParen)?;
     let typescript = self.is_ts();
     let top = self.list_scratch.len();
-    if self.current_token.kind != TokenKind::RParen {
-      loop {
-        let parameter = self.parameter()?;
-        self.list_scratch.push(parameter);
-        if self.current_token.kind != TokenKind::Comma {
-          break;
+    while self.current_token.kind != TokenKind::RParen {
+      let parameter = self.parameter()?;
+      self.list_scratch.push(parameter);
+      match self.current_token.kind {
+        TokenKind::Comma => self.advance()?,
+        TokenKind::Colon if typescript => {
+          return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
         }
-        self.advance()?;
+        // 可选参数 `a?`（TypeScript main `parser.go` 的 `parseParameterEx` 读取 QuestionToken）
+        TokenKind::Question if typescript => {
+          return Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::Question)));
+        }
+        _ => break,
       }
-    }
-    match self.current_token.kind {
-      // 参数默认值
-      TokenKind::Equal => {
-        return Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::Equal)));
-      }
-      TokenKind::Colon if typescript => {
-        return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
-      }
-      // 可选参数 `a?`（TypeScript main `parser.go` 的 `parseParameterEx` 读取 QuestionToken）
-      TokenKind::Question if typescript => {
-        return Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::Question)));
-      }
-      _ => {}
     }
     self.expect(TokenKind::RParen)?;
-    if !typescript && self.strict() {
-      self.check_duplicate_parameters(top)?;
+    // ES2026 §15.1.1：非简单参数列表（§15.1.3 IsSimpleParameterList）总是不能重名，严格模式
+    // 与 UniqueFormalParameters 也不能。TypeScript 的重名是 binder 的 TS2300，不是语法诊断。
+    if !typescript {
+      let simple = self.list_scratch[top..]
+        .iter()
+        .all(|&id| matches!(self.ast.data(id), NodeData::Identifier { .. }));
+      if !simple {
+        self.check_duplicate_bound_names(top)?;
+      } else if unique || self.strict() {
+        self.check_duplicate_parameters(top)?;
+      }
     }
     let parameters = self.flush_list(top);
     if typescript {
@@ -165,18 +169,51 @@ impl Parser<'_, '_> {
     Ok((parameters, body))
   }
 
-  /// `{` 之后的函数体，直到并消费 `}`，返回语句列表。函数声明、函数表达式和箭头函数的
+  /// `list_scratch[top..]` 中各参数的绑定名不能重名：先把名称收集到暂存栈末尾，查完截断。
+  pub(super) fn check_duplicate_bound_names(&mut self, top: usize) -> Result<(), ParseError> {
+    let end = self.list_scratch.len();
+    for i in top..end {
+      let parameter = self.list_scratch[i];
+      self.push_bound_names(parameter);
+    }
+    let result = self.check_duplicate_parameters(end);
+    self.list_scratch.truncate(end);
+    result
+  }
+
+  /// `{` 之后的函数体，直到并消费 `}`，返回语句列表。函数声明、函数表达式、方法和箭头函数的
   /// `{ … }` 体共用。
   ///
-  /// 参数名按 var 名进入函数作用域：函数体的词法名不能与之同名（ES2026 §15.2.1、§15.3.1）。
+  /// 参数的绑定名按 var 名进入函数作用域：函数体的词法名不能与之同名（ES2026 §15.2.1、
+  /// §15.3.1）。参数列表不是简单参数列表时，函数体的指令序言不能含 `"use strict"`，严格代码中
+  /// 也要扫描序言（见 [`StatementList::NonSimpleFunctionBody`]）。
   pub(super) fn function_body(&mut self, parameters: NodeRange) -> Result<NodeRange, ParseError> {
     let scope = self.enter_scope();
+    let mut simple = true;
     for i in 0..self.ast.children(parameters).len() {
       let parameter = self.ast.children(parameters)[i];
-      self.declare(parameter, false);
+      if matches!(self.ast.data(parameter), NodeData::Identifier { .. }) {
+        self.declare(parameter, false);
+        continue;
+      }
+      simple = false;
+      if !self.is_ts() {
+        let names = self.list_scratch.len();
+        self.push_bound_names(parameter);
+        for j in names..self.list_scratch.len() {
+          let name = self.list_scratch[j];
+          self.declare(name, false);
+        }
+        self.list_scratch.truncate(names);
+      }
     }
     let top = self.list_scratch.len();
-    self.statement_list(StatementList::FunctionBody)?;
+    let list = if simple {
+      StatementList::FunctionBody
+    } else {
+      StatementList::NonSimpleFunctionBody
+    };
+    self.statement_list(list)?;
     self.exit_function_scope(scope)?;
     self.expect(TokenKind::RBrace)?;
     Ok(self.flush_list(top))
@@ -225,14 +262,18 @@ impl Parser<'_, '_> {
     }
   }
 
-  /// 解析一个参数。当前只支持标识符；完整语法中其他合法的参数开头报尚未支持。
+  /// 解析一个参数：BindingElement（标识符或绑定模式，可带默认值）或剩余参数
+  /// （ES2026 §15.1 FormalParameter、FunctionRestParameter）。
   fn parameter(&mut self) -> Result<NodeId, ParseError> {
     match self.current_token.kind {
-      TokenKind::LBrace | TokenKind::LBracket => {
-        Err(self.unsupported(UnsupportedSyntax::BindingPattern))
+      TokenKind::DotDotDot => {
+        let rest = self.binding_rest_element(false)?;
+        if self.is_ts() && self.current_token.kind == TokenKind::Colon {
+          return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
+        }
+        self.check_rest_is_last(rest)?;
+        Ok(rest)
       }
-      // 只在逗号之后到达这里：尾逗号（ES2026 §15.1 FormalParameters）
-      TokenKind::RParen => Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::RParen))),
       // TypeScript 的 `this` 参数
       TokenKind::This if self.is_ts() => {
         Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::This)))
@@ -240,7 +281,7 @@ impl Parser<'_, '_> {
       TokenKind::Ident if self.is_ts() && self.at_parameter_modifier() => {
         Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::Ident)))
       }
-      _ => self.identifier(NameRole::Binding),
+      _ => self.binding_element(),
     }
   }
 

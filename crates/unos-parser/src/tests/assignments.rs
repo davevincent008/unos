@@ -509,17 +509,11 @@ fn arrow_and_function_expressions_in_assignment_positions() {
       "x ? y : async function () {};",
       "x = async y => y;",
       "a ? b : async y => y;",
+      // 默认值参数（ES2026 §15.1 FormalParameters 的 Initializer）
+      "x = (a = 1, b) => a;",
+      "x = async (a = 1) => a;",
     ] {
       assert_parses(source, options(language));
-    }
-    // 默认值参数（ES2026 §15.1 FormalParameters 的 Initializer）尚未支持，位置是那一项。
-    for source in ["x = (a = 1, b) => a;", "x = async (a = 1) => a;"] {
-      assert_unsupported(
-        source,
-        at(source, "a = 1"),
-        UnsupportedSyntax::Parameter(TokenKind::Equal),
-        options(language),
-      );
     }
   }
 }
@@ -543,25 +537,6 @@ fn optional_chaining_is_pending() {
         options(language),
       );
     }
-  }
-}
-
-#[test]
-fn destructuring_assignment_is_pending() {
-  // ES2026 §13.15.5 AssignmentPattern：对象和数组字面量开头的表达式尚未支持。
-  for language in BOTH {
-    assert_unsupported(
-      "[a] = b;",
-      0,
-      UnsupportedSyntax::ExpressionStart(TokenKind::LBracket),
-      options(language),
-    );
-    assert_unsupported(
-      "x = [a] = b;",
-      4,
-      UnsupportedSyntax::ExpressionStart(TokenKind::LBracket),
-      options(language),
-    );
   }
 }
 

@@ -237,6 +237,22 @@ wire_enum! {
   }
 }
 
+wire_enum! {
+  /// 对象字面量或对象模式中一项的形式（见 [`NodeData::Property`]）。
+  pub enum PropertyKind {
+    /// `key: value`
+    Init = 1 => "init",
+    /// `key`，或模式中带默认值的 `key = value`
+    Shorthand = 2 => "shorthand",
+    /// `key() {}`，包括 `async key() {}`
+    Method = 3 => "method",
+    /// `get key() {}`
+    Get = 4 => "get",
+    /// `set key(value) {}`
+    Set = 5 => "set",
+  }
+}
+
 /// 函数的布尔修饰符，打包为一个字节的位标志。
 ///
 /// wire 中写作一个字的位掩码；各位的编号是对外契约，与 README 的 wire 表一致，
@@ -472,6 +488,10 @@ impl<'src, 'arena> Ast<'src, 'arena> {
     self.node_data.push(data);
     self.node_spans.push(span);
     id
+  }
+  /// 原地改写节点的内容，Span 不变。cover grammar 把字面量改写为解构模式时使用。
+  pub(crate) fn set_data(&mut self, id: NodeId, data: NodeData) {
+    self.node_data[id.index() as usize] = data;
   }
   /// Append a finished child list contiguously; never interleave nested lists.
   pub(crate) fn add_children(&mut self, list: &[NodeId]) -> NodeRange {

@@ -1,6 +1,7 @@
 use super::StatementList;
 use crate::ast::{NodeData, NodeId, VariableKind};
-use crate::parser::{NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
+use crate::parser::function::SHORT_PARAMETER_LIST;
+use crate::parser::{ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
 
 impl Parser<'_, '_> {
   /// ES2026 §14.15 TryStatement：`try Block Catch`、`try Block Finally` 或
@@ -44,26 +45,20 @@ impl Parser<'_, '_> {
 
   /// ES2026 §14.15 Catch：`catch ( CatchParameter ) Block` 或省略绑定的 `catch Block`。
   ///
-  /// CatchParameter 目前只支持 BindingIdentifier，解构模式报尚未支持；TypeScript 的类型注解
-  /// 报尚未支持。初始值 `catch (e = 1)` 两种模式都是语法错误（JS 文法；tsc 的 TS1197），
+  /// CatchParameter 是 BindingIdentifier 或 BindingPattern；TypeScript 的类型注解报尚未支持。初始值 `catch (e = 1)` 两种模式都是语法错误（JS 文法；tsc 的 TS1197），
   /// 由 `expect(RParen)` 报告。
   ///
   /// 参数与 catch 块的早期错误（§14.15.1）：
   /// - 与块直接声明的 `let`、`const` 同名是语法错误。tsc `checkCatchClause` 用
   ///   `grammarErrorOnNode` 报 TS2492，只看块的 locals 中的块级变量，两种模式都报告。
-  /// - 与块中（含内层块）的 `var` 同名：只在支持 Annex B.3.4 的宿主合法，JavaScript 报尚未
-  ///   支持；tsc 不报语法诊断。
+  /// - 与块中（含内层块）的 `var` 同名：参数是 BindingIdentifier 时只在支持 Annex B.3.4 的宿主
+  ///   合法，JavaScript 报尚未支持；参数是绑定模式时是语法错误。tsc 不报语法诊断。
+  /// - 绑定模式中的名称不能重复（JavaScript；tsc 的 TS2300 来自 binder）。
   fn catch_clause(&mut self) -> Result<NodeId, ParseError> {
     let start = self.expect(TokenKind::Catch)?.start;
     let param = if self.current_token.kind == TokenKind::LParen {
       self.advance()?;
-      if matches!(
-        self.current_token.kind,
-        TokenKind::LBrace | TokenKind::LBracket
-      ) {
-        return Err(self.unsupported(UnsupportedSyntax::BindingPattern));
-      }
-      let param = self.identifier(NameRole::Binding)?;
+      let param = self.binding_target()?;
       if self.is_ts() && self.current_token.kind == TokenKind::Colon {
         return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
       }
@@ -77,19 +72,36 @@ impl Parser<'_, '_> {
   }
 
   /// catch 的块：与 [`Self::block_statement`] 相同，结束时另外检查与参数 `param` 的冲突。
+  ///
+  /// 参数是绑定模式时，它的名称在块作用域开始时按词法名记入声明名表：与块中的词法名、var 名
+  /// 或彼此同名都由 `scope` 模块按重复声明报告，与 §14.15.1 的三条规则一致。
   fn catch_block(&mut self, param: Option<NodeId>) -> Result<NodeId, ParseError> {
     let Some(param) = param else {
       return self.block_statement();
     };
+    let identifier = matches!(self.ast.data(param), NodeData::Identifier { .. });
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::LBrace)?.start;
-      let top = parser.list_scratch.len();
       let scope = parser.enter_scope();
+      if !identifier {
+        let names = parser.list_scratch.len();
+        parser.push_bound_names(param);
+        for i in names..parser.list_scratch.len() {
+          let name = parser.list_scratch[i];
+          parser.declare(name, true);
+        }
+        parser.list_scratch.truncate(names);
+      }
+      let top = parser.list_scratch.len();
       parser.statement_list(StatementList::Block)?;
       if parser.is_ts() {
         parser.check_catch_parameter_lexical(param, top)?;
       }
-      parser.exit_catch_scope(scope, param)?;
+      if identifier {
+        parser.exit_catch_scope(scope, param)?;
+      } else {
+        parser.exit_block_scope(scope)?;
+      }
       parser.expect(TokenKind::RBrace)?;
       let body = parser.flush_list(top);
       Ok(parser.finish(start, NodeData::BlockStatement { body }))
@@ -97,26 +109,55 @@ impl Parser<'_, '_> {
   }
 
   /// TypeScript 模式不记录声明名表（见 `scope` 模块），TS2492 改为扫描 catch 块直接的
-  /// `let`、`const` 声明（`list_scratch[top..]`）。每个声明名只比较一次，`O(n)`。
-  fn check_catch_parameter_lexical(&self, param: NodeId, top: usize) -> Result<(), ParseError> {
-    let param_name = self.ast.identifier_name(param);
-    for &statement in &self.list_scratch[top..] {
+  /// `let`、`const` 声明（`list_scratch[top..]`）。tsc `checkCatchClause` 比较 catch 子句的
+  /// 全部 locals，绑定模式中的每个名称都算。
+  ///
+  /// 参数名收集在暂存栈末尾；不超过 [`SHORT_PARAMETER_LIST`] 个时逐个比较，更多时排序后二分
+  /// 查找，`O(n log n)`。
+  fn check_catch_parameter_lexical(&mut self, param: NodeId, top: usize) -> Result<(), ParseError> {
+    let end = self.list_scratch.len();
+    self.push_bound_names(param);
+    let params_end = self.list_scratch.len();
+    // 块直接声明的 `let`、`const` 名称，按源码顺序
+    for i in top..end {
+      let statement = self.list_scratch[i];
       let NodeData::VariableDeclaration { kind, declarations } = self.ast.data(statement) else {
         continue;
       };
       if kind == VariableKind::Var {
         continue;
       }
-      for &declarator in self.ast.children(declarations) {
+      for j in 0..declarations_len(declarations) {
+        let declarator = self.ast.children(declarations)[j];
         let NodeData::VariableDeclarator { binding, .. } = self.ast.data(declarator) else {
           unreachable!("declarations are declarators");
         };
-        if self.ast.identifier_name(binding) == param_name {
-          return Err(self.catch_parameter_redeclaration(binding));
-        }
+        self.push_bound_names(binding);
       }
     }
-    Ok(())
+    let ast = &self.ast;
+    let (names, declared) = self.list_scratch[end..].split_at_mut(params_end - end);
+    let short = names.len() <= SHORT_PARAMETER_LIST;
+    if !short {
+      names.sort_unstable_by(|&a, &b| ast.identifier_name(a).cmp(ast.identifier_name(b)));
+    }
+    let conflict = declared.iter().copied().find(|&binding| {
+      let wanted = ast.identifier_name(binding);
+      if short {
+        names
+          .iter()
+          .any(|&name| ast.identifier_name(name) == wanted)
+      } else {
+        names
+          .binary_search_by(|&name| ast.identifier_name(name).cmp(wanted))
+          .is_ok()
+      }
+    });
+    self.list_scratch.truncate(end);
+    match conflict {
+      Some(binding) => Err(self.catch_parameter_redeclaration(binding)),
+      None => Ok(()),
+    }
   }
 
   #[cold]
@@ -128,4 +169,8 @@ impl Parser<'_, '_> {
       },
     }
   }
+}
+
+fn declarations_len(range: crate::ast::NodeRange) -> usize {
+  range.len as usize
 }

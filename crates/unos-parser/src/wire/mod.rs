@@ -20,7 +20,7 @@ mod tests;
 pub(crate) use self::wire_tag::WireTag;
 use crate::ast::{
   AssignmentOp, Ast, BinaryOp, FunctionFlags, KeywordTypeKind, NodeData, NodeId, NodeRange,
-  TextRef, UnaryOp, UpdateOp, VariableKind,
+  PropertyKind, TextRef, UnaryOp, UpdateOp, VariableKind,
 };
 use std::collections::TryReserveError;
 use std::error::Error;
@@ -241,6 +241,7 @@ enum_wire_fields!(
   UpdateOp,
   KeywordTypeKind,
   VariableKind,
+  PropertyKind,
 );
 
 /// 编译期检查用；写成函数是为了让无字段节点的 `0 <= 6` 不触发 `unused_comparisons`。

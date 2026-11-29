@@ -103,12 +103,11 @@ fn bigint_literals() {
 fn expression_starts() {
   // ES2026 §13.2 PrimaryExpression. Each keyword or punctuator below starts a
   // valid expression in a Script.
-  use TokenKind::{Import, LBrace, New, Slash, SlashEqual};
+  use TokenKind::{Import, New, Slash, SlashEqual};
   let prefix = "var a = ";
   for (expression, kind) in [
     ("new B", New),
     ("import('m')", Import),
-    ("{}", LBrace),
     ("/x/", Slash),
     // ES2026 §12.9.5: RegularExpressionFirstChar may be `=`, so `/=/` is a regular expression.
     ("/=/", SlashEqual),
@@ -134,22 +133,11 @@ fn expression_starts() {
 }
 
 #[test]
-fn generator_and_parameter_forms() {
-  // ES2026 §15.1 FormalParameters (trailing comma, initializers, patterns), §15.5
-  // GeneratorDeclaration and GeneratorExpression, and §15.6 AsyncGeneratorExpression.
+fn generator_and_await_forms() {
+  // ES2026 §15.5 GeneratorDeclaration and GeneratorExpression, §15.6
+  // AsyncGeneratorExpression, and §15.8 AwaitExpression.
   for (source, needle, syntax) in [
     ("function* g() {}", "*", UnsupportedSyntax::Generator),
-    (
-      "function f(a,) {}",
-      ")",
-      UnsupportedSyntax::Parameter(TokenKind::RParen),
-    ),
-    (
-      "function f(a = 1) {}",
-      "=",
-      UnsupportedSyntax::Parameter(TokenKind::Equal),
-    ),
-    ("function f({a}) {}", "{", UnsupportedSyntax::BindingPattern),
     (
       "var g = function* () {};",
       "*",
@@ -159,11 +147,6 @@ fn generator_and_parameter_forms() {
       "var g = async function* () {};",
       "*",
       UnsupportedSyntax::Generator,
-    ),
-    (
-      "var f = (a = 1) => a;",
-      "a = 1",
-      UnsupportedSyntax::Parameter(TokenKind::Equal),
     ),
     // ES2026 §15.8 AsyncFunctionBody 是 `[+Await]`：AwaitExpression 尚未支持。
     (
@@ -179,13 +162,6 @@ fn generator_and_parameter_forms() {
   ] {
     assert_current_error(source, at(source, needle), syntax);
   }
-}
-
-#[test]
-fn binding_patterns_in_var_declarations() {
-  // ES2026 §14.3.2: VariableDeclaration : BindingPattern Initializer.
-  assert_current_error("var {a} = b;", 4, UnsupportedSyntax::BindingPattern);
-  assert_current_error("var [a] = b;", 4, UnsupportedSyntax::BindingPattern);
 }
 
 #[test]
@@ -306,68 +282,29 @@ fn typescript_non_null_assertion() {
 }
 
 #[test]
-fn bracket_and_spread_forms_next_to_member_access() {
-  // ES2026 §13.2.4 ArrayLiteral, §14.3.3 ArrayBindingPattern, §15.1 FormalParameters with a
-  // pattern, and §13.3 Arguments / ArrayLiteral with `...`. `[` and `.` are now tokens, so each
-  // form must still be reported as unsupported rather than as a syntax error.
+fn optional_chains_and_private_names_next_to_member_access() {
+  // ES2026 §13.3 OptionalExpression and MemberExpression `.` PrivateIdentifier. Each form
+  // must still be reported as unsupported rather than as a syntax error.
   for (source, needle, syntax) in [
-    (
-      "var a = [1];",
-      "[",
-      UnsupportedSyntax::ExpressionStart(TokenKind::LBracket),
-    ),
-    (
-      "var a = b + [c];",
-      "[",
-      UnsupportedSyntax::ExpressionStart(TokenKind::LBracket),
-    ),
-    ("function f([a]) {}", "[", UnsupportedSyntax::BindingPattern),
-    ("var a = f(...b);", "...", UnsupportedSyntax::Character('.')),
     (
       "var a = b?.c;",
       "?.",
       UnsupportedSyntax::Operator(TokenKind::QuestionDot),
     ),
     ("var a = b.#c;", "#", UnsupportedSyntax::Character('#')),
-    // ASI ends the second line before `[d]`, which starts an array destructuring assignment.
-    (
-      "var a = b\n[c];\n[d] = e;",
-      "\n[d",
-      UnsupportedSyntax::ExpressionStart(TokenKind::LBracket),
-    ),
   ] {
-    let offset = at(source, needle) + usize::from(needle.starts_with('\n'));
-    assert_current_error(source, offset, syntax);
+    assert_current_error(source, at(source, needle), syntax);
   }
-}
-
-#[test]
-fn statements_after_a_postfix_update_and_a_line_break() {
-  // ES2026 §12.10.1 rule 1 and §13.4: `a++[b]` is not valid, so the token after the line
-  // break is offending and a semicolon is inserted; the next line starts an expression
-  // statement with an array literal, which is not supported yet. The `(b);` and `.b;`
-  // variants are covered by the statement tests.
-  let prefix = "var x = a++\n";
-  assert_current_error(
-    &format!("{prefix}[b];"),
-    prefix.len(),
-    UnsupportedSyntax::ExpressionStart(TokenKind::LBracket),
-  );
 }
 
 #[test]
 fn statement_forms_next_to_expression_statements() {
   // Valid statements that share a prefix with an expression statement.
-  // - ES2026 §14.3.1 LexicalDeclaration with a binding pattern (§14.3.3); the §14.5 lookahead
-  //   `let [` and `let {` start a declaration, not an expression.
   // - ES2026 §11.2.1 Use Strict Directive in sloppy Script code and function bodies.
   // - ES2026 §14.2 Block containing a function declaration (§14.2.1, Annex B.3.2).
   // - ES2026 §15.8 `async function` declarations.
-  use UnsupportedSyntax::{BindingPattern, Statement, TopLevelStatement, UseStrictDirective};
+  use UnsupportedSyntax::{Statement, TopLevelStatement, UseStrictDirective};
   for (source, offset, syntax) in [
-    ("let [a] = b;", 4, BindingPattern),
-    ("let {a} = b;", 4, BindingPattern),
-    ("const [a] = b;", 6, BindingPattern),
     ("\"use strict\";", 0, UseStrictDirective),
     ("'use strict'", 0, UseStrictDirective),
     ("\"a\";\n'use strict';", 5, UseStrictDirective),
@@ -520,28 +457,9 @@ fn typescript_assertions_in_case_tests() {
 }
 
 #[test]
-fn catch_parameter_forms() {
-  // ES2026 §14.15：CatchParameter 可以是 BindingPattern（§14.3.3）；TypeScript main
-  // `parseCatchClause` 用 `parseVariableDeclaration` 解析参数，允许类型注解（`checkCatchClause`
+fn catch_parameter_type_annotations() {
+  // TypeScript main `parseCatchClause` 用 `parseVariableDeclaration` 解析参数，允许类型注解（`checkCatchClause`
   // 只对 `any`、`unknown` 之外的类型报 TS1196，需要类型信息）。尚未支持。
-  for language in [Language::JavaScript, Language::TypeScript] {
-    for (source, syntax) in [
-      ("try {} catch ({a}) {}", UnsupportedSyntax::BindingPattern),
-      ("try {} catch ([a]) {}", UnsupportedSyntax::BindingPattern),
-    ] {
-      let arena = Bump::new();
-      let options = ParseOptions {
-        language,
-        ..ParseOptions::default()
-      };
-      let error = parse_with_options(source, &arena, options).unwrap_err();
-      assert_eq!(
-        (error.offset, error.kind),
-        (14, ParseErrorKind::Unsupported(syntax)),
-        "{language:?} {source:?}"
-      );
-    }
-  }
   let arena = Bump::new();
   for source in ["try {} catch (e: unknown) {}", "try {} catch (e: any) {}"] {
     let error = parse_with_options(source, &arena, ParseOptions::default()).unwrap_err();
@@ -606,18 +524,6 @@ fn for_statement_forms_waiting_for_other_features() {
       source,
       at(source, "a ="),
       UnsupportedSyntax::ForInInitializer,
-    );
-  }
-  // ES2026 §14.7.5 ForBinding 的 BindingPattern 与 ForDeclaration 的解构（§14.3.3）。
-  for source in [
-    "for (var [a] of b) ;",
-    "for (let {a} in b) ;",
-    "for (const [a] = b;;) ;",
-  ] {
-    assert_current_error(
-      source,
-      source.find(['[', '{']).unwrap(),
-      UnsupportedSyntax::BindingPattern,
     );
   }
   let arena = Bump::new();

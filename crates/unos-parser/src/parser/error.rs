@@ -158,6 +158,45 @@ pub enum ParseErrorKind {
   /// `(a.b) => 1`（ES2026 §15.3.1、§15.9.1：cover 必须覆盖 ArrowFormalParameters）；
   /// 位置是那一项的起点。
   InvalidArrowParameter,
+  /// 对象字面量中的 CoverInitializedName `{ a = 1 }` 没有成为解构模式（ES2026 §13.2.5.1；
+  /// tsc checker `checkGrammarObjectLiteralExpression` 的 TS1312）；位置是 `=`。
+  CoverInitializedName,
+  /// 对象字面量中有两个 `__proto__: value` 形式的属性（ES2026 §13.2.5.1）；位置是第二个属性名。
+  /// 对象字面量成为解构模式时不适用。
+  DuplicateProto,
+  /// TypeScript：对象字面量中两个同名的属性赋值（tsc `checkGrammarObjectLiteralExpression` 的
+  /// TS1117）；位置是后一个属性名。
+  DuplicateObjectProperty,
+  /// TypeScript：对象字面量中两个同名的方法（同一函数的 TS2300）；位置是后一个方法名。
+  DuplicateObjectMethod,
+  /// TypeScript：对象字面量中同名的两个 getter 或两个 setter（同一函数的 TS1118）；位置是后一个名称。
+  DuplicateObjectAccessor,
+  /// TypeScript：对象字面量中同名的访问器与属性或方法（同一函数的 TS1119）；位置是后一个名称。
+  ObjectPropertyAndAccessor,
+  /// 解构赋值模式中的目标不能被赋值，例如 `[a + b] = c`、`[f()] = c`、`({ a() {} } = b)`
+  /// （ES2026 §13.15.5.1 要求 AssignmentTargetType 为 simple）；位置是该目标的起点。
+  InvalidDestructuringTarget,
+  /// 剩余元素后面还有元素，例如 `[...a, b] = c`、`function f(...a, b) {}`（ES2026 §13.15.5、
+  /// §14.3.3、§15.1 的文法；tsc 的 TS2462、TS1014）；位置是剩余元素的起点。
+  RestElementNotLast,
+  /// 剩余元素之后有尾逗号，例如 `[...a,] = b`、`(...a,) => 1`（ES2026 的同一文法；tsc 的
+  /// TS1013）；位置是这个逗号。
+  RestElementTrailingComma,
+  /// 剩余元素带默认值，例如 `[...a = 1] = b`、`function f(...a = 1) {}`（ES2026 的同一文法；
+  /// tsc 的 TS1186、TS1048）；位置是 `=` 或剩余元素的起点。
+  RestElementInitializer,
+  /// 对象模式的剩余元素是嵌套模式，例如 `({ ...{ a } } = b)`（ES2026 §13.15.5.1；tsc 的
+  /// TS2501）；位置是嵌套模式的起点。
+  ObjectRestPattern,
+  /// 解构声明缺少初始化，例如 `var [a];`（ES2026 §14.3.1、§14.3.2 的文法；tsc 的 TS1182）；
+  /// 位置是模式的起点。
+  MissingDestructuringInitializer,
+  /// 参数列表不是简单参数列表（含默认值、解构或剩余参数），函数体却有 `"use strict"` 指令
+  /// （ES2026 §15.2.1、§15.3.1 等；tsc 的 TS1347）；位置是该指令。
+  UseStrictWithNonSimpleParameters,
+  /// getter 带参数，或 setter 不是恰好一个非剩余参数（ES2026 §15.4 的文法；tsc 的 TS1054、
+  /// TS1049、TS1053）；位置是参数列表的 `(`。
+  InvalidAccessorParameters,
 
   /// 输入用到了尚未实现的语法，合法与否未知。
   Unsupported(UnsupportedSyntax),
@@ -215,8 +254,6 @@ pub enum UnsupportedSyntax {
   UseStrictDirective,
   /// `function*` 与 `async function*`：generator 声明或表达式。
   Generator,
-  /// 解构绑定模式，例如 `var {a} = b`。
-  BindingPattern,
   /// catch 块中与 catch 参数同名的 `var` 声明：只有支持 Annex B.3.4 VariableStatements in
   /// Catch Blocks 的宿主接受（ES2026 §14.15.1 的 normative-optional 条款，不限严格性）。
   CatchParameterVar,
@@ -372,6 +409,42 @@ impl fmt::Display for ParseErrorKind {
       Self::ForOfLeftIsAsync => {
         f.write_str("the left-hand side of a 'for...of' statement may not be 'async'")
       }
+      Self::CoverInitializedName => f.write_str(
+        "'=' can only follow a property name when the object literal is a destructuring pattern",
+      ),
+      Self::DuplicateProto => {
+        f.write_str("duplicate '__proto__' fields are not allowed in object literals")
+      }
+      Self::DuplicateObjectProperty => {
+        f.write_str("an object literal cannot have multiple properties with the same name")
+      }
+      Self::DuplicateObjectMethod => {
+        f.write_str("an object literal cannot have multiple methods with the same name")
+      }
+      Self::DuplicateObjectAccessor => f.write_str(
+        "an object literal cannot have multiple get/set accessors with the same name",
+      ),
+      Self::ObjectPropertyAndAccessor => {
+        f.write_str("an object literal cannot have property and accessor with the same name")
+      }
+      Self::InvalidDestructuringTarget => f.write_str("invalid destructuring assignment target"),
+      Self::RestElementNotLast => f.write_str("a rest element must be last"),
+      Self::RestElementTrailingComma => {
+        f.write_str("a rest element may not have a trailing comma")
+      }
+      Self::RestElementInitializer => f.write_str("a rest element cannot have an initializer"),
+      Self::ObjectRestPattern => {
+        f.write_str("the rest element of an object pattern cannot be a pattern")
+      }
+      Self::MissingDestructuringInitializer => {
+        f.write_str("a destructuring declaration must have an initializer")
+      }
+      Self::UseStrictWithNonSimpleParameters => f.write_str(
+        "'use strict' directive cannot be used with a non-simple parameter list",
+      ),
+      Self::InvalidAccessorParameters => f.write_str(
+        "a getter cannot have parameters and a setter must have exactly one parameter",
+      ),
       Self::Unsupported(syntax) => syntax.fmt(f),
     }
   }
@@ -401,7 +474,6 @@ impl fmt::Display for UnsupportedSyntax {
         f.write_str("\"use strict\" directives in sloppy code are not supported yet")
       }
       Self::Generator => f.write_str("generator functions are not supported yet"),
-      Self::BindingPattern => f.write_str("destructuring patterns are not supported yet"),
       Self::CatchParameterVar => {
         f.write_str("`var` declarations that redeclare a catch parameter are not supported yet")
       }

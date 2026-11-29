@@ -41,7 +41,8 @@ impl Parser<'_, '_> {
     Ok(self.flush_list(top))
   }
 
-  /// 一个声明符：绑定名和可选的初始化。
+  /// 一个声明符：绑定名或绑定模式（ES2026 §14.3.3），和可选的初始化。绑定模式必须有初始化，
+  /// for-in/of 头部除外。
   ///
   /// `let`、`const` 的早期错误（ES2026 §14.3.1.1）：绑定名不能是 `let`（按解码后的值比较，
   /// `l\u0065t` 同样拒绝），`const` 必须有初始化。tsc 由 `tsc/internal/checker/grammarchecks.go`
@@ -52,26 +53,38 @@ impl Parser<'_, '_> {
     kind: VariableKind,
     for_head: bool,
   ) -> Result<NodeId, ParseError> {
-    if matches!(
+    let start = self.current_token.span.start;
+    let lexical = kind != VariableKind::Var;
+    let pattern = matches!(
       self.current_token.kind,
       TokenKind::LBrace | TokenKind::LBracket
-    ) {
-      return Err(self.unsupported(UnsupportedSyntax::BindingPattern));
-    }
-    let start = self.current_token.span.start;
-    let binding = self.identifier(NameRole::Binding)?;
-    let lexical = kind != VariableKind::Var;
-    if lexical && self.binding_is_let(binding) {
-      return Err(self.lexical_binding_error(binding, ParseErrorKind::LetInLexicalBinding));
-    }
-    self.declare(binding, lexical);
+    );
+    let binding = if pattern {
+      self.declared_binding_pattern(lexical)?
+    } else {
+      let binding = self.identifier(NameRole::Binding)?;
+      if lexical && self.binding_is_let(binding) {
+        return Err(self.lexical_binding_error(binding, ParseErrorKind::LetInLexicalBinding));
+      }
+      self.declare(binding, lexical);
+      binding
+    };
     if self.is_ts() && self.current_token.kind == TokenKind::Colon {
       return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
     }
     let initializer = if self.current_token.kind == TokenKind::Equal {
       self.advance()?;
       Some(self.assignment_expression()?)
-    } else if kind == VariableKind::Const && !for_head {
+    } else if for_head {
+      // for-in/of 的声明不能有初始化，普通 `for` 的检查由调用方在看到 `;` 后进行。
+      None
+    } else if pattern {
+      // ES2026 §14.3.1 LexicalBinding、§14.3.2 VariableDeclaration : BindingPattern Initializer；
+      // tsc grammarchecks.go 的 `checkGrammarVariableDeclaration` 报 TS1182。
+      return Err(
+        self.lexical_binding_error(binding, ParseErrorKind::MissingDestructuringInitializer),
+      );
+    } else if kind == VariableKind::Const {
       return Err(self.lexical_binding_error(binding, ParseErrorKind::MissingConstInitializer));
     } else {
       None
@@ -83,6 +96,24 @@ impl Parser<'_, '_> {
         initializer,
       },
     ))
+  }
+
+  /// 解析绑定模式并声明其中的每个名称；词法声明的名称不能是 `let`（ES2026 §14.3.1.1、
+  /// §14.7.5.1 的 BoundNames 含 `"let"`）。与标识符绑定分开，不拖慢常见的标识符声明。
+  #[inline(never)]
+  fn declared_binding_pattern(&mut self, lexical: bool) -> Result<NodeId, ParseError> {
+    let pattern = self.binding_target()?;
+    let top = self.list_scratch.len();
+    self.push_bound_names(pattern);
+    for i in top..self.list_scratch.len() {
+      let name = self.list_scratch[i];
+      if lexical && self.binding_is_let(name) {
+        return Err(self.lexical_binding_error(name, ParseErrorKind::LetInLexicalBinding));
+      }
+      self.declare(name, lexical);
+    }
+    self.list_scratch.truncate(top);
+    Ok(pattern)
   }
 
   fn binding_is_let(&self, binding: NodeId) -> bool {

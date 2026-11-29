@@ -4,6 +4,7 @@ mod function;
 mod identifier;
 mod lexer;
 mod numeric_literal;
+mod pattern;
 mod scope;
 mod statement;
 mod string_literal;
@@ -16,6 +17,7 @@ use bumpalo::Bump;
 pub use error::{ParseError, ParseErrorKind, UnsupportedSyntax};
 use identifier::{NameRole, decode_identifier_into, is_name_token, validate_name};
 use lexer::{Lexer, Token};
+use pattern::CoverError;
 use scope::Binding;
 use statement::StatementList;
 use string_literal::decode_string_into;
@@ -152,6 +154,7 @@ pub fn parse_with_options<'src, 'arena>(
     labels: Vec::new(),
     label_base: 0,
     ambiguous_return_colon: u32::MAX,
+    cover_error: CoverError::NONE,
     options,
     depth: 0,
   };
@@ -277,6 +280,8 @@ struct Parser<'src, 'arena> {
   /// 为 `u32::MAX`。这个 `:` 可能是返回类型注解，也可能结束 `?` 分支，由条件表达式在
   /// 解析完 `:` 分支后检查。只在 TypeScript 的这种歧义里写入。
   ambiguous_return_colon: u32,
+  /// 字面量中只在它没有成为解构模式时才成立的早期错误，见 [`pattern`] 模块。
+  cover_error: CoverError,
 }
 
 impl<'src, 'arena> Parser<'src, 'arena> {

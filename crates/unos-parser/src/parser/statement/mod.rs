@@ -17,6 +17,11 @@ pub(super) enum StatementList {
   Program,
   /// 函数体，以 `}` 结束，有指令序言。
   FunctionBody,
+  /// 参数列表不是简单参数列表（ES2026 §15.1.3 IsSimpleParameterList）的函数体：与
+  /// [`Self::FunctionBody`] 相同，但严格代码中也扫描指令序言，`"use strict"` 是语法错误
+  /// （ES2026 §15.2.1、§15.3.1、§15.4.1、§15.8.1、§15.9.1；tsc grammarchecks.go 的
+  /// `checkGrammarForUseStrictSimpleParameterList` 报 TS1347）。
+  NonSimpleFunctionBody,
   /// 块语句，以 `}` 结束，没有指令序言（ES2026 §11.2.1 只列出脚本、模块和函数体）。
   Block,
   /// `switch` 的 `case`/`default` 子句，在下一个 `case`、`default` 或 `}` 前结束，没有指令序言。
@@ -51,7 +56,7 @@ impl StatementList {
   fn at_end(self, kind: TokenKind) -> bool {
     match self {
       Self::Program => kind == TokenKind::Eof,
-      Self::FunctionBody | Self::Block => kind == TokenKind::RBrace,
+      Self::FunctionBody | Self::NonSimpleFunctionBody | Self::Block => kind == TokenKind::RBrace,
       Self::CaseClause => matches!(
         kind,
         TokenKind::RBrace | TokenKind::Case | TokenKind::Default
@@ -67,12 +72,13 @@ impl Parser<'_, '_> {
   pub(super) fn statement_list(&mut self, list: StatementList) -> Result<(), ParseError> {
     // 指令序言只影响非严格代码：TypeScript 和 Module 本来就是严格模式，`"use strict"` 在
     // 其中只是普通的表达式语句，不必逐条检查。
-    let mut prologue =
-      matches!(list, StatementList::Program | StatementList::FunctionBody) && !self.strict();
+    let mut prologue = (matches!(list, StatementList::Program | StatementList::FunctionBody)
+      && !self.strict())
+      || list == StatementList::NonSimpleFunctionBody;
     while !list.at_end(self.current_token.kind) {
       let statement = self.statement_list_item(list)?;
       if prologue {
-        prologue = self.directive(statement)?;
+        prologue = self.directive(statement, list)?;
       }
       self.list_scratch.push(statement);
     }
@@ -87,7 +93,7 @@ impl Parser<'_, '_> {
   /// Use Strict Directive。
   ///
   /// 非严格代码中每个函数体都会对首条语句调用一次，因此不标 `#[cold]`。
-  fn directive(&self, statement: NodeId) -> Result<bool, ParseError> {
+  fn directive(&self, statement: NodeId, list: StatementList) -> Result<bool, ParseError> {
     let NodeData::ExpressionStatement { expression } = self.ast.data(statement) else {
       return Ok(false);
     };
@@ -97,9 +103,14 @@ impl Parser<'_, '_> {
     let span = self.ast.span(expression);
     let raw = self.ast.source_text(span);
     if &raw[1..raw.len() - 1] == "use strict" {
+      let kind = if list == StatementList::NonSimpleFunctionBody {
+        ParseErrorKind::UseStrictWithNonSimpleParameters
+      } else {
+        ParseErrorKind::Unsupported(UnsupportedSyntax::UseStrictDirective)
+      };
       return Err(ParseError {
         offset: span.start as usize,
-        kind: ParseErrorKind::Unsupported(UnsupportedSyntax::UseStrictDirective),
+        kind,
       });
     }
     Ok(true)

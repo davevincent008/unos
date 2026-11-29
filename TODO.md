@@ -29,18 +29,18 @@
 各项随首个使用方落地，不提前空建。
 
 - [ ] AST 布局：`FunctionDeclaration` 载荷已用满 `NodeData` 的 24 字节；async、generator、类型参数、返回类型需改用子节点或 extras，布尔修饰符（`async`、`generator`、`readonly`、`declare`、`static`、`abstract`、`override` 等）打包为位标志，保持 `size_of::<NodeData>() <= 24` 与 wire 6 个 payload 字限制
-- [ ] 子节点列表支持空位（数组 elision，如 `NO_NODE` 哨兵），更多节点支持可选子节点（`Option<NodeId>` 已借 `NonZeroU32` 压缩为 4 字节）
+- [ ] 子节点列表支持空位（数组 elision，如 `NO_NODE` 哨兵），更多节点支持可选子节点（`Option<NodeId>` 已借 `NonZeroU32` 压缩为 4 字节）；空位已用零载荷的 `Elision` 节点表示，可选子节点待做
 - [ ] Arena：补测试验证外部 `Bump::reset()` 后的多文件批处理复用（其余纪律见 `AGENTS.md`）
 - [x] 顶层与函数体共用 StatementList
 - [ ] 名称与语法上下文：`in`、`yield`、`await`、`return`、`default`、strict、类、`super`、`new.target`、`static {}`、ambient；严格模式、`[Await]`（Module 顶层）、`[Yield]` 已是 `Context` 位，`Context::YIELD` 目前从不设置
-- [ ] cover grammar：对象/数组字面量与模式、括号表达式与箭头参数、`async (...)` 调用与 async 箭头头（括号表达式与箭头参数、`async (...)` 与 async 箭头头已完成，见 `parser/expression/arrow.rs`；对象/数组待做）
+- [x] cover grammar：对象/数组字面量与模式、括号表达式与箭头参数、`async (...)` 调用与 async 箭头头（见 `parser/expression/arrow.rs`、`parser/expression/literal.rs` 与 `parser/pattern.rs`；字面量原地改写为模式，延迟早期错误以 `CoverError` 标量记录）
 - [ ] 回溯检查点：以纯标量水位线 O(1) 回滚 lexer、当前 token、`node_data`、`node_spans`、extras、字符串池、`list_scratch`、上下文、深度；限定回溯范围并禁止失败路径堆分配
 - [ ] `ParseError` 体积：现为 40 字节（`ParseErrorKind` 含 `String`），每层 `Result<NodeId, ParseError>` 都经内存返回。原型把 `kind` 改为 `Box` 后解析 Ir -0.42%，但每个错误都要堆分配，与上一条“失败路径禁止堆分配”冲突；随回溯检查点一起改为不含 `String` 的小型 `Copy` 诊断（名称按 offset 惰性取回）
 - [x] parser 驱动的重扫描：运算符位置的 `>`（合并成 `>=`、`>>` 等）
 - [ ] parser 驱动的重扫描：正则（`/`、`/=`）、模板续段（`}`）、类型中 `<<` / `<<=` 与 `??`（JSDoc `?`）的拆分、JSX 文本与属性
 - [x] 嵌套深度覆盖块语句（与表达式共用计数）
 - [x] 嵌套深度覆盖 `if`、`while`、`do`
-- [ ] 嵌套深度覆盖其余嵌套语句（标签、`switch`、`try`、`with` 与 `for` 已计入）、复合表达式（数组、对象、函数、类、箭头、模板插值）、类型、模式和 JSX
+- [ ] 嵌套深度覆盖其余嵌套语句（标签、`switch`、`try`、`with` 与 `for` 已计入）、复合表达式（数组、对象、函数、类、箭头、模板插值）、类型、模式和 JSX（数组、对象字面量与绑定模式已计入）
 - [x] JS 声明名表（`parser/scope.rs`）：在顶层、函数体和块检查 `LexicallyDeclaredNames` 查重及与 `VarDeclaredNames` 的冲突
 - [ ] 早期错误所需的标签集和私有名称表（标签集已完成：`Parser::labels`；私有名称表待做）
 - [ ] 惰性诊断位置换算：非热路径按需将 UTF-8 字节偏移换算为行列号与 UTF-16 偏移
@@ -54,7 +54,7 @@
 - [x] 标点：`?` `?.`
 - [x] 标点：`<` `>`，以及关系、移位和移位赋值
 - [x] 标点：`!` `~`
-- [ ] 标点：`...` `@`
+- [ ] 标点：`...` `@`（`...` 已完成）
 - [x] 数字：小数、指数、`0x`/`0o`/`0b`、数字分隔符 `_` 的位置限制
 - [ ] 数字：BigInt（含进制前缀与禁止小数/指数/十进制前导零，先定 AST 与 wire 值的表示）
 - [x] 字符串：`\b` `\f` `\v` `\0` `\xHH`、`NonEscapeCharacter`、`\u{…}`、续行（含 `\r\n`）与代理对
@@ -76,21 +76,21 @@
 - [x] 条件、逗号、赋值、复合赋值、逻辑赋值
 - [x] 成员访问 `a.b`、`a[b]` 与调用 `f(a)`
 - [ ] 可选链（`?.b`、`?.[b]`、`?.(c)`、`?.#b` 及链式组合；早期错误：禁止 `new a?.b()`、赋值/更新目标、后接标签模板）
-- [ ] `new`、展开实参 `...`、带标签模板、`super`（`super()` / `super.prop` 上下文约束）、`import()`（含第 2 参 `options` 与尾逗号）、`import.meta`、`new.target`（`import.defer` / `import.source` 未进入 ES2026，不在 JS 验收范围）
-- [ ] `this`、数组字面量（elision 空位、spread、尾逗号）、对象字面量（简写、计算属性、方法/async/generator/getter/setter、spread、`__proto__` 重复属性早期错误）、模板字面量、正则字面量
-- [ ] 函数表达式（普通与 async 已完成，generator 待做）、class 表达式、解构赋值（`AssignmentPattern` 与赋值目标早期错误）
+- [ ] `new`、展开实参 `...`（已完成）、带标签模板、`super`（`super()` / `super.prop` 上下文约束）、`import()`（含第 2 参 `options` 与尾逗号）、`import.meta`、`new.target`（`import.defer` / `import.source` 未进入 ES2026，不在 JS 验收范围）
+- [ ] `this`、数组字面量（elision 空位、spread、尾逗号）、对象字面量（简写、计算属性、方法/async/generator/getter/setter、spread、`__proto__` 重复属性早期错误）、模板字面量、正则字面量；数组与对象字面量已完成（generator 方法随 generator 待做）
+- [ ] 函数表达式（普通与 async 已完成，generator 待做）、class 表达式、解构赋值（`AssignmentPattern` 与赋值目标早期错误）；解构赋值已完成
 - [ ] 箭头函数、async 箭头函数、async 函数、generator、`async function*`、`yield` / `yield*`（含 `[no LineTerminator here]` 与默认参数禁止 `yield`）；箭头函数、async 箭头与 `async function` 表达式已完成，async 函数声明、generator、`yield` 与 `await` 表达式待做
 
 ## P4 JavaScript 语句、声明与 Module
 
 - [x] 表达式语句、空语句、块语句
-- [ ] 指令序言：`"use strict"` 切换严格模式，对函数名和参数追溯校验，并拒绝非简单参数函数体内的 `"use strict"`（目前非严格代码中报 `Unsupported`）
+- [ ] 指令序言：`"use strict"` 切换严格模式，对函数名和参数追溯校验，并拒绝非简单参数函数体内的 `"use strict"`（目前非严格代码中报 `Unsupported`；非简单参数的拒绝已完成）
 - [x] 语句列表中以标识符为绑定名的 `let`、`const`（`const` 必须初始化，词法绑定名禁止 `let`）
-- [ ] 解构绑定、参数默认值、rest 参数、参数尾逗号
+- [x] 解构绑定、参数默认值、rest 参数、参数尾逗号
 - [x] `if`、`while`、`do`、`throw`、`debugger`，以及循环内不带标签的 `break`、`continue`；子句位置的声明按两种模式分别拒绝
-- [x] 全部 `for` 形式（普通 `for` 含 `[In]` 上下文与 `let [` 前瞻、`for-in`、`for-of`、`for (async of ...)` 歧义）；解构头部随解构绑定、`for-await-of` 随 await 上下文、TS 头部的 `using` 随显式资源管理待支持
+- [x] 全部 `for` 形式（普通 `for` 含 `[In]` 上下文与 `let [` 前瞻、`for-in`、`for-of`、`for (async of ...)` 歧义）；解构头部已完成，`for-await-of` 随 await 上下文、TS 头部的 `using` 随显式资源管理待支持
 - [x] `switch`（跨 `case` 共享词法作用域查重、至多一个 `default`、`break` 合法而 `continue` 不合法）；子句中的函数与 class 声明随块级函数待支持
-- [x] `try`（含可选 `catch` 绑定与 `catch` 作用域规则）；解构与带类型注解的 catch 参数随解构绑定和类型注解待支持
+- [x] `try`（含可选 `catch` 绑定与 `catch` 作用域规则）；解构 catch 参数已完成，带类型注解的 catch 参数随类型注解待支持
 - [x] `with`（严格模式禁止）
 - [x] 标签语句与带标签的 `break`/`continue`（函数边界清空标签集、禁止嵌套同名标签、`continue label` 目标限制、严格/非严格 `LabelledItem`）
 - [ ] 嵌套与块级函数声明、async 与 generator 函数声明
@@ -127,10 +127,10 @@
 
 ## 建议顺序
 
-0. **（已完成）箭头函数与 async 的 cover grammar**：在赋值层直接解析 CoverParenthesizedExpressionAndArrowParameterList 与 CoverCallExpressionAndAsyncArrowHead（ES2026 §15.3、§15.9），一并支持箭头函数、async 箭头和函数表达式（普通与 `async function`），并已删除 `parser/expression/unsupported.rs`：以后不再用事后读 AST 猜语法的冷路径诊断，新语法在自己的语法位置报 `Unsupported`。`function*`、async 函数声明、`await` 表达式、默认/解构/rest 参数仍报 `Unsupported`。
+0. **（已完成）箭头函数与 async 的 cover grammar**：在赋值层直接解析 CoverParenthesizedExpressionAndArrowParameterList 与 CoverCallExpressionAndAsyncArrowHead（ES2026 §15.3、§15.9），一并支持箭头函数、async 箭头和函数表达式（普通与 `async function`），并已删除 `parser/expression/unsupported.rs`：以后不再用事后读 AST 猜语法的冷路径诊断，新语法在自己的语法位置报 `Unsupported`。`function*`、async 函数声明、`await` 表达式仍报 `Unsupported`；默认/解构/rest 参数已随对象/数组字面量与解构完成。
 1. **P0 与基础设施收尾**：修复 P0 误报；推进 Lexer ASCII 字节快路径与批量解码，完善 `NodeData` 位标志/可选子节点与列表空位布局。
 2. **补齐 JS 基础语法与词法**：BigInt、孤立代理项、遗留八进制、模板、正则、PrivateIdentifier；推进其余控制流（`for`）。
-3. **完成完整 JS 与早期错误**：cover grammar、数组/对象、箭头函数、解构、`class`、Module，以及 class 与块级函数的声明查重、私有成员、`"use strict"` 追溯校验与 Annex B。
+3. **完成完整 JS 与早期错误**：（cover grammar、数组/对象、箭头函数、解构已完成）`class`、Module，以及 class 与块级函数的声明查重、私有成员、`"use strict"` 追溯校验与 Annex B。
 4. **推进 TypeScript**：类型注解与基础/复合类型、类型实参/断言/泛型箭头（含回溯检查点），再到 TS 声明、模块扩展与语法类诊断。
 5. **完成 JSX/TSX 与声明文件**：JSX 词法/语法、TSX 歧义消解、`.d.ts` ambient 规则。
 6. **全量验收与性能对标**：Test262 与 TS 官方 fixture 运行器、四条线 100% 覆盖与通过、pending 清零、Yuku 等工作量性能对标。

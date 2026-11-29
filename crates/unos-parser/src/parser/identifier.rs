@@ -222,6 +222,7 @@ pub(super) fn read_unicode_escape(source: &str, cursor: &mut usize) -> Result<ch
 /// 把含转义的 IdentifierName 原文解码后追加到 `out`。
 ///
 /// 只接收 lexer 已验证过的原文：转义在扫描 token 时已经校验，这里不会再失败。
+#[inline(never)]
 pub(super) fn decode_identifier_into(raw: &str, out: &mut ArenaString<'_>) {
   let mut cursor = 0;
   while let Some(ch) = raw[cursor..].chars().next() {

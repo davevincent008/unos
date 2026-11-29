@@ -92,6 +92,16 @@ pub fn build_workloads() -> Vec<Workload> {
     "var m = function (a) { return (a); }, n = async function named() {}, p = (q, r) * async(s);\n",
   )
   .repeat(10_000);
+  // 数组与对象字面量、解构：字面量先按表达式解析，遇到 `=` 或 for-of 再原地改写为模式；
+  // 绑定模式（声明、参数、catch）直接解析。TypeScript 额外检查对象字面量的重复属性名，
+  // JavaScript 对非简单参数列表查重，用同一输入对照。
+  let literals = concat!(
+    "var o = { a: 1, 'b': [c, , ...d], [e]: f, g, h() { return h; }, get i() {}, ...j };\n",
+    "[a, b.c, ...d] = e; ({ f, g: [h = 1], ...i } = j);\n",
+    "var { k, l: { m = 2 }, ...n } = o, [p, , [q], ...r] = s;\n",
+    "function t({ u, v = w }, [x, y] = z, ...rest) {} for (const [a, b] of c) try {} catch ({ d }) {}\n",
+  )
+  .repeat(5_000);
   vec![
     Workload {
       name: "arithmetic-js",
@@ -280,6 +290,16 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "arrows-ts",
       source: arrows,
+      options: typescript,
+    },
+    Workload {
+      name: "literals-js",
+      source: literals.clone(),
+      options: javascript,
+    },
+    Workload {
+      name: "literals-ts",
+      source: literals,
       options: typescript,
     },
   ]

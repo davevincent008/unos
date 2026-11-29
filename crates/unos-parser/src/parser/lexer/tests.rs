@@ -317,10 +317,28 @@ fn lexes_boolean_tokens() {
 }
 
 #[test]
+fn lexes_dots() {
+  // ES2026 §12.8 Punctuators: `...` is one token; `..` is two `.` tokens.
+  use TokenKind::{Dot, DotDotDot, Eof, Ident};
+  let mut lexer = Lexer::new("...a..b");
+  for (kind, start, end) in [
+    (DotDotDot, 0, 3),
+    (Ident, 3, 4),
+    (Dot, 4, 5),
+    (Dot, 5, 6),
+    (Ident, 6, 7),
+    (Eof, 7, 7),
+  ] {
+    let token = lexer.next().unwrap();
+    assert_eq!((token.kind, token.span), (kind, Span::new(start, end)));
+  }
+}
+
+#[test]
 fn reports_unsupported_token_starts() {
-  // These characters start valid tokens in the full grammar: punctuators, template and private
-  // names (ES2026 §12.7, §12.8), plus TypeScript decorators for `@`.
-  for source in ["...", "@", "`", "#x", r"#\u0061"] {
+  // These characters start valid tokens in the full grammar: templates and private names
+  // (ES2026 §12.7, §12.8), plus TypeScript decorators for `@`.
+  for source in ["@", "`", "#x", r"#\u0061"] {
     let error = Lexer::new(source).next().unwrap_err();
     let character = source.chars().next().unwrap();
     assert_eq!(
