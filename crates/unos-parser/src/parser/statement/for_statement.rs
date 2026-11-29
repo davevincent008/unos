@@ -189,8 +189,7 @@ impl Parser<'_, '_> {
   /// `checkGrammarForInOrForOfStatement` 对左侧为标识符 `async` 报 TS1106；TS 始终严格，`let`
   /// 已作为保留字被拒绝。括号中的 `(async)`、`(let)` 不受限制。
   ///
-  /// 当前 token 是 `of`。`async of =>` 是 async 箭头函数（§15.9 要求 `async` 与参数之间不换行），
-  /// 报尚未支持。
+  /// 当前 token 是 `of`。`async of => …` 已在表达式解析中成为 async 箭头函数，不会到达这里。
   fn check_for_of_left(&self, left: NodeId, starts_with_let: bool) -> Result<(), ParseError> {
     let offset = self.ast.span(left).start as usize;
     if starts_with_let {
@@ -201,10 +200,6 @@ impl Parser<'_, '_> {
     }
     if !self.is_async_identifier(left) {
       return Ok(());
-    }
-    let of = self.current_token;
-    if !of.line_break_before && self.peek_token()?.kind == TokenKind::Arrow {
-      return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
     }
     Err(ParseError {
       offset,

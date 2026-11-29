@@ -184,13 +184,25 @@ fn as_and_satisfies_after_a_line_break_are_calls() {
 
 #[test]
 fn a_statement_cannot_start_with_a_colon() {
-  // ASI ends `var f = (a)` before the line break, and `:` cannot start a statement: tsc reports
-  // TS1128 Declaration or statement expected (parser.go parseStatement). ES2026 §14.5 has no
-  // ExpressionStatement starting with `:` either.
+  // ES2026 §14.5 has no ExpressionStatement starting with `:`: in JavaScript, ASI ends
+  // `var f = (a)` before the line break and the `:` is a syntax error.
+  //
+  // TypeScript differs: parser.go `nextIsParenthesizedArrowFunctionExpression` returns Unknown for
+  // `(a)`, and the speculative `parseParenthesizedArrowFunctionExpression` reads a return type after
+  // `:` without a line break restriction (`parseReturnType`), then finds `=>`. So the source is
+  // an arrow function with a return type annotation, which is not supported yet (checked against
+  // main `6327ae16`).
   let arena = Bump::new();
   let source = "var f = (a)\n: number => a;";
   assert_eq!(
     parse_ts(source, &arena).unwrap_err(),
+    ParseError {
+      offset: 12,
+      kind: ParseErrorKind::Unsupported(UnsupportedSyntax::TypeAnnotation),
+    }
+  );
+  assert_eq!(
+    parse_js(source, &arena).unwrap_err(),
     ParseError {
       offset: 12,
       kind: ParseErrorKind::ExpectedExpression,
@@ -541,23 +553,23 @@ fn pending_typescript_forms() {
     (
       "var a = (b: string) => b;",
       10,
-      UnsupportedSyntax::ArrowFunction,
+      UnsupportedSyntax::TypeAnnotation,
     ),
     // parser.go (nextIsParenthesizedArrowFunctionExpression, parseParenthesizedArrowFunctionExpression).
     (
       "var f = (a): number => a;",
       11,
-      UnsupportedSyntax::ArrowFunction,
+      UnsupportedSyntax::TypeAnnotation,
     ),
     (
       "var x, f = (a): number => a;",
       14,
-      UnsupportedSyntax::ArrowFunction,
+      UnsupportedSyntax::TypeAnnotation,
     ),
     (
       "function g() { return (a): number => a; }",
       25,
-      UnsupportedSyntax::ArrowFunction,
+      UnsupportedSyntax::TypeAnnotation,
     ),
     // ES2026 §15.9 CoverCallExpressionAndAsyncArrowHead parses `async (…)` as a call first;
     // parser.go (isParenthesizedArrowFunctionExpression) also accepts TypeScript parameter
@@ -565,17 +577,17 @@ fn pending_typescript_forms() {
     (
       "var a = async (x: number) => x;",
       16,
-      UnsupportedSyntax::ArrowFunction,
+      UnsupportedSyntax::TypeAnnotation,
     ),
     (
       "var a = async (x): number => x;",
       17,
-      UnsupportedSyntax::ArrowFunction,
+      UnsupportedSyntax::TypeAnnotation,
     ),
     (
       "var a = async (): void => 1;",
       16,
-      UnsupportedSyntax::ArrowFunction,
+      UnsupportedSyntax::TypeAnnotation,
     ),
     (
       "var a = async (public x) => x;",
@@ -584,7 +596,7 @@ fn pending_typescript_forms() {
     ),
     (
       "var a = async (readonly x) => x;",
-      24,
+      15,
       UnsupportedSyntax::ArrowFunction,
     ),
     // TS2369 comes from checkParameter (checker.go), not from a grammar check. TypeScript main:
@@ -660,36 +672,13 @@ fn pending_typescript_forms() {
       15,
       UnsupportedSyntax::ArrowFunction,
     ),
-    // parser.go (parsePrimaryExpression, nextTokenIsFunctionKeywordOnSameLine).
-    (
-      "var a = async function () {};",
-      14,
-      UnsupportedSyntax::AsyncFunction,
-    ),
-    // parser.go (tryParseAsyncSimpleArrowFunctionExpression, nextIsUnParenthesizedAsyncArrowFunction).
-    // The parameter is not parsed in an await context, so `await` is not definitely invalid.
-    (
-      "var a = async x => x;",
-      14,
-      UnsupportedSyntax::ArrowFunction,
-    ),
-    (
-      "var a = async as => as;",
-      14,
-      UnsupportedSyntax::ArrowFunction,
-    ),
-    (
-      "var a = async await => 1;",
-      14,
-      UnsupportedSyntax::ArrowFunction,
-    ),
     ("var a = async as string;", 14, TypeAssertion),
     // parser.go (parseIfStatement, parseWhileStatement, parseDoStatement) parse the condition with
     // parseExpressionAllowIn, which includes parseAsExpression and parseSatisfiesExpression.
     ("if (a as boolean) {}", 6, TypeAssertion),
     ("while (a satisfies T) {}", 9, TypeAssertion),
     ("do {} while (a as boolean)", 15, TypeAssertion),
-    ("if ((a): T => a) {}", 7, UnsupportedSyntax::ArrowFunction),
+    ("if ((a): T => a) {}", 7, UnsupportedSyntax::TypeAnnotation),
     // tsc/internal/scanner/scanner.go (Scan) produces one SlashEqualsToken. parser.go rescans it as a
     // regular expression at an expression start (parsePrimaryExpression, reScanSlashToken); after an
     // operand it is a compound assignment (assignments.rs).

@@ -245,6 +245,11 @@ impl Parser<'_, '_> {
       if self.at_let_declaration()? {
         return self.variable_declaration(VariableKind::Let);
       }
+      // async 函数声明（ES2026 §15.8）尚未支持。必须先于表达式语句：`async function` 能开始
+      // 表达式，但 ExpressionStatement 的前瞻限制排除它（§14.5）。
+      if self.at_async_function()? {
+        return Err(self.unsupported(UnsupportedSyntax::AsyncFunction));
+      }
     } else if self.at_let_in_statement_position()? {
       return Err(self.error(ParseErrorKind::DeclarationInStatementPosition));
     } else if self.at_async_function()? {
@@ -255,7 +260,8 @@ impl Parser<'_, '_> {
 
   /// 当前未转义的 `async` 之后是否在同一行紧跟 `function`（ES2026 §15.8 的
   /// `async [no LineTerminator here] function`）。
-  fn at_async_function(&self) -> Result<bool, ParseError> {
+  #[inline]
+  pub(in crate::parser) fn at_async_function(&self) -> Result<bool, ParseError> {
     if !self.at_contextual_keyword("async") {
       return Ok(false);
     }
@@ -316,7 +322,8 @@ impl Parser<'_, '_> {
   /// ES2026 §14.5 ExpressionStatement：`Expression ;`。
   ///
   /// 前瞻限制由 [`Self::statement_list_item`] 的分派保证：`{` 开始块，`function`、`class` 开始
-  /// 声明，`let [` 开始 `let` 声明；同一行的 `async function` 由表达式解析报尚未支持。
+  /// 声明，`let [` 开始 `let` 声明，同一行的 `async function` 开始 async 函数声明
+  /// （见 [`Self::identifier_statement`]）。
   /// TypeScript main `tsc/internal/parser/parser.go` 的 `parseExpressionOrLabeledStatement`。
   fn expression_statement(&mut self, position: StatementPosition) -> Result<NodeId, ParseError> {
     let expression = self.expression()?;

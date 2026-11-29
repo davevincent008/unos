@@ -87,7 +87,8 @@ pub enum ParseErrorKind {
   InvalidAssignmentTarget,
   /// 保留字用作名称。
   ReservedWordAsIdentifier { name: String },
-  /// 严格模式代码中的参数重名。
+  /// 参数重名：严格模式代码中的函数，以及任何箭头函数（ES2026 §15.2.1、§15.3.1 的
+  /// UniqueFormalParameters）。
   DuplicateParameter { name: String },
   /// 严格模式下用 `eval` 或 `arguments` 作绑定名。
   RestrictedBindingIdentifier { name: String },
@@ -150,6 +151,13 @@ pub enum ParseErrorKind {
   /// for-of 的左侧是标识符 `async`（ES2026 §14.7.5 的同一前瞻限制；tsc checker
   /// `checkGrammarForInOrForOfStatement` 的 TS1106）；位置是 `async`。
   ForOfLeftIsAsync,
+  /// 箭头函数的 `=>` 之前换行（ES2026 §15.3、§15.9 的 `[no LineTerminator here]`；tsc checker
+  /// `checkGrammarArrowFunction` 的 TS1200）；位置是 `=>`。
+  LineTerminatorBeforeArrow,
+  /// `=>` 之前的括号内容或 `async (…)` 的实参不能作箭头函数的参数，例如 `((a)) => 1`、
+  /// `(a.b) => 1`（ES2026 §15.3.1、§15.9.1：cover 必须覆盖 ArrowFormalParameters）；
+  /// 位置是那一项的起点。
+  InvalidArrowParameter,
 
   /// 输入用到了尚未实现的语法，合法与否未知。
   Unsupported(UnsupportedSyntax),
@@ -205,8 +213,8 @@ pub enum UnsupportedSyntax {
   Statement,
   /// 非严格代码中的 `"use strict"` 指令（ES2026 §11.2.1）：切换到严格模式尚未实现。
   UseStrictDirective,
-  /// `function*` 生成器声明。
-  GeneratorDeclaration,
+  /// `function*` 与 `async function*`：generator 声明或表达式。
+  Generator,
   /// 解构绑定模式，例如 `var {a} = b`。
   BindingPattern,
   /// catch 块中与 catch 参数同名的 `var` 声明：只有支持 Annex B.3.4 VariableStatements in
@@ -225,7 +233,7 @@ pub enum UnsupportedSyntax {
   ExpressionStart(TokenKind),
   /// 箭头函数，包括 async 箭头函数。
   ArrowFunction,
-  /// `async function` 表达式，包括 async generator。
+  /// 语句列表中的 `async function` 声明（ES2026 §15.8）。async 函数表达式已经支持。
   AsyncFunction,
   /// TypeScript 的 `as` 或 `satisfies` 表达式。
   TypeAssertion,
@@ -311,7 +319,7 @@ impl fmt::Display for ParseErrorKind {
         write!(f, "reserved word '{name}' cannot be used as an identifier")
       }
       Self::DuplicateParameter { name } => {
-        write!(f, "duplicate parameter name '{name}' in strict code")
+        write!(f, "duplicate parameter name '{name}'")
       }
       Self::RestrictedBindingIdentifier { name } => {
         write!(f, "'{name}' cannot be a binding name in strict code")
@@ -359,6 +367,8 @@ impl fmt::Display for ParseErrorKind {
       Self::ForOfLeftStartsWithLet => {
         f.write_str("the left-hand side of a 'for...of' statement cannot start with 'let'")
       }
+      Self::LineTerminatorBeforeArrow => f.write_str("line terminator not permitted before arrow"),
+      Self::InvalidArrowParameter => f.write_str("invalid arrow function parameter"),
       Self::ForOfLeftIsAsync => {
         f.write_str("the left-hand side of a 'for...of' statement may not be 'async'")
       }
@@ -390,7 +400,7 @@ impl fmt::Display for UnsupportedSyntax {
       Self::UseStrictDirective => {
         f.write_str("\"use strict\" directives in sloppy code are not supported yet")
       }
-      Self::GeneratorDeclaration => f.write_str("generator declarations are not supported yet"),
+      Self::Generator => f.write_str("generator functions are not supported yet"),
       Self::BindingPattern => f.write_str("destructuring patterns are not supported yet"),
       Self::CatchParameterVar => {
         f.write_str("`var` declarations that redeclare a catch parameter are not supported yet")
@@ -405,7 +415,7 @@ impl fmt::Display for UnsupportedSyntax {
         write!(f, "expressions starting with {found} are not supported yet")
       }
       Self::ArrowFunction => f.write_str("arrow functions are not supported yet"),
-      Self::AsyncFunction => f.write_str("async function expressions are not supported yet"),
+      Self::AsyncFunction => f.write_str("async function declarations are not supported yet"),
       Self::TypeAssertion => f.write_str("`as` and `satisfies` expressions are not supported yet"),
       Self::TypeAnnotation => f.write_str("type annotations are not supported yet"),
       Self::FunctionOverload => f.write_str("function overload signatures are not supported yet"),

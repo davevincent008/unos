@@ -7,6 +7,7 @@ mod diagnostics;
 mod early_errors;
 mod expressions;
 mod for_statement;
+mod functions;
 mod identifiers;
 mod js_wire;
 mod labels;

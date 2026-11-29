@@ -151,6 +151,7 @@ pub fn parse_with_options<'src, 'arena>(
     context: Context::initial(options),
     labels: Vec::new(),
     label_base: 0,
+    ambiguous_return_colon: u32::MAX,
     options,
     depth: 0,
   };
@@ -187,7 +188,7 @@ impl Context {
   /// `checkContextualIdentifier` 与 ast/utilities.go 的 `IsInTopLevelContext`）。
   const MODULE: Self = Self(1 << 5);
   /// `[Await]`（ES2026 §5.1.5 文法参数）：`await` 不能用作名称，可能开始 AwaitExpression。
-  /// 目前只在 Module 顶层设置，以后还有 async 函数体；普通函数的边界清除它。
+  /// 在 Module 顶层、async 函数体和 async 箭头函数中设置；普通函数和普通箭头函数的体清除它。
   const AWAIT: Self = Self(1 << 6);
   /// `[Yield]`：generator 函数体中 `yield` 不能用作名称。generator 尚未支持，目前从不设置。
   const YIELD: Self = Self(1 << 7);
@@ -272,6 +273,10 @@ struct Parser<'src, 'arena> {
   options: ParseOptions,
   /// 当前表达式与嵌套语句的层数，不超过 `options.max_nesting_depth`
   depth: u32,
+  /// TypeScript：条件表达式 `?` 分支中，可作箭头参数的 `( … )` 后紧跟的 `:` 的位置；没有时
+  /// 为 `u32::MAX`。这个 `:` 可能是返回类型注解，也可能结束 `?` 分支，由条件表达式在
+  /// 解析完 `:` 分支后检查。只在 TypeScript 的这种歧义里写入。
+  ambiguous_return_colon: u32,
 }
 
 impl<'src, 'arena> Parser<'src, 'arena> {
@@ -352,9 +357,14 @@ impl<'src, 'arena> Parser<'src, 'arena> {
   ///
   /// 这类词在 lexer 中仍是 `Ident`，由 parser 按位置判断。比较的是源码原文，
   /// 含转义的拼写（如 `interf\u0061ce`）不相等，因此不会被当成关键字。
+  ///
+  /// 先比较长度：大多数名称在这一步就被排除，不必切出源码切片（`&str` 切片要检查字符边界）。
+  #[inline]
   fn at_contextual_keyword(&self, word: &str) -> bool {
+    let span = self.current_token.span;
     self.current_token.kind == TokenKind::Ident
-      && self.ast.source_text(self.current_token.span) == word
+      && (span.end - span.start) as usize == word.len()
+      && self.ast.source_text(span) == word
   }
 
   /// 把 `list_scratch[top..]` 连续写入 extras，截断回 `top`，返回这段列表的范围。

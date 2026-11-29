@@ -103,11 +103,10 @@ fn bigint_literals() {
 fn expression_starts() {
   // ES2026 §13.2 PrimaryExpression. Each keyword or punctuator below starts a
   // valid expression in a Script.
-  use TokenKind::{Function, Import, LBrace, New, Slash, SlashEqual};
+  use TokenKind::{Import, LBrace, New, Slash, SlashEqual};
   let prefix = "var a = ";
   for (expression, kind) in [
     ("new B", New),
-    ("function () {}", Function),
     ("import('m')", Import),
     ("{}", LBrace),
     ("/x/", Slash),
@@ -135,97 +134,11 @@ fn expression_starts() {
 }
 
 #[test]
-fn arrow_functions() {
-  // ES2026 §15.3 ArrowFunction with an empty parameter list.
-  let source = "var a = () => 1;";
-  assert_current_error(source, at(source, ")"), UnsupportedSyntax::ArrowFunction);
-  // A single identifier parameter: `=>` follows a complete operand.
-  let source = "function f(a) { return a => a; }";
-  assert_current_error(
-    source,
-    at(source, "=>"),
-    UnsupportedSyntax::Operator(TokenKind::Arrow),
-  );
-}
-
-#[test]
-fn async_function_expressions() {
-  // ES2026 §15.8 AsyncFunctionExpression and §15.6 AsyncGeneratorExpression are
-  // PrimaryExpressions (§13.2), so they may also be operands. `++async function(){}.x`
-  // has a member expression as its operand.
-  for source in [
-    "var a = async function () {};",
-    "var a = async function* () {};",
-    "var a = 1, b = async function f() {};",
-    "var a = async/* 注释 */function () {};",
-    "var a = (async function () {});",
-    "function f() { return async function () {}; }",
-    "var a = 1 + async function () {};",
-    "var a = -async function () {};",
-    "var a = ++async function () {}.x;",
-  ] {
-    assert_current_error(
-      source,
-      source.rfind("function").unwrap(),
-      UnsupportedSyntax::AsyncFunction,
-    );
-  }
-}
-
-#[test]
-fn async_function_after_a_deep_right_spine() {
-  let prefix = format!("var a = {}async ", "1 ** ".repeat(200));
-  assert_current_error(
-    &format!("{prefix}function () {{}};"),
-    prefix.len(),
-    UnsupportedSyntax::AsyncFunction,
-  );
-}
-
-#[test]
-fn async_arrow_functions() {
-  // ES2026 §15.9 AsyncArrowFunction with an AsyncArrowBindingIdentifier. `yield` is a
-  // valid binding name in non-strict code outside generators (§13.1.1).
-  for (prefix, suffix) in [
-    ("var a = async ", "x => x;"),
-    ("var a = 1, b = async ", "x => x;"),
-    ("var a = async/* 注释 */", "x/**/=> x;"),
-    ("var a = (async ", "x => x);"),
-    ("function f() { return async ", "x => x; }"),
-    ("var a = async ", "async => async;"),
-    ("var a = async ", "yield => 1;"),
-    // ES2026 §14.6、§14.7.2、§14.7.3：`( Expression )` 中的 Expression 包含 AsyncArrowFunction。
-    ("if (async ", "x => x) {}"),
-    ("while (async ", "x => x) {}"),
-    ("do {} while (async ", "x => x)"),
-    ("var a = async ", r"\u0061 => 1;"),
-  ] {
-    assert_current_error(
-      &format!("{prefix}{suffix}"),
-      prefix.len(),
-      UnsupportedSyntax::ArrowFunction,
-    );
-  }
-  // CoverCallExpressionAndAsyncArrowHead parses as a call until `=>`.
-  for source in ["var a = async (x) => x;", "var a = async () => 1;"] {
-    assert_current_error(
-      source,
-      at(source, "=>"),
-      UnsupportedSyntax::Operator(TokenKind::Arrow),
-    );
-  }
-}
-
-#[test]
 fn generator_and_parameter_forms() {
-  // ES2026 §15.1 FormalParameters (trailing comma, initializers, patterns) and
-  // §15.5 GeneratorDeclaration.
+  // ES2026 §15.1 FormalParameters (trailing comma, initializers, patterns), §15.5
+  // GeneratorDeclaration and GeneratorExpression, and §15.6 AsyncGeneratorExpression.
   for (source, needle, syntax) in [
-    (
-      "function* g() {}",
-      "*",
-      UnsupportedSyntax::GeneratorDeclaration,
-    ),
+    ("function* g() {}", "*", UnsupportedSyntax::Generator),
     (
       "function f(a,) {}",
       ")",
@@ -237,6 +150,32 @@ fn generator_and_parameter_forms() {
       UnsupportedSyntax::Parameter(TokenKind::Equal),
     ),
     ("function f({a}) {}", "{", UnsupportedSyntax::BindingPattern),
+    (
+      "var g = function* () {};",
+      "*",
+      UnsupportedSyntax::Generator,
+    ),
+    (
+      "var g = async function* () {};",
+      "*",
+      UnsupportedSyntax::Generator,
+    ),
+    (
+      "var f = (a = 1) => a;",
+      "a = 1",
+      UnsupportedSyntax::Parameter(TokenKind::Equal),
+    ),
+    // ES2026 §15.8 AsyncFunctionBody 是 `[+Await]`：AwaitExpression 尚未支持。
+    (
+      "var f = async function () { await x; };",
+      "await",
+      UnsupportedSyntax::ExpressionStart(TokenKind::Await),
+    ),
+    (
+      "var f = async () => await x;",
+      "await",
+      UnsupportedSyntax::ExpressionStart(TokenKind::Await),
+    ),
   ] {
     assert_current_error(source, at(source, needle), syntax);
   }
@@ -436,7 +375,7 @@ fn statement_forms_next_to_expression_statements() {
     ("{ function f() {} }", 2, TopLevelStatement),
     ("function f() { function g() {} }", 15, Statement),
     ("function f() { { function g() {} } }", 17, Statement),
-    ("async function f() {}", 6, UnsupportedSyntax::AsyncFunction),
+    ("async function f() {}", 0, UnsupportedSyntax::AsyncFunction),
     ("using x = a;", 0, TopLevelStatement),
     ("await using x = a;", 0, TopLevelStatement),
   ] {

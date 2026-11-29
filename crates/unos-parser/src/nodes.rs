@@ -12,7 +12,7 @@
 //! - `wire/schema.rs`（仅测试）：README wire 表与 `js/read.mjs` 生成段的布局表
 //!
 //! 字段类型按 trait 分派编码和调试视图（`wire::WireField`、`ast_tree::TreeField`），
-//! 可用的类型有 `NodeId`、`Option<NodeId>`、`NodeRange`、`TextRef`、`f64`、`bool` 和
+//! 可用的类型有 `NodeId`、`Option<NodeId>`、`NodeRange`、`TextRef`、`f64`、`bool`、位标志 `FunctionFlags` 和
 //! `ast.rs` 里用 `wire_enum!` 声明的运算符与种类枚举。
 //!
 //! tag 编号是对外契约：已有编号不能修改或复用，新节点取下一个未用的编号。
@@ -208,6 +208,21 @@ macro_rules! for_each_node {
         left: NodeId,
         right: NodeId,
         body: NodeId,
+      },
+      /// `function name? (parameters) { body }`（ES2026 §15.2 FunctionExpression，§15.8
+      /// AsyncFunctionExpression）。`body` 是函数体的语句列表。
+      FunctionExpression = 43 {
+        name: Option<NodeId>,
+        parameters: NodeRange,
+        body: NodeRange,
+        flags: FunctionFlags,
+      },
+      /// `parameters => body`（ES2026 §15.3 ArrowFunction，§15.9 AsyncArrowFunction）。
+      /// `body` 是 `{ … }` 函数体对应的 BlockStatement，或表达式体本身。
+      ArrowFunctionExpression = 44 {
+        parameters: NodeRange,
+        body: NodeId,
+        flags: FunctionFlags,
       },
     }
   };

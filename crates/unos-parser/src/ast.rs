@@ -237,6 +237,65 @@ wire_enum! {
   }
 }
 
+/// 函数的布尔修饰符，打包为一个字节的位标志。
+///
+/// wire 中写作一个字的位掩码；各位的编号是对外契约，与 README 的 wire 表一致，
+/// `js/read.mjs` 的位名表由测试从 `FunctionFlags::WIRE_BITS` 生成。
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct FunctionFlags(u8);
+
+impl FunctionFlags {
+  /// 没有修饰符。
+  pub const NONE: Self = Self(0);
+  /// `async` 函数或 async 箭头函数。
+  pub const ASYNC: Self = Self(1);
+
+  /// 全部 `(位掩码, 名称)`，按位排列。
+  pub(crate) const WIRE_BITS: &[(u32, &str)] = &[(1, "async")];
+
+  #[inline]
+  #[must_use]
+  pub const fn with(self, other: Self) -> Self {
+    Self(self.0 | other.0)
+  }
+
+  #[inline]
+  #[must_use]
+  pub const fn contains(self, other: Self) -> bool {
+    self.0 & other.0 == other.0
+  }
+
+  /// 函数是否为 `async`。
+  #[inline]
+  #[must_use]
+  pub const fn is_async(self) -> bool {
+    self.contains(Self::ASYNC)
+  }
+
+  #[inline]
+  pub(crate) const fn wire_bits(self) -> u32 {
+    self.0 as u32
+  }
+}
+
+/// 打印已设置的位名，例如 `FunctionFlags[async]`。
+impl std::fmt::Debug for FunctionFlags {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str("FunctionFlags[")?;
+    let mut names = Self::WIRE_BITS
+      .iter()
+      .filter(|&&(bit, _)| self.wire_bits() & bit != 0)
+      .map(|&(_, name)| name);
+    if let Some(first) = names.next() {
+      f.write_str(first)?;
+      for name in names {
+        write!(f, " | {name}")?;
+      }
+    }
+    f.write_str("]")
+  }
+}
+
 /// 由 [`crate::nodes`] 的清单生成 [`NodeData`]。
 macro_rules! define_node_data {
   (
@@ -394,12 +453,6 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   pub fn children(&self, range: NodeRange) -> &[NodeId] {
     let s = range.start as usize;
     &self.extras[s..s + range.len as usize]
-  }
-
-  /// 最后加入的节点。只供诊断冷路径使用，由节点数算出，不另存字段。
-  pub(crate) fn last_node(&self) -> Option<NodeId> {
-    let index = self.node_data.len().checked_sub(1)?;
-    u32::try_from(index).ok().map(NodeId::new)
   }
 
   /// 添加节点数据、节点span信息

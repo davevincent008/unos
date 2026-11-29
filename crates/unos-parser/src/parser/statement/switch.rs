@@ -44,7 +44,7 @@ impl Parser<'_, '_> {
       let test = match keyword.kind {
         TokenKind::Case => {
           self.advance()?;
-          let test = self.expression()?;
+          let test = self.expression_before_colon()?;
           self.expect_after_expression(TokenKind::Colon)?;
           Some(test)
         }

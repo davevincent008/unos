@@ -96,8 +96,47 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
       text.push(')');
       text
     }
+    // `(=> (a b) body)`、`(async=> (a) body)`；`{ … }` 体写作 `{语句数}`。
+    NodeData::ArrowFunctionExpression {
+      parameters,
+      body,
+      flags,
+    } => {
+      let body = match ast.data(body) {
+        NodeData::BlockStatement { body } => format!("{{{}}}", ast.children(body).len()),
+        _ => shape(ast, body),
+      };
+      format!(
+        "({}=> ({}) {body})",
+        if flags.is_async() { "async" } else { "" },
+        shape_list(ast, ast.children(parameters)),
+      )
+    }
+    // `(function f (a b) {语句数})`、`(async function (a) {0})`。
+    NodeData::FunctionExpression {
+      name,
+      parameters,
+      body,
+      flags,
+    } => {
+      let name = name.map_or(String::new(), |name| format!("{} ", shape(ast, name)));
+      format!(
+        "({}function {name}({}) {{{}}})",
+        if flags.is_async() { "async " } else { "" },
+        shape_list(ast, ast.children(parameters)),
+        ast.children(body).len(),
+      )
+    }
     other => panic!("unexpected expression: {other:?}"),
   }
+}
+
+fn shape_list(ast: &Ast<'_, '_>, ids: &[NodeId]) -> String {
+  ids
+    .iter()
+    .map(|&id| shape(ast, id))
+    .collect::<Vec<_>>()
+    .join(" ")
 }
 
 fn assert_shapes(cases: &[(&str, &str)]) {
@@ -532,11 +571,14 @@ fn reports_expression_errors_at_the_relevant_token() {
     ("1/;", 2, ExpectedExpression),
     ("1**;", 3, ExpectedExpression),
     ("2**-;", 4, ExpectedExpression),
-    // `()` may start an arrow function such as `() => 1`.
+    // `()` is only an arrow parameter list (ES2026 §15.3), so `=>` must follow.
     (
       "();",
-      1,
-      ParseErrorKind::Unsupported(crate::UnsupportedSyntax::ArrowFunction),
+      2,
+      UnexpectedToken {
+        expected: TokenKind::Arrow,
+        found: TokenKind::Semi,
+      },
     ),
     ("(;", 1, ExpectedExpression),
     ("(1+);", 3, ExpectedExpression),

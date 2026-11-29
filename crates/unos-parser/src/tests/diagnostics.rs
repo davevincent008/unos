@@ -110,6 +110,7 @@ fn rejects_reserved_keyword_expression_fragments() {
   // literals. Keywords that start a valid expression in the full grammar (`this`,
   // `new`, ...) are tracked as unsupported in pending_support and checked
   // separately below. The unary keywords (ES2026 §13.5) need an operand.
+  // `function` starts a function expression; `return function;` fails at the missing `(`.
   let expression_starts = ["class", "function", "import", "new", "super", "this"];
   let unary_keywords = ["delete", "typeof", "void"];
   let prefix = "function f() { return ";
@@ -138,6 +139,20 @@ fn rejects_reserved_keyword_expression_fragments() {
     let source = format!("{prefix}{name}; }}");
     let arena = Bump::new();
     let error = parse(&source, &arena).unwrap_err();
+    if name == "function" {
+      assert_eq!(
+        (error.offset, error.kind),
+        (
+          prefix.len() + name.len(),
+          ParseErrorKind::UnexpectedToken {
+            expected: TokenKind::LParen,
+            found: TokenKind::Semi,
+          }
+        ),
+        "{source}"
+      );
+      continue;
+    }
     assert_eq!(error.offset, prefix.len(), "{source}");
     assert!(
       matches!(
@@ -186,7 +201,6 @@ fn async_names_that_start_no_async_function_are_syntax_errors() {
       ("var a = async + 1 ", "function () {};", Semi, Function),
       ("var a = b ", "function () {};", Semi, Function),
       ("var a = async ", "b;", Semi, Ident),
-      ("var a = async ", "if => 1;", Semi, TokenKind::If),
       ("var a = 1 + async ", "x => x;", Semi, Ident),
       ("var a = -async ", "x => x;", Semi, Ident),
       ("var a = async ", "x\n=> x;", Semi, Ident),
@@ -196,7 +210,9 @@ fn async_names_that_start_no_async_function_are_syntax_errors() {
       assert_unexpected(prefix, suffix, options, expected, found);
     }
   }
-  // ES2026 §13.1.1 and §15.9: names that cannot be the parameter in this context.
+  // ES2026 §13.1.1 and §15.9: names that cannot be the parameter in this context. `async`, a
+  // name and `=>` on one line can only be an async arrow function, so the name is checked as an
+  // AsyncArrowBindingIdentifier (`[+Await]`).
   let javascript = ParseOptions {
     language: Language::JavaScript,
     ..ParseOptions::default()
@@ -206,21 +222,33 @@ fn async_names_that_start_no_async_function_are_syntax_errors() {
     ..javascript
   };
   // TypeScript: binder.go (checkContextualIdentifier, checkStrictModeEvalOrArguments).
+  // parser.go `nextIsUnParenthesizedAsyncArrowFunction` only takes an identifier, so `async if`
+  // is not an arrow function there either; both modes reject the reserved word.
   let typescript = ParseOptions::default();
-  for (options, name, found) in [
-    (javascript, "await", TokenKind::Await),
-    (module, "await", TokenKind::Await),
-    (module, "eval", Ident),
-    (module, "yield", TokenKind::Yield),
-    (typescript, "eval", Ident),
-    (typescript, "yield", TokenKind::Yield),
+  let reserved = |name: &str| ParseErrorKind::ReservedWordAsIdentifier {
+    name: name.to_owned(),
+  };
+  let restricted = |name: &str| ParseErrorKind::RestrictedBindingIdentifier {
+    name: name.to_owned(),
+  };
+  for (options, name, kind) in [
+    (javascript, "await", reserved("await")),
+    (javascript, "if", reserved("if")),
+    (typescript, "if", reserved("if")),
+    (module, "await", reserved("await")),
+    (module, "eval", restricted("eval")),
+    (module, "yield", reserved("yield")),
+    (typescript, "eval", restricted("eval")),
+    (typescript, "yield", reserved("yield")),
   ] {
-    assert_unexpected(
-      "var a = async ",
-      &format!("{name} => 1;"),
-      options,
-      Semi,
-      found,
+    let prefix = "var a = async ";
+    let source = format!("{prefix}{name} => 1;");
+    let arena = Bump::new();
+    let error = parse_with_options(&source, &arena, options).unwrap_err();
+    assert_eq!(
+      (error.offset, error.kind),
+      (prefix.len(), kind),
+      "{source:?} {options:?}"
     );
   }
 }

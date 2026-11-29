@@ -2,7 +2,7 @@ use super::{
   Context, NameRole, ParseError, ParseErrorKind, Parser, SourceType, StatementList, TokenKind,
   UnsupportedSyntax, is_name_token, validate_name,
 };
-use crate::ast::{NodeData, NodeId, NodeRange};
+use crate::ast::{FunctionFlags, NodeData, NodeId, NodeRange};
 
 /// 检查参数重名时，不超过这个长度的参数列表逐对比较，更长的列表改用排序。
 ///
@@ -16,7 +16,7 @@ impl Parser<'_, '_> {
   pub(super) fn function_declaration(&mut self) -> Result<NodeId, ParseError> {
     let start = self.expect(TokenKind::Function)?.start;
     if self.current_token.kind == TokenKind::Star {
-      return Err(self.unsupported(UnsupportedSyntax::GeneratorDeclaration));
+      return Err(self.unsupported(UnsupportedSyntax::Generator));
     }
     // 函数名属于外层作用域，按外层的名称规则校验；参数和函数体在函数内的规则下解析。
     let name = self.identifier(NameRole::Binding)?;
@@ -27,7 +27,9 @@ impl Parser<'_, '_> {
     if self.current_token.kind == TokenKind::Less && self.is_ts() {
       return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
     }
-    let (parameters, body) = self.in_function(Self::parameters_and_body)?;
+    let (parameters, body) = self.in_function(FunctionFlags::NONE, |parser| {
+      parser.parameters_and_body(true)
+    })?;
     Ok(self.finish(
       start,
       NodeData::FunctionDeclaration {
@@ -38,9 +40,50 @@ impl Parser<'_, '_> {
     ))
   }
 
-  /// 在函数的名称规则下运行 `parse`，结束后恢复外层规则。
-  fn in_function<T>(
+  /// ES2026 §15.2 FunctionExpression 与 §15.8 AsyncFunctionExpression。当前 token 是 `function`，
+  /// `start` 是表达式的起点（`async` 或 `function`）。
+  ///
+  /// 名称只在函数自身的作用域中绑定，不声明到外层；它按函数内的上下文校验：普通函数表达式的
+  /// 名称是 `BindingIdentifier[~Yield, ~Await]`，async 函数表达式的是 `[~Yield, +Await]`，
+  /// 所以 `(function await() {})` 在 Script 中合法，`(async function await() {})` 不合法。
+  pub(super) fn function_expression(
     &mut self,
+    start: u32,
+    flags: FunctionFlags,
+  ) -> Result<NodeId, ParseError> {
+    self.expect(TokenKind::Function)?;
+    if self.current_token.kind == TokenKind::Star {
+      return Err(self.unsupported(UnsupportedSyntax::Generator));
+    }
+    let (name, parameters, body) = self.in_function(flags, |parser| {
+      let name = if is_name_token(parser.current_token.kind) {
+        Some(parser.identifier(NameRole::Binding)?)
+      } else {
+        None
+      };
+      // parser.go 的 `parseFunctionExpression` 调用 `parseTypeParameters`。
+      if parser.current_token.kind == TokenKind::Less && parser.is_ts() {
+        return Err(parser.unsupported(UnsupportedSyntax::TypeParameters));
+      }
+      let (parameters, body) = parser.parameters_and_body(false)?;
+      Ok((name, parameters, body))
+    })?;
+    Ok(self.finish(
+      start,
+      NodeData::FunctionExpression {
+        name,
+        parameters,
+        body,
+        flags,
+      },
+    ))
+  }
+
+  /// 在函数的名称规则下运行 `parse`，结束后恢复外层规则。`flags` 含 `async` 时函数体在
+  /// `[Await]` 中（ES2026 §15.8 AsyncFunctionBody、§15.9 AsyncConciseBody）。
+  pub(super) fn in_function<T>(
+    &mut self,
+    flags: FunctionFlags,
     parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
   ) -> Result<T, ParseError> {
     // 函数边界只保留严格模式与 JavaScript Module 两位，再设置 FUNCTION：
@@ -49,10 +92,13 @@ impl Parser<'_, '_> {
     // - 参数与函数体回到 `[+In]`；普通函数不在 `[Await]`、`[Yield]` 中。JavaScript Module 中
     //   `await` 仍是保留字（`Context::MODULE`），TypeScript 的函数内可以用作名称。
     // - 外层的标签不参与 §14.13.1 ContainsDuplicateLabels 的检查。
-    let inner = self
+    let mut inner = self
       .context
       .only(Context::STRICT.with(Context::MODULE))
       .with(Context::FUNCTION);
+    if flags.is_async() {
+      inner = inner.with(Context::AWAIT);
+    }
     let label_base = std::mem::replace(&mut self.label_base, self.labels.len());
     let result = self.with_context(inner, parse);
     self.label_base = label_base;
@@ -60,7 +106,13 @@ impl Parser<'_, '_> {
   }
 
   /// 解析 `(参数) { 函数体 }`，返回参数列表和函数体语句列表。
-  fn parameters_and_body(&mut self) -> Result<(NodeRange, NodeRange), ParseError> {
+  ///
+  /// `declaration` 为真时是函数声明：TypeScript 中没有函数体的重载签名只能是声明
+  /// （parser.go 的 `parseFunctionBlockOrSemicolon`）；函数表达式必须有函数体。
+  fn parameters_and_body(
+    &mut self,
+    declaration: bool,
+  ) -> Result<(NodeRange, NodeRange), ParseError> {
     self.expect(TokenKind::LParen)?;
     let typescript = self.is_ts();
     let top = self.list_scratch.len();
@@ -99,28 +151,35 @@ impl Parser<'_, '_> {
         // 返回类型注解
         TokenKind::Colon => return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation)),
         // 没有函数体的重载签名，分号也可以由换行或源码末尾自动插入
-        TokenKind::Semi | TokenKind::Eof => {
+        TokenKind::Semi | TokenKind::Eof if declaration => {
           return Err(self.unsupported(UnsupportedSyntax::FunctionOverload));
         }
-        kind if token.line_break_before && kind != TokenKind::LBrace => {
+        kind if declaration && token.line_break_before && kind != TokenKind::LBrace => {
           return Err(self.unsupported(UnsupportedSyntax::FunctionOverload));
         }
         _ => {}
       }
     }
     self.expect(TokenKind::LBrace)?;
-    // 参数名按 var 名进入函数作用域：函数体的词法名不能与之同名（ES2026 §15.2.1）。
+    let body = self.function_body(parameters)?;
+    Ok((parameters, body))
+  }
+
+  /// `{` 之后的函数体，直到并消费 `}`，返回语句列表。函数声明、函数表达式和箭头函数的
+  /// `{ … }` 体共用。
+  ///
+  /// 参数名按 var 名进入函数作用域：函数体的词法名不能与之同名（ES2026 §15.2.1、§15.3.1）。
+  pub(super) fn function_body(&mut self, parameters: NodeRange) -> Result<NodeRange, ParseError> {
     let scope = self.enter_scope();
     for i in 0..self.ast.children(parameters).len() {
       let parameter = self.ast.children(parameters)[i];
       self.declare(parameter, false);
     }
-    // 参数列表已截断回 top，函数体从同一位置开始收集。
+    let top = self.list_scratch.len();
     self.statement_list(StatementList::FunctionBody)?;
     self.exit_function_scope(scope)?;
     self.expect(TokenKind::RBrace)?;
-    let body = self.flush_list(top);
-    Ok((parameters, body))
+    Ok(self.flush_list(top))
   }
 
   /// 严格模式代码中，参数列表 `list_scratch[top..]` 不能有重名（ES2026 §15.2.1 把
@@ -129,7 +188,7 @@ impl Parser<'_, '_> {
   /// 不超过 [`SHORT_PARAMETER_LIST`] 个参数时逐对比较，更长的列表按名称排序后比较相邻项，
   /// 避免逐对比较的二次复杂度。排序在 `list_scratch` 末尾的一份副本上进行，检查完截断回原长度，
   /// 不另外分配内存。有多组重名时报告源码中最早出现的第二个同名参数。
-  fn check_duplicate_parameters(&mut self, top: usize) -> Result<(), ParseError> {
+  pub(super) fn check_duplicate_parameters(&mut self, top: usize) -> Result<(), ParseError> {
     let ast = &self.ast;
     let name = |id: NodeId| ast.identifier_name(id);
     let params = &self.list_scratch[top..];

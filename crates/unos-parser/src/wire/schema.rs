@@ -3,8 +3,8 @@
 
 use super::{WireField, WireTag};
 use crate::ast::{
-  AssignmentOp, BinaryOp, KeywordTypeKind, NodeId, NodeRange, TextRef, UnaryOp, UpdateOp,
-  VariableKind,
+  AssignmentOp, BinaryOp, FunctionFlags, KeywordTypeKind, NodeId, NodeRange, TextRef, UnaryOp,
+  UpdateOp, VariableKind,
 };
 use std::fmt::Write;
 
@@ -23,6 +23,11 @@ pub(crate) enum FieldKind {
   F64,
   /// `0` 或 `1`。
   Bool,
+  /// 位掩码，各位的名称见 `bits`。
+  Flags {
+    name: &'static str,
+    bits: &'static [(u32, &'static str)],
+  },
   /// 一个 `wire_enum!` 枚举的编码。
   Enum {
     name: &'static str,
@@ -74,7 +79,9 @@ impl NodeLayout {
           words.push(format!("{name}_low"));
           words.push(format!("{name}_high"));
         }
-        FieldKind::Bool | FieldKind::Enum { .. } => words.push(name.to_owned()),
+        FieldKind::Bool | FieldKind::Flags { .. } | FieldKind::Enum { .. } => {
+          words.push(name.to_owned());
+        }
       }
     }
     format!("[{}]", words.join(", "))
@@ -87,12 +94,18 @@ pub(crate) fn javascript_tables() -> String {
 
   // 每个枚举只输出一次，按首次出现的顺序
   let mut enums: Vec<(&str, &[(u32, &str)])> = Vec::new();
+  let mut flags: Vec<(&str, &[(u32, &str)])> = Vec::new();
   for layout in LAYOUT {
     for &(_, kind) in layout.fields {
       if let FieldKind::Enum { name, codes } = kind
         && !enums.iter().any(|&(seen, _)| seen == name)
       {
         enums.push((name, codes));
+      }
+      if let FieldKind::Flags { name, bits } = kind
+        && !flags.iter().any(|&(seen, _)| seen == name)
+      {
+        flags.push((name, bits));
       }
     }
   }
@@ -106,11 +119,22 @@ pub(crate) fn javascript_tables() -> String {
     out.push_str("    }),\n");
   }
   out.push_str("});\n");
+  out.push_str("// Bit names by mask for each flags field kind.\n");
+  out.push_str("const FLAGS = Object.freeze({\n");
+  for (name, bits) in flags {
+    writeln!(out, "    {name}: Object.freeze([").unwrap();
+    for &(bit, symbol) in bits {
+      writeln!(out, "        [{bit}, {symbol:?}],").unwrap();
+    }
+    out.push_str("    ]),\n");
+  }
+  out.push_str("});\n");
 
   out.push_str(concat!(
     "// LAYOUT[tag] = [name, ...fields]; each field is [name, kind] where kind is \"node\",\n",
     "// \"node?\" (0xFFFFFFFF when absent), \"list\" ([start, count] in extras), \"text\"\n",
-    "// ([origin, start, byte_length]), \"f64\" (two words, low first), \"bool\", or an ENUMS key.\n",
+    "// ([origin, start, byte_length]), \"f64\" (two words, low first), \"bool\", a FLAGS key\n",
+    "// (one bit-mask word), or an ENUMS key.\n",
   ));
   out.push_str("const LAYOUT = Object.freeze({\n");
   for layout in LAYOUT {
@@ -125,7 +149,7 @@ pub(crate) fn javascript_tables() -> String {
           FieldKind::Text => "text",
           FieldKind::F64 => "f64",
           FieldKind::Bool => "bool",
-          FieldKind::Enum { name, .. } => name,
+          FieldKind::Flags { name, .. } | FieldKind::Enum { name, .. } => name,
         };
         format!("[{name:?}, {kind:?}]")
       })

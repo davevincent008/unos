@@ -84,6 +84,14 @@ pub fn build_workloads() -> Vec<Workload> {
     "for (x.y of z) ; for (;;) break;\n",
   )
   .repeat(10_000);
+  // 箭头函数与函数表达式：`(` 与 `async` 在赋值层先按 cover 解析，看到 `=>` 后把各项改作参数；
+  // 没有 `=>` 的括号表达式和 `async(…)` 调用走同一入口。JavaScript 对箭头参数总是查重，
+  // TypeScript 不查，用同一输入对照。
+  let arrows = concat!(
+    "var f = (a, b) => a + b, g = x => { return x; }, h = async (y) => y, k = async z => z;\n",
+    "var m = function (a) { return (a); }, n = async function named() {}, p = (q, r) * async(s);\n",
+  )
+  .repeat(10_000);
   vec![
     Workload {
       name: "arithmetic-js",
@@ -262,6 +270,16 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "relational-ts",
       source: relational,
+      options: typescript,
+    },
+    Workload {
+      name: "arrows-js",
+      source: arrows.clone(),
+      options: javascript,
+    },
+    Workload {
+      name: "arrows-ts",
+      source: arrows,
       options: typescript,
     },
   ]

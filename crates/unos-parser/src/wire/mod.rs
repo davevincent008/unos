@@ -19,8 +19,8 @@ mod tests;
 
 pub(crate) use self::wire_tag::WireTag;
 use crate::ast::{
-  AssignmentOp, Ast, BinaryOp, KeywordTypeKind, NodeData, NodeId, NodeRange, TextRef, UnaryOp,
-  UpdateOp, VariableKind,
+  AssignmentOp, Ast, BinaryOp, FunctionFlags, KeywordTypeKind, NodeData, NodeId, NodeRange,
+  TextRef, UnaryOp, UpdateOp, VariableKind,
 };
 use std::collections::TryReserveError;
 use std::error::Error;
@@ -197,6 +197,20 @@ impl WireField for bool {
   #[inline]
   fn encode(self, payload: &mut [u32; PAYLOAD_WORDS], at: usize) {
     payload[at] = u32::from(self);
+  }
+}
+
+/// 位标志写入一个字的位掩码。
+impl WireField for FunctionFlags {
+  const WORDS: usize = 1;
+  #[cfg(test)]
+  const KIND: schema::FieldKind = schema::FieldKind::Flags {
+    name: "FunctionFlags",
+    bits: FunctionFlags::WIRE_BITS,
+  };
+  #[inline]
+  fn encode(self, payload: &mut [u32; PAYLOAD_WORDS], at: usize) {
+    payload[at] = self.wire_bits();
   }
 }
 

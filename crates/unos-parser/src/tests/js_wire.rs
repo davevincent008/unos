@@ -721,8 +721,12 @@ fn javascript_reads_every_wire_tag() {
     "  return ++width + width++ + --height + height--;\n",
     "}\n",
   );
-  // `with` is a syntax error in strict code, so it lives in a separate sloppy JavaScript Script.
-  let sloppy_source = "with (shape) area();\n";
+  // `with` is a syntax error in strict code, so it lives in a separate sloppy JavaScript Script,
+  // together with function expressions and arrow functions (both bodies and both flag values).
+  let sloppy_source = concat!(
+    "with (shape) area();\n",
+    "var f = function named(a) { return async x => x; }, g = async function () {}, h = () => {};\n",
+  );
   let arena = Bump::new();
   let ast = parse(source, &arena).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
@@ -764,6 +768,28 @@ fn javascript_reads_every_wire_tag() {
       "    ExpressionStatement\n",
       "      CallExpression\n",
       "        Identifier(\"area\")\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"f\")\n",
+      "      FunctionExpression(none)\n",
+      "        name:\n",
+      "          Identifier(\"named\")\n",
+      "        parameters:\n",
+      "          Identifier(\"a\")\n",
+      "        body:\n",
+      "          ReturnStatement\n",
+      "            ArrowFunctionExpression(async)\n",
+      "              Identifier(\"x\")\n",
+      "              Identifier(\"x\")\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"g\")\n",
+      "      FunctionExpression(async)\n",
+      "        parameters:\n",
+      "        body:\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"h\")\n",
+      "      ArrowFunctionExpression(none)\n",
+      "        BlockStatement\n",
     )
   );
 

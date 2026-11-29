@@ -110,9 +110,16 @@ const ENUMS = Object.freeze({
         16: ">>>=",
     }),
 });
+// Bit names by mask for each flags field kind.
+const FLAGS = Object.freeze({
+    FunctionFlags: Object.freeze([
+        [1, "async"],
+    ]),
+});
 // LAYOUT[tag] = [name, ...fields]; each field is [name, kind] where kind is "node",
 // "node?" (0xFFFFFFFF when absent), "list" ([start, count] in extras), "text"
-// ([origin, start, byte_length]), "f64" (two words, low first), "bool", or an ENUMS key.
+// ([origin, start, byte_length]), "f64" (two words, low first), "bool", a FLAGS key
+// (one bit-mask word), or an ENUMS key.
 const LAYOUT = Object.freeze({
     1: ["Program", ["statements", "list"]],
     2: ["FunctionDeclaration", ["name", "node"], ["parameters", "list"], ["body", "list"]],
@@ -156,6 +163,8 @@ const LAYOUT = Object.freeze({
     40: ["ForStatement", ["init", "node?"], ["test", "node?"], ["update", "node?"], ["body", "node"]],
     41: ["ForInStatement", ["left", "node"], ["right", "node"], ["body", "node"]],
     42: ["ForOfStatement", ["left", "node"], ["right", "node"], ["body", "node"]],
+    43: ["FunctionExpression", ["name", "node?"], ["parameters", "list"], ["body", "list"], ["flags", "FunctionFlags"]],
+    44: ["ArrowFunctionExpression", ["parameters", "list"], ["body", "node"], ["flags", "FunctionFlags"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;
@@ -215,6 +224,18 @@ function enumName(kind, code) {
     return name;
 }
 
+// Names of the set bits joined with ` | `, or `none`; unknown bits are an error.
+function flagNames(kind, mask) {
+    const names = [];
+    let known = 0;
+    for (const [bit, name] of FLAGS[kind]) {
+        known |= bit;
+        if (mask & bit) names.push(name);
+    }
+    if ((mask & ~known) !== 0) throw new Error(`unknown ${kind} bits ${mask}`);
+    return names.length === 0 ? "none" : names.join(" | ");
+}
+
 // Words each field kind occupies; enum kinds take one word.
 const WORDS = { node: 1, "node?": 1, list: 2, text: 3, f64: 2, bool: 1 };
 const CHILD_KINDS = new Set(["node", "node?", "list"]);
@@ -268,6 +289,8 @@ function walk(id, depth = 0) {
             const value = field(id, at);
             if (value > 1) throw new Error(`invalid boolean ${value}`);
             scalars.push(String(value === 1));
+        } else if (Object.hasOwn(FLAGS, kind)) {
+            scalars.push(flagNames(kind, field(id, at)));
         } else {
             scalars.push(enumName(kind, field(id, at)));
         }

@@ -494,64 +494,32 @@ fn right_nested_assignments_and_conditionals_count_nesting_depth() {
 }
 
 #[test]
-fn arrow_functions_after_new_operators_are_pending() {
-  // ES2026 §15.3 ArrowFunction：箭头函数的参数可能先被解析成括号中的逗号或赋值表达式。
-  // `(a, b,)` 只能是 CoverParenthesizedExpressionAndArrowParameterList 的箭头参数形式。
+fn arrow_and_function_expressions_in_assignment_positions() {
+  // ES2026 §13.15 AssignmentExpression 包含 ArrowFunction 与 AsyncArrowFunction（§15.3、§15.9），
+  // §13.2 PrimaryExpression 包含 FunctionExpression 与 AsyncFunctionExpression（§15.2、§15.8）。
+  // 箭头参数先按括号中的逗号或赋值表达式解析；`(a, b,)` 只能是
+  // CoverParenthesizedExpressionAndArrowParameterList 的箭头参数形式。
   for language in BOTH {
-    for (source, needle, syntax) in [
-      (
-        "x = a => a;",
-        "=>",
-        UnsupportedSyntax::Operator(TokenKind::Arrow),
-      ),
-      (
-        "x = (a, b) => a;",
-        "=>",
-        UnsupportedSyntax::Operator(TokenKind::Arrow),
-      ),
-      (
-        "x = (a = 1, b) => a;",
-        "=>",
-        UnsupportedSyntax::Operator(TokenKind::Arrow),
-      ),
-      ("x = (a, b,) => a;", ")", UnsupportedSyntax::ArrowFunction),
-      (
-        "x = async (a = 1) => a;",
-        "=>",
-        UnsupportedSyntax::Operator(TokenKind::Arrow),
-      ),
-      (
-        "x = async function () {};",
-        "async",
-        UnsupportedSyntax::AsyncFunction,
-      ),
-      (
-        "a, async function () {};",
-        "async",
-        UnsupportedSyntax::AsyncFunction,
-      ),
-      (
-        "x ? y : async function () {};",
-        "async",
-        UnsupportedSyntax::AsyncFunction,
-      ),
-      (
-        "x = async y => y;",
-        "async",
-        UnsupportedSyntax::ArrowFunction,
-      ),
-      (
-        "a ? b : async y => y;",
-        "async",
-        UnsupportedSyntax::ArrowFunction,
-      ),
+    for source in [
+      "x = a => a;",
+      "x = (a, b) => a;",
+      "x = (a, b,) => a;",
+      "x = async function () {};",
+      "a, async function () {};",
+      "x ? y : async function () {};",
+      "x = async y => y;",
+      "a ? b : async y => y;",
     ] {
-      let offset = if needle == "async" {
-        at(source, "async") + "async ".len()
-      } else {
-        at(source, needle)
-      };
-      assert_unsupported(source, offset, syntax, options(language));
+      assert_parses(source, options(language));
+    }
+    // 默认值参数（ES2026 §15.1 FormalParameters 的 Initializer）尚未支持，位置是那一项。
+    for source in ["x = (a = 1, b) => a;", "x = async (a = 1) => a;"] {
+      assert_unsupported(
+        source,
+        at(source, "a = 1"),
+        UnsupportedSyntax::Parameter(TokenKind::Equal),
+        options(language),
+      );
     }
   }
 }
@@ -644,31 +612,47 @@ fn typescript_optional_parameters_are_pending() {
     (
       "var f = (a, b: number) => a;",
       ":",
-      UnsupportedSyntax::ArrowFunction,
+      UnsupportedSyntax::TypeAnnotation,
     ),
     (
       "var f = (a, b): number => a;",
       ":",
-      UnsupportedSyntax::ArrowFunction,
+      UnsupportedSyntax::TypeAnnotation,
     ),
     (
       "var f = (a = 1): number => a;",
       ":",
-      UnsupportedSyntax::ArrowFunction,
+      UnsupportedSyntax::TypeAnnotation,
     ),
     (
       "x = (a): number => a;",
       ":",
-      UnsupportedSyntax::ArrowFunction,
+      UnsupportedSyntax::TypeAnnotation,
     ),
     (
       "x, (a): number => a;",
       ":",
-      UnsupportedSyntax::ArrowFunction,
+      UnsupportedSyntax::TypeAnnotation,
     ),
   ] {
     assert_unsupported(source, at(source, needle), syntax, typescript);
   }
   // `a ? b : c` 和括号中的条件仍是条件表达式。
   assert_parses("var f = (a ? b : c); x = (a) ? (b) : c;", typescript);
+  // `?` 分支和 `case` 的测试表达式之后本来就跟着 `:`：parser.go 的
+  // `parseConditionalExpressionRest` 以 `allowReturnTypeInArrowFunction = false` 解析 `?` 分支，
+  // `case (a):` 的箭头试探因 `:` 之后不是类型加 `=>` 而回退为括号表达式。
+  assert_parses(
+    "x = a ? (b) : c; x = a ? b ? (c) : (d) : e; switch (x) { case (a): break; }",
+    typescript,
+  );
+  // `?` 分支中 `(b)` 后的 `:` 也可能是返回类型注解：箭头函数之后紧跟 `:` 时 tsc 接受它
+  // （`parseParenthesizedArrowFunctionExpression`）。回溯检查点与类型解析实现之前报尚未支持。
+  let source = "x = a ? (b): string => b : c;";
+  assert_unsupported(
+    source,
+    source.rfind(':').unwrap(),
+    UnsupportedSyntax::TypeAnnotation,
+    typescript,
+  );
 }
