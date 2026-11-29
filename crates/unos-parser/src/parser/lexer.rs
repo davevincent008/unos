@@ -32,10 +32,6 @@ pub(super) struct Lexer<'src> {
   html_comments: bool,
 }
 
-fn is_line_terminator(ch: char) -> bool {
-  matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
-}
-
 /// `ch` 在完整语法中可以开始 token，但当前 lexer 还不能扫描；`next` 是它后面的字符。
 ///
 /// 其余字符不能开始任何 token，报告 [`ParseErrorKind::InvalidCharacter`]。`@` 在 ES2026 中
@@ -61,6 +57,43 @@ fn is_whitespace(ch: char) -> bool {
     '\t' | '\u{000B}' | '\u{000C}' | ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'
       ..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
   )
+}
+
+/// ASCII 字节分类位：可开始标识符（`A-Za-z$_`）。
+const ID_START: u8 = 1;
+/// ASCII 字节分类位：可继续标识符（`A-Za-z0-9$_`）。
+const ID_PART: u8 = 2;
+
+/// 256 项字节分类表，热循环里一次查表代替多次范围比较。`>= 0x80` 的字节一律为 0，
+/// 由调用方落入 UTF-8 慢路径。
+static BYTE_CLASS: [u8; 256] = {
+  let mut table = [0u8; 256];
+  let mut byte: u8 = 0;
+  while byte < 0x80 {
+    if byte.is_ascii_alphabetic() || byte == b'$' || byte == b'_' {
+      table[byte as usize] = ID_START | ID_PART;
+    } else if byte.is_ascii_digit() {
+      table[byte as usize] = ID_PART;
+    }
+    byte += 1;
+  }
+  table
+};
+
+#[inline]
+fn is_ascii_id_start(byte: u8) -> bool {
+  BYTE_CLASS[byte as usize] & ID_START != 0
+}
+
+#[inline]
+fn is_ascii_id_part(byte: u8) -> bool {
+  BYTE_CLASS[byte as usize] & ID_PART != 0
+}
+
+/// `bytes[at..]` 是否以 LS（U+2028，`E2 80 A8`）或 PS（U+2029，`E2 80 A9`）开头。
+#[inline]
+fn is_ls_or_ps(bytes: &[u8], at: usize) -> bool {
+  matches!(bytes.get(at..at + 3), Some([0xE2, 0x80, 0xA8 | 0xA9]))
 }
 
 impl<'src> Lexer<'src> {
@@ -135,67 +168,137 @@ impl<'src> Lexer<'src> {
     }
   }
 
+  /// 跳过空白、行终止符和注释，返回其中是否有行终止符。
+  ///
+  /// 按字节分派：ASCII 空白、换行与 `//`、`/*` 注释主体都在字节循环里跳过；只有非 ASCII
+  /// 字节才解码成 `char`，判断是否为 Unicode 空白（ES2026 §12.2）或 LS、PS（§12.3）。
   fn skip_trivia(&mut self) -> Result<bool, ParseError> {
+    let bytes = self.source.as_bytes();
     let mut line_break = false;
 
     loop {
-      if self.consume_line_terminator() {
-        line_break = true;
-        continue;
-      }
+      let Some(&byte) = bytes.get(self.cursor) else {
+        return Ok(line_break);
+      };
 
-      if self.peek().is_some_and(is_whitespace) {
-        self.bump();
-        continue;
-      }
-
-      let tail = &self.source[self.cursor..];
-
-      if tail.starts_with("//") || (self.cursor == 0 && tail.starts_with("#!")) {
-        self.cursor += 2;
-
-        while self.peek().is_some_and(|ch| !is_line_terminator(ch)) {
-          self.bump();
+      match byte {
+        b' ' | b'\t' | 0x0B | 0x0C => self.cursor += 1,
+        // `\r\n` 按两个字节分别跳过，对 `line_break` 的结果相同
+        b'\n' | b'\r' => {
+          line_break = true;
+          self.cursor += 1;
         }
-
-        continue;
-      }
-
-      if tail.starts_with("/*") {
-        let start = self.cursor;
-        self.cursor += 2;
-
-        loop {
-          if self.source[self.cursor..].starts_with("*/") {
+        b'/' => match bytes.get(self.cursor + 1) {
+          Some(b'/') => {
             self.cursor += 2;
-            break;
+            self.skip_line_comment();
           }
-
-          if self.cursor == self.source.len() {
-            return Err(ParseError {
-              offset: start,
-              kind: ParseErrorKind::UnterminatedBlockComment,
-            });
-          }
-
+          Some(b'*') => line_break |= self.skip_block_comment()?,
+          _ => return Ok(line_break),
+        },
+        b'#' if self.cursor == 0 && bytes.get(1) == Some(&b'!') => {
+          self.cursor = 2;
+          self.skip_line_comment();
+        }
+        0x00..=0x7F => return Ok(line_break),
+        _ => {
           if self.consume_line_terminator() {
             line_break = true;
-          } else {
+          } else if self.peek().is_some_and(is_whitespace) {
             self.bump();
+          } else {
+            return Ok(line_break);
           }
         }
-
-        continue;
       }
-
-      return Ok(line_break);
     }
   }
 
-  /// 识别标识符
-  fn scan_identifier(&mut self) -> Result<(TokenKind, bool), ParseError> {
+  /// 跳过单行注释主体，游标停在行终止符（不消费）或源码末尾。
+  ///
+  /// 行终止符里只有 LS、PS 不是 ASCII，它们的 UTF-8 编码都以 `E2` 开头，所以只需在
+  /// `\n`、`\r`、`E2` 三种字节上停下来细看，其余字节（含其他非 ASCII 字符）整段跳过。
+  #[inline]
+  fn skip_line_comment(&mut self) {
+    let bytes = self.source.as_bytes();
+    let mut at = self.cursor;
+    while let Some(offset) = bytes[at..]
+      .iter()
+      .position(|&byte| matches!(byte, b'\n' | b'\r' | 0xE2))
+    {
+      at += offset;
+      if bytes[at] != 0xE2 || is_ls_or_ps(bytes, at) {
+        self.cursor = at;
+        return;
+      }
+      at += 1;
+    }
+    self.cursor = bytes.len();
+  }
+
+  /// 跳过 `/* … */`，游标须指向 `/*`；返回注释内是否有行终止符。
+  ///
+  /// 先找行终止符或 `*`；一旦确认有换行，后面只需找 `*/`。
+  fn skip_block_comment(&mut self) -> Result<bool, ParseError> {
+    let bytes = self.source.as_bytes();
     let start = self.cursor;
-    let mut first = true;
+    let mut at = start + 2;
+    let mut line_break = false;
+
+    while let Some(offset) = bytes[at..]
+      .iter()
+      .position(|&byte| byte == b'*' || (!line_break && matches!(byte, b'\n' | b'\r' | 0xE2)))
+    {
+      at += offset;
+      match bytes[at] {
+        b'*' if bytes.get(at + 1) == Some(&b'/') => {
+          self.cursor = at + 2;
+          return Ok(line_break);
+        }
+        b'\n' | b'\r' => line_break = true,
+        0xE2 => line_break = is_ls_or_ps(bytes, at),
+        _ => {}
+      }
+      at += 1;
+    }
+
+    Err(ParseError {
+      offset: start,
+      kind: ParseErrorKind::UnterminatedBlockComment,
+    })
+  }
+
+  /// 识别标识符
+  ///
+  /// 快路径：纯 ASCII 名称在字节循环里扫完并查关键字；遇到 `\` 或非 ASCII 字节才从该处
+  /// 落入逐 `char` 的慢路径，已扫过的 ASCII 前缀不再重扫。
+  #[inline]
+  fn scan_identifier(&mut self) -> Result<(TokenKind, bool), ParseError> {
+    let bytes = self.source.as_bytes();
+    let start = self.cursor;
+    let mut end = start;
+    if bytes.get(end).copied().is_some_and(is_ascii_id_start) {
+      end += 1;
+      while bytes.get(end).copied().is_some_and(is_ascii_id_part) {
+        end += 1;
+      }
+      if bytes
+        .get(end)
+        .is_none_or(|&byte| byte < 0x80 && byte != b'\\')
+      {
+        self.cursor = end;
+        let kind = keyword_kind(&self.source[start..end]).unwrap_or(TokenKind::Ident);
+        return Ok((kind, false));
+      }
+    }
+    self.cursor = end;
+    self.scan_identifier_slow(start)
+  }
+
+  /// 标识符的慢路径：从游标处继续，逐 `char` 处理 Unicode 字符和 `\u` 转义。
+  #[inline(never)]
+  fn scan_identifier_slow(&mut self, start: usize) -> Result<(TokenKind, bool), ParseError> {
+    let mut first = self.cursor == start;
     // 是否包含了转义字符 '\'
     let mut contains_escape = false;
 
@@ -417,7 +520,7 @@ impl<'src> Lexer<'src> {
     // 记录当前位置
     let start = self.cursor;
 
-    let Some(ch) = self.peek() else {
+    let Some(&byte) = self.source.as_bytes().get(start) else {
       return Ok(Token {
         kind: TokenKind::Eof,
         span: Span::from_source_offsets(start, start),
@@ -425,169 +528,176 @@ impl<'src> Lexer<'src> {
         contains_escape: false,
       });
     };
-    // 先看看能不能识别成标识符
-    let (kind, contains_escape) = if can_start_identifier(ch) {
-      self.scan_identifier()?
+    // ASCII 首字节直接查表，不解码；非 ASCII 才解码成 `char`
+    let ch = if byte < 0x80 {
+      char::from(byte)
     } else {
-      // 其他情况，尝试识别：数字、字符串、标点符号等
-      self.bump();
-      let mut contains_escape = false;
-      // 运算符按最长匹配切分。`/` 和 `/=` 按 InputElementDiv 切分成 DivPunctuator（ES2026 §12、§12.8）；
-      // 它们出现在表达式开头时是正则字面量，由 parser 决定是否重新扫描（对应 tsc scanner.go 的
-      // Scan 与 ReScanSlashToken）。`//`、`/*` 已在 skip_trivia 中作为注释消费。
-      let kind = match ch {
-        '(' => TokenKind::LParen,
-        ')' => TokenKind::RParen,
-        '{' => TokenKind::LBrace,
-        '}' => TokenKind::RBrace,
-        ',' => TokenKind::Comma,
-        ';' => TokenKind::Semi,
-        ':' => TokenKind::Colon,
-        '[' => TokenKind::LBracket,
-        ']' => TokenKind::RBracket,
-        // `.5` 是小数（ES2026 §12.9.3 DecimalLiteral）；`...` 是展开运算符，尚未支持
-        '.' if self.peek_byte().is_some_and(|byte| byte.is_ascii_digit()) => {
-          // 对数字 token，`contains_escape` 表示原文含数字分隔符
-          contains_escape = self.scan_number(start, b'.')?;
-          TokenKind::Number
-        }
-        '.' if self.source[self.cursor..].starts_with("..") => {
-          return Err(ParseError {
-            offset: start,
-            kind: ParseErrorKind::Unsupported(UnsupportedSyntax::Character('.')),
-          });
-        }
-        '.' => TokenKind::Dot,
-        '=' if self.take_ascii(b'>') => TokenKind::Arrow,
-        '=' if self.take_ascii(b'=') => {
-          if self.take_ascii(b'=') {
-            TokenKind::EqualEqualEqual
-          } else {
-            TokenKind::EqualEqual
+      self.peek().unwrap_or_default()
+    };
+    // 先看看能不能识别成标识符
+    let (kind, contains_escape) =
+      if is_ascii_id_start(byte) || byte == b'\\' || (byte >= 0x80 && can_start_identifier(ch)) {
+        self.scan_identifier()?
+      } else {
+        // 其他情况，尝试识别：数字、字符串、标点符号等
+        self.cursor += ch.len_utf8();
+        let mut contains_escape = false;
+        // 运算符按最长匹配切分。`/` 和 `/=` 按 InputElementDiv 切分成 DivPunctuator（ES2026 §12、§12.8）；
+        // 它们出现在表达式开头时是正则字面量，由 parser 决定是否重新扫描（对应 tsc scanner.go 的
+        // Scan 与 ReScanSlashToken）。`//`、`/*` 已在 skip_trivia 中作为注释消费。
+        let kind = match ch {
+          '(' => TokenKind::LParen,
+          ')' => TokenKind::RParen,
+          '{' => TokenKind::LBrace,
+          '}' => TokenKind::RBrace,
+          ',' => TokenKind::Comma,
+          ';' => TokenKind::Semi,
+          ':' => TokenKind::Colon,
+          '[' => TokenKind::LBracket,
+          ']' => TokenKind::RBracket,
+          // `.5` 是小数（ES2026 §12.9.3 DecimalLiteral）；`...` 是展开运算符，尚未支持
+          '.' if self.peek_byte().is_some_and(|byte| byte.is_ascii_digit()) => {
+            // 对数字 token，`contains_escape` 表示原文含数字分隔符
+            contains_escape = self.scan_number(start, b'.')?;
+            TokenKind::Number
           }
-        }
-        '=' => TokenKind::Equal,
-        // 第一个 `+` 已读走，这里尝试消费紧跟的第二个 `+`。
-        '+' if self.take_ascii(b'+') => TokenKind::PlusPlus,
-        '+' if self.take_ascii(b'=') => TokenKind::PlusEqual,
-        '+' => TokenKind::Plus,
-        '-' if self.take_ascii(b'-') => {
-          // 行首的 `-->` 是注释（ES2026 Annex B.1.1），不是 `--` 和 `>`
-          if line_break_before && self.html_comments && self.peek() == Some('>') {
+          '.' if self.source[self.cursor..].starts_with("..") => {
+            return Err(ParseError {
+              offset: start,
+              kind: ParseErrorKind::Unsupported(UnsupportedSyntax::Character('.')),
+            });
+          }
+          '.' => TokenKind::Dot,
+          '=' if self.take_ascii(b'>') => TokenKind::Arrow,
+          '=' if self.take_ascii(b'=') => {
+            if self.take_ascii(b'=') {
+              TokenKind::EqualEqualEqual
+            } else {
+              TokenKind::EqualEqual
+            }
+          }
+          '=' => TokenKind::Equal,
+          // 第一个 `+` 已读走，这里尝试消费紧跟的第二个 `+`。
+          '+' if self.take_ascii(b'+') => TokenKind::PlusPlus,
+          '+' if self.take_ascii(b'=') => TokenKind::PlusEqual,
+          '+' => TokenKind::Plus,
+          '-' if self.take_ascii(b'-') => {
+            // 行首的 `-->` 是注释（ES2026 Annex B.1.1），不是 `--` 和 `>`
+            if line_break_before && self.html_comments && self.peek() == Some('>') {
+              return Err(ParseError {
+                offset: start,
+                kind: ParseErrorKind::Unsupported(UnsupportedSyntax::HtmlLikeComment),
+              });
+            }
+            TokenKind::MinusMinus
+          }
+          '-' if self.take_ascii(b'=') => TokenKind::MinusEqual,
+          '-' => TokenKind::Minus,
+          '*' if self.take_ascii(b'*') => {
+            if self.take_ascii(b'=') {
+              TokenKind::StarStarEqual
+            } else {
+              TokenKind::StarStar
+            }
+          }
+          '*' if self.take_ascii(b'=') => TokenKind::StarEqual,
+          '*' => TokenKind::Star,
+          '/' if self.take_ascii(b'=') => TokenKind::SlashEqual,
+          '/' => TokenKind::Slash,
+          '%' if self.take_ascii(b'=') => TokenKind::PercentEqual,
+          '%' => TokenKind::Percent,
+          '&' if self.take_ascii(b'&') => {
+            if self.take_ascii(b'=') {
+              TokenKind::AmpersandAmpersandEqual
+            } else {
+              TokenKind::AmpersandAmpersand
+            }
+          }
+          '&' if self.take_ascii(b'=') => TokenKind::AmpersandEqual,
+          '&' => TokenKind::Ampersand,
+          '|' if self.take_ascii(b'|') => {
+            if self.take_ascii(b'=') {
+              TokenKind::PipePipeEqual
+            } else {
+              TokenKind::PipePipe
+            }
+          }
+          '|' if self.take_ascii(b'=') => TokenKind::PipeEqual,
+          '|' => TokenKind::Pipe,
+          '^' if self.take_ascii(b'=') => TokenKind::CaretEqual,
+          '^' => TokenKind::Caret,
+          '!' if self.take_ascii(b'=') => {
+            if self.take_ascii(b'=') {
+              TokenKind::BangEqualEqual
+            } else {
+              TokenKind::BangEqual
+            }
+          }
+          '!' => TokenKind::Bang,
+          '~' => TokenKind::Tilde,
+          '?' if self.take_ascii(b'?') => {
+            if self.take_ascii(b'=') {
+              TokenKind::QuestionQuestionEqual
+            } else {
+              TokenKind::QuestionQuestion
+            }
+          }
+          // ES2026 §12.8 OptionalChainingPunctuator :: `?.` [lookahead ∉ DecimalDigit]：
+          // `a?.5:1` 是条件表达式 `a ? .5 : 1`。
+          '?'
+            if self.source.as_bytes().get(self.cursor) == Some(&b'.')
+              && !self
+                .source
+                .as_bytes()
+                .get(self.cursor + 1)
+                .is_some_and(u8::is_ascii_digit) =>
+          {
+            self.cursor += 1;
+            TokenKind::QuestionDot
+          }
+          '?' => TokenKind::Question,
+          '<' if self.take_ascii(b'<') => {
+            if self.take_ascii(b'=') {
+              TokenKind::LessLessEqual
+            } else {
+              TokenKind::LessLess
+            }
+          }
+          '<' if self.take_ascii(b'=') => TokenKind::LessEqual,
+          // ES2026 Annex B.1.1 SingleLineHTMLOpenComment：Script 中任意位置的 `<!--` 开始注释。
+          // 最长匹配先取 `<<`，所以 `a<<!--b` 是 `<<` 后接 `!`、`--`。
+          '<' if self.html_comments && self.source[self.cursor..].starts_with("!--") => {
             return Err(ParseError {
               offset: start,
               kind: ParseErrorKind::Unsupported(UnsupportedSyntax::HtmlLikeComment),
             });
           }
-          TokenKind::MinusMinus
-        }
-        '-' if self.take_ascii(b'=') => TokenKind::MinusEqual,
-        '-' => TokenKind::Minus,
-        '*' if self.take_ascii(b'*') => {
-          if self.take_ascii(b'=') {
-            TokenKind::StarStarEqual
-          } else {
-            TokenKind::StarStar
+          '<' => TokenKind::Less,
+          // `>=`、`>>` 等由 parser 驱动重新扫描，见 `rescan_greater_than`。
+          '>' => TokenKind::Greater,
+          '0'..='9' => {
+            // 对数字 token，`contains_escape` 表示原文含数字分隔符
+            contains_escape = self.scan_number(start, ch as u8)?;
+            TokenKind::Number
           }
-        }
-        '*' if self.take_ascii(b'=') => TokenKind::StarEqual,
-        '*' => TokenKind::Star,
-        '/' if self.take_ascii(b'=') => TokenKind::SlashEqual,
-        '/' => TokenKind::Slash,
-        '%' if self.take_ascii(b'=') => TokenKind::PercentEqual,
-        '%' => TokenKind::Percent,
-        '&' if self.take_ascii(b'&') => {
-          if self.take_ascii(b'=') {
-            TokenKind::AmpersandAmpersandEqual
-          } else {
-            TokenKind::AmpersandAmpersand
+          '\'' | '"' => {
+            contains_escape = self.scan_string(ch as u8)?;
+            TokenKind::String
           }
-        }
-        '&' if self.take_ascii(b'=') => TokenKind::AmpersandEqual,
-        '&' => TokenKind::Ampersand,
-        '|' if self.take_ascii(b'|') => {
-          if self.take_ascii(b'=') {
-            TokenKind::PipePipeEqual
-          } else {
-            TokenKind::PipePipe
+          _ => {
+            return Err(ParseError {
+              offset: start,
+              kind: if starts_unsupported_token(ch, self.peek()) {
+                ParseErrorKind::Unsupported(UnsupportedSyntax::Character(ch))
+              } else {
+                ParseErrorKind::InvalidCharacter { character: ch }
+              },
+            });
           }
-        }
-        '|' if self.take_ascii(b'=') => TokenKind::PipeEqual,
-        '|' => TokenKind::Pipe,
-        '^' if self.take_ascii(b'=') => TokenKind::CaretEqual,
-        '^' => TokenKind::Caret,
-        '!' if self.take_ascii(b'=') => {
-          if self.take_ascii(b'=') {
-            TokenKind::BangEqualEqual
-          } else {
-            TokenKind::BangEqual
-          }
-        }
-        '!' => TokenKind::Bang,
-        '~' => TokenKind::Tilde,
-        '?' if self.take_ascii(b'?') => {
-          if self.take_ascii(b'=') {
-            TokenKind::QuestionQuestionEqual
-          } else {
-            TokenKind::QuestionQuestion
-          }
-        }
-        // ES2026 §12.8 OptionalChainingPunctuator :: `?.` [lookahead ∉ DecimalDigit]：
-        // `a?.5:1` 是条件表达式 `a ? .5 : 1`。
-        '?'
-          if self.source.as_bytes().get(self.cursor) == Some(&b'.')
-            && !self
-              .source
-              .as_bytes()
-              .get(self.cursor + 1)
-              .is_some_and(u8::is_ascii_digit) =>
-        {
-          self.cursor += 1;
-          TokenKind::QuestionDot
-        }
-        '?' => TokenKind::Question,
-        '<' if self.take_ascii(b'<') => {
-          if self.take_ascii(b'=') {
-            TokenKind::LessLessEqual
-          } else {
-            TokenKind::LessLess
-          }
-        }
-        '<' if self.take_ascii(b'=') => TokenKind::LessEqual,
-        // ES2026 Annex B.1.1 SingleLineHTMLOpenComment：Script 中任意位置的 `<!--` 开始注释。
-        // 最长匹配先取 `<<`，所以 `a<<!--b` 是 `<<` 后接 `!`、`--`。
-        '<' if self.html_comments && self.source[self.cursor..].starts_with("!--") => {
-          return Err(ParseError {
-            offset: start,
-            kind: ParseErrorKind::Unsupported(UnsupportedSyntax::HtmlLikeComment),
-          });
-        }
-        '<' => TokenKind::Less,
-        // `>=`、`>>` 等由 parser 驱动重新扫描，见 `rescan_greater_than`。
-        '>' => TokenKind::Greater,
-        '0'..='9' => {
-          // 对数字 token，`contains_escape` 表示原文含数字分隔符
-          contains_escape = self.scan_number(start, ch as u8)?;
-          TokenKind::Number
-        }
-        '\'' | '"' => {
-          contains_escape = self.scan_string(ch as u8)?;
-          TokenKind::String
-        }
-        _ => {
-          return Err(ParseError {
-            offset: start,
-            kind: if starts_unsupported_token(ch, self.peek()) {
-              ParseErrorKind::Unsupported(UnsupportedSyntax::Character(ch))
-            } else {
-              ParseErrorKind::InvalidCharacter { character: ch }
-            },
-          });
-        }
-      };
+        };
 
-      (kind, contains_escape)
-    };
+        (kind, contains_escape)
+      };
 
     Ok(Token {
       kind,
