@@ -264,24 +264,60 @@ pub(super) fn validate_name(
   let reserved = match name {
     "await" => context.await_reserved(),
     "yield" => strict || context.contains(Context::YIELD),
-    "implements" | "interface" | "let" | "package" | "private" | "protected" | "public"
-    | "static" => strict,
     _ => keyword_kind(name).is_some(),
   };
 
   if reserved {
-    return Err(ParseErrorKind::ReservedWordAsIdentifier {
-      name: name.to_owned(),
-    });
+    return Err(reserved_word_error(name));
   }
 
-  if strict && role == NameRole::Binding && matches!(name, "eval" | "arguments") {
-    return Err(ParseErrorKind::RestrictedBindingIdentifier {
-      name: name.to_owned(),
-    });
+  if strict {
+    return validate_strict_name(name, role);
   }
 
   Ok(())
+}
+
+/// 校验 lexer 产出的、不含转义的 `Ident` token 的原文，结果与 [`validate_name`] 相同。
+///
+/// lexer 已对这类名称查过关键字表（见 `Lexer::scan_identifier`）：kind 为 `Ident` 说明原文不是
+/// ReservedWord，`await`、`yield` 也各有自己的 kind，所以这里不再查表。剩下的只有严格模式的限制；
+/// 非严格代码中任何这类名称都合法，直接返回。含转义的名称、关键字 token 和从 AST 节点取回的
+/// 名称仍走 [`validate_name`]。
+///
+/// `name` 只在严格模式下才取：非严格代码的热路径连原文切片都不需要。
+#[inline]
+pub(super) fn validate_unescaped_ident<'a>(
+  name: impl FnOnce() -> &'a str,
+  role: NameRole,
+  context: Context,
+) -> Result<(), ParseErrorKind> {
+  if role == NameRole::IdentifierName || !context.contains(Context::STRICT) {
+    return Ok(());
+  }
+  validate_strict_name(name(), role)
+}
+
+/// 严格模式额外保留的词（ES2026 §13.1.1），以及绑定名不能是 `eval`、`arguments`。
+#[inline]
+fn validate_strict_name(name: &str, role: NameRole) -> Result<(), ParseErrorKind> {
+  match name {
+    "implements" | "interface" | "let" | "package" | "private" | "protected" | "public"
+    | "static" => Err(reserved_word_error(name)),
+    "eval" | "arguments" if role == NameRole::Binding => {
+      Err(ParseErrorKind::RestrictedBindingIdentifier {
+        name: name.to_owned(),
+      })
+    }
+    _ => Ok(()),
+  }
+}
+
+#[cold]
+fn reserved_word_error(name: &str) -> ParseErrorKind {
+  ParseErrorKind::ReservedWordAsIdentifier {
+    name: name.to_owned(),
+  }
 }
 
 #[cfg(test)]

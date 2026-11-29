@@ -133,3 +133,59 @@ fn only_identifiers_and_keywords_are_name_tokens() {
     assert!(!is_name_token(kind), "{kind:?}");
   }
 }
+
+/// `validate_unescaped_ident` 省去关键字查表，对 lexer 会产出 `Ident` 的名称（不在关键字表中）
+/// 必须与 `validate_name` 给出完全相同的结果。
+#[test]
+fn unescaped_ident_validation_matches_validate_name() {
+  let sloppy = Context::default();
+  let contexts = [
+    sloppy,
+    sloppy.with(Context::STRICT),
+    Context::STRICT.with(Context::AWAIT).with(Context::MODULE),
+    sloppy.with(Context::AWAIT),
+    sloppy.with(Context::YIELD),
+    sloppy.with(Context::STRICT).with(Context::YIELD),
+  ];
+  let roles = [
+    NameRole::IdentifierName,
+    NameRole::Binding,
+    NameRole::TypeBinding,
+    NameRole::Reference,
+  ];
+  let names = [
+    "a",
+    "implements",
+    "interface",
+    "let",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "static",
+    "eval",
+    "arguments",
+    "as",
+    "async",
+    "of",
+    "get",
+    "set",
+    "type",
+    "awaitx",
+    "yields",
+    "lets",
+    "evals",
+  ];
+  for name in names {
+    assert_eq!(keyword_kind(name), None, "{name} is a keyword token");
+    for context in contexts {
+      for role in roles {
+        assert_eq!(
+          validate_unescaped_ident(|| name, role, context),
+          validate_name(name, role, context),
+          "{name} {role:?} {context:?}"
+        );
+      }
+    }
+  }
+}
