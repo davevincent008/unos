@@ -28,7 +28,7 @@ pub(super) enum Operand {
   NotCover,
 }
 
-impl Parser<'_, '_> {
+impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 赋值层的第一个操作数：`(` 与未转义的 `async` 可能开始箭头函数，其余返回
   /// [`Operand::NotCover`]，由调用方交给 [`Self::prefix`]。成功路径上只多一次 token 种类比较；
   /// `async` 先比较长度再比较原文。

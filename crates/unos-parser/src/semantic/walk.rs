@@ -1,0 +1,391 @@
+use super::model::{Builder, ScopeKind, Semantic};
+use crate::ast::{Ast, NodeData, NodeId, NodeRange, VariableKind};
+use crate::parser::scope::{Declarations, ScopeMark};
+use crate::{ParseError, SourceType, syntax::Parsed};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Role {
+  Use,
+  Var,
+  Lexical,
+  Parameter,
+  CatchName,
+  LocalName,
+  Type,
+}
+
+#[derive(Clone, Copy)]
+enum Body {
+  Statements(NodeRange),
+  Arrow(NodeId),
+}
+
+enum Event<'tree> {
+  Node(NodeId, Role),
+  List(&'tree [NodeId], Role),
+  Enter(NodeId, ScopeKind),
+  Body(NodeId, Body),
+  Exit,
+}
+
+struct Frame {
+  kind: ScopeKind,
+  mark: ScopeMark,
+  catch_name: Option<NodeId>,
+}
+
+struct Walk<'tree, 'src, 'arena, const CHECK: bool, const MODEL: bool> {
+  ast: &'tree Ast<'src, 'arena>,
+  module: bool,
+  todo: Vec<Event<'tree>>,
+  scopes: Vec<Frame>,
+  declarations: Declarations,
+  model: Builder<'tree>,
+}
+
+pub(super) fn run<const CHECK: bool, const MODEL: bool>(
+  parsed: &Parsed<'_, '_>,
+) -> Result<Semantic, ParseError> {
+  let ast = parsed.ast();
+  let mut walk = Walk::<CHECK, MODEL> {
+    ast,
+    module: parsed.options.source_type == SourceType::Module,
+    todo: vec![Event::Node(ast.root(), Role::Use)],
+    scopes: Vec::new(),
+    declarations: Declarations::default(),
+    model: Builder::default(),
+  };
+  while let Some(event) = walk.todo.pop() {
+    match event {
+      Event::Node(id, role) => walk.visit(id, role),
+      Event::List(items, role) => {
+        if let Some((&first, rest)) = items.split_first() {
+          if !rest.is_empty() {
+            walk.todo.push(Event::List(rest, role));
+          }
+          walk.visit(first, role);
+        }
+      }
+      Event::Enter(id, kind) => walk.enter(id, kind, None),
+      Event::Body(id, body) => {
+        walk.enter(id, ScopeKind::FunctionBody, None);
+        walk.todo.push(Event::Exit);
+        match body {
+          Body::Statements(range) => walk.list(range, Role::Use),
+          Body::Arrow(body) => match ast.data(body) {
+            NodeData::BlockStatement { body } => walk.list(body, Role::Use),
+            _ => walk.node(body),
+          },
+        }
+      }
+      Event::Exit => walk.exit()?,
+    }
+  }
+  Ok(if MODEL {
+    walk.model.finish(ast)
+  } else {
+    Semantic::default()
+  })
+}
+
+impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MODEL> {
+  fn node(&mut self, id: NodeId) {
+    self.todo.push(Event::Node(id, Role::Use));
+  }
+  fn optional(&mut self, id: Option<NodeId>) {
+    if let Some(id) = id {
+      self.node(id);
+    }
+  }
+  fn list(&mut self, r: NodeRange, role: Role) {
+    self.todo.push(Event::List(self.ast.children(r), role));
+  }
+  fn enter(&mut self, id: NodeId, kind: ScopeKind, catch_name: Option<NodeId>) {
+    if CHECK {
+      self.scopes.push(Frame {
+        kind,
+        mark: self.declarations.enter_scope(),
+        catch_name,
+      });
+    }
+    if MODEL {
+      self.model.enter(id, kind);
+    }
+  }
+  fn exit(&mut self) -> Result<(), ParseError> {
+    if MODEL {
+      self.model.exit();
+    }
+    if CHECK {
+      let frame = self.scopes.pop().expect("each scope has an enter event");
+      match frame.kind {
+        ScopeKind::Program | ScopeKind::Function | ScopeKind::Arrow => self
+          .declarations
+          .exit_function_scope(self.ast, frame.mark)?,
+        ScopeKind::Block | ScopeKind::For | ScopeKind::Switch | ScopeKind::Catch => {
+          if let Some(param) = frame.catch_name {
+            self
+              .declarations
+              .exit_catch_scope(self.ast, frame.mark, param)?;
+          } else {
+            self.declarations.exit_block_scope(self.ast, frame.mark)?;
+          }
+        }
+        ScopeKind::FunctionName
+        | ScopeKind::FunctionBody
+        | ScopeKind::CatchBody
+        | ScopeKind::With => {}
+      }
+    }
+    Ok(())
+  }
+  fn name(&mut self, id: NodeId, role: Role) {
+    if CHECK {
+      match role {
+        Role::Lexical => self.declarations.declare(self.ast, id, true),
+        Role::Var | Role::Parameter => self.declarations.declare(self.ast, id, false),
+        _ => {}
+      }
+    }
+    if MODEL {
+      self.model.name(id, role, self.ast.identifier_name(id));
+    }
+  }
+  fn function(&mut self, id: NodeId, kind: ScopeKind, parameters: NodeRange, body: Body) {
+    self.enter(id, kind, None);
+    self.todo.push(Event::Exit);
+    self.todo.push(Event::Body(id, body));
+    self.list(parameters, Role::Parameter);
+  }
+  fn for_scope(&mut self, id: NodeId, init: Option<NodeId>) {
+    if init.is_some_and(|n| {
+      matches!(
+        self.ast.data(n),
+        NodeData::VariableDeclaration {
+          kind: VariableKind::Let | VariableKind::Const,
+          ..
+        }
+      )
+    }) {
+      self.enter(id, ScopeKind::For, None);
+      self.todo.push(Event::Exit);
+    }
+  }
+  // 按语法位置区分名称角色。工作栈逆序入栈，访问顺序与源码一致。
+  fn visit(&mut self, id: NodeId, role: Role) {
+    use NodeData::*;
+    match self.ast.data(id) {
+      Program { statements } => {
+        self.enter(id, ScopeKind::Program, None);
+        self.todo.push(Event::Exit);
+        self.list(statements, Role::Use);
+      }
+      Identifier { .. } => self.name(id, role),
+      FunctionDeclaration {
+        name,
+        parameters,
+        body,
+      } => {
+        self.name(
+          name,
+          if self.module {
+            Role::Lexical
+          } else {
+            Role::Var
+          },
+        );
+        self.function(id, ScopeKind::Function, parameters, Body::Statements(body));
+      }
+      FunctionExpression {
+        name,
+        parameters,
+        body,
+        ..
+      } => {
+        if let Some(name) = name {
+          self.enter(id, ScopeKind::FunctionName, None);
+          self.name(name, Role::LocalName);
+          self.todo.push(Event::Exit);
+        }
+        self.function(id, ScopeKind::Function, parameters, Body::Statements(body));
+      }
+      ArrowFunctionExpression {
+        parameters, body, ..
+      } => self.function(id, ScopeKind::Arrow, parameters, Body::Arrow(body)),
+      VariableDeclaration { kind, declarations } => self.list(
+        declarations,
+        if kind == VariableKind::Var {
+          Role::Var
+        } else {
+          Role::Lexical
+        },
+      ),
+      VariableDeclarator {
+        binding,
+        initializer,
+      } => {
+        self.optional(initializer);
+        self.todo.push(Event::Node(binding, role));
+      }
+      BlockStatement { body } => {
+        self.enter(id, ScopeKind::Block, None);
+        self.todo.push(Event::Exit);
+        self.list(body, Role::Use);
+      }
+      ForStatement {
+        init,
+        test,
+        update,
+        body,
+      } => {
+        self.for_scope(id, init);
+        self.node(body);
+        self.optional(update);
+        self.optional(test);
+        self.optional(init);
+      }
+      ForInStatement { left, right, body } | ForOfStatement { left, right, body } => {
+        self.for_scope(id, Some(left));
+        self.node(body);
+        self.node(right);
+        self.node(left);
+      }
+      SwitchStatement {
+        discriminant,
+        cases,
+      } => {
+        self.todo.push(Event::Exit);
+        self.list(cases, Role::Use);
+        self.todo.push(Event::Enter(id, ScopeKind::Switch));
+        self.node(discriminant);
+      }
+      SwitchCase { test, consequent } => {
+        self.list(consequent, Role::Use);
+        self.optional(test);
+      }
+      TryStatement {
+        block,
+        handler,
+        finalizer,
+      } => {
+        self.optional(finalizer);
+        self.optional(handler);
+        self.node(block);
+      }
+      CatchClause {
+        param: Some(param),
+        body,
+      } => {
+        let simple = matches!(self.ast.data(param), Identifier { .. });
+        self.enter(id, ScopeKind::Catch, simple.then_some(param));
+        self.todo.push(Event::Exit);
+        let BlockStatement { body: statements } = self.ast.data(body) else {
+          unreachable!("catch body is a block")
+        };
+        self.todo.push(Event::Exit);
+        self.list(statements, Role::Use);
+        self.todo.push(Event::Enter(body, ScopeKind::CatchBody));
+        self.todo.push(Event::Node(
+          param,
+          if simple {
+            Role::CatchName
+          } else {
+            Role::Lexical
+          },
+        ));
+      }
+      CatchClause { param: None, body } => self.node(body),
+      WithStatement { object, body } => {
+        self.todo.push(Event::Exit);
+        self.node(body);
+        self.todo.push(Event::Enter(id, ScopeKind::With));
+        self.node(object);
+      }
+      InterfaceDeclaration { name, .. } => self.name(name, Role::Type),
+      ExpressionStatement { expression } | ParenthesizedExpression { expression } => {
+        self.node(expression)
+      }
+      ReturnStatement { argument } => self.optional(argument),
+      UnaryExpression { argument, .. }
+      | UpdateExpression { argument, .. }
+      | ThrowStatement { argument }
+      | SpreadElement { argument } => self.node(argument),
+      BinaryExpression { left, right, .. } | AssignmentExpression { left, right, .. } => {
+        self.node(right);
+        self.node(left);
+      }
+      ComputedMemberExpression { object, property } => {
+        self.node(property);
+        self.node(object);
+      }
+      StaticMemberExpression { object, .. } => self.node(object),
+      CallExpression { callee, arguments } => {
+        self.list(arguments, Role::Use);
+        self.node(callee);
+      }
+      ConditionalExpression {
+        test,
+        consequent,
+        alternate,
+      } => {
+        self.node(alternate);
+        self.node(consequent);
+        self.node(test);
+      }
+      IfStatement {
+        test,
+        consequent,
+        alternate,
+      } => {
+        self.optional(alternate);
+        self.node(consequent);
+        self.node(test);
+      }
+      WhileStatement { test, body } => {
+        self.node(body);
+        self.node(test);
+      }
+      DoWhileStatement { body, test } => {
+        self.node(test);
+        self.node(body);
+      }
+      LabeledStatement { body, .. } => self.node(body),
+      ArrayExpression { elements } | ArrayPattern { elements } => self.list(elements, role),
+      ObjectExpression { properties } | ObjectPattern { properties } => self.list(properties, role),
+      RestElement { argument } => self.todo.push(Event::Node(argument, role)),
+      AssignmentPattern { left, right } => {
+        if MODEL && role == Role::Parameter {
+          self.model.parameter_expression();
+        }
+        self.node(right);
+        self.todo.push(Event::Node(left, role));
+      }
+      Property {
+        key,
+        value,
+        computed,
+        ..
+      } => {
+        self.todo.push(Event::Node(value, role));
+        if computed {
+          if MODEL && role == Role::Parameter {
+            self.model.parameter_expression();
+          }
+          self.node(key);
+        }
+      }
+      SequenceExpression { expressions } => self.list(expressions, Role::Use),
+      StringLiteral { .. }
+      | NumberLiteral { .. }
+      | BooleanLiteral { .. }
+      | NullLiteral
+      | KeywordType { .. }
+      | PropertySignature { .. }
+      | Elision
+      | EmptyStatement
+      | DebuggerStatement
+      | BreakStatement { .. }
+      | ContinueStatement { .. } => {}
+    }
+  }
+}

@@ -3,7 +3,7 @@ use crate::parser::{
   Context, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
 };
 
-impl Parser<'_, '_> {
+impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ES2026 §14.7.4 ForStatement 与 §14.7.5 ForInOfStatement。
   ///
   /// 头部第一项是 `var`/`let`/`const` 声明或 `[~In]` 表达式，之后的 `in`、`of` 或 `;` 决定

@@ -1,5 +1,7 @@
 //! `bench_parse` 与 CodSpeed 基准（`crates/unos-bench/benches/parse.rs`）共用的固定输入。
 
+pub mod stages;
+
 use unos_parser::{Language, ParseOptions, SourceType};
 
 pub struct Workload {

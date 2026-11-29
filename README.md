@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/davevincent008/unos/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/davevincent008/unos/actions/workflows/ci.yml)
 
-A Rust lexer, parser, and AST experiment targeting JavaScript and TypeScript. The long-term goal is a complete JavaScript and TypeScript parser, including JSX/TSX and TypeScript declaration files, with performance comparable to [Yuku](https://yuku.fyi/parser/ast/). The parser supports the JavaScript subset below and top-level TypeScript interfaces with required primitive properties. Same-machine comparisons with Yuku measure native parsing and wire encoding separately on syntax supported by both parsers.
+A Rust lexer, parser, and AST experiment targeting JavaScript and TypeScript. The long-term goal is a complete JavaScript and TypeScript parser, including JSX/TSX and TypeScript declaration files, with performance comparable to [Yuku](https://yuku.fyi/parser/ast/). The parser supports the JavaScript subset below and top-level TypeScript interfaces with required primitive properties. Performance comparisons use the syntax subset shared by both parsers.
 
 ## Workspace and library
 
@@ -38,6 +38,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 The source and arena must outlive the AST. `Ast::node_count()` returns the number of AST nodes; even an empty source produces a `Program` root node. Both packages currently disable publishing to crates.io.
 
 `parse` and `ParseOptions::default()` select TypeScript mode and the Script goal. To use JavaScript mode, set `ParseOptions::language` to `Language::JavaScript` and call `parse_with_options`; set `ParseOptions::source_type` to `SourceType::Module` to parse Module code.
+
+### Parsing and semantic analysis
+
+Use `syntax::parse(source, &arena, options)` when you need an AST. The returned `Parsed` retains the language and Script/Module mode. Call `.ast()` to borrow the tree for traversal or wire encoding. Syntax parsing still checks the grammar, strict parameter lists and control-flow context. JavaScript declaration conflicts such as `let x; let x;` are checked separately.
+
+| Entry point | Result |
+|---|---|
+| `parse`, `parse_with_options` | AST with the existing first-error diagnostics, including JS declaration conflicts, in one parsing pass |
+| `semantic::check(&parsed)` | First deferred scope diagnostic, including its UTF-8 byte offset |
+| `semantic::analyze(&parsed, AnalyzeOptions::default().with_check(check))` | File-local scopes and name bindings. Enabling `check` also reports the deferred diagnostics during the same AST walk |
+
+`Semantic::name(node)` distinguishes an explicit declaration, implicit function `arguments`, an unresolved name, and a lookup through `with`. Type and value names are separate. Static property names and labels do not create variable references. Run `cargo run --release --locked -p unos --example bench_parse -- --stages` to measure each stage on a prebuilt tree and each path from source. The output includes retained AST arena and model capacities. CodSpeed tracks stage instruction counts independently.
 
 ## Run the demo and tests
 

@@ -127,7 +127,39 @@
 - [ ] JavaScript、TypeScript、JSX/TSX、声明文件四条线各自的规则覆盖率与上游通过率统计，并清空全部 pending 测试
 - [ ] 性能基线与对标：随新语法扩充 `bench_parse` workload（含大文件与复杂语法），在 GitHub CI（Callgrind `Ir`、交替采样耗时、Arena 内存）持续跟踪，并独立计量原生解析、wire 编码与 JS 读取，与 Yuku 进行等工作量对比
 
+### 按调用方需要拆分 parse、semantic.check 和 semantic.analyze
+
+三个入口已实现。只取 AST 的调用方可使用 `syntax::parse`，需要原有首错顺序的调用方继续使用一遍检查的根入口。
+
+**性能基线。** 在 `5607ddf` 上，同机 Linux ARM64、Rust 1.100.0 release、Callgrind 3.24.0，24 个固定 JS 场景共 20,831,696 字节。临时关闭 JS 声明名记录与查重后，总解析 Ir 从 2,492,796,652 降到 2,405,465,131（−3.50%）。`functions-mjs`（2 万个不同名函数）降 15.38%，`lexical-js` 降 10.03%，`literals-js` 降 6.19%。严格形参查重仍执行，24 份合法输入的 wire 逐字节相同。这组数据只估计移走声明名工作的收益。补回独立检查后的总成本要另测。
+
+| 入口 | 输入、产物和诊断 | 调用示例 |
+|---|---|---|
+| `syntax::parse` | 源码、arena、解析选项 → AST 及其语言模式和 Script/Module 信息。保留词法、文法、依赖解析现场的早期错误及实现上限诊断。成功取得 AST 后可继续运行任一语义阶段。 | 格式化、语法树遍历 |
+| `semantic::check` | 接收已解析的树，只运行迁出的作用域规则，返回首个结构化诊断及 UTF-8 字节位置。作用域暂存可复用，检查完成后释放。 | 需要判定源码语法合法性的调用方、Test262 |
+| `semantic::analyze` | 接收同一棵树，按需产出单文件作用域、声明、引用及其绑定关系，通过 `NodeId` 查询。显式启用检查时，在建模的同一次遍历中报告与 `check` 相同的诊断。 | 查找引用、识别变量遮蔽 |
+
+沿用现有根入口 `parse` 和 `parse_with_options` 的完整诊断语义。新调用方通过 `syntax::parse` 明确选择只生成语法树。独立分析使用解析时的语言和上下文，避免调用方把 JS 树按 TS 规则检查。模型首期只处理已支持语法的文件内名称绑定。接口分工参照 [Yuku 的语义分析入口](https://github.com/yuku-toolchain/yuku/blob/00bd7660b4dd231303f367c20245cbb96917ce73/src/parser/semantic/root.zig)。
+
+1. [x] **先固定比较口径。** 复用 `build_workloads`、`bench_parse`、`bench_ci` 和 CodSpeed。把现有带诊断的入口标成完整解析基线，保留历史数据的含义。新增阶段时同步测量两种成本。在预先生成的 AST 上单测 `check`、`analyze`。从同一份源码实测纯解析、解析加检查、解析加建模（检查开／关）的端到端成本。每项都消费结果，文件读取、wire 和 JS 遍历各自独立。
+2. [x] **建立纯解析入口。** 第一批仅移出 JS 声明表处理的规则，覆盖块内词法声明、跨块提升的 `var`、函数参数与函数体声明冲突、`catch` 绑定冲突。严格形参查重、`"use strict"` 指令、标签及控制流上下文先留在 parser。沿用 TS 现有诊断边界。只在入口选择一次执行方式，纯解析不建名表、不收集语义事件。对比 24 个 JS、11 个 TS 场景的 Ir、Arena、节点数和 wire。
+3. [x] **实现独立检查并验证等价性。** 从 AST 按源码顺序进入和退出作用域，按需枚举解构绑定名并处理 `var` 提升，复用现有短表查重和长表排序规则。使用显式遍历栈处理长链。用 `let x; { var x; }`、合法的块内遮蔽、解构参数和 `catch` 检查模式、诊断种类和字节位置。混合多处错误时分别验证现有入口的首错顺序与新接口的分阶段行为。Test262 始终走完整诊断路径，区分语法错误、`Unsupported` 和实现上限。
+4. [x] **让建模与检查共享一次遍历。** 为已有语法实现作用域、声明和引用的紧凑索引。在绑定可见性确定后解析前向引用，单列文件内未绑定的引用。用嵌套遮蔽、先引用后声明、解构以及 `obj.key` 对照 `obj[key]` 验证绑定。仅检查时不保留引用模型，纯解析不分配模型数据。建模开启检查时与独立检查逐例对齐。
+5. [x] **依据性能决定完整入口的实现。** 相同输入和编译选项下，按场景比较纯解析与原入口、解析加检查与原入口。纯解析以 24 个 JS 场景总 Ir 低于原入口为目标，同时审查单项回退。建模另报 Ir 和 Arena 字节，作用域暂存用的普通 `Vec` 单记峰值容量。A/B 的 3.50% 只作参照。本次在 24 个 JS 场景上实测，纯语法比原基线少 3.50% Ir，语法加独立检查比同版本一遍检查多 4.80% Ir。根入口沿用解析时检查，两条路径共享冲突判定逻辑。实现 PR 随附 `bench_ci --base HEAD --format commit` 对照和 CodSpeed 分场景结果。与 Yuku 横评时固定双方提交、语言模式和诊断范围，同一输入分别跑到 AST、完成检查、取得模型。
+
+后续（PR #9 review 提出，尚未开始）：
+
+- [ ] 绑定阶段提速：`analyze` 约为纯语法耗时的 50%～165%。先剖析 `semantic::model::Builder` 中每次出现都做的 SipHash 查表和 `finish` 的两遍查链；可在 lexer 中把标识符 intern 为 atom 编号，同时省掉 `Declarations` 的名称散列。
+- [ ] 由 `nodes!` 节点清单生成子节点遍历，`semantic/walk.rs` 只保留角色与作用域逻辑，避免每加一种语法都要同时修改 parser、walk 和 model。
+- [ ] 符号表：`SymbolId`、引用的读写区分、声明到引用的反向索引、文件内未绑定名称列表。在 `semantic` API 稳定前定下形态。
+- [ ] `var arguments`（无同名形参）的初值仍是 arguments 对象，当前模型解析为 `Declaration`，需对照 ES2026 §10.2.11 FunctionDeclarationInstantiation 再定。
+- [ ] 从 `parse_with_options` 取得 `Ast` 的调用方无法建立模型，考虑提供返回 `syntax::Parsed` 的一遍检查入口。
+- [ ] `ParseOptions` 字段公开且未标 `#[non_exhaustive]`，增加选项会破坏 crate 外的结构体字面量；与 `semantic::AnalyzeOptions` 一样改为 `Default` 加 `with_*`。
+- [ ] 声明类语法（class、import、`using`、块级函数）落地时，在 `Parser::scope_rules` 置位并同步 `semantic::scan_scope_rules`；debug 构建中两者不一致会断言失败。
+
 ## 建议顺序
+
+后续语法扩展沿用上述三阶段边界和分场景基准。
 
 0. **（已完成）箭头函数与 async 的 cover grammar**：在赋值层直接解析 CoverParenthesizedExpressionAndArrowParameterList 与 CoverCallExpressionAndAsyncArrowHead（ES2026 §15.3、§15.9），一并支持箭头函数、async 箭头和函数表达式（普通与 `async function`），并已删除 `parser/expression/unsupported.rs`：以后不再用事后读 AST 猜语法的冷路径诊断，新语法在自己的语法位置报 `Unsupported`。`function*`、async 函数声明、`await` 表达式仍报 `Unsupported`；默认/解构/rest 参数已随对象/数组字面量与解构完成。
 1. **P0 与基础设施收尾**：修复 P0 误报；推进 Lexer ASCII 字节快路径与批量解码，完善 `NodeData` 位标志/可选子节点与列表空位布局。

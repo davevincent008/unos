@@ -2,7 +2,7 @@ use super::{Label, StatementPosition};
 use crate::ast::{NodeData, NodeId, Span};
 use crate::parser::{NameRole, ParseError, ParseErrorKind, Parser, TokenKind};
 
-impl Parser<'_, '_> {
+impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ES2026 §14.13 LabelledStatement：`LabelIdentifier : LabelledItem`。
   ///
   /// `first` 是已按表达式解析的第一个标签，当前 token 是它之后的 `:`。紧随其后的一串

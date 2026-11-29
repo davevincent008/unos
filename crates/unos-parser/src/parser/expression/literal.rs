@@ -168,7 +168,7 @@ impl StaticName<'_> {
   }
 }
 
-impl Parser<'_, '_> {
+impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 可能成为解构目标的一项：数组元素、展开的参数、属性值和箭头函数 cover 中的项。
   ///
   /// 这一项从没有 cover 记录开始解析；结束时若留下了记录（见 `parser::pattern`），它只能出自

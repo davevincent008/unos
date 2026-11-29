@@ -70,7 +70,7 @@ enum Open {
   Angle,
 }
 
-impl Parser<'_, '_> {
+impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 当前的 `<` 或 `<<` 是否可能开始类型实参列表；返回 `false` 时它一定是二元运算符。
   ///
   /// 对应 TypeScript main（核对时为 `e0fce98e`）`tsc/internal/parser/parser.go` 的
