@@ -12,7 +12,7 @@ use crate::ast::{FunctionFlags, NodeData, NodeId, NodeRange};
 /// 同时去掉了 `check_duplicate_parameters` 上的 `#[cold]`：Module 代码里每个函数都会调用它。
 pub(super) const SHORT_PARAMETER_LIST: usize = 8;
 
-impl Parser<'_, '_> {
+impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   pub(super) fn function_declaration(&mut self) -> Result<NodeId, ParseError> {
     let start = self.expect(TokenKind::Function)?.start;
     if self.current_token.kind == TokenKind::Star {
@@ -197,7 +197,7 @@ impl Parser<'_, '_> {
         continue;
       }
       simple = false;
-      if !self.is_ts() {
+      if self.checks_redeclaration() {
         let names = self.list_scratch.len();
         self.push_bound_names(parameter);
         for j in names..self.list_scratch.len() {

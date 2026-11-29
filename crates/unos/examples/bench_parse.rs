@@ -27,6 +27,7 @@ enum Mode {
   OnceParse,
   OnceWire,
   OnceNoop,
+  Stages,
 }
 
 struct Config {
@@ -50,6 +51,7 @@ fn parse_args() -> Result<Config, String> {
 
   while let Some(arg) = args.next() {
     match arg.as_str() {
+      "--stages" => mode = Mode::Stages,
       "--tsv" => mode = Mode::Tsv,
       "--once" | "--once=parse" => mode = Mode::OnceParse,
       "--once=wire" => mode = Mode::OnceWire,
@@ -173,7 +175,51 @@ fn run_sampled(workloads: &[Workload], config: &Config) {
           wire_len
         );
       }
-      Mode::OnceParse | Mode::OnceWire | Mode::OnceNoop => unreachable!(),
+      Mode::OnceParse | Mode::OnceWire | Mode::OnceNoop | Mode::Stages => unreachable!(),
+    }
+  }
+}
+
+fn run_stages(workloads: &[Workload], config: &Config) {
+  use unos_bench_workloads::stages::Pass;
+  use unos_parser::syntax;
+  println!("workload\tstage\tmedian_ns\tast_arena_bytes\tretained_model_bytes");
+  for w in workloads {
+    let arena = Bump::new();
+    let tree = syntax::parse(&w.source, &arena, w.options).expect("benchmark input parses");
+    let bytes = arena.allocated_bytes();
+    let time = measure(config.warmups, config.samples, || {
+      let arena = Bump::new();
+      let parsed = syntax::parse(black_box(&w.source), &arena, w.options).unwrap();
+      black_box(&parsed);
+    });
+    println!("{}\tsyntax\t{}\t{}\t0", w.name, time.as_nanos(), bytes);
+    for pass in Pass::ALL {
+      let mut model_bytes = 0;
+      let separate = measure(config.warmups, config.samples, || {
+        model_bytes = pass.run(&tree);
+      });
+      let full = measure(config.warmups, config.samples, || {
+        let arena = Bump::new();
+        let parsed = syntax::parse(black_box(&w.source), &arena, w.options).unwrap();
+        black_box(pass.run(&parsed));
+      });
+      println!(
+        "{}\t{}\t{}\t{}\t{}",
+        w.name,
+        pass.name(),
+        separate.as_nanos(),
+        bytes,
+        model_bytes
+      );
+      println!(
+        "{}\tsyntax+{}\t{}\t{}\t{}",
+        w.name,
+        pass.name(),
+        full.as_nanos(),
+        bytes,
+        model_bytes
+      );
     }
   }
 }
@@ -201,6 +247,7 @@ fn main() -> ExitCode {
     Mode::OnceNoop => {
       unos_ci_bench_gate_noop(&workloads);
     }
+    Mode::Stages => run_stages(&workloads, &config),
     Mode::Human | Mode::Tsv => run_sampled(&workloads, &config),
   }
   ExitCode::SUCCESS

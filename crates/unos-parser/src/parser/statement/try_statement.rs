@@ -3,7 +3,7 @@ use crate::ast::{NodeData, NodeId, VariableKind};
 use crate::parser::function::SHORT_PARAMETER_LIST;
 use crate::parser::{ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
 
-impl Parser<'_, '_> {
+impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ES2026 §14.15 TryStatement：`try Block Catch`、`try Block Finally` 或
   /// `try Block Catch Finally`。
   ///
@@ -83,7 +83,7 @@ impl Parser<'_, '_> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::LBrace)?.start;
       let scope = parser.enter_scope();
-      if !identifier {
+      if !identifier && parser.checks_redeclaration() {
         let names = parser.list_scratch.len();
         parser.push_bound_names(param);
         for i in names..parser.list_scratch.len() {

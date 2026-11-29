@@ -1,7 +1,7 @@
 use crate::ast::{NodeData, NodeId, NodeRange, VariableKind};
 use crate::parser::{NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
 
-impl Parser<'_, '_> {
+impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ES2026 §14.3.1 LexicalDeclaration 与 §14.3.2 VariableStatement：`var`、`let` 或 `const`
   /// 之后是逗号分隔的声明符，以分号结束。
   ///
@@ -103,6 +103,9 @@ impl Parser<'_, '_> {
   #[inline(never)]
   fn declared_binding_pattern(&mut self, lexical: bool) -> Result<NodeId, ParseError> {
     let pattern = self.binding_target()?;
+    if !CHECK && !lexical {
+      return Ok(pattern);
+    }
     let top = self.list_scratch.len();
     self.push_bound_names(pattern);
     for i in top..self.list_scratch.len() {

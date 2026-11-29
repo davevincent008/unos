@@ -65,7 +65,7 @@ impl StatementList {
   }
 }
 
-impl Parser<'_, '_> {
+impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 解析语句直到 `list` 的结束 token，逐条压入 `list_scratch`，不消费结束 token。
   ///
   /// 调用方记录 `top` 并负责 [`Self::flush_list`]。
