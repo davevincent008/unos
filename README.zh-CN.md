@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/davevincent008/unos/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/davevincent008/unos/actions/workflows/ci.yml)
 
-用 Rust 实现面向 JavaScript 与 TypeScript 的高性能词法分析器、语法解析器项目。长期目标是实现完整 JavaScript 与 TypeScript parser，包括 JSX/TSX 和 TypeScript 声明文件，性能对标 [Yuku](https://yuku.fyi/parser/ast/)。目前支持下述 JavaScript 子集，以及由必填基础类型属性组成的顶层 TypeScript 接口。尚未进行性能对比。静态 Pratt、扁平 AST 和 arena 分配是设计选择，不代表已经取得性能优势。
+用 Rust 实现面向 JavaScript 与 TypeScript 的高性能词法分析器、语法解析器项目。长期目标是实现完整 JavaScript 与 TypeScript parser，包括 JSX/TSX 和 TypeScript 声明文件，性能对标 [Yuku](https://yuku.fyi/parser/ast/)。目前支持下述 JavaScript 子集，以及由必填基础类型属性组成的顶层 TypeScript 接口。与 Yuku 的同机对比使用双方都支持的语法，分别测量原生解析和 wire 编码。
 
 ## Workspace 和解析库
 
