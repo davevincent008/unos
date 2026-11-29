@@ -1,11 +1,21 @@
 use super::identifier::{
-  is_identifier_part, is_identifier_start, keyword_kind, read_unicode_escape,
+  MIN_KEYWORD_LEN, is_identifier_part, is_identifier_start, keyword_kind, read_unicode_escape,
 };
 use super::string_literal::read_string_escape;
 use super::token_kind::TokenKind;
 use super::{ParseError, ParseErrorKind, UnsupportedSyntax};
 use crate::ast::Span;
 use crate::parser::identifier::can_start_identifier;
+
+/// 可以开始 ASCII 标识符的字节（`A-Za-z$_`），用作 `match` 模式。
+///
+/// 与 [`is_identifier_start`] 的 ASCII 分支是同一集合，由测试
+/// `ascii_id_start_matches_is_identifier_start` 校验。
+macro_rules! ascii_id_start {
+  () => {
+    b'A'..=b'Z' | b'a'..=b'z' | b'_' | b'$'
+  };
+}
 
 #[cfg(test)]
 mod tests;
@@ -22,9 +32,10 @@ pub(super) struct Token {
 }
 
 impl Token {
-  pub(super) const INITIAL: Self = Self {
+  /// 源码起点的零长度 `Eof`，用作 parser 读第一个 token 之前的占位值。
+  pub(super) const EOF_AT_START: Self = Self {
     kind: TokenKind::Eof,
-    span: Span { start: 0, end: 0 },
+    span: Span::from_source_offsets(0, 0),
     line_break_before: false,
     contains_escape: false,
   };
@@ -68,12 +79,18 @@ fn is_unicode_whitespace(ch: char) -> bool {
   )
 }
 
+/// 字节分类位：可继续 ASCII 标识符（`A-Za-z0-9$_`）。
 const ID_PART: u8 = 1;
-const LINE_END: u8 = 2;
+/// 字节分类位：可能开始行终止符。`\n`、`\r` 本身就是；`0xE2` 只是 LS、PS 的首字节，
+/// 须再用 [`is_ls_or_ps`] 确认。
+const LINE_END_CANDIDATE: u8 = 2;
+/// 字节分类位：`*`，块注释据此检查 `*/`。
 const STAR: u8 = 4;
 
-/// ASCII 标识符尾部和注释共用的字节分类。注释遇到 CR、LF 或 LS/PS 的首字节
-/// 需要检查行终止符，块注释还要检查星号后的斜杠。
+/// ASCII 标识符尾部和注释扫描共用的 256 项字节分类表，热循环里一次查表代替多次比较。
+///
+/// 不变式：`>= 0x80` 的字节中只有 `0xE2` 非零，且只带 [`LINE_END_CANDIDATE`]。
+/// 非 ASCII 字节都不带 [`ID_PART`]，`scan_ascii_identifier` 依靠这一点落入 UTF-8 慢路径。
 static BYTE_CLASS: [u8; 256] = {
   let mut table = [0; 256];
   let mut byte = 0u8;
@@ -83,12 +100,22 @@ static BYTE_CLASS: [u8; 256] = {
     }
     byte += 1;
   }
-  table[b'\n' as usize] = LINE_END;
-  table[b'\r' as usize] = LINE_END;
-  table[0xE2] = LINE_END;
+  table[b'\n' as usize] = LINE_END_CANDIDATE;
+  table[b'\r' as usize] = LINE_END_CANDIDATE;
+  table[0xE2] = LINE_END_CANDIDATE;
   table[b'*' as usize] = STAR;
   table
 };
+
+/// [`Lexer::scan_non_ascii`] 扫到的输入元素。
+enum NonAscii {
+  /// 非 ASCII 开头的标识符：kind 和是否含转义。
+  Token(TokenKind, bool),
+  /// Unicode 空白（ES2026 §12.2），不产生 token。
+  Whitespace,
+  /// LS 或 PS（§12.3），不产生 token，但记入 `line_break_before`。
+  LineTerminator,
+}
 
 /// `bytes[at..]` 是否以 LS（U+2028，`E2 80 A8`）或 PS（U+2029，`E2 80 A9`）开头。
 #[inline]
@@ -157,13 +184,16 @@ impl<'src> Lexer<'src> {
   ///
   /// 行终止符里只有 LS、PS 不是 ASCII，它们的 UTF-8 编码都以 `E2` 开头，所以只需在
   /// `\n`、`\r`、`E2` 三种字节上停下来细看，其余字节（含其他非 ASCII 字符）整段跳过。
+  ///
+  /// 不内联，让 [`Self::next_into`] 的分派循环保持紧凑：本地 `bench_ci` 中改回 `#[inline]` 后，
+  /// 解析 Ir 增加 0.21%。
   #[inline(never)]
   fn skip_line_comment(&mut self) {
     let bytes = self.source.as_bytes();
     let mut at = self.cursor;
     while let Some(offset) = bytes[at..]
       .iter()
-      .position(|&byte| BYTE_CLASS[usize::from(byte)] & LINE_END != 0)
+      .position(|&byte| BYTE_CLASS[usize::from(byte)] & LINE_END_CANDIDATE != 0)
     {
       at += offset;
       if bytes[at] != 0xE2 || is_ls_or_ps(bytes, at) {
@@ -178,6 +208,9 @@ impl<'src> Lexer<'src> {
   /// 从 `/*` 的起点跳过整段注释，返回其中是否有行终止符。
   ///
   /// 先找行终止符或 `*`；一旦确认有换行，后面只需找 `*/`。
+  ///
+  /// 不内联，让 [`Self::next_into`] 的分派循环保持紧凑：本地 `bench_ci` 中改回默认内联策略后，
+  /// 解析 Ir 增加 0.34%。
   #[inline(never)]
   fn skip_block_comment(&mut self, start: usize) -> Result<bool, ParseError> {
     let bytes = self.source.as_bytes();
@@ -191,7 +224,7 @@ impl<'src> Lexer<'src> {
       } else {
         tail
           .iter()
-          .position(|&byte| BYTE_CLASS[usize::from(byte)] & (LINE_END | STAR) != 0)
+          .position(|&byte| BYTE_CLASS[usize::from(byte)] & (LINE_END_CANDIDATE | STAR) != 0)
       };
       let Some(offset) = next else {
         break;
@@ -231,8 +264,7 @@ impl<'src> Lexer<'src> {
       end += 1;
     }
     self.cursor = end;
-    // 最短保留字为 do、if、in。单字节名称不需要查词表。
-    let kind = if end == start + 1 {
+    let kind = if end - start < MIN_KEYWORD_LEN {
       TokenKind::Ident
     } else {
       keyword_kind(&bytes[start..end]).unwrap_or(TokenKind::Ident)
@@ -455,26 +487,25 @@ impl<'src> Lexer<'src> {
     Err(self.err(ParseErrorKind::UnterminatedString))
   }
 
-  /// 非 ASCII 首字节才需要解码。空白和行终止符不产生 token。
+  /// 扫描非 ASCII 首字节开始的输入元素，只有这里需要解码 `char`。
+  ///
+  /// 不内联，让 [`Self::next_into`] 的分派循环保持紧凑：本地 `bench_ci` 中改回默认内联策略后，
+  /// 解析 Ir 增加 0.96%。
   #[inline(never)]
-  fn scan_non_ascii(
-    &mut self,
-    start: usize,
-    line_break_before: &mut bool,
-  ) -> Result<Option<(TokenKind, bool)>, ParseError> {
+  fn scan_non_ascii(&mut self, start: usize) -> Result<NonAscii, ParseError> {
     self.cursor = start;
     let ch = self.peek().expect("a non-ASCII byte starts here");
     if matches!(ch, '\u{2028}' | '\u{2029}') {
       self.cursor += ch.len_utf8();
-      *line_break_before = true;
-      return Ok(None);
+      return Ok(NonAscii::LineTerminator);
     }
     if is_identifier_start(ch) {
-      return self.scan_identifier_slow(start).map(Some);
+      let (kind, contains_escape) = self.scan_identifier_slow(start)?;
+      return Ok(NonAscii::Token(kind, contains_escape));
     }
     self.cursor += ch.len_utf8();
     if is_unicode_whitespace(ch) {
-      return Ok(None);
+      return Ok(NonAscii::Whitespace);
     }
     Err(ParseError {
       offset: start,
@@ -482,19 +513,24 @@ impl<'src> Lexer<'src> {
     })
   }
 
-  /// 跳过空白和注释，取得独立的 token，用于前瞻和诊断。
+  /// 跳过空白、行终止符和注释，扫描并返回下一个 token。
   ///
+  /// 按首字节分派：空白和注释与 token 在同一个循环里处理，普通 token 只做一次首字节分类。
   /// `span` 只覆盖 token 自身的源码字节。`line_break_before` 记录
   /// 跳过的内容中是否有行终止符，块注释内的换行也算。
   /// 若跳过后已到源码末尾，则返回零长度的 `TokenKind::Eof`
+  ///
+  /// 用于前瞻和诊断；parser 推进当前 token 用 [`Self::next_into`]。
   pub(super) fn next(&mut self) -> Result<Token, ParseError> {
-    let mut token = Token::INITIAL;
+    let mut token = Token::EOF_AT_START;
     self.next_into(&mut token)?;
     Ok(token)
   }
 
-  /// 按首字节分派，成功后将 token 直接写入调用方的当前槽位。
-  /// 空白和注释在同一循环中跳过，普通 token 只做一次首字节分类。
+  /// 与 [`Self::next`] 相同，但把 token 直接写入调用方的槽位（`Parser::current_token`）。
+  ///
+  /// 出错时不改动 `*token`。本地 `bench_ci` 中，`Parser::advance` 改用按值返回的
+  /// `next` 后解析 Ir 增加约 1.5%，所以热路径保留出参形式。
   pub(super) fn next_into(&mut self, token: &mut Token) -> Result<(), ParseError> {
     let mut line_break_before = false;
     loop {
@@ -521,7 +557,7 @@ impl<'src> Lexer<'src> {
           self.skip_line_comment();
           continue;
         }
-        b'A'..=b'Z' | b'a'..=b'z' | b'_' | b'$' => {
+        ascii_id_start!() => {
           let (kind, escaped) = self.scan_ascii_identifier(start)?;
           contains_escape = escaped;
           kind
@@ -532,12 +568,16 @@ impl<'src> Lexer<'src> {
           contains_escape = escaped;
           kind
         }
-        0x80..=0xFF => match self.scan_non_ascii(start, &mut line_break_before)? {
-          Some((kind, escaped)) => {
+        0x80..=0xFF => match self.scan_non_ascii(start)? {
+          NonAscii::Token(kind, escaped) => {
             contains_escape = escaped;
             kind
           }
-          None => continue,
+          NonAscii::LineTerminator => {
+            line_break_before = true;
+            continue;
+          }
+          NonAscii::Whitespace => continue,
         },
         b'(' => TokenKind::LParen,
         b')' => TokenKind::RParen,
@@ -723,7 +763,7 @@ impl<'src> Lexer<'src> {
   /// 对应 TypeScript main `tsc/internal/scanner/scanner.go` 的 `ReScanGreaterThanToken`。
   ///
   /// 只由 parser 在二元运算符位置调用：类型实参和类型参数的 `>` 不能合并（`a<b<c>>`）。
-  /// `token` 必须是最近一次 [`Self::next`] 的结果，游标正好在它之后；中间有空白或注释时不合并，
+  /// `token` 必须是最近一次 [`Self::next`] 或 [`Self::next_into`] 的结果，游标正好在它之后；中间有空白或注释时不合并，
   /// `a > = b`、`a >/**/> b` 不是复合运算符（ES2026 §12.8 的 Punctuator 是单个 token）。
   pub(super) fn rescan_greater_than(&mut self, token: Token) -> Token {
     debug_assert_eq!(token.kind, TokenKind::Greater);

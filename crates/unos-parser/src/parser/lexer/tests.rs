@@ -851,3 +851,33 @@ fn question_before_decimal_digit_is_not_optional_chaining() {
   }
   assert_eq!(lexer.next().unwrap().kind, TokenKind::Eof);
 }
+
+/// `next` 的 `ascii_id_start!()` 分支与 `is_identifier_start` 的 ASCII 部分是同一集合。
+#[test]
+fn ascii_id_start_matches_is_identifier_start() {
+  for byte in 0..0x80u8 {
+    assert_eq!(
+      matches!(byte, ascii_id_start!()),
+      crate::parser::identifier::is_identifier_start(char::from(byte)),
+      "{:?}",
+      char::from(byte)
+    );
+  }
+}
+
+/// lexer 依据 `MIN_KEYWORD_LEN` 跳过过短名称的查表，所以它必须是词表的真实最小长度。
+#[test]
+fn min_keyword_len_skips_only_non_keywords() {
+  use crate::parser::identifier::{MIN_KEYWORD_LEN, keyword_kind};
+  // ES2026 最短的保留字是 `do`、`if`、`in`
+  assert_eq!(MIN_KEYWORD_LEN, 2);
+  for source in ["a", "$", "_", "x1", "do", "if", "in"] {
+    let mut lexer = Lexer::new(source);
+    let token = lexer.next().unwrap();
+    assert_eq!(
+      token.kind,
+      keyword_kind(source.as_bytes()).unwrap_or(TokenKind::Ident),
+      "{source:?}"
+    );
+  }
+}

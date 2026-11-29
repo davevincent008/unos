@@ -35,8 +35,24 @@ const HEADER_SIZE: usize = 24;
 const PAYLOAD_WORDS: usize = 6;
 const RECORD_WORDS: usize = 3 + PAYLOAD_WORDS;
 const RECORD_SIZE: usize = RECORD_WORDS * size_of::<u32>();
-/// 目标记录里的六个小端字，直接按字节写入。
-type Payload = [[u8; 4]; PAYLOAD_WORDS];
+
+/// 输出缓冲里一条记录的 payload 字。字段只通过 [`Payload::put`] 写入逻辑值，
+/// 小端字节序只在这里处理。
+pub(crate) struct Payload<'a>(&'a mut [[u8; 4]; PAYLOAD_WORDS]);
+
+impl Payload<'_> {
+  /// 把 `value` 按小端写入第 `at` 个字。
+  #[inline]
+  fn put(&mut self, at: usize, value: u32) {
+    self.0[at] = value.to_le_bytes();
+  }
+
+  /// 把 `value` 的 IEEE 754 位按小端写入第 `at`、`at + 1` 个字，低 32 位在前。
+  #[inline]
+  fn put_f64(&mut self, at: usize, value: f64) {
+    self.0[at..at + 2].copy_from_slice(value.to_le_bytes().as_chunks::<4>().0);
+  }
+}
 /// Marks an absent optional child. [`WireLayout`] requires the node count to fit
 /// `u32`, so the largest node ID is `u32::MAX - 1` and never equals this value.
 const NO_NODE: u32 = u32::MAX;
@@ -118,7 +134,7 @@ pub(crate) trait WireField: Copy {
   #[cfg(test)]
   const KIND: schema::FieldKind;
   /// 从 `payload[at]` 起写入 `WORDS` 个字。
-  fn encode(self, payload: &mut Payload, at: usize);
+  fn encode(self, payload: &mut Payload<'_>, at: usize);
 }
 
 impl WireField for NodeId {
@@ -126,8 +142,8 @@ impl WireField for NodeId {
   #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::Node;
   #[inline]
-  fn encode(self, payload: &mut Payload, at: usize) {
-    payload[at] = self.index().to_le_bytes();
+  fn encode(self, payload: &mut Payload<'_>, at: usize) {
+    payload.put(at, self.index());
   }
 }
 
@@ -137,8 +153,8 @@ impl WireField for Option<NodeId> {
   #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::OptionalNode;
   #[inline]
-  fn encode(self, payload: &mut Payload, at: usize) {
-    payload[at] = self.map_or(NO_NODE, NodeId::index).to_le_bytes();
+  fn encode(self, payload: &mut Payload<'_>, at: usize) {
+    payload.put(at, self.map_or(NO_NODE, NodeId::index));
   }
 }
 
@@ -148,9 +164,9 @@ impl WireField for NodeRange {
   #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::List;
   #[inline]
-  fn encode(self, payload: &mut Payload, at: usize) {
-    payload[at] = self.start.to_le_bytes();
-    payload[at + 1] = self.len.to_le_bytes();
+  fn encode(self, payload: &mut Payload<'_>, at: usize) {
+    payload.put(at, self.start);
+    payload.put(at + 1, self.len);
   }
 }
 
@@ -160,14 +176,14 @@ impl WireField for TextRef {
   #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::Text;
   #[inline]
-  fn encode(self, payload: &mut Payload, at: usize) {
+  fn encode(self, payload: &mut Payload<'_>, at: usize) {
     let (origin, start, len) = match self {
-      Self::Source(span) => (0u32, span.start, span.end - span.start),
+      Self::Source(span) => (0, span.start, span.end - span.start),
       Self::Pool { start, len } => (1, start, len),
     };
-    payload[at] = origin.to_le_bytes();
-    payload[at + 1] = start.to_le_bytes();
-    payload[at + 2] = len.to_le_bytes();
+    payload.put(at, origin);
+    payload.put(at + 1, start);
+    payload.put(at + 2, len);
   }
 }
 
@@ -177,8 +193,8 @@ impl WireField for f64 {
   #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::F64;
   #[inline]
-  fn encode(self, payload: &mut Payload, at: usize) {
-    payload[at..at + 2].copy_from_slice(self.to_le_bytes().as_chunks::<4>().0);
+  fn encode(self, payload: &mut Payload<'_>, at: usize) {
+    payload.put_f64(at, self);
   }
 }
 
@@ -187,8 +203,8 @@ impl WireField for bool {
   #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::Bool;
   #[inline]
-  fn encode(self, payload: &mut Payload, at: usize) {
-    payload[at] = u32::from(self).to_le_bytes();
+  fn encode(self, payload: &mut Payload<'_>, at: usize) {
+    payload.put(at, u32::from(self));
   }
 }
 
@@ -201,8 +217,8 @@ impl WireField for FunctionFlags {
     bits: FunctionFlags::WIRE_BITS,
   };
   #[inline]
-  fn encode(self, payload: &mut Payload, at: usize) {
-    payload[at] = self.wire_bits().to_le_bytes();
+  fn encode(self, payload: &mut Payload<'_>, at: usize) {
+    payload.put(at, self.wire_bits());
   }
 }
 
@@ -218,8 +234,8 @@ macro_rules! enum_wire_fields {
           codes: $name::WIRE_CODES,
         };
         #[inline]
-        fn encode(self, payload: &mut Payload, at: usize) {
-          payload[at] = self.wire_code().to_le_bytes();
+        fn encode(self, payload: &mut Payload<'_>, at: usize) {
+          payload.put(at, self.wire_code());
         }
       }
     )*
@@ -261,7 +277,7 @@ macro_rules! define_encoder {
 
     /// 把字段直接写入已清零的记录，返回该节点的 tag。
     #[inline]
-    fn encode_node(data: &NodeData, payload: &mut Payload) -> WireTag {
+    fn encode_node(data: &NodeData, payload: &mut Payload<'_>) -> WireTag {
       // 不写 `_ =>`：清单里的每种节点都由这里生成一个分支
       match *data {
         $(
@@ -296,9 +312,10 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   pub fn to_wire_bytes(&self) -> Result<Vec<u8>, WireError> {
     let layout = WireLayout::new(self.node_count(), self.extras().len(), self.pool().len())?;
     let mut out = allocate_output(layout.byte_len)?;
-    // 节点未使用的 payload 字必须为零；随后只写各节点实际拥有的字段。
-    out.resize(layout.byte_len - self.pool().len(), 0);
+    // 一次补零到最终长度，随后各段原地写入：节点未使用的 payload 字因此保持为零。
+    out.resize(layout.byte_len, 0);
     let (header, body) = out.split_at_mut(HEADER_SIZE);
+    let (body, pool) = body.split_at_mut(body.len() - self.pool().len());
     let header_words = [
       u32::from_le_bytes(MAGIC),
       VERSION,
@@ -308,19 +325,23 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       self.root().index(),
     ];
     header.copy_from_slice(header_words.map(u32::to_le_bytes).as_flattened());
-    let (words, _) = body.as_chunks_mut::<4>();
+    let (words, rest) = body.as_chunks_mut::<4>();
+    debug_assert!(rest.is_empty(), "records and extras are whole words");
     let (records, extras) = words.split_at_mut(self.node_count() * RECORD_WORDS);
     let (records, _) = records.as_chunks_mut::<RECORD_WORDS>();
+    debug_assert_eq!(records.len(), self.node_count());
+    debug_assert_eq!(extras.len(), self.extras().len());
     for ((data, &span), record) in self.node_data().iter().zip(self.node_spans()).zip(records) {
       let [tag, start, end, payload @ ..] = record;
-      *tag = (encode_node(data, payload) as u32).to_le_bytes();
+      *tag = (encode_node(data, &mut Payload(payload)) as u32).to_le_bytes();
       *start = span.start.to_le_bytes();
       *end = span.end.to_le_bytes();
     }
     for (dst, node) in extras.iter_mut().zip(self.extras()) {
       *dst = node.index().to_le_bytes();
     }
-    out.extend_from_slice(self.pool());
+    pool.copy_from_slice(self.pool());
+    debug_assert_eq!(out.len(), layout.byte_len);
     Ok(out)
   }
 }

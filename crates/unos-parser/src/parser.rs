@@ -150,7 +150,7 @@ pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
     lexer: Lexer::new(source).with_html_comments(
       options.language == Language::JavaScript && options.source_type == SourceType::Script,
     ),
-    current_token: Token::INITIAL,
+    current_token: Token::EOF_AT_START,
     prev_token_end: 0,
     ast: Ast::new(source, arena),
     list_scratch: Vec::new(),

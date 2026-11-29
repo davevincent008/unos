@@ -69,8 +69,8 @@ impl Span {
     clippy::cast_possible_truncation,
     reason = "parse_with_options rejects sources longer than u32::MAX bytes"
   )]
-  pub(crate) fn from_source_offsets(start: usize, end: usize) -> Self {
-    debug_assert!(u32::try_from(end).is_ok(), "source offset must fit u32");
+  pub(crate) const fn from_source_offsets(start: usize, end: usize) -> Self {
+    debug_assert!(end <= u32::MAX as usize, "source offset must fit u32");
     Self {
       start: start as u32,
       end: end as u32,
