@@ -948,7 +948,8 @@ fn generated_javascript_tables_match_the_node_list() {
   const BEGIN: &str = "// BEGIN GENERATED\n";
   const END: &str = "// END GENERATED\n";
   let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../js/read.mjs");
-  let text = fs::read_to_string(&path).unwrap();
+  // Windows 检出时 Git 可能把换行转成 CRLF；统一成 LF 再比较，写回时也用 LF。
+  let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
   let start = text
     .find(BEGIN)
     .expect("read.mjs must contain the BEGIN GENERATED marker")
