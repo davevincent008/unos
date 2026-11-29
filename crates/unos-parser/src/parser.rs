@@ -15,7 +15,9 @@ use crate::DEFAULT_MAX_NESTING_DEPTH;
 use crate::ast::{Ast, NodeData, NodeId, NodeRange, Span, TextRef};
 use bumpalo::Bump;
 pub use error::{ParseError, ParseErrorKind, UnsupportedSyntax};
-use identifier::{NameRole, decode_identifier_into, is_name_token, validate_name};
+use identifier::{
+  NameRole, decode_identifier_into, is_name_token, validate_name, validate_unescaped_ident,
+};
 use lexer::{Lexer, Token};
 use pattern::CoverError;
 use scope::Binding;
@@ -412,17 +414,26 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     }
 
     // 不含转义的名称直接引用源码；含转义的名称先解码进字符串池，再按解码值校验。
-    // 校验失败时整次解析中止，池里多出的文本不会被使用。
-    let text = if token.contains_escape {
+    // 校验失败时整次解析中止，池里多出的文本不会被使用。lexer 已对不含转义的 `Ident` 查过
+    // 关键字表，校验时不再重查（见 `validate_unescaped_ident`）。
+    let (text, checked) = if token.contains_escape {
       let raw = self.ast.source_text(token.span);
-      self
+      let text = self
         .ast
-        .intern_with(|pool| decode_identifier_into(raw, pool))
+        .intern_with(|pool| decode_identifier_into(raw, pool));
+      (text, validate_name(self.ast.text(text), role, self.context))
     } else {
-      TextRef::Source(token.span)
+      let text = TextRef::Source(token.span);
+      let ast = &self.ast;
+      let checked = if token.kind == TokenKind::Ident {
+        validate_unescaped_ident(|| ast.text(text), role, self.context)
+      } else {
+        validate_name(ast.text(text), role, self.context)
+      };
+      (text, checked)
     };
 
-    validate_name(self.ast.text(text), role, self.context).map_err(|kind| ParseError {
+    checked.map_err(|kind| ParseError {
       offset: token.span.start as usize,
       kind,
     })?;
