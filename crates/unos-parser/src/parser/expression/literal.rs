@@ -1,0 +1,610 @@
+//! 数组与对象字面量（ES2026 §13.2.4 ArrayLiteral、§13.2.5 ObjectLiteral）。
+//!
+//! 字面量同时是解构赋值模式与箭头参数的 cover grammar（见 `parser::pattern`）：元素与属性值按
+//! 可能成为模式的项解析（[`Parser::pattern_candidate`]），只在字面量没有成为模式时才成立的早期
+//! 错误记在 `Parser::cover_error` 中。
+//!
+//! 对应 TypeScript main `tsc/internal/parser/parser.go` 的 `parseArrayLiteralExpression`、
+//! `parseObjectLiteralExpression` 与 `parseObjectLiteralElement`。
+
+use super::{ASSIGNMENT_BINDING_POWER, ExpressionFlags};
+use crate::ast::{AssignmentOp, FunctionFlags, NodeData, NodeId, PropertyKind, Span};
+use crate::parser::pattern::CoverErrorKind;
+use crate::parser::{
+  NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
+  validate_name,
+};
+use std::fmt::Write as _;
+
+/// TypeScript 同名属性检查中一项的种类，对应 checker.go 的 `DeclarationMeaning`。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Meaning(u8);
+
+impl Meaning {
+  const GET: Self = Self(1);
+  const SET: Self = Self(1 << 1);
+  const PROPERTY: Self = Self(1 << 2);
+  const METHOD: Self = Self(1 << 3);
+  const GET_OR_SET: Self = Self(Self::GET.0 | Self::SET.0);
+
+  fn of(kind: PropertyKind) -> Self {
+    match kind {
+      PropertyKind::Init | PropertyKind::Shorthand => Self::PROPERTY,
+      PropertyKind::Method => Self::METHOD,
+      PropertyKind::Get => Self::GET,
+      PropertyKind::Set => Self::SET,
+    }
+  }
+
+  const fn intersects(self, other: Self) -> bool {
+    self.0 & other.0 != 0
+  }
+}
+
+/// 静态可知的属性名（tsc `GetPropertyNameForPropertyNameNode` 的结果）：名称或字符串原值，
+/// 或按 Number::toString 规范化的数字（计算属性名中可带负号）。
+#[derive(Clone, Copy)]
+enum StaticName<'a> {
+  Text(&'a str),
+  Number { value: f64, negative: bool },
+}
+
+/// 放得下任何 Number::toString 结果的栈上缓冲（最长如 `-1.7976931348623157e+308`）。
+struct NumberText {
+  bytes: [u8; 32],
+  len: usize,
+}
+
+impl NumberText {
+  fn new() -> Self {
+    Self {
+      bytes: [0; 32],
+      len: 0,
+    }
+  }
+
+  fn as_str(&self) -> &str {
+    std::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+  }
+}
+
+impl std::fmt::Write for NumberText {
+  fn write_str(&mut self, s: &str) -> std::fmt::Result {
+    let end = self.len + s.len();
+    if end > self.bytes.len() {
+      return Err(std::fmt::Error);
+    }
+    self.bytes[self.len..end].copy_from_slice(s.as_bytes());
+    self.len = end;
+    Ok(())
+  }
+}
+
+/// ES2026 §6.1.6.1.20 Number::toString(value, 10)，写入栈上缓冲，不分配。
+fn write_js_number(value: f64, out: &mut NumberText) {
+  if value.is_nan() {
+    let _ = out.write_str("NaN");
+    return;
+  }
+  if value == 0.0 {
+    let _ = out.write_str("0");
+    return;
+  }
+  if value < 0.0 {
+    let _ = out.write_str("-");
+  }
+  let value = value.abs();
+  if value.is_infinite() {
+    let _ = out.write_str("Infinity");
+    return;
+  }
+  // `{:e}` 给出最短的往返数字串，如 `1.2345e-7`、`1e21`。
+  let mut scientific = NumberText::new();
+  let _ = write!(scientific, "{value:e}");
+  let text = scientific.as_str();
+  let (mantissa, exponent) = text.split_once('e').unwrap_or((text, "0"));
+  let exponent: i32 = exponent.parse().unwrap_or(0);
+  let mut digits = [0u8; 20];
+  let mut k = 0;
+  for &byte in mantissa.as_bytes() {
+    if byte != b'.' && k < digits.len() {
+      digits[k] = byte;
+      k += 1;
+    }
+  }
+  let digits = std::str::from_utf8(&digits[..k]).unwrap_or("0");
+  let k = i32::try_from(k).unwrap_or(i32::MAX);
+  let n = exponent + 1;
+  let zeros = |out: &mut NumberText, count: i32| {
+    for _ in 0..count {
+      let _ = out.write_str("0");
+    }
+  };
+  if k <= n && n <= 21 {
+    let _ = out.write_str(digits);
+    zeros(out, n - k);
+  } else if 0 < n && n <= 21 {
+    let (int, frac) = digits.split_at(n as usize);
+    let _ = write!(out, "{int}.{frac}");
+  } else if -6 < n && n <= 0 {
+    let _ = out.write_str("0.");
+    zeros(out, -n);
+    let _ = out.write_str(digits);
+  } else {
+    let (first, rest) = digits.split_at(1);
+    let _ = out.write_str(first);
+    if !rest.is_empty() {
+      let _ = write!(out, ".{rest}");
+    }
+    let sign = if n > 0 { '+' } else { '-' };
+    let _ = write!(out, "e{sign}{}", (n - 1).abs());
+  }
+}
+
+impl StaticName<'_> {
+  fn with_text<T>(self, f: impl FnOnce(&str) -> T) -> T {
+    match self {
+      Self::Text(text) => f(text),
+      Self::Number { value, negative } => {
+        let mut buffer = NumberText::new();
+        if negative {
+          let _ = buffer.write_str("-");
+        }
+        write_js_number(value, &mut buffer);
+        f(buffer.as_str())
+      }
+    }
+  }
+
+  fn same(self, other: Self) -> bool {
+    match (self, other) {
+      (Self::Text(a), Self::Text(b)) => a == b,
+      (a, b) => a.with_text(|a| b.with_text(|b| a == b)),
+    }
+  }
+
+  fn cmp(self, other: Self) -> std::cmp::Ordering {
+    self.with_text(|a| other.with_text(|b| a.cmp(b)))
+  }
+}
+
+impl Parser<'_, '_> {
+  /// 可能成为解构目标的一项：数组元素、展开的参数、属性值和箭头函数 cover 中的项。
+  ///
+  /// 这一项从没有 cover 记录开始解析；结束时若留下了记录（见 `parser::pattern`），它只能出自
+  /// 一个仍可能成为模式的字面量，否则这一项已确定是表达式，立即报告。
+  #[inline]
+  pub(in crate::parser) fn pattern_candidate(
+    &mut self,
+    min_bp: u8,
+    flags: ExpressionFlags,
+  ) -> Result<NodeId, ParseError> {
+    let outer = self.take_cover_error();
+    let item = self.expression_bp(min_bp, flags.with(ExpressionFlags::MAY_BE_PATTERN))?;
+    if self.cover_error.is_some()
+      && !matches!(
+        self.ast.data(item),
+        NodeData::ArrayExpression { .. } | NodeData::ObjectExpression { .. }
+      )
+    {
+      return Err(self.cover_error_unresolved());
+    }
+    self.merge_cover_error(outer);
+    Ok(item)
+  }
+
+  /// 数组元素、属性值等赋值层的 [`Self::pattern_candidate`]。
+  fn assignment_candidate(&mut self) -> Result<NodeId, ParseError> {
+    self.pattern_candidate(ASSIGNMENT_BINDING_POWER, ExpressionFlags::NONE)
+  }
+
+  /// 当前 `,` 处的空位：Span 为空，位于这个逗号。
+  pub(in crate::parser) fn elision(&mut self) -> NodeId {
+    let at = self.current_token.span.start;
+    self
+      .ast
+      .add_node(NodeData::Elision, Span { start: at, end: at })
+  }
+
+  /// `[ ElementList ]`：元素是 AssignmentExpression[+In]、`...` 展开或空位，允许尾逗号。
+  pub(super) fn array_literal(&mut self) -> Result<NodeId, ParseError> {
+    self.with_nesting_depth(|parser| {
+      let start = parser.expect(TokenKind::LBracket)?.start;
+      let top = parser.list_scratch.len();
+      parser.with_in_allowed(|parser| {
+        while parser.current_token.kind != TokenKind::RBracket {
+          let element = match parser.current_token.kind {
+            TokenKind::Comma => {
+              let hole = parser.elision();
+              parser.list_scratch.push(hole);
+              parser.advance()?;
+              continue;
+            }
+            TokenKind::DotDotDot => {
+              let start = parser.current_token.span.start;
+              parser.advance()?;
+              let argument = parser.assignment_candidate()?;
+              parser.finish(start, NodeData::SpreadElement { argument })
+            }
+            _ => parser.assignment_candidate()?,
+          };
+          parser.list_scratch.push(element);
+          if parser.current_token.kind != TokenKind::Comma {
+            break;
+          }
+          parser.advance()?;
+        }
+        parser.expect_after_expression(TokenKind::RBracket)?;
+        Ok(())
+      })?;
+      let elements = parser.flush_list(top);
+      Ok(parser.finish(start, NodeData::ArrayExpression { elements }))
+    })
+  }
+
+  /// `{ PropertyDefinitionList }`，允许尾逗号。
+  ///
+  /// ES2026 §13.2.5.1：`__proto__: value` 形式的属性至多一个。TypeScript 另按
+  /// `checkGrammarObjectLiteralExpression` 检查同名属性（[`Self::check_duplicate_properties`]）。
+  /// 两者都只在字面量没有成为模式时成立，记为 cover 早期错误。
+  pub(super) fn object_literal(&mut self) -> Result<NodeId, ParseError> {
+    self.with_nesting_depth(|parser| {
+      let start = parser.expect(TokenKind::LBrace)?.start;
+      let top = parser.list_scratch.len();
+      parser.with_in_allowed(|parser| {
+        let mut proto_seen = false;
+        while parser.current_token.kind != TokenKind::RBrace {
+          // 每一项从没有记录开始：计算属性名、方法体等表达式位置不受前面各项的记录影响。
+          let outer = parser.take_cover_error();
+          let property = parser.property_definition(&mut proto_seen)?;
+          parser.merge_cover_error(outer);
+          parser.list_scratch.push(property);
+          if parser.current_token.kind != TokenKind::Comma {
+            break;
+          }
+          parser.advance()?;
+        }
+        parser.expect_after_expression(TokenKind::RBrace)?;
+        Ok(())
+      })?;
+      if parser.is_ts() {
+        parser.check_duplicate_properties(top);
+      }
+      let properties = parser.flush_list(top);
+      Ok(parser.finish(start, NodeData::ObjectExpression { properties }))
+    })
+  }
+
+  /// PropertyName（ES2026 §13.2.5）：IdentifierName（可以是保留字）、字符串、数字，或
+  /// `[ AssignmentExpression[+In] ]`。返回属性名节点和它是否为计算属性名。对象字面量与对象
+  /// 绑定模式共用。
+  pub(in crate::parser) fn property_key(&mut self) -> Result<(NodeId, bool), ParseError> {
+    match self.current_token.kind {
+      TokenKind::String => Ok((self.string_literal()?, false)),
+      TokenKind::Number => Ok((self.number_literal()?, false)),
+      TokenKind::LBracket => {
+        self.advance()?;
+        let key = self.with_in_allowed(Self::assignment_expression)?;
+        self.expect_after_expression(TokenKind::RBracket)?;
+        Ok((key, true))
+      }
+      kind if is_name_token(kind) => Ok((self.identifier(NameRole::IdentifierName)?, false)),
+      _ => Err(self.error(ParseErrorKind::ExpectedPropertyName)),
+    }
+  }
+
+  /// 当前 token 之后的 `next` 能否开始属性名：`get`、`set`、`async` 之后是属性名时才是修饰符
+  /// （parser.go 的 `parseContextualModifier` 与 `canFollowModifier`）。
+  fn starts_property_name(next: TokenKind) -> bool {
+    matches!(
+      next,
+      TokenKind::String | TokenKind::Number | TokenKind::LBracket
+    ) || is_name_token(next)
+  }
+
+  /// PropertyDefinition（ES2026 §13.2.5）：`...` 展开、`key: value`、简写、CoverInitializedName
+  /// `key = value`，以及方法、`async` 方法、getter 和 setter。generator 方法尚未支持。
+  fn property_definition(&mut self, proto_seen: &mut bool) -> Result<NodeId, ParseError> {
+    let start = self.current_token.span.start;
+    match self.current_token.kind {
+      TokenKind::DotDotDot => {
+        self.advance()?;
+        let argument = self.assignment_expression()?;
+        return Ok(self.finish(start, NodeData::SpreadElement { argument }));
+      }
+      TokenKind::Star => return Err(self.unsupported(UnsupportedSyntax::Generator)),
+      TokenKind::Ident if !self.current_token.contains_escape => {
+        let word = self.ast.source_text(self.current_token.span);
+        if matches!(word, "get" | "set" | "async") {
+          let next = self.peek_token()?;
+          let modifier = match word {
+            // `async [no LineTerminator here] PropertyName`（ES2026 §15.8 AsyncMethod）
+            "async" => {
+              !next.line_break_before
+                && (Self::starts_property_name(next.kind) || next.kind == TokenKind::Star)
+            }
+            _ => Self::starts_property_name(next.kind),
+          };
+          if modifier {
+            let (kind, flags) = match word {
+              "get" => (PropertyKind::Get, FunctionFlags::NONE),
+              "set" => (PropertyKind::Set, FunctionFlags::NONE),
+              _ => (PropertyKind::Method, FunctionFlags::ASYNC),
+            };
+            self.advance()?;
+            if self.current_token.kind == TokenKind::Star {
+              return Err(self.unsupported(UnsupportedSyntax::Generator));
+            }
+            let (key, computed) = self.property_key()?;
+            return self.method_property(start, key, computed, kind, flags);
+          }
+        }
+      }
+      _ => {}
+    }
+    let (key, computed) = self.property_key()?;
+    match self.current_token.kind {
+      TokenKind::Colon => {
+        self.advance()?;
+        let value = self.assignment_candidate()?;
+        if !computed && self.is_proto_key(key) {
+          if *proto_seen {
+            self.record_cover_error(self.ast.span(key).start, CoverErrorKind::DuplicateProto);
+          }
+          *proto_seen = true;
+        }
+        Ok(self.finish(
+          start,
+          NodeData::Property {
+            key,
+            value,
+            kind: PropertyKind::Init,
+            computed,
+          },
+        ))
+      }
+      TokenKind::LParen => self.method_property(
+        start,
+        key,
+        computed,
+        PropertyKind::Method,
+        FunctionFlags::NONE,
+      ),
+      // parser.go 的 `parseObjectLiteralElement`：属性名后的 `<` 开始方法的类型参数。
+      TokenKind::Less if self.is_ts() => Err(self.unsupported(UnsupportedSyntax::TypeParameters)),
+      TokenKind::Comma | TokenKind::RBrace | TokenKind::Equal
+        if !computed && matches!(self.ast.data(key), NodeData::Identifier { .. }) =>
+      {
+        self.shorthand_property(start, key)
+      }
+      _ => Err(self.unexpected_after_expression(TokenKind::Colon)),
+    }
+  }
+
+  /// `key` 是否为 `__proto__`：标识符或字符串，按 StringValue（解码后的值）比较。
+  fn is_proto_key(&self, key: NodeId) -> bool {
+    match self.ast.data(key) {
+      NodeData::Identifier { text } | NodeData::StringLiteral { text } => {
+        self.ast.text(text) == "__proto__"
+      }
+      _ => false,
+    }
+  }
+
+  /// 简写属性 `key`，或 CoverInitializedName `key = AssignmentExpression[+In]`。
+  ///
+  /// 名称必须是 IdentifierReference（ES2026 §13.2.5），按引用校验：`{ if }`、async 函数中的
+  /// `{ await }` 是语法错误。CoverInitializedName 只能出现在解构模式中（§13.2.5.1），记为 cover
+  /// 早期错误，位置是 `=`；它在 AST 中先是以 `key` 为左侧的赋值表达式，改写为模式时成为
+  /// AssignmentPattern。
+  fn shorthand_property(&mut self, start: u32, key: NodeId) -> Result<NodeId, ParseError> {
+    validate_name(
+      self.ast.identifier_name(key),
+      NameRole::Reference,
+      self.context,
+    )
+    .map_err(|kind| self.error_at(key, kind))?;
+    let value = if self.current_token.kind == TokenKind::Equal {
+      let equal = self.current_token.span.start;
+      self.advance()?;
+      let right = self.assignment_expression()?;
+      self.record_cover_error(equal, CoverErrorKind::InitializedName);
+      self.finish(
+        start,
+        NodeData::AssignmentExpression {
+          operator: AssignmentOp::Assign,
+          left: key,
+          right,
+        },
+      )
+    } else {
+      key
+    };
+    Ok(self.finish(
+      start,
+      NodeData::Property {
+        key,
+        value,
+        kind: PropertyKind::Shorthand,
+        computed: false,
+      },
+    ))
+  }
+
+  /// 方法、getter 或 setter 的 `( 参数 ) { 函数体 }`，当前 token 应为 `(`（ES2026 §15.4
+  /// MethodDefinition、§15.8 AsyncMethod）。值是没有名称的 FunctionExpression，Span 从 `(` 开始。
+  ///
+  /// 方法的参数是 UniqueFormalParameters，不论严格性都不能重名。getter 没有参数，setter 恰好
+  /// 一个非剩余参数（PropertySetParameterList）；tsc 由 grammarchecks.go 的 `checkGrammarAccessor`
+  /// 报 TS1054、TS1049、TS1053。
+  fn method_property(
+    &mut self,
+    start: u32,
+    key: NodeId,
+    computed: bool,
+    kind: PropertyKind,
+    flags: FunctionFlags,
+  ) -> Result<NodeId, ParseError> {
+    if self.current_token.kind == TokenKind::Less && self.is_ts() {
+      return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
+    }
+    let function_start = self.current_token.span.start;
+    if self.current_token.kind != TokenKind::LParen {
+      return Err(self.unexpected_after_expression(TokenKind::LParen));
+    }
+    let (parameters, body) =
+      self.in_function(flags, |parser| parser.parameters_and_body(false, true))?;
+    let accessor_error = match kind {
+      PropertyKind::Get => parameters.len != 0,
+      PropertyKind::Set => {
+        parameters.len != 1
+          || matches!(
+            self.ast.data(self.ast.children(parameters)[0]),
+            NodeData::RestElement { .. }
+          )
+      }
+      _ => false,
+    };
+    if accessor_error {
+      return Err(ParseError {
+        offset: function_start as usize,
+        kind: ParseErrorKind::InvalidAccessorParameters,
+      });
+    }
+    let value = self.finish(
+      function_start,
+      NodeData::FunctionExpression {
+        name: None,
+        parameters,
+        body,
+        flags,
+      },
+    );
+    Ok(self.finish(
+      start,
+      NodeData::Property {
+        key,
+        value,
+        kind,
+        computed,
+      },
+    ))
+  }
+
+  /// TypeScript：对象字面量 `list_scratch[top..]` 中的同名属性（tsc grammarchecks.go 的
+  /// `checkGrammarObjectLiteralExpression`，`inDestructuring` 为假时）。对每个名称按源码顺序
+  /// 模拟 tsc 的 `seen` 表：两个方法报 TS2300，两个属性赋值（含简写）报 TS1117，getter 与
+  /// setter 各一个可以共存、再重复报 TS1118，访问器与属性或方法报 TS1119。最早的冲突记为
+  /// cover 早期错误，位置是后一项的属性名。
+  ///
+  /// 有静态名称的项复制到暂存栈末尾，按（名称、源码顺序）排序后逐组检查，`O(n log n)`，
+  /// 检查完截断回原长度，不另外分配。
+  fn check_duplicate_properties(&mut self, top: usize) {
+    let end = self.list_scratch.len();
+    if end - top < 2 {
+      return;
+    }
+    self.list_scratch.extend_from_within(top..end);
+    let ast = &self.ast;
+    let copy = &mut self.list_scratch[end..];
+    let name = |id: NodeId| match ast.data(id) {
+      NodeData::Property { key, computed, .. } => static_property_name(ast, key, computed),
+      _ => None,
+    };
+    let mut named = 0;
+    for i in 0..copy.len() {
+      if name(copy[i]).is_some() {
+        copy[named] = copy[i];
+        named += 1;
+      }
+    }
+    let named = &mut copy[..named];
+    // 节点编号按源码顺序递增
+    named.sort_unstable_by(|&a, &b| match (name(a), name(b)) {
+      (Some(x), Some(y)) => x.cmp(y).then(a.index().cmp(&b.index())),
+      _ => std::cmp::Ordering::Equal,
+    });
+    let same = |a: NodeId, b: NodeId| match (name(a), name(b)) {
+      (Some(x), Some(y)) => x.same(y),
+      _ => false,
+    };
+    let meaning = |id: NodeId| match ast.data(id) {
+      NodeData::Property { kind, .. } => Meaning::of(kind),
+      _ => unreachable!("named object members are properties"),
+    };
+    let mut conflict: Option<(NodeId, CoverErrorKind)> = None;
+    for group in named.chunk_by(|&a, &b| same(a, b)) {
+      let mut existing = meaning(group[0]);
+      for &property in &group[1..] {
+        let current = meaning(property);
+        let kind = if current == Meaning::METHOD && existing == Meaning::METHOD {
+          Some(CoverErrorKind::DuplicateMethod)
+        } else if current == Meaning::PROPERTY && existing == Meaning::PROPERTY {
+          Some(CoverErrorKind::DuplicateProperty)
+        } else if current.intersects(Meaning::GET_OR_SET)
+          && existing.intersects(Meaning::GET_OR_SET)
+        {
+          if existing != Meaning::GET_OR_SET && current != existing {
+            existing = Meaning(existing.0 | current.0);
+            None
+          } else {
+            Some(CoverErrorKind::DuplicateAccessor)
+          }
+        } else {
+          Some(CoverErrorKind::PropertyAndAccessor)
+        };
+        if let Some(kind) = kind {
+          if conflict.is_none_or(|(earlier, _)| property.index() < earlier.index()) {
+            conflict = Some((property, kind));
+          }
+          break;
+        }
+      }
+    }
+    self.list_scratch.truncate(end);
+    if let Some((property, kind)) = conflict {
+      let NodeData::Property { key, .. } = self.ast.data(property) else {
+        unreachable!("conflicts are properties");
+      };
+      self.record_cover_error(self.ast.span(key).start, kind);
+    }
+  }
+}
+
+/// 属性的静态名称：非计算属性名，以及字符串、数字或带负号的数字作计算属性名
+/// （tsc ast/utilities.go 的 `GetPropertyNameForPropertyNameNode`）。
+///
+/// tsc 的 `getEffectivePropertyNameForPropertyNameNode` 对其余计算属性名再取表达式的字面量
+/// 类型（如 `const k = "a"` 时的 `[k]`），那需要类型检查，不在解析阶段的范围内，这里不处理。
+/// 括号中的字面量（`[("a")]`）的类型就是该字面量，一并处理。
+fn static_property_name<'a>(
+  ast: &'a crate::ast::Ast<'_, '_>,
+  key: NodeId,
+  computed: bool,
+) -> Option<StaticName<'a>> {
+  let mut key = key;
+  if computed {
+    while let NodeData::ParenthesizedExpression { expression } = ast.data(key) {
+      key = expression;
+    }
+  }
+  match ast.data(key) {
+    NodeData::Identifier { text } if !computed => Some(StaticName::Text(ast.text(text))),
+    NodeData::StringLiteral { text } => Some(StaticName::Text(ast.text(text))),
+    NodeData::NumberLiteral { value } => Some(StaticName::Number {
+      value,
+      negative: false,
+    }),
+    NodeData::UnaryExpression {
+      operator: crate::ast::UnaryOp::Minus,
+      argument,
+    } if computed => match ast.data(argument) {
+      NodeData::NumberLiteral { value } => Some(StaticName::Number {
+        value,
+        negative: true,
+      }),
+      _ => None,
+    },
+    _ => None,
+  }
+}

@@ -109,6 +109,13 @@ const ENUMS = Object.freeze({
         15: ">>=",
         16: ">>>=",
     }),
+    PropertyKind: Object.freeze({
+        1: "init",
+        2: "shorthand",
+        3: "method",
+        4: "get",
+        5: "set",
+    }),
 });
 // Bit names by mask for each flags field kind.
 const FLAGS = Object.freeze({
@@ -165,6 +172,15 @@ const LAYOUT = Object.freeze({
     42: ["ForOfStatement", ["left", "node"], ["right", "node"], ["body", "node"]],
     43: ["FunctionExpression", ["name", "node?"], ["parameters", "list"], ["body", "list"], ["flags", "FunctionFlags"]],
     44: ["ArrowFunctionExpression", ["parameters", "list"], ["body", "node"], ["flags", "FunctionFlags"]],
+    45: ["ArrayExpression", ["elements", "list"]],
+    46: ["ObjectExpression", ["properties", "list"]],
+    47: ["Property", ["key", "node"], ["value", "node"], ["kind", "PropertyKind"], ["computed", "bool"]],
+    48: ["SpreadElement", ["argument", "node"]],
+    49: ["Elision"],
+    50: ["ArrayPattern", ["elements", "list"]],
+    51: ["ObjectPattern", ["properties", "list"]],
+    52: ["AssignmentPattern", ["left", "node"], ["right", "node"]],
+    53: ["RestElement", ["argument", "node"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

@@ -66,7 +66,7 @@ impl Parser<'_, '_> {
           Ok(Some((declaration, Some(kind))))
         }
         None if parser.current_token.kind == TokenKind::Semi => Ok(None),
-        None => Ok(Some((parser.expression()?, None))),
+        None => Ok(Some((parser.expression_or_pattern()?, None))),
       },
     )?;
 
@@ -79,8 +79,20 @@ impl Parser<'_, '_> {
         None if of => self.check_for_of_left(left, starts_with_let)?,
         None => {}
       }
-      if !self.is_ts() && kind.is_none() {
-        self.validate_assignment_target(AssignmentOp::Assign, left)?;
+      if kind.is_none() {
+        // §14.7.5.1：左侧的数组、对象字面量必须覆盖 AssignmentPattern。
+        if matches!(
+          self.ast.data(left),
+          NodeData::ArrayExpression { .. } | NodeData::ObjectExpression { .. }
+        ) {
+          self.rewrite_assignment_pattern(left)?;
+          self.resolve_cover_errors(self.ast.span(left).start);
+        } else if !self.is_ts() {
+          self.validate_assignment_target(AssignmentOp::Assign, left)?;
+        }
+      }
+      if self.cover_error.is_some() {
+        return Err(self.cover_error_unresolved());
       }
       self.advance()?;
       // for-in 的右侧是 Expression，for-of 是 AssignmentExpression，都是 `[+In]`。
@@ -99,8 +111,11 @@ impl Parser<'_, '_> {
       return Ok(self.finish(start, data));
     }
 
-    if let Some((declaration, Some(VariableKind::Const))) = init {
-      self.check_const_initializers(declaration)?;
+    if self.cover_error.is_some() {
+      return Err(self.cover_error_unresolved());
+    }
+    if let Some((declaration, Some(kind))) = init {
+      self.check_declaration_initializers(declaration, kind)?;
     }
     let init = init.map(|(init, _)| init);
     self.expect_after_expression(TokenKind::Semi)?;
@@ -207,10 +222,15 @@ impl Parser<'_, '_> {
     })
   }
 
-  /// 普通 `for` 头部的 `const` 声明符都要有初始化（§14.3.1.1；tsc 的 TS1155）。
-  fn check_const_initializers(&self, declaration: NodeId) -> Result<(), ParseError> {
+  /// 普通 `for` 头部的绑定模式与 `const` 声明符都要有初始化（§14.3.1、§14.3.2 的文法与
+  /// §14.3.1.1；tsc 的 TS1182、TS1155）。
+  fn check_declaration_initializers(
+    &self,
+    declaration: NodeId,
+    kind: VariableKind,
+  ) -> Result<(), ParseError> {
     let NodeData::VariableDeclaration { declarations, .. } = self.ast.data(declaration) else {
-      unreachable!("const for heads are declarations");
+      unreachable!("for heads with a keyword are declarations");
     };
     for &declarator in self.ast.children(declarations) {
       if let NodeData::VariableDeclarator {
@@ -218,7 +238,14 @@ impl Parser<'_, '_> {
         initializer: None,
       } = self.ast.data(declarator)
       {
-        return Err(self.lexical_binding_error(binding, ParseErrorKind::MissingConstInitializer));
+        if !matches!(self.ast.data(binding), NodeData::Identifier { .. }) {
+          return Err(
+            self.lexical_binding_error(binding, ParseErrorKind::MissingDestructuringInitializer),
+          );
+        }
+        if kind == VariableKind::Const {
+          return Err(self.lexical_binding_error(binding, ParseErrorKind::MissingConstInitializer));
+        }
       }
     }
     Ok(())

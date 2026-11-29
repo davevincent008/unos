@@ -20,11 +20,12 @@ const SEQUENCE_ITEM_BINDING_POWER: u8 = 1;
 const PREFIX_BINDING_POWER: u8 = 40;
 
 mod arrow;
+mod literal;
 
 /// 一次表达式解析从调用方得到的位置信息，随调用传递，不进入 [`Context`]：它只描述这一次
 /// 调用的结果放在哪里，不向括号、实参等内层位置传播。
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct ExpressionFlags(u8);
+pub(in crate::parser) struct ExpressionFlags(u8);
 
 impl ExpressionFlags {
   const NONE: Self = Self(0);
@@ -35,6 +36,10 @@ impl ExpressionFlags {
   /// 右边缘（赋值右侧、条件的 `:` 分支、逗号后的项、箭头的表达式体）向下传递。只在
   /// TypeScript 中区分 `(a): T => a` 的返回类型注解，见 `Parser::return_type_colon`。
   const COLON_FOLLOWS: Self = Self(1 << 1);
+  /// 结果可能还会被改写为解构模式：数组元素、属性值、箭头函数 cover 中的项和 for-in/of 的
+  /// 左侧。只有这些位置允许表达式结束时留下 cover 早期错误的记录（见 `parser::pattern`），
+  /// 由调用方在确定结果的用途后处理。不向子表达式传递。
+  const MAY_BE_PATTERN: Self = Self(1 << 2);
 
   #[inline]
   const fn contains(self, flag: Self) -> bool {
@@ -54,7 +59,7 @@ impl ExpressionFlags {
 }
 
 /// ES2026 §8.6.4 AssignmentTargetType 在当前子集中的取值。
-enum AssignmentTargetType {
+pub(in crate::parser) enum AssignmentTargetType {
   Simple,
   /// 非严格代码中的调用（ES2026 §8.6.4 的 Normative Optional 规则，见 Annex B.3.9）：
   /// 更新表达式、`=` 和复合赋值接受，求值时抛 ReferenceError；逻辑赋值不接受。
@@ -73,6 +78,12 @@ impl Parser<'_, '_> {
   /// 之后紧跟 `:` 的 Expression，用于 `case Expression :`。
   pub(super) fn expression_before_colon(&mut self) -> Result<NodeId, ParseError> {
     self.expression_bp(0, ExpressionFlags::COLON_FOLLOWS)
+  }
+
+  /// for-in/of 头部的 Expression：可能是 LeftHandSideExpression，数组、对象字面量会被改写为
+  /// 解构模式，所以允许留下 cover 早期错误的记录，由调用方处理。
+  pub(super) fn expression_or_pattern(&mut self) -> Result<NodeId, ParseError> {
+    self.expression_bp(0, ExpressionFlags::MAY_BE_PATTERN)
   }
 
   /// ES2026 §13.15 AssignmentExpression，用于 `Initializer : = AssignmentExpression`、实参和
@@ -146,11 +157,20 @@ impl Parser<'_, '_> {
   }
 
   fn expression_bp(&mut self, min_bp: u8, flags: ExpressionFlags) -> Result<NodeId, ParseError> {
-    self.with_nesting_depth(|parser| parser.binary_expression(min_bp, flags))
+    self.with_nesting_depth(|parser| {
+      let result = parser.binary_expression(min_bp, flags);
+      // 字面量中只在它不成为模式时成立的早期错误（`parser::pattern` 的 CoverError）：表达式在
+      // 不能成为模式的位置结束，记录就确定成立。没有字面量时只多一次比较，结果原样返回。
+      if parser.cover_error.is_some() && !flags.contains(ExpressionFlags::MAY_BE_PATTERN) {
+        return parser.cover_error_at_exit(result);
+      }
+      result
+    })
   }
 
   /// 在多一层嵌套的深度下运行 `parse`。表达式和嵌套语句（块、`if`、循环）共用这一个计数器，
   /// 上限是 [`ParseOptions::max_nesting_depth`](crate::ParseOptions::max_nesting_depth)。
+  #[inline(always)]
   pub(super) fn with_nesting_depth(
     &mut self,
     parse: impl FnOnce(&mut Self) -> Result<NodeId, ParseError>,
@@ -290,7 +310,8 @@ impl Parser<'_, '_> {
 
   /// `left operator AssignmentExpression`（ES2026 §13.15），右结合。
   ///
-  /// 当前 token 是赋值运算符。左侧须是 LeftHandSideExpression：`a + b = c`、`++a = 1`、
+  /// 当前 token 是赋值运算符。`=` 左侧的数组、对象字面量改写为解构赋值模式（§13.15.1：
+  /// 必须覆盖 AssignmentPattern），其中的 cover 早期错误随之清除。左侧须是 LeftHandSideExpression：`a + b = c`、`++a = 1`、
   /// `a++ = 1` 在两种模式下都是语法错误（tsc 的 `parseAssignmentExpressionOrHigher` 只在
   /// `isLeftHandSideExpression` 时接赋值，否则报 TS1005）。
   fn assignment(
@@ -299,7 +320,17 @@ impl Parser<'_, '_> {
     left: NodeId,
     flags: ExpressionFlags,
   ) -> Result<NodeId, ParseError> {
-    self.validate_assignment_target(operator, left)?;
+    if operator == AssignmentOp::Assign
+      && matches!(
+        self.ast.data(left),
+        NodeData::ArrayExpression { .. } | NodeData::ObjectExpression { .. }
+      )
+    {
+      self.rewrite_assignment_pattern(left)?;
+      self.resolve_cover_errors(self.ast.span(left).start);
+    } else {
+      self.validate_assignment_target(operator, left)?;
+    }
     self.advance()?;
     let right_flags = flags.right_edge().with(ExpressionFlags::BINARY_PARENT);
     let right = self.expression_bp(ASSIGNMENT_BINDING_POWER, right_flags)?;
@@ -627,7 +658,7 @@ impl Parser<'_, '_> {
   }
 
   /// ES2026 §8.6.4 AssignmentTargetType，只用于 JavaScript 模式。括号保留内部表达式的取值。
-  fn assignment_target_type(&self, id: NodeId) -> AssignmentTargetType {
+  pub(in crate::parser) fn assignment_target_type(&self, id: NodeId) -> AssignmentTargetType {
     let mut target_id = id;
     let mut target = self.ast.data(id);
     while let NodeData::ParenthesizedExpression { expression } = target {
@@ -767,10 +798,17 @@ impl Parser<'_, '_> {
     ))
   }
 
-  /// 把实参压入 `list_scratch`，消费 `)`。
+  /// 把实参压入 `list_scratch`，消费 `)`。实参可以是 `...` 展开（ES2026 §13.3 ArgumentList）。
   fn call_arguments(&mut self) -> Result<(), ParseError> {
     while self.current_token.kind != TokenKind::RParen {
-      let argument = self.assignment_expression()?;
+      let argument = if self.current_token.kind == TokenKind::DotDotDot {
+        let start = self.current_token.span.start;
+        self.advance()?;
+        let argument = self.assignment_expression()?;
+        self.finish(start, NodeData::SpreadElement { argument })
+      } else {
+        self.assignment_expression()?
+      };
       self.list_scratch.push(argument);
       if self.current_token.kind != TokenKind::Comma {
         break;
@@ -820,46 +858,17 @@ impl Parser<'_, '_> {
         Ok(self.ast.add_node(NodeData::NullLiteral, span))
       }
 
-      TokenKind::String => {
-        let token = self.current_token;
-        let content = Span {
-          start: token.span.start + 1,
-          end: token.span.end - 1,
-        };
-
-        let text = if token.contains_escape {
-          let raw = self.ast.source_text(content);
-          self.ast.intern_with(|pool| decode_string_into(raw, pool))
-        } else {
-          TextRef::Source(content)
-        };
-
-        self.advance()?;
-        Ok(
-          self
-            .ast
-            .add_node(NodeData::StringLiteral { text }, token.span),
-        )
-      }
-
-      TokenKind::Number => {
-        let has_separator = self.current_token.contains_escape;
-        let span = self.expect(TokenKind::Number)?;
-        let value = numeric_value(
-          self.ast.source_text(span),
-          has_separator,
-          &mut self.numeric_scratch,
-        );
-
-        Ok(self.ast.add_node(NodeData::NumberLiteral { value }, span))
-      }
+      TokenKind::String => self.string_literal(),
+      TokenKind::Number => self.number_literal(),
+      TokenKind::LBracket => self.array_literal(),
+      TokenKind::LBrace => self.object_literal(),
       // `[Await]` 中的 `await` 可能开始 AwaitExpression：目前只有 Module 顶层的 top-level await
       // （ES2026 §16.2.1 与 §15.8）。
       TokenKind::Await if self.context.contains(Context::AWAIT) => {
         Err(self.unsupported(UnsupportedSyntax::ExpressionStart(TokenKind::Await)))
       }
       // 完整语法中可以开始表达式、但尚未支持的 token：`this`、`new`、类表达式、`super`、
-      // `import`、对象、数组和正则字面量。必须位于名称分支之前，否则未转义的关键字会被当成
+      // `import` 和正则字面量。必须位于名称分支之前，否则未转义的关键字会被当成
       // 保留字名称，报告确定的语法错误。
       // 表达式开头按 InputElementRegExp 扫描，`/` 和 `/=` 都开始正则字面量（ES2026 §12、§12.9.5，
       // 如 `/=/`）；tsc 的 parsePrimaryExpression 对 SlashToken 和 SlashEqualsToken 都调用 reScanSlashToken。
@@ -868,8 +877,6 @@ impl Parser<'_, '_> {
       | TokenKind::Class
       | TokenKind::Super
       | TokenKind::Import
-      | TokenKind::LBrace
-      | TokenKind::LBracket
       | TokenKind::Slash
       | TokenKind::SlashEqual) => Err(self.unsupported(UnsupportedSyntax::ExpressionStart(kind))),
       // TypeScript 的尖括号类型断言 `<T>x` 和泛型箭头函数 `<T>(x) => x`（parser.go 的
@@ -882,6 +889,41 @@ impl Parser<'_, '_> {
       kind if is_name_token(kind) => self.identifier(NameRole::Reference),
       _ => Err(self.error(ParseErrorKind::ExpectedExpression)),
     }
+  }
+
+  /// 字符串字面量，当前 token 是它。值不含引号，含转义时解码进字符串池。
+  #[inline(always)]
+  pub(in crate::parser) fn string_literal(&mut self) -> Result<NodeId, ParseError> {
+    let token = self.current_token;
+    let content = Span {
+      start: token.span.start + 1,
+      end: token.span.end - 1,
+    };
+    let text = if token.contains_escape {
+      let raw = self.ast.source_text(content);
+      self.ast.intern_with(|pool| decode_string_into(raw, pool))
+    } else {
+      TextRef::Source(content)
+    };
+    self.advance()?;
+    Ok(
+      self
+        .ast
+        .add_node(NodeData::StringLiteral { text }, token.span),
+    )
+  }
+
+  /// 数字字面量，当前 token 是它。
+  #[inline(always)]
+  pub(in crate::parser) fn number_literal(&mut self) -> Result<NodeId, ParseError> {
+    let has_separator = self.current_token.contains_escape;
+    let span = self.expect(TokenKind::Number)?;
+    let value = numeric_value(
+      self.ast.source_text(span),
+      has_separator,
+      &mut self.numeric_scratch,
+    );
+    Ok(self.ast.add_node(NodeData::NumberLiteral { value }, span))
   }
 
   /// `(` 或括号内的 `,` 之后是否为带参数属性修饰符的箭头函数参数，如 `(public a) => …`、

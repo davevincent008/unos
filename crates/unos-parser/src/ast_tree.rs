@@ -10,8 +10,8 @@ use std::fmt;
 
 use crate::DEFAULT_TREE_DEPTH;
 use crate::ast::{
-  AssignmentOp, Ast, BinaryOp, FunctionFlags, KeywordTypeKind, NodeData, NodeId, NodeRange, Span,
-  TextRef, UnaryOp, UpdateOp, VariableKind,
+  AssignmentOp, Ast, BinaryOp, FunctionFlags, KeywordTypeKind, NodeData, NodeId, NodeRange,
+  PropertyKind, Span, TextRef, UnaryOp, UpdateOp, VariableKind,
 };
 
 impl<'src, 'arena> Ast<'src, 'arena> {
@@ -158,6 +158,7 @@ scalar_tree_fields!(
   UpdateOp,
   KeywordTypeKind,
   VariableKind,
+  PropertyKind,
 );
 
 /// 由 [`crate::nodes`] 的清单生成 `fmt_node`：先打印 `span`，再按声明顺序打印字段。

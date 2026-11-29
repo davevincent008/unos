@@ -555,17 +555,15 @@ impl<'src> Lexer<'src> {
           ':' => TokenKind::Colon,
           '[' => TokenKind::LBracket,
           ']' => TokenKind::RBracket,
-          // `.5` 是小数（ES2026 §12.9.3 DecimalLiteral）；`...` 是展开运算符，尚未支持
+          // `.5` 是小数（ES2026 §12.9.3 DecimalLiteral）；`...` 是展开与剩余元素的标点（§12.8）
           '.' if self.peek_byte().is_some_and(|byte| byte.is_ascii_digit()) => {
             // 对数字 token，`contains_escape` 表示原文含数字分隔符
             contains_escape = self.scan_number(start, b'.')?;
             TokenKind::Number
           }
-          '.' if self.source[self.cursor..].starts_with("..") => {
-            return Err(ParseError {
-              offset: start,
-              kind: ParseErrorKind::Unsupported(UnsupportedSyntax::Character('.')),
-            });
+          '.' if self.source.as_bytes()[self.cursor..].starts_with(b"..") => {
+            self.cursor += 2;
+            TokenKind::DotDotDot
           }
           '.' => TokenKind::Dot,
           '=' if self.take_ascii(b'>') => TokenKind::Arrow,
@@ -705,6 +703,15 @@ impl<'src> Lexer<'src> {
       line_break_before,
       contains_escape,
     })
+  }
+
+  /// 从源码偏移 `offset` 起扫描的副本：回看已解析节点之后的 token，只用于少见的诊断路径。
+  /// `offset` 必须是某个 token 的边界。
+  pub(super) fn at_offset(&self, offset: usize) -> Self {
+    Self {
+      cursor: offset,
+      ..self.clone()
+    }
   }
 
   /// 游标处的字节，不跳过空白或注释。到达末尾时返回 `None`。

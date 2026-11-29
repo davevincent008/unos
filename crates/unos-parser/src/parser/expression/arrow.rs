@@ -69,6 +69,7 @@ impl Parser<'_, '_> {
     if self.current_token.kind == TokenKind::Colon && self.is_ts() {
       self.return_type_colon(top, flags)?;
     }
+    self.check_cover_errors_from(start)?;
     let parenthesized = self.finish_parenthesized(start, top);
     Ok(Operand::Expression(self.postfix(parenthesized)?))
   }
@@ -79,14 +80,16 @@ impl Parser<'_, '_> {
     let start = self.current_token.span.start;
     let top = self.list_scratch.len();
     self.cover_items(false)?;
+    self.check_cover_errors_from(start)?;
     Ok(self.finish_parenthesized(start, top))
   }
 
   /// 解析 `( … )`，各项压入 `list_scratch`，消费 `)`。括号内是 Expression[+In]。
   ///
-  /// 返回 `true` 表示括号只能是箭头参数：`()` 与带尾逗号的 `( Expression , )`（ES2026 §15.3
-  /// CoverParenthesizedExpressionAndArrowParameterList）。`allow_arrow` 为假时这两种写法是
-  /// 语法错误。
+  /// 返回 `true` 表示括号只能是箭头参数：`()`、带尾逗号的 `( Expression , )` 与带剩余参数的
+  /// `( … , ...BindingIdentifier )`、`( …, ...BindingPattern )`（ES2026 §15.3
+  /// CoverParenthesizedExpressionAndArrowParameterList）。`allow_arrow` 为假时这些写法是
+  /// 语法错误。各项可能成为参数中的解构模式，按 [`Self::pattern_candidate`] 解析。
   ///
   /// TypeScript 中能直接判定为箭头参数的写法报尚未支持，对应 parser.go 的
   /// `isParenthesizedArrowFunctionExpressionWorker` 返回 True 的情形：项之后紧跟 `:` 的标识符
@@ -109,11 +112,24 @@ impl Parser<'_, '_> {
       let mut item_bp = SEQUENCE_ITEM_BINDING_POWER;
       let mut item_flags = ExpressionFlags::NONE;
       loop {
-        let item = parser.expression_bp(item_bp, item_flags)?;
+        if parser.current_token.kind == TokenKind::DotDotDot {
+          if !allow_arrow {
+            return Err(parser.error(ParseErrorKind::ExpectedExpression));
+          }
+          let rest = parser.binding_rest_element(false)?;
+          if parser.is_ts() && parser.current_token.kind == TokenKind::Colon {
+            return Err(parser.unsupported(UnsupportedSyntax::TypeAnnotation));
+          }
+          parser.check_rest_is_last(rest)?;
+          parser.list_scratch.push(rest);
+          parser.expect(TokenKind::RParen)?;
+          return Ok(true);
+        }
+        let item = parser.pattern_candidate(item_bp, item_flags)?;
         parser.list_scratch.push(item);
         if parser.current_token.kind == TokenKind::Colon
           && parser.is_ts()
-          && matches!(parser.ast.data(item), NodeData::Identifier { .. })
+          && parser.may_be_annotated_parameter(item)
         {
           return Err(parser.unsupported(UnsupportedSyntax::TypeAnnotation));
         }
@@ -223,11 +239,19 @@ impl Parser<'_, '_> {
     }
     self.with_in_allowed(|parser| {
       while parser.current_token.kind != TokenKind::RParen {
-        let argument = parser.assignment_expression()?;
+        let argument = if parser.current_token.kind == TokenKind::DotDotDot {
+          let start = parser.current_token.span.start;
+          parser.advance()?;
+          let argument =
+            parser.pattern_candidate(ASSIGNMENT_BINDING_POWER, ExpressionFlags::NONE)?;
+          parser.finish(start, NodeData::SpreadElement { argument })
+        } else {
+          parser.pattern_candidate(ASSIGNMENT_BINDING_POWER, ExpressionFlags::NONE)?
+        };
         parser.list_scratch.push(argument);
         if parser.current_token.kind == TokenKind::Colon
           && parser.is_ts()
-          && matches!(parser.ast.data(argument), NodeData::Identifier { .. })
+          && parser.may_be_annotated_parameter(argument)
         {
           return Err(parser.unsupported(UnsupportedSyntax::TypeAnnotation));
         }
@@ -253,6 +277,7 @@ impl Parser<'_, '_> {
     if self.current_token.kind == TokenKind::Colon && self.is_ts() {
       self.return_type_colon(top, flags)?;
     }
+    self.check_cover_errors_from(callee_span.start)?;
     let callee = self.ast.add_node(
       NodeData::Identifier {
         text: TextRef::Source(callee_span),
@@ -278,13 +303,13 @@ impl Parser<'_, '_> {
   fn return_type_colon(&mut self, top: usize, flags: ExpressionFlags) -> Result<(), ParseError> {
     let parameters = &self.list_scratch[top..];
     let all_parameters = parameters.iter().all(|&id| match self.ast.data(id) {
-      NodeData::Identifier { .. } => true,
       NodeData::AssignmentExpression {
         operator: AssignmentOp::Assign,
         left,
         ..
-      } => matches!(self.ast.data(left), NodeData::Identifier { .. }),
-      _ => false,
+      } => self.may_be_annotated_parameter(left),
+      NodeData::SpreadElement { .. } | NodeData::RestElement { .. } => true,
+      _ => self.may_be_annotated_parameter(id),
     });
     if !all_parameters {
       return Ok(());
@@ -335,6 +360,7 @@ impl Parser<'_, '_> {
       return Err(self.error(ParseErrorKind::LineTerminatorBeforeArrow));
     }
     self.arrow_parameters(top, parameter_context)?;
+    self.resolve_cover_errors(start);
     self.advance()?;
     let parameters = self.flush_list(top);
     let body = if self.current_token.kind == TokenKind::LBrace {
@@ -362,39 +388,47 @@ impl Parser<'_, '_> {
     ))
   }
 
-  /// cover 中的各项须覆盖 ArrowFormalParameters（ES2026 §15.3.1、§15.9.1）：每一项是标识符，
-  /// 按绑定名在 `context` 中重新校验（严格模式的 `eval`、`arguments`，async 的 `await`）。
+  /// TypeScript：cover 中的 `item` 之后紧跟 `:` 时，它能否是带类型注解的参数：标识符或可能
+  /// 成为绑定模式的字面量（parser.go 的 `isParenthesizedArrowFunctionExpressionWorker` 对
+  /// `(a:` 直接判为箭头函数，`({`、`([` 按参数列表试探）。
+  fn may_be_annotated_parameter(&self, item: NodeId) -> bool {
+    matches!(
+      self.ast.data(item),
+      NodeData::Identifier { .. }
+        | NodeData::ArrayExpression { .. }
+        | NodeData::ObjectExpression { .. }
+        | NodeData::ArrayPattern { .. }
+        | NodeData::ObjectPattern { .. }
+    )
+  }
+
+  /// cover 中的各项须覆盖 ArrowFormalParameters（ES2026 §15.3.1、§15.9.1）：标识符、绑定模式、
+  /// 带默认值的参数或最后的剩余参数（见 `pattern` 模块的 `rewrite_arrow_parameter`），名称按绑定名在
+  /// `context` 中重新校验（严格模式的 `eval`、`arguments`，async 的 `await`）。其他表达式
+  /// （`(a)`、`a.b`、`1`）报 [`ParseErrorKind::InvalidArrowParameter`]。
   ///
-  /// - `a = 1` 是带默认值的参数，默认值尚未支持。
-  /// - 其他表达式（`(a)`、`a.b`、`1`）不是参数，报 [`ParseErrorKind::InvalidArrowParameter`]。
-  /// - JavaScript 中箭头函数的参数总是 UniqueFormalParameters，不论严格性都不能重名。
-  ///   TypeScript 的重名由 binder 的 `declareSymbol` 报 TS2300，不是语法诊断，与函数声明一致，
-  ///   不检查。
+  /// JavaScript 中箭头函数的参数总是 UniqueFormalParameters，不论严格性都不能重名，解构模式中
+  /// 的名称也算在内。TypeScript 的重名由 binder 的 `declareSymbol` 报 TS2300，不是语法诊断，
+  /// 与函数声明一致，不检查。
   fn arrow_parameters(&mut self, top: usize, context: Context) -> Result<(), ParseError> {
-    for &item in &self.list_scratch[top..] {
-      let error = match self.ast.data(item) {
-        NodeData::Identifier { text } => {
-          match validate_name(self.ast.text(text), NameRole::Binding, context) {
-            Ok(()) => continue,
-            Err(kind) => kind,
-          }
-        }
-        NodeData::AssignmentExpression {
-          operator: AssignmentOp::Assign,
-          left,
-          ..
-        } if matches!(self.ast.data(left), NodeData::Identifier { .. }) => {
-          ParseErrorKind::Unsupported(UnsupportedSyntax::Parameter(TokenKind::Equal))
-        }
-        _ => ParseErrorKind::InvalidArrowParameter,
-      };
-      return Err(ParseError {
-        offset: self.ast.span(item).start as usize,
-        kind: error,
-      });
+    let end = self.list_scratch.len();
+    let mut simple = true;
+    for i in top..end {
+      let item = self.list_scratch[i];
+      if let NodeData::Identifier { text } = self.ast.data(item) {
+        validate_name(self.ast.text(text), NameRole::Binding, context)
+          .map_err(|kind| self.error_at(item, kind))?;
+      } else {
+        simple = false;
+        self.rewrite_arrow_parameter(item, context, i + 1 == end)?;
+      }
     }
     if !self.is_ts() {
-      self.check_duplicate_parameters(top)?;
+      if simple {
+        self.check_duplicate_parameters(top)?;
+      } else {
+        self.check_duplicate_bound_names(top)?;
+      }
     }
     Ok(())
   }

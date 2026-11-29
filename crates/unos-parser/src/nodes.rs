@@ -224,6 +224,58 @@ macro_rules! for_each_node {
         body: NodeId,
         flags: FunctionFlags,
       },
+      /// `[ elements ]`（ES2026 §13.2.4 ArrayLiteral）。`elements` 按源码顺序排列，每项是表达式、
+      /// SpreadElement，或表示空位的 Elision。尾逗号不产生空位：`[a,]` 只有一项，`[a,,]` 有两项。
+      ArrayExpression = 45 {
+        elements: NodeRange,
+      },
+      /// `{ properties }`（ES2026 §13.2.5 ObjectLiteral）。`properties` 是 Property 或
+      /// SpreadElement 节点。
+      ObjectExpression = 46 {
+        properties: NodeRange,
+      },
+      /// 对象字面量或对象解构模式中的一项（ES2026 §13.2.5 PropertyDefinition、§13.15.5
+      /// AssignmentProperty、§14.3.3 BindingProperty）。
+      ///
+      /// - `key`：非计算属性名是 Identifier（按 IdentifierName 解析，可以是保留字）、
+      ///   StringLiteral 或 NumberLiteral；`computed` 为真时是 `[ … ]` 中的表达式。
+      /// - `value`：`init` 是冒号后的值或模式；`method`、`get`、`set` 是 FunctionExpression；
+      ///   `shorthand` 时与 `key` 是同一个 Identifier 节点，带默认值时（`{ a = 1 }`）是以它为左侧的
+      ///   AssignmentPattern。
+      Property = 47 {
+        key: NodeId,
+        value: NodeId,
+        kind: PropertyKind,
+        computed: bool,
+      },
+      /// `...argument`：数组字面量、对象字面量或实参中的展开（ES2026 §13.2.4 SpreadElement、
+      /// §13.2.5 PropertyDefinition、§13.3 ArgumentList）。
+      SpreadElement = 48 {
+        argument: NodeId,
+      },
+      /// 数组字面量或数组模式中的空位（ES2026 §13.2.4 Elision）。Span 为空，位于结束空位的 `,`。
+      Elision = 49,
+      /// `[ elements ]` 解构模式（ES2026 §13.15.5 ArrayAssignmentPattern、§14.3.3
+      /// ArrayBindingPattern）。`elements` 是目标、AssignmentPattern、RestElement 或 Elision。
+      ArrayPattern = 50 {
+        elements: NodeRange,
+      },
+      /// `{ properties }` 解构模式（ES2026 §13.15.5 ObjectAssignmentPattern、§14.3.3
+      /// ObjectBindingPattern）。`properties` 是 Property 或 RestElement 节点。
+      ObjectPattern = 51 {
+        properties: NodeRange,
+      },
+      /// 带默认值的解构目标或参数 `left = right`（ES2026 §13.15.5 AssignmentElement、§14.3.3
+      /// SingleNameBinding 与 BindingElement）。
+      AssignmentPattern = 52 {
+        left: NodeId,
+        right: NodeId,
+      },
+      /// `...argument`：解构模式或参数列表的剩余元素（ES2026 §13.15.5 AssignmentRestElement、
+      /// §14.3.3 BindingRestElement、§15.1 FunctionRestParameter）。
+      RestElement = 53 {
+        argument: NodeId,
+      },
     }
   };
 }

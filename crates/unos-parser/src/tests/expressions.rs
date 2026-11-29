@@ -127,7 +127,58 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
         ast.children(body).len(),
       )
     }
+    // `[a <hole> (... b)]`、`(array-pattern a (rest b))`
+    NodeData::ArrayExpression { elements } => {
+      format!("[{}]", shape_list(ast, ast.children(elements)))
+    }
+    NodeData::ArrayPattern { elements } => {
+      format!(
+        "(array-pattern {})",
+        shape_list(ast, ast.children(elements))
+      )
+    }
+    // `{(init a 1) (shorthand b)}`、`(object-pattern (init a b))`
+    NodeData::ObjectExpression { properties } => {
+      format!("{{{}}}", shape_list(ast, ast.children(properties)))
+    }
+    NodeData::ObjectPattern { properties } => {
+      format!(
+        "(object-pattern {})",
+        shape_list(ast, ast.children(properties))
+      )
+    }
+    NodeData::Property {
+      key,
+      value,
+      kind,
+      computed,
+    } => {
+      let key = if computed {
+        format!("[{}]", shape(ast, key))
+      } else {
+        shape(ast, key)
+      };
+      if value == key_id(ast, id) {
+        format!("({} {key})", kind.symbol())
+      } else {
+        format!("({} {key} {})", kind.symbol(), shape(ast, value))
+      }
+    }
+    NodeData::SpreadElement { argument } => format!("(... {})", shape(ast, argument)),
+    NodeData::RestElement { argument } => format!("(rest {})", shape(ast, argument)),
+    NodeData::AssignmentPattern { left, right } => {
+      format!("(default {} {})", shape(ast, left), shape(ast, right))
+    }
+    NodeData::Elision => "<hole>".to_owned(),
     other => panic!("unexpected expression: {other:?}"),
+  }
+}
+
+/// Property 节点的 `key`。
+fn key_id(ast: &Ast<'_, '_>, property: NodeId) -> NodeId {
+  match ast.data(property) {
+    NodeData::Property { key, .. } => key,
+    _ => unreachable!(),
   }
 }
 
