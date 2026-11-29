@@ -9,6 +9,9 @@ use bumpalo::collections::String as ArenaString;
 /// 普通名称和 Unicode 名称约快 40%，转义名称约快 26%。二分查找每步要调用一次 `memcmp`，
 /// 分支也难预测，实测与线性遍历持平。`is_keyword_kind` 展开成 `matches!`，不再遍历表。
 ///
+/// 词表按字节写：lexer 直接用已扫描的字节范围查表，不必先构造 `&str`。宏同时生成
+/// [`MIN_KEYWORD_LEN`]，lexer 据此跳过过短名称的查表。
+///
 /// 注意事项：
 /// - 增删关键字只改下面的 `reserved_words!` 调用；`TokenKind` 必须有同名变体，否则编译失败。
 /// - 只放 ES2026 的 ReservedWord（§12.7.2）。`validate_name` 的兜底分支把表中的词都当作保留字，
@@ -20,7 +23,7 @@ use bumpalo::collections::String as ArenaString;
 macro_rules! reserved_words {
   ($($word:literal => $kind:ident),* $(,)?) => {
     /// 查找关键字，`name` 须是不含转义的名称。
-    pub(super) fn keyword_kind(name: &str) -> Option<TokenKind> {
+    pub(super) fn keyword_kind(name: &[u8]) -> Option<TokenKind> {
       Some(match name {
         $($word => TokenKind::$kind,)*
         _ => return None,
@@ -31,48 +34,62 @@ macro_rules! reserved_words {
     fn is_keyword_kind(kind: TokenKind) -> bool {
       matches!(kind, $(TokenKind::$kind)|*)
     }
+
+    /// 最短保留字的字节数。更短的名称一定不是保留字。
+    pub(super) const MIN_KEYWORD_LEN: usize = {
+      let lens = [$($word.len()),*];
+      let mut min = usize::MAX;
+      let mut i = 0;
+      while i < lens.len() {
+        if lens[i] < min {
+          min = lens[i];
+        }
+        i += 1;
+      }
+      min
+    };
   };
 }
 
 reserved_words! {
-  "await" => Await,
-  "break" => Break,
-  "case" => Case,
-  "catch" => Catch,
-  "class" => Class,
-  "const" => Const,
-  "continue" => Continue,
-  "debugger" => Debugger,
-  "default" => Default,
-  "delete" => Delete,
-  "do" => Do,
-  "else" => Else,
-  "enum" => Enum,
-  "export" => Export,
-  "extends" => Extends,
-  "false" => False,
-  "finally" => Finally,
-  "for" => For,
-  "function" => Function,
-  "if" => If,
-  "import" => Import,
-  "in" => In,
-  "instanceof" => Instanceof,
-  "new" => New,
-  "null" => Null,
-  "return" => Return,
-  "super" => Super,
-  "switch" => Switch,
-  "this" => This,
-  "throw" => Throw,
-  "true" => True,
-  "try" => Try,
-  "typeof" => Typeof,
-  "var" => Var,
-  "void" => Void,
-  "while" => While,
-  "with" => With,
-  "yield" => Yield,
+  b"await" => Await,
+  b"break" => Break,
+  b"case" => Case,
+  b"catch" => Catch,
+  b"class" => Class,
+  b"const" => Const,
+  b"continue" => Continue,
+  b"debugger" => Debugger,
+  b"default" => Default,
+  b"delete" => Delete,
+  b"do" => Do,
+  b"else" => Else,
+  b"enum" => Enum,
+  b"export" => Export,
+  b"extends" => Extends,
+  b"false" => False,
+  b"finally" => Finally,
+  b"for" => For,
+  b"function" => Function,
+  b"if" => If,
+  b"import" => Import,
+  b"in" => In,
+  b"instanceof" => Instanceof,
+  b"new" => New,
+  b"null" => Null,
+  b"return" => Return,
+  b"super" => Super,
+  b"switch" => Switch,
+  b"this" => This,
+  b"throw" => Throw,
+  b"true" => True,
+  b"try" => Try,
+  b"typeof" => Typeof,
+  b"var" => Var,
+  b"void" => Void,
+  b"while" => While,
+  b"with" => With,
+  b"yield" => Yield,
 }
 
 pub(super) fn is_name_token(kind: TokenKind) -> bool {
@@ -264,7 +281,7 @@ pub(super) fn validate_name(
   let reserved = match name {
     "await" => context.await_reserved(),
     "yield" => strict || context.contains(Context::YIELD),
-    _ => keyword_kind(name).is_some(),
+    _ => keyword_kind(name.as_bytes()).is_some(),
   };
 
   if reserved {
@@ -280,7 +297,7 @@ pub(super) fn validate_name(
 
 /// 校验 lexer 产出的、不含转义的 `Ident` token 的原文，结果与 [`validate_name`] 相同。
 ///
-/// lexer 已对这类名称查过关键字表（见 `Lexer::scan_identifier`）：kind 为 `Ident` 说明原文不是
+/// lexer 已对这类名称查过关键字表（见 `Lexer::scan_ascii_identifier`）：kind 为 `Ident` 说明原文不是
 /// ReservedWord，`await`、`yield` 也各有自己的 kind，所以这里不再查表。剩下的只有严格模式的限制；
 /// 非严格代码中任何这类名称都合法，直接返回。含转义的名称、关键字 token 和从 AST 节点取回的
 /// 名称仍走 [`validate_name`]。
