@@ -1,0 +1,142 @@
+//! 由 [`crate::nodes`] 的清单生成的 wire 布局表，只在测试中使用：README wire 表的 payload 字名
+//! 和 `js/read.mjs` 的生成段都由它渲染，测试据此核对两者。
+
+use super::{WireField, WireTag};
+use crate::ast::{
+  AssignmentOp, BinaryOp, KeywordTypeKind, NodeId, NodeRange, TextRef, UnaryOp, UpdateOp,
+  VariableKind,
+};
+use std::fmt::Write;
+
+/// 字段在 payload 中的写法，与 `WireField` 的实现一一对应。
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FieldKind {
+  /// 一个子节点编号。
+  Node,
+  /// 一个子节点编号，缺省时为 `0xFFFFFFFF`。
+  OptionalNode,
+  /// `[start, count]`，extras 中的一段子节点。
+  List,
+  /// `[origin, start, byte_length]`。
+  Text,
+  /// `f64` 的低、高 32 位。
+  F64,
+  /// `0` 或 `1`。
+  Bool,
+  /// 一个 `wire_enum!` 枚举的编码。
+  Enum {
+    name: &'static str,
+    codes: &'static [(u32, &'static str)],
+  },
+}
+
+pub(crate) struct NodeLayout {
+  pub(crate) tag: WireTag,
+  pub(crate) fields: &'static [(&'static str, FieldKind)],
+}
+
+macro_rules! define_layout {
+  (
+    $(
+      $(#[$meta:meta])*
+      $name:ident = $tag:literal $({ $($field:ident : $ty:ty),* $(,)? })?
+    ),* $(,)?
+  ) => {
+    /// 每种节点的字段布局，按清单顺序排列。
+    pub(crate) const LAYOUT: &[NodeLayout] = &[
+      $(
+        NodeLayout {
+          tag: WireTag::$name,
+          fields: &[$($((stringify!($field), <$ty as WireField>::KIND)),*)?],
+        },
+      )*
+    ];
+  };
+}
+
+crate::nodes::for_each_node!(define_layout);
+
+impl NodeLayout {
+  /// README wire 表里的 payload 字名，例如 `[left_id, right_id, operator]`。
+  pub(crate) fn readme_words(&self) -> String {
+    let mut words = Vec::new();
+    for &(name, kind) in self.fields {
+      // `ty` 避开了 Rust 关键字，对外仍叫 `type`
+      let name = if name == "ty" { "type" } else { name };
+      match kind {
+        FieldKind::Node | FieldKind::OptionalNode => words.push(format!("{name}_id")),
+        FieldKind::List => {
+          words.push(format!("{name}_start"));
+          words.push(format!("{name}_count"));
+        }
+        FieldKind::Text => words.extend(["origin", "start", "byte_length"].map(String::from)),
+        FieldKind::F64 => {
+          words.push(format!("{name}_low"));
+          words.push(format!("{name}_high"));
+        }
+        FieldKind::Bool | FieldKind::Enum { .. } => words.push(name.to_owned()),
+      }
+    }
+    format!("[{}]", words.join(", "))
+  }
+}
+
+/// `js/read.mjs` 生成段的内容（不含首尾标记行）：枚举编码表 `ENUMS` 和按 tag 索引的布局表 `LAYOUT`。
+pub(crate) fn javascript_tables() -> String {
+  let mut out = String::new();
+
+  // 每个枚举只输出一次，按首次出现的顺序
+  let mut enums: Vec<(&str, &[(u32, &str)])> = Vec::new();
+  for layout in LAYOUT {
+    for &(_, kind) in layout.fields {
+      if let FieldKind::Enum { name, codes } = kind
+        && !enums.iter().any(|&(seen, _)| seen == name)
+      {
+        enums.push((name, codes));
+      }
+    }
+  }
+  out.push_str("// Display names by wire code for each operator or kind enum.\n");
+  out.push_str("const ENUMS = Object.freeze({\n");
+  for (name, codes) in enums {
+    writeln!(out, "    {name}: Object.freeze({{").unwrap();
+    for &(code, symbol) in codes {
+      writeln!(out, "        {code}: {symbol:?},").unwrap();
+    }
+    out.push_str("    }),\n");
+  }
+  out.push_str("});\n");
+
+  out.push_str(concat!(
+    "// LAYOUT[tag] = [name, ...fields]; each field is [name, kind] where kind is \"node\",\n",
+    "// \"node?\" (0xFFFFFFFF when absent), \"list\" ([start, count] in extras), \"text\"\n",
+    "// ([origin, start, byte_length]), \"f64\" (two words, low first), \"bool\", or an ENUMS key.\n",
+  ));
+  out.push_str("const LAYOUT = Object.freeze({\n");
+  for layout in LAYOUT {
+    let fields: Vec<String> = layout
+      .fields
+      .iter()
+      .map(|&(name, kind)| {
+        let kind = match kind {
+          FieldKind::Node => "node",
+          FieldKind::OptionalNode => "node?",
+          FieldKind::List => "list",
+          FieldKind::Text => "text",
+          FieldKind::F64 => "f64",
+          FieldKind::Bool => "bool",
+          FieldKind::Enum { name, .. } => name,
+        };
+        format!("[{name:?}, {kind:?}]")
+      })
+      .collect();
+    let mut entry = format!("{:?}", layout.tag.name());
+    for field in fields {
+      entry.push_str(", ");
+      entry.push_str(&field);
+    }
+    writeln!(out, "    {}: [{entry}],", layout.tag as u32).unwrap();
+  }
+  out.push_str("});\n");
+  out
+}

@@ -1,6 +1,7 @@
 use crate::ast::NodeData;
 use crate::parser::{parse, parse_with_options};
 use crate::wire::WireTag;
+use crate::wire::schema::LAYOUT;
 use crate::{Language, ParseOptions};
 use bumpalo::Bump;
 
@@ -461,13 +462,20 @@ fn encodes_for_statements_with_no_node_for_absent_parts() {
 
 #[test]
 fn readme_wire_tables_list_every_tag() {
-  // README.md and README.zh-CN.md document the wire contract; keep their tag tables in sync
-  // with `WireTag`, the single source of tag numbers.
+  // README.md and README.zh-CN.md document the wire contract. Each row starts with the tag, the
+  // node name and the payload words generated from the node list in `crate::nodes`; the prose
+  // after the words is hand-written.
   let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
   for readme in ["README.md", "README.zh-CN.md"] {
     let text = std::fs::read_to_string(root.join(readme)).unwrap();
-    for &tag in WireTag::ALL {
-      let row = format!("| {} | `{}` |", tag as u32, tag.name());
+    for layout in LAYOUT {
+      let tag = layout.tag;
+      let row = format!(
+        "| {} | `{}` | `{}`",
+        tag as u32,
+        tag.name(),
+        layout.readme_words()
+      );
       assert!(text.contains(&row), "{readme} is missing the row {row:?}");
     }
   }

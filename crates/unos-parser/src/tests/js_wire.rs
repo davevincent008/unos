@@ -244,7 +244,7 @@ fn javascript_rejects_unknown_update_operator_codes() {
   let output = directory.run_reader_with_source(&bytes, source);
   assert!(!output.status.success());
   let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(stderr.contains("unknown update operator 99"), "{stderr}");
+  assert!(stderr.contains("unknown UpdateOp code 99"), "{stderr}");
 }
 
 #[test]
@@ -254,17 +254,13 @@ fn javascript_rejects_unknown_versions_and_invalid_records() {
   let cases = [
     (4, 0_u32, "unknown AST wire format"),
     (4, 2, "unknown AST wire format"),
-    (binary_record + 20, 0, "unknown binary operator"),
-    (binary_record + 20, 99, "unknown binary operator"),
-    (unary_record + 16, 0, "unknown unary operator"),
-    (unary_record + 16, 8, "unknown unary operator"),
-    (unary_record + 16, 99, "unknown unary operator"),
+    (binary_record + 20, 0, "unknown BinaryOp code"),
+    (binary_record + 20, 99, "unknown BinaryOp code"),
+    (unary_record + 16, 0, "unknown UnaryOp code"),
+    (unary_record + 16, 8, "unknown UnaryOp code"),
+    (unary_record + 16, 99, "unknown UnaryOp code"),
     (binary_record, 99, "unknown tag 99"),
-    (
-      declaration_record + 12,
-      99,
-      "unknown variable declaration kind 99",
-    ),
+    (declaration_record + 12, 99, "unknown VariableKind code 99"),
     (declaration_record + 16, u32::MAX, "invalid node list"),
     (declaration_record + 20, u32::MAX, "invalid node list"),
   ];
@@ -324,8 +320,8 @@ fn javascript_reads_return_without_argument() {
       "Program\n",
       "  FunctionDeclaration\n",
       "    Identifier(\"f\")\n",
-      "    Parameters:\n",
-      "    Body:\n",
+      "    parameters:\n",
+      "    body:\n",
       "      ReturnStatement\n",
     )
   );
@@ -768,7 +764,6 @@ fn javascript_reads_every_wire_tag() {
       "    ExpressionStatement\n",
       "      CallExpression\n",
       "        Identifier(\"area\")\n",
-      "        Arguments:\n",
     )
   );
 
@@ -813,10 +808,10 @@ fn javascript_reads_every_wire_tag() {
       "      StringLiteral(\"A\")\n",
       "  FunctionDeclaration\n",
       "    Identifier(\"area\")\n",
-      "    Parameters:\n",
+      "    parameters:\n",
       "      Identifier(\"width\")\n",
       "      Identifier(\"height\")\n",
-      "    Body:\n",
+      "    body:\n",
       "      VariableDeclaration(var)\n",
       "        VariableDeclarator\n",
       "          Identifier(\"scaled\")\n",
@@ -839,16 +834,14 @@ fn javascript_reads_every_wire_tag() {
       "            StaticMemberExpression\n",
       "              Identifier(\"width\")\n",
       "              Identifier(\"max\")\n",
-      "            Arguments:\n",
-      "              ComputedMemberExpression\n",
-      "                Identifier(\"height\")\n",
-      "                NumberLiteral(0)\n",
-      "              NumberLiteral(1)\n",
+      "            ComputedMemberExpression\n",
+      "              Identifier(\"height\")\n",
+      "              NumberLiteral(0)\n",
+      "            NumberLiteral(1)\n",
       "      BlockStatement\n",
       "        ExpressionStatement\n",
       "          CallExpression\n",
       "            Identifier(\"call\")\n",
-      "            Arguments:\n",
       "        EmptyStatement\n",
       "      ExpressionStatement\n",
       "        SequenceExpression\n",
@@ -864,9 +857,8 @@ fn javascript_reads_every_wire_tag() {
       "      IfStatement\n",
       "        Identifier(\"width\")\n",
       "        DebuggerStatement\n",
-      "        Else:\n",
-      "          ThrowStatement\n",
-      "            Identifier(\"height\")\n",
+      "        ThrowStatement\n",
+      "          Identifier(\"height\")\n",
       "      LabeledStatement\n",
       "        Identifier(\"loop\")\n",
       "        WhileStatement\n",
@@ -881,48 +873,49 @@ fn javascript_reads_every_wire_tag() {
       "        ExpressionStatement\n",
       "          CallExpression\n",
       "            Identifier(\"call\")\n",
-      "            Arguments:\n",
       "        Identifier(\"width\")\n",
       "      SwitchStatement\n",
       "        Identifier(\"width\")\n",
       "        SwitchCase\n",
-      "          NumberLiteral(1)\n",
-      "          Consequent:\n",
+      "          test:\n",
+      "            NumberLiteral(1)\n",
+      "          consequent:\n",
       "        SwitchCase\n",
-      "          NumberLiteral(2)\n",
-      "          Consequent:\n",
+      "          test:\n",
+      "            NumberLiteral(2)\n",
+      "          consequent:\n",
       "            BreakStatement\n",
-      "        SwitchCase(default)\n",
-      "          Consequent:\n",
+      "        SwitchCase\n",
+      "          consequent:\n",
       "            ExpressionStatement\n",
       "              CallExpression\n",
       "                Identifier(\"call\")\n",
-      "                Arguments:\n",
       "      TryStatement\n",
       "        BlockStatement\n",
       "          ExpressionStatement\n",
       "            CallExpression\n",
       "              Identifier(\"call\")\n",
-      "              Arguments:\n",
-      "        CatchClause\n",
-      "          Identifier(\"error\")\n",
-      "          BlockStatement\n",
-      "        Finally:\n",
+      "        handler:\n",
+      "          CatchClause\n",
+      "            Identifier(\"error\")\n",
+      "            BlockStatement\n",
+      "        finalizer:\n",
       "          BlockStatement\n",
       "            TryStatement\n",
       "              BlockStatement\n",
-      "              CatchClause\n",
-      "                BlockStatement\n",
+      "              handler:\n",
+      "                CatchClause\n",
+      "                  BlockStatement\n",
       "      ForStatement\n",
       "        ForStatement\n",
-      "          Init:\n",
+      "          init:\n",
       "            VariableDeclaration(var)\n",
       "              VariableDeclarator\n",
       "                Identifier(\"i\")\n",
       "                NumberLiteral(0)\n",
-      "          Test:\n",
+      "          test:\n",
       "            Identifier(\"i\")\n",
-      "          Update:\n",
+      "          update:\n",
       "            UpdateExpression(postfix ++)\n",
       "              Identifier(\"i\")\n",
       "          ForInStatement\n",
@@ -945,5 +938,35 @@ fn javascript_reads_every_wire_tag() {
       "          UpdateExpression(postfix --)\n",
       "            Identifier(\"height\")\n",
     )
+  );
+}
+
+#[test]
+fn generated_javascript_tables_match_the_node_list() {
+  // `js/read.mjs` 的 ENUMS 和 LAYOUT 表由 `crate::nodes` 的清单生成。设置 UNOS_BLESS=1
+  // 运行测试时把生成结果写回文件；否则要求文件与生成结果一致。
+  const BEGIN: &str = "// BEGIN GENERATED\n";
+  const END: &str = "// END GENERATED\n";
+  let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../js/read.mjs");
+  let text = fs::read_to_string(&path).unwrap();
+  let start = text
+    .find(BEGIN)
+    .expect("read.mjs must contain the BEGIN GENERATED marker")
+    + BEGIN.len();
+  let end = start
+    + text[start..]
+      .find(END)
+      .expect("read.mjs must contain the END GENERATED marker");
+  let generated = crate::wire::schema::javascript_tables();
+  if std::env::var_os("UNOS_BLESS").is_some() {
+    let updated = format!("{}{generated}{}", &text[..start], &text[end..]);
+    if updated != text {
+      fs::write(&path, updated).unwrap();
+    }
+    return;
+  }
+  assert!(
+    text[start..end] == generated,
+    "js/read.mjs is out of date with the node list; rerun the tests with UNOS_BLESS=1"
   );
 }

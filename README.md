@@ -171,21 +171,21 @@ The original source is supplied separately. Text payloads use `[origin, start, b
 | 5 | `VariableDeclaration` | `[kind, declarations_start, declarations_count]` with `1 = var`, `2 = let`, `3 = const` |
 | 6 | `BinaryExpression` | `[left_id, right_id, operator]`; `1 = +`, `2 = *`, `3 = /`, `4 = **`, `5 = -`, `6 = %`, `7 = ==`, `8 = !=`, `9 = ===`, `10 = !==`, `11 = &`, `12 = ^`, `13 = \|`, `14 = &&`, `15 = \|\|`, `16 = ??`, `17 = in`, `18 = instanceof`, `19 = <`, `20 = >`, `21 = <=`, `22 = >=`, `23 = <<`, `24 = >>`, `25 = >>>` |
 | 7 | `ReturnStatement` | `[argument_id]` with `0xFFFFFFFF` for an absent argument |
-| 8 | `NumberLiteral` | The two `f64` bit words, low word first |
-| 9 | `NullLiteral` | All six words are zero |
-| 10 | `BooleanLiteral` | First word is `0` or `1` |
+| 8 | `NumberLiteral` | `[value_low, value_high]`, the two 32-bit halves of the `f64` bits |
+| 9 | `NullLiteral` | `[]`; all six words are zero |
+| 10 | `BooleanLiteral` | `[value]`, `0` or `1` |
 | 11 | `ParenthesizedExpression` | `[expression_id]` |
 | 12 | `UnaryExpression` | `[argument_id, operator]`; `1 = +`, `2 = -`, `3 = !`, `4 = ~`, `5 = typeof`, `6 = void`, `7 = delete` |
 | 13 | `InterfaceDeclaration` | `[name_id, members_start, members_count]` |
 | 14 | `PropertySignature` | `[name_id, type_id]` |
-| 15 | `KeywordType` | `1 = string`, `2 = number`, `3 = boolean` |
+| 15 | `KeywordType` | `[kind]` with `1 = string`, `2 = number`, `3 = boolean` |
 | 16 | `UpdateExpression` | `[argument_id, operator]` with `1 = prefix ++`, `2 = postfix ++`, `3 = prefix --`, and `4 = postfix --` |
 | 17 | `VariableDeclarator` | `[binding_id, initializer_id]` with `0xFFFFFFFF` for an absent initializer |
 | 18 | `StaticMemberExpression` | `[object_id, property_id]`; the property is an `Identifier` |
 | 19 | `ComputedMemberExpression` | `[object_id, property_id]` |
 | 20 | `CallExpression` | `[callee_id, arguments_start, arguments_count]` |
 | 21 | `ExpressionStatement` | `[expression_id]`; directives use this node too |
-| 22 | `EmptyStatement` | All six words are zero |
+| 22 | `EmptyStatement` | `[]`; all six words are zero |
 | 23 | `BlockStatement` | `[body_start, body_count]` |
 | 24 | `AssignmentExpression` | `[left_id, right_id, operator]`; `1 = =`, `2 = +=`, `3 = -=`, `4 = *=`, `5 = /=`, `6 = %=`, `7 = **=`, `8 = &=`, `9 = \|=`, `10 = ^=`, `11 = &&=`, `12 = \|\|=`, `13 = ??=`, `14 = <<=`, `15 = >>=`, `16 = >>>=` |
 | 25 | `ConditionalExpression` | `[test_id, consequent_id, alternate_id]` |
@@ -194,7 +194,7 @@ The original source is supplied separately. Text payloads use `[origin, start, b
 | 28 | `WhileStatement` | `[test_id, body_id]` |
 | 29 | `DoWhileStatement` | `[body_id, test_id]` |
 | 30 | `ThrowStatement` | `[argument_id]` |
-| 31 | `DebuggerStatement` | All six words are zero |
+| 31 | `DebuggerStatement` | `[]`; all six words are zero |
 | 32 | `BreakStatement` | `[label_id]` with `0xFFFFFFFF` for an absent label; `label_id` is an `Identifier` |
 | 33 | `ContinueStatement` | `[label_id]` with `0xFFFFFFFF` for an absent label; `label_id` is an `Identifier` |
 | 34 | `LabeledStatement` | `[label_id, body_id]`; `label_id` is an `Identifier`, and `a: b: c;` nests two records |
@@ -207,7 +207,7 @@ The original source is supplied separately. Text payloads use `[origin, start, b
 | 41 | `ForInStatement` | `[left_id, right_id, body_id]`; `left_id` is a `VariableDeclaration` with one declarator and no initializer, or an assignment target |
 | 42 | `ForOfStatement` | `[left_id, right_id, body_id]`; `left_id` is as for `ForInStatement` |
 
-`WireTag` in the parser is the single source of tag numbers; tests check that this table and `js/read.mjs` cover every tag. The JavaScript reader traverses records with `DataView` and rejects unknown tags, declaration kinds, and operator codes encountered during traversal.
+The node list in `crates/unos-parser/src/nodes.rs` is the single source of tag numbers and payload layouts. The tests check that each row of this table starts with the generated payload words, and that the layout and code tables in `js/read.mjs` match the list; running the tests with `UNOS_BLESS=1` regenerates the reader's tables. The JavaScript reader traverses records with `DataView`, driven by those tables, and rejects unknown tags and enum codes encountered during traversal.
 
 ## Conformance and pending work
 

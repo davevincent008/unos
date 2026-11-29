@@ -57,11 +57,12 @@ fn compact_tree_covers_every_node_kind() {
     "name: Identifier { span: 9..10, text: \"f\" }, ",
     "parameters: [Identifier { span: 11..12, text: \"a\" }], ",
     "body: [ReturnStatement { span: 16..32, ",
-    "argument: Some(UnaryExpression { span: 23..31, operator: Minus, ",
+    "argument: Some(UnaryExpression { span: 23..31, ",
     "argument: ParenthesizedExpression { span: 24..31, ",
-    "expression: BinaryExpression { span: 25..30, operator: Add, ",
+    "expression: BinaryExpression { span: 25..30, ",
     "left: Identifier { span: 25..26, text: \"a\" }, ",
-    "right: NumberLiteral { span: 29..30, value: 1.0 } } } }) }] }, ",
+    "right: NumberLiteral { span: 29..30, value: 1.0 }, operator: Add } }, ",
+    "operator: Minus }) }] }, ",
     "FunctionDeclaration { span: 35..50, ",
     "name: Identifier { span: 44..45, text: \"g\" }, parameters: [], body: [] }, ",
     "VariableDeclaration { span: 51..64, kind: Var, declarations: [",
@@ -108,7 +109,7 @@ fn deep_left_chain_is_truncated_without_hiding_the_next_declaration() {
         assert_eq!(compact.matches("BinaryExpression").count(), shown);
         assert_eq!(compact.matches('…').count(), markers);
         assert_eq!(
-          compact.contains("operator: Add, left: …, right: … }"),
+          compact.contains("left: …, right: …, operator: Add }"),
           markers > 0
         );
         let tail = format!(
@@ -195,7 +196,7 @@ fn max_depth_sets_how_many_levels_expand() {
     concat!(
       "Program { span: 0..14, statements: [VariableDeclaration { span: 0..14, kind: Var, ",
       "declarations: [VariableDeclarator { span: 4..13, binding: Identifier { span: 4..5, text: \"x\" }, ",
-      "initializer: Some(BinaryExpression { span: 8..13, operator: Add, left: …, right: … }) }] }] }",
+      "initializer: Some(BinaryExpression { span: 8..13, left: …, right: …, operator: Add }) }] }] }",
     )
   );
   // 最深的数字在第 4 层，5 层就能完整展开，与默认视图相同

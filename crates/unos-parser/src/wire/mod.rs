@@ -6,8 +6,12 @@
 //! The original source is supplied separately to the decoder; source references use byte offsets.
 //! Unused payload words are zero.
 //!
-//! `WireTag` is the single source of tag numbers. The README's "Wire format" section lists every
-//! tag with its payload, and `js/read.mjs` decodes the same table; the wire tests check both.
+//! `crate::nodes` is the single source of tags and payload layouts: `WireTag`, the encoder
+//! below and the test-only layout table in `schema` are all generated from it. The README's
+//! "Wire format" section lists every tag with its payload words, and `js/read.mjs` decodes a
+//! table generated from the same layout; the wire tests check both.
+#[cfg(test)]
+pub(crate) mod schema;
 mod wire_tag;
 
 #[cfg(test)]
@@ -15,7 +19,8 @@ mod tests;
 
 pub(crate) use self::wire_tag::WireTag;
 use crate::ast::{
-  AssignmentOp, Ast, BinaryOp, KeywordTypeKind, NodeData, TextRef, UnaryOp, UpdateOp, VariableKind,
+  AssignmentOp, Ast, BinaryOp, KeywordTypeKind, NodeData, NodeId, NodeRange, TextRef, UnaryOp,
+  UpdateOp, VariableKind,
 };
 use std::collections::TryReserveError;
 use std::error::Error;
@@ -104,131 +109,177 @@ fn allocate_output(byte_len: usize) -> Result<Vec<u8>, WireError> {
 fn word(dst: &mut Vec<u8>, n: u32) {
   dst.extend_from_slice(&n.to_le_bytes());
 }
-// 运算符和种类在 payload 中的编码，与 README 的 wire 表和 js/read.mjs 一致。
-// 编码从 1 开始，0 保留给未使用的 payload 字。
-impl BinaryOp {
-  const fn wire_code(self) -> u32 {
-    match self {
-      Self::Add => 1,
-      Self::Multiply => 2,
-      Self::Divide => 3,
-      Self::Exponentiate => 4,
-      Self::Subtract => 5,
-      Self::Remainder => 6,
-      Self::Equal => 7,
-      Self::NotEqual => 8,
-      Self::StrictEqual => 9,
-      Self::StrictNotEqual => 10,
-      Self::BitwiseAnd => 11,
-      Self::BitwiseXor => 12,
-      Self::BitwiseOr => 13,
-      Self::LogicalAnd => 14,
-      Self::LogicalOr => 15,
-      Self::NullishCoalesce => 16,
-      Self::In => 17,
-      Self::Instanceof => 18,
-      Self::LessThan => 19,
-      Self::GreaterThan => 20,
-      Self::LessThanEqual => 21,
-      Self::GreaterThanEqual => 22,
-      Self::LeftShift => 23,
-      Self::SignedRightShift => 24,
-      Self::UnsignedRightShift => 25,
-    }
+/// payload 的字数上限。
+const PAYLOAD_WORDS: usize = 6;
+
+/// 一种字段在 wire payload 中的写法。节点清单（[`crate::nodes`]）里的字段类型都要实现它。
+pub(crate) trait WireField: Copy {
+  /// 占用的 payload 字数。
+  const WORDS: usize;
+  /// 供测试生成 README 与 JavaScript 布局表。
+  #[cfg(test)]
+  const KIND: schema::FieldKind;
+  /// 从 `payload[at]` 起写入 `WORDS` 个字。
+  fn encode(self, payload: &mut [u32; PAYLOAD_WORDS], at: usize);
+}
+
+impl WireField for NodeId {
+  const WORDS: usize = 1;
+  #[cfg(test)]
+  const KIND: schema::FieldKind = schema::FieldKind::Node;
+  #[inline]
+  fn encode(self, payload: &mut [u32; PAYLOAD_WORDS], at: usize) {
+    payload[at] = self.index();
   }
 }
 
-impl AssignmentOp {
-  const fn wire_code(self) -> u32 {
-    match self {
-      Self::Assign => 1,
-      Self::Add => 2,
-      Self::Subtract => 3,
-      Self::Multiply => 4,
-      Self::Divide => 5,
-      Self::Remainder => 6,
-      Self::Exponentiate => 7,
-      Self::BitwiseAnd => 8,
-      Self::BitwiseOr => 9,
-      Self::BitwiseXor => 10,
-      Self::LogicalAnd => 11,
-      Self::LogicalOr => 12,
-      Self::NullishCoalesce => 13,
-      Self::LeftShift => 14,
-      Self::SignedRightShift => 15,
-      Self::UnsignedRightShift => 16,
-    }
+/// 缺省的子节点写作 [`NO_NODE`]。
+impl WireField for Option<NodeId> {
+  const WORDS: usize = 1;
+  #[cfg(test)]
+  const KIND: schema::FieldKind = schema::FieldKind::OptionalNode;
+  #[inline]
+  fn encode(self, payload: &mut [u32; PAYLOAD_WORDS], at: usize) {
+    payload[at] = self.map_or(NO_NODE, NodeId::index);
   }
 }
 
-impl UnaryOp {
-  const fn wire_code(self) -> u32 {
-    match self {
-      Self::Plus => 1,
-      Self::Minus => 2,
-      Self::LogicalNot => 3,
-      Self::BitwiseNot => 4,
-      Self::Typeof => 5,
-      Self::Void => 6,
-      Self::Delete => 7,
-    }
+/// `[start, count]`，指向 extras 中的一段。
+impl WireField for NodeRange {
+  const WORDS: usize = 2;
+  #[cfg(test)]
+  const KIND: schema::FieldKind = schema::FieldKind::List;
+  #[inline]
+  fn encode(self, payload: &mut [u32; PAYLOAD_WORDS], at: usize) {
+    payload[at] = self.start;
+    payload[at + 1] = self.len;
   }
 }
 
-impl UpdateOp {
-  const fn wire_code(self) -> u32 {
-    match self {
-      Self::PrefixIncrement => 1,
-      Self::PostfixIncrement => 2,
-      Self::PrefixDecrement => 3,
-      Self::PostfixDecrement => 4,
-    }
+/// `[origin, start, byte_length]`：origin 为 0 时引用源码，为 1 时引用字符串池。
+impl WireField for TextRef {
+  const WORDS: usize = 3;
+  #[cfg(test)]
+  const KIND: schema::FieldKind = schema::FieldKind::Text;
+  #[inline]
+  fn encode(self, payload: &mut [u32; PAYLOAD_WORDS], at: usize) {
+    let (origin, start, len) = match self {
+      Self::Source(span) => (0, span.start, span.end - span.start),
+      Self::Pool { start, len } => (1, start, len),
+    };
+    payload[at] = origin;
+    payload[at + 1] = start;
+    payload[at + 2] = len;
   }
 }
 
-impl KeywordTypeKind {
-  const fn wire_code(self) -> u32 {
-    match self {
-      Self::String => 1,
-      Self::Number => 2,
-      Self::Boolean => 3,
-    }
+/// `f64` 的位模式拆成两个字，低 32 位在前，高 32 位在后。
+impl WireField for f64 {
+  const WORDS: usize = 2;
+  #[cfg(test)]
+  const KIND: schema::FieldKind = schema::FieldKind::F64;
+  #[inline]
+  #[expect(
+    clippy::cast_possible_truncation,
+    reason = "each cast keeps one 32-bit half of the f64 bits on purpose"
+  )]
+  fn encode(self, payload: &mut [u32; PAYLOAD_WORDS], at: usize) {
+    let bits = self.to_bits();
+    payload[at] = bits as u32;
+    payload[at + 1] = (bits >> 32) as u32;
   }
 }
 
-impl VariableKind {
-  const fn wire_code(self) -> u32 {
-    match self {
-      Self::Var => 1,
-      Self::Let => 2,
-      Self::Const => 3,
-    }
+impl WireField for bool {
+  const WORDS: usize = 1;
+  #[cfg(test)]
+  const KIND: schema::FieldKind = schema::FieldKind::Bool;
+  #[inline]
+  fn encode(self, payload: &mut [u32; PAYLOAD_WORDS], at: usize) {
+    payload[at] = u32::from(self);
   }
 }
 
-/// 把 `f64` 的位模式拆成两个字，低 32 位在前，高 32 位在后。
-#[expect(
-  clippy::cast_possible_truncation,
-  reason = "each cast keeps one 32-bit half of the f64 bits on purpose"
-)]
-fn split_f64(value: f64) -> [u32; 2] {
-  let bits = value.to_bits();
-  [bits as u32, (bits >> 32) as u32]
+/// `ast.rs` 里用 `wire_enum!` 声明的枚举：写入一个字的 `wire_code()`。
+macro_rules! enum_wire_fields {
+  ($($name:ident),* $(,)?) => {
+    $(
+      impl WireField for $name {
+        const WORDS: usize = 1;
+        #[cfg(test)]
+        const KIND: schema::FieldKind = schema::FieldKind::Enum {
+          name: stringify!($name),
+          codes: $name::WIRE_CODES,
+        };
+        #[inline]
+        fn encode(self, payload: &mut [u32; PAYLOAD_WORDS], at: usize) {
+          payload[at] = self.wire_code();
+        }
+      }
+    )*
+  };
 }
-fn text_fields(reference: TextRef, payload: &mut [u32; 6]) {
-  match reference {
-    TextRef::Source(span) => {
-      payload[0] = 0;
-      payload[1] = span.start;
-      payload[2] = span.end - span.start;
-    }
-    TextRef::Pool { start, len } => {
-      payload[0] = 1;
-      payload[1] = start;
-      payload[2] = len;
-    }
-  }
+
+enum_wire_fields!(
+  BinaryOp,
+  AssignmentOp,
+  UnaryOp,
+  UpdateOp,
+  KeywordTypeKind,
+  VariableKind,
+);
+
+/// 编译期检查用；写成函数是为了让无字段节点的 `0 <= 6` 不触发 `unused_comparisons`。
+const fn fits_payload(words: usize) -> bool {
+  words <= PAYLOAD_WORDS
 }
+
+/// 由 [`crate::nodes`] 的清单生成 `encode_node`：按字段声明顺序依次写入 payload，
+/// 并在编译期检查每种节点的 payload 不超过 [`PAYLOAD_WORDS`] 个字。
+macro_rules! define_encoder {
+  (
+    $(
+      $(#[$meta:meta])*
+      $name:ident = $tag:literal $({ $($field:ident : $ty:ty),* $(,)? })?
+    ),* $(,)?
+  ) => {
+    const _: () = {
+      $(
+        assert!(
+          fits_payload(0 $($(+ <$ty as WireField>::WORDS)*)?),
+          concat!(stringify!($name), " needs more than six payload words"),
+        );
+      )*
+    };
+
+    /// 一个节点的 tag 和 payload。未使用的 payload 字保持为 0。
+    #[inline]
+    fn encode_node(data: NodeData) -> (WireTag, [u32; PAYLOAD_WORDS]) {
+      #[allow(unused_mut)]
+      let mut payload = [0u32; PAYLOAD_WORDS];
+      // 不写 `_ =>`：清单里的每种节点都由这里生成一个分支
+      let tag = match data {
+        $(
+          NodeData::$name $({ $($field),* })? => {
+            $(
+              let mut at = 0;
+              $(
+                WireField::encode($field, &mut payload, at);
+                at += <$ty as WireField>::WORDS;
+              )*
+              let _ = at;
+            )?
+            WireTag::$name
+          }
+        )*
+      };
+      (tag, payload)
+    }
+  };
+}
+
+crate::nodes::for_each_node!(define_encoder);
+
 impl<'src, 'arena> Ast<'src, 'arena> {
   /// Encodes the AST in the explicit little-endian wire format.
   ///
@@ -248,251 +299,7 @@ impl<'src, 'arena> Ast<'src, 'arena> {
     word(&mut out, layout.pool_bytes);
     word(&mut out, self.root().index());
     for (&data, &span) in self.node_data().iter().zip(self.node_spans()) {
-      let mut fields = [0u32; 6];
-
-      // Keep node and operator matches exhaustive: additions must deliberately
-      // receive an encoding.
-      let tag = match data {
-        NodeData::Program { statements } => {
-          fields[0] = statements.start;
-          fields[1] = statements.len;
-          WireTag::Program
-        }
-        NodeData::FunctionDeclaration {
-          name,
-          parameters,
-          body,
-        } => {
-          fields[0] = name.index();
-          fields[1] = parameters.start;
-          fields[2] = parameters.len;
-          fields[3] = body.start;
-          fields[4] = body.len;
-          WireTag::FunctionDeclaration
-        }
-        NodeData::Identifier { text } => {
-          text_fields(text, &mut fields);
-          WireTag::Identifier
-        }
-        NodeData::InterfaceDeclaration { name, members } => {
-          fields[0] = name.index();
-          fields[1] = members.start;
-          fields[2] = members.len;
-          WireTag::InterfaceDeclaration
-        }
-        NodeData::PropertySignature { name, ty } => {
-          fields[0] = name.index();
-          fields[1] = ty.index();
-          WireTag::PropertySignature
-        }
-        NodeData::KeywordType { kind } => {
-          fields[0] = kind.wire_code();
-          WireTag::KeywordType
-        }
-        NodeData::StringLiteral { text } => {
-          text_fields(text, &mut fields);
-          WireTag::StringLiteral
-        }
-        NodeData::NumberLiteral { value } => {
-          [fields[0], fields[1]] = split_f64(value);
-          WireTag::NumberLiteral
-        }
-        NodeData::NullLiteral => WireTag::NullLiteral,
-        NodeData::BooleanLiteral { value } => {
-          fields[0] = value as u32;
-          WireTag::BooleanLiteral
-        }
-        NodeData::VariableDeclaration { kind, declarations } => {
-          fields[0] = kind.wire_code();
-          fields[1] = declarations.start;
-          fields[2] = declarations.len;
-          WireTag::VariableDeclaration
-        }
-        NodeData::VariableDeclarator {
-          binding,
-          initializer,
-        } => {
-          fields[0] = binding.index();
-          fields[1] = initializer.map_or(NO_NODE, |id| id.index());
-          WireTag::VariableDeclarator
-        }
-        NodeData::BinaryExpression {
-          operator,
-          left,
-          right,
-        } => {
-          fields[0] = left.index();
-          fields[1] = right.index();
-          fields[2] = operator.wire_code();
-          WireTag::BinaryExpression
-        }
-        NodeData::ParenthesizedExpression { expression } => {
-          fields[0] = expression.index();
-          WireTag::ParenthesizedExpression
-        }
-        NodeData::UnaryExpression { operator, argument } => {
-          fields[0] = argument.index();
-          fields[1] = operator.wire_code();
-          WireTag::UnaryExpression
-        }
-        NodeData::UpdateExpression { operator, argument } => {
-          fields[0] = argument.index();
-          fields[1] = operator.wire_code();
-          WireTag::UpdateExpression
-        }
-        NodeData::ReturnStatement { argument } => {
-          fields[0] = argument.map_or(NO_NODE, |id| id.index());
-          WireTag::ReturnStatement
-        }
-        NodeData::StaticMemberExpression { object, property } => {
-          fields[0] = object.index();
-          fields[1] = property.index();
-          WireTag::StaticMemberExpression
-        }
-        NodeData::ComputedMemberExpression { object, property } => {
-          fields[0] = object.index();
-          fields[1] = property.index();
-          WireTag::ComputedMemberExpression
-        }
-        NodeData::CallExpression { callee, arguments } => {
-          fields[0] = callee.index();
-          fields[1] = arguments.start;
-          fields[2] = arguments.len;
-          WireTag::CallExpression
-        }
-        NodeData::ExpressionStatement { expression } => {
-          fields[0] = expression.index();
-          WireTag::ExpressionStatement
-        }
-        NodeData::EmptyStatement => WireTag::EmptyStatement,
-        NodeData::BlockStatement { body } => {
-          fields[0] = body.start;
-          fields[1] = body.len;
-          WireTag::BlockStatement
-        }
-        NodeData::AssignmentExpression {
-          operator,
-          left,
-          right,
-        } => {
-          fields[0] = left.index();
-          fields[1] = right.index();
-          fields[2] = operator.wire_code();
-          WireTag::AssignmentExpression
-        }
-        NodeData::ConditionalExpression {
-          test,
-          consequent,
-          alternate,
-        } => {
-          fields[0] = test.index();
-          fields[1] = consequent.index();
-          fields[2] = alternate.index();
-          WireTag::ConditionalExpression
-        }
-        NodeData::SequenceExpression { expressions } => {
-          fields[0] = expressions.start;
-          fields[1] = expressions.len;
-          WireTag::SequenceExpression
-        }
-        NodeData::IfStatement {
-          test,
-          consequent,
-          alternate,
-        } => {
-          fields[0] = test.index();
-          fields[1] = consequent.index();
-          fields[2] = alternate.map_or(NO_NODE, |id| id.index());
-          WireTag::IfStatement
-        }
-        NodeData::WhileStatement { test, body } => {
-          fields[0] = test.index();
-          fields[1] = body.index();
-          WireTag::WhileStatement
-        }
-        NodeData::DoWhileStatement { body, test } => {
-          fields[0] = body.index();
-          fields[1] = test.index();
-          WireTag::DoWhileStatement
-        }
-        NodeData::WithStatement { object, body } => {
-          fields[0] = object.index();
-          fields[1] = body.index();
-          WireTag::WithStatement
-        }
-        NodeData::ThrowStatement { argument } => {
-          fields[0] = argument.index();
-          WireTag::ThrowStatement
-        }
-        NodeData::DebuggerStatement => WireTag::DebuggerStatement,
-        NodeData::BreakStatement { label } => {
-          fields[0] = label.map_or(NO_NODE, |id| id.index());
-          WireTag::BreakStatement
-        }
-        NodeData::ContinueStatement { label } => {
-          fields[0] = label.map_or(NO_NODE, |id| id.index());
-          WireTag::ContinueStatement
-        }
-        NodeData::LabeledStatement { label, body } => {
-          fields[0] = label.index();
-          fields[1] = body.index();
-          WireTag::LabeledStatement
-        }
-        NodeData::SwitchStatement {
-          discriminant,
-          cases,
-        } => {
-          fields[0] = discriminant.index();
-          fields[1] = cases.start;
-          fields[2] = cases.len;
-          WireTag::SwitchStatement
-        }
-        NodeData::SwitchCase { test, consequent } => {
-          fields[0] = test.map_or(NO_NODE, |id| id.index());
-          fields[1] = consequent.start;
-          fields[2] = consequent.len;
-          WireTag::SwitchCase
-        }
-        NodeData::TryStatement {
-          block,
-          handler,
-          finalizer,
-        } => {
-          fields[0] = block.index();
-          fields[1] = handler.map_or(NO_NODE, |id| id.index());
-          fields[2] = finalizer.map_or(NO_NODE, |id| id.index());
-          WireTag::TryStatement
-        }
-        NodeData::CatchClause { param, body } => {
-          fields[0] = param.map_or(NO_NODE, |id| id.index());
-          fields[1] = body.index();
-          WireTag::CatchClause
-        }
-        NodeData::ForStatement {
-          init,
-          test,
-          update,
-          body,
-        } => {
-          fields[0] = init.map_or(NO_NODE, |id| id.index());
-          fields[1] = test.map_or(NO_NODE, |id| id.index());
-          fields[2] = update.map_or(NO_NODE, |id| id.index());
-          fields[3] = body.index();
-          WireTag::ForStatement
-        }
-        NodeData::ForInStatement { left, right, body } => {
-          fields[0] = left.index();
-          fields[1] = right.index();
-          fields[2] = body.index();
-          WireTag::ForInStatement
-        }
-        NodeData::ForOfStatement { left, right, body } => {
-          fields[0] = left.index();
-          fields[1] = right.index();
-          fields[2] = body.index();
-          WireTag::ForOfStatement
-        }
-      };
+      let (tag, fields) = encode_node(data);
 
       // 先在栈上拼好整条定长记录，再一次追加，每条记录只检查一次容量。
       let [f0, f1, f2, f3, f4, f5] = fields;

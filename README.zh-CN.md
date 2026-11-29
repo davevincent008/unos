@@ -171,21 +171,21 @@ UTF-8 字符串池字节
 | 5 | `VariableDeclaration` | `[kind, declarations_start, declarations_count]`，其中 `1 = var`、`2 = let`、`3 = const` |
 | 6 | `BinaryExpression` | `[left_id, right_id, operator]`；`1 = +`、`2 = *`、`3 = /`、`4 = **`、`5 = -`、`6 = %`、`7 = ==`、`8 = !=`、`9 = ===`、`10 = !==`、`11 = &`、`12 = ^`、`13 = \|`、`14 = &&`、`15 = \|\|`、`16 = ??`、`17 = in`、`18 = instanceof`、`19 = <`、`20 = >`、`21 = <=`、`22 = >=`、`23 = <<`、`24 = >>`、`25 = >>>` |
 | 7 | `ReturnStatement` | `[argument_id]`，其中 `0xFFFFFFFF` 表示省略返回值 |
-| 8 | `NumberLiteral` | `f64` 位模式拆成两个字，低 32 位在前 |
-| 9 | `NullLiteral` | 六个字均为零 |
-| 10 | `BooleanLiteral` | 第一个字为 `0` 或 `1` |
+| 8 | `NumberLiteral` | `[value_low, value_high]`，`f64` 位模式的低、高 32 位 |
+| 9 | `NullLiteral` | `[]`，六个字均为零 |
+| 10 | `BooleanLiteral` | `[value]`，为 `0` 或 `1` |
 | 11 | `ParenthesizedExpression` | `[expression_id]` |
 | 12 | `UnaryExpression` | `[argument_id, operator]`；`1 = +`、`2 = -`、`3 = !`、`4 = ~`、`5 = typeof`、`6 = void`、`7 = delete` |
 | 13 | `InterfaceDeclaration` | `[name_id, members_start, members_count]` |
 | 14 | `PropertySignature` | `[name_id, type_id]` |
-| 15 | `KeywordType` | `1 = string`, `2 = number`, `3 = boolean` |
+| 15 | `KeywordType` | `[kind]`，其中 `1 = string`、`2 = number`、`3 = boolean` |
 | 16 | `UpdateExpression` | `[argument_id, operator]`，其中 `1 = 前置 ++`、`2 = 后置 ++`、`3 = 前置 --`、`4 = 后置 --` |
 | 17 | `VariableDeclarator` | `[binding_id, initializer_id]`，其中 `0xFFFFFFFF` 表示省略初始值 |
 | 18 | `StaticMemberExpression` | `[object_id, property_id]`，属性是 `Identifier` |
 | 19 | `ComputedMemberExpression` | `[object_id, property_id]` |
 | 20 | `CallExpression` | `[callee_id, arguments_start, arguments_count]` |
 | 21 | `ExpressionStatement` | `[expression_id]`；指令也用这个节点表示 |
-| 22 | `EmptyStatement` | 六个字均为零 |
+| 22 | `EmptyStatement` | `[]`，六个字均为零 |
 | 23 | `BlockStatement` | `[body_start, body_count]` |
 | 24 | `AssignmentExpression` | `[left_id, right_id, operator]`；`1 = =`、`2 = +=`、`3 = -=`、`4 = *=`、`5 = /=`、`6 = %=`、`7 = **=`、`8 = &=`、`9 = \|=`、`10 = ^=`、`11 = &&=`、`12 = \|\|=`、`13 = ??=`、`14 = <<=`、`15 = >>=`、`16 = >>>=` |
 | 25 | `ConditionalExpression` | `[test_id, consequent_id, alternate_id]` |
@@ -194,7 +194,7 @@ UTF-8 字符串池字节
 | 28 | `WhileStatement` | `[test_id, body_id]` |
 | 29 | `DoWhileStatement` | `[body_id, test_id]` |
 | 30 | `ThrowStatement` | `[argument_id]` |
-| 31 | `DebuggerStatement` | 六个字均为零 |
+| 31 | `DebuggerStatement` | `[]`，六个字均为零 |
 | 32 | `BreakStatement` | `[label_id]`，其中 `0xFFFFFFFF` 表示不带标签；`label_id` 是 `Identifier` |
 | 33 | `ContinueStatement` | `[label_id]`，其中 `0xFFFFFFFF` 表示不带标签；`label_id` 是 `Identifier` |
 | 34 | `LabeledStatement` | `[label_id, body_id]`；`label_id` 是 `Identifier`，`a: b: c;` 是两条嵌套的记录 |
@@ -207,7 +207,7 @@ UTF-8 字符串池字节
 | 41 | `ForInStatement` | `[left_id, right_id, body_id]`；`left_id` 是只有一个声明符且没有初始化的 `VariableDeclaration`，或赋值目标 |
 | 42 | `ForOfStatement` | `[left_id, right_id, body_id]`；`left_id` 与 `ForInStatement` 相同 |
 
-tag 编号以解析库中的 `WireTag` 为唯一来源，测试会核对本表和 `js/read.mjs` 覆盖全部 tag。JavaScript 读取器通过 `DataView` 遍历记录，遇到未知节点 tag、声明种类或运算符编码会报错。
+tag 编号和 payload 布局以 `crates/unos-parser/src/nodes.rs` 中的节点清单为唯一来源。测试会核对本表每行开头的 payload 字名与清单生成的一致，以及 `js/read.mjs` 中的布局表和编码表与清单一致；设置 `UNOS_BLESS=1` 运行测试可重新生成读取器的表。JavaScript 读取器按这些表通过 `DataView` 遍历记录，遇到未知节点 tag 或枚举编码会报错。
 
 ## 规范验证和待支持项
 

@@ -43,7 +43,7 @@
    - 早期错误的措辞逐字核对，不凭记忆：例如 §14.7.5.1 要求 for-in/of 左侧的 AssignmentTargetType 不是 *invalid*（非严格代码中的调用属于 web-compat，可以接受），与“必须是 simple”不同。tc39.es 的规范页过大，网页抓取工具只能读到目录；用 `curl` 把 `https://tc39.es/ecma262/2026/multipage/<页面>.html` 下载到临时目录，再按 `<emu-clause id="sec-…">` 截取章节正文。
    - TS 的诊断要确认产生位置（parser、binder，还是 checker 的 `checkGrammar*`/`grammarError*`）。例如 TS2406 是 checker 的普通诊断，TS 模式因此接受 `for (a + b in c)`。
 3. **定性能方案。** 按下文“性能与体验规则”审视扫描方式、复杂度、内存分配、数据布局与热路径影响。
-4. **实现并同步共享结构。** 新增或修改 AST 节点时，在同一提交中更新 `ast.rs`、`ast_tree.rs`、`wire/wire_tag.rs`、`wire/mod.rs`、`js/read.mjs`、`tests/wire.rs`、`tests/js_wire.rs`，以及中英文 README 的 wire 表。新增 token 或诊断时，同样检查全部使用方。发布到 crates.io 之前，wire 布局可以直接做不兼容修改，`VERSION` 保持 1，不递增，也不保留旧版本兼容。
+4. **实现并同步共享结构。** 新增或修改 AST 节点只改 `crates/unos-parser/src/nodes.rs` 的节点清单：`NodeData`、`WireTag`、wire 编码、调试树和测试用的布局表都由它生成，payload 超过 6 个字在编译期报错（放不下的字段改用子节点或 extras）。同一提交中还要：用 `UNOS_BLESS=1 cargo test -p unos-parser generated_javascript_tables` 重新生成 `js/read.mjs` 的布局表；在 `tests/js_wire.rs` 的 `javascript_reads_every_wire_tag` fixture 里补一段含新节点的源码；在中英文 README 的 wire 表补一行，开头的 payload 字名以 `readme_wire_tables_list_every_tag` 报出的为准。新的运算符或种类枚举用 `ast.rs` 的 `wire_enum!` 声明，并加进 `wire/mod.rs` 的 `enum_wire_fields!` 与 `ast_tree.rs` 的 `scalar_tree_fields!`；新的字段类型要实现 `WireField` 与 `TreeField`，并在 `tests/wire.rs` 补逐字节用例。新增 token 或诊断时，同样检查全部使用方。发布到 crates.io 之前，wire 布局可以直接做不兼容修改，`VERSION` 保持 1，不递增，也不保留旧版本兼容。
 5. **补测试。** lexer、parser 和早期错误的测试分层存放，层内按语法功能拆分。
    - 最小正例检查 token、AST、值或 Span；边界和反例检查诊断种类和字节偏移是否命中目标规则。
    - 需要区分语言模式时，JS 和 TS 两种模式各验证一次，例如类型注解在 JS 模式被拒绝、在 TS 模式生成 AST；TSX 中 JSX 与泛型、类型断言的歧义要有专门用例。修复问题时保留最小复现。

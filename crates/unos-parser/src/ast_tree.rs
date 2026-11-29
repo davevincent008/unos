@@ -9,7 +9,10 @@
 use std::fmt;
 
 use crate::DEFAULT_TREE_DEPTH;
-use crate::ast::{Ast, NodeData, NodeId, NodeRange, Span};
+use crate::ast::{
+  AssignmentOp, Ast, BinaryOp, KeywordTypeKind, NodeData, NodeId, NodeRange, Span, TextRef,
+  UnaryOp, UpdateOp, VariableKind,
+};
 
 impl<'src, 'arena> Ast<'src, 'arena> {
   /// 从根节点开始的树形调试视图：`{:?}` 输出单行，`{:#?}` 输出带缩进的多行。
@@ -69,305 +72,139 @@ struct NodeListTree<'a, 'src, 'arena> {
   remaining_depth: u32,
 }
 
+/// 一种字段在调试视图里的样子。节点清单（[`crate::nodes`]）里的字段类型都要实现它。
+trait TreeField {
+  /// `remaining_depth` 是子节点还能展开的层数。
+  fn view<'a, 'src, 'arena>(
+    self,
+    ast: &'a Ast<'src, 'arena>,
+    remaining_depth: u32,
+  ) -> impl fmt::Debug + 'a;
+}
+
+impl TreeField for NodeId {
+  fn view<'a, 'src, 'arena>(
+    self,
+    ast: &'a Ast<'src, 'arena>,
+    remaining_depth: u32,
+  ) -> impl fmt::Debug + 'a {
+    NodeTree {
+      ast,
+      id: self,
+      remaining_depth,
+    }
+  }
+}
+
+impl TreeField for Option<NodeId> {
+  fn view<'a, 'src, 'arena>(
+    self,
+    ast: &'a Ast<'src, 'arena>,
+    remaining_depth: u32,
+  ) -> impl fmt::Debug + 'a {
+    self.map(|id| id.view(ast, remaining_depth))
+  }
+}
+
+impl TreeField for NodeRange {
+  fn view<'a, 'src, 'arena>(
+    self,
+    ast: &'a Ast<'src, 'arena>,
+    remaining_depth: u32,
+  ) -> impl fmt::Debug + 'a {
+    NodeListTree {
+      ast,
+      range: self,
+      remaining_depth,
+    }
+  }
+}
+
+/// 文本显示解码后的内容。
+impl TreeField for TextRef {
+  fn view<'a, 'src, 'arena>(
+    self,
+    ast: &'a Ast<'src, 'arena>,
+    _remaining_depth: u32,
+  ) -> impl fmt::Debug + 'a {
+    ast.text(self)
+  }
+}
+
+/// 标量和枚举原样打印。
+macro_rules! scalar_tree_fields {
+  ($($ty:ty),* $(,)?) => {
+    $(
+      impl TreeField for $ty {
+        fn view<'a, 'src, 'arena>(
+          self,
+          _ast: &'a Ast<'src, 'arena>,
+          _remaining_depth: u32,
+        ) -> impl fmt::Debug + 'a {
+          self
+        }
+      }
+    )*
+  };
+}
+
+scalar_tree_fields!(
+  f64,
+  bool,
+  BinaryOp,
+  AssignmentOp,
+  UnaryOp,
+  UpdateOp,
+  KeywordTypeKind,
+  VariableKind,
+);
+
+/// 由 [`crate::nodes`] 的清单生成 `fmt_node`：先打印 `span`，再按声明顺序打印字段。
+macro_rules! define_tree_fmt {
+  (
+    $(
+      $(#[$meta:meta])*
+      $name:ident = $tag:literal $({ $($field:ident : $ty:ty),* $(,)? })?
+    ),* $(,)?
+  ) => {
+    fn fmt_node(
+      f: &mut fmt::Formatter<'_>,
+      ast: &Ast<'_, '_>,
+      data: NodeData,
+      span: std::ops::Range<u32>,
+      remaining_depth: u32,
+    ) -> fmt::Result {
+      // 不写 `_ =>`：清单里的每种节点都由这里生成一个分支
+      match data {
+        $(
+          NodeData::$name $({ $($field),* })? => f
+            .debug_struct(stringify!($name))
+            .field("span", &span)
+            $($(.field(stringify!($field), &TreeField::view($field, ast, remaining_depth)))*)?
+            .finish(),
+        )*
+      }
+    }
+  };
+}
+
+crate::nodes::for_each_node!(define_tree_fmt);
+
 impl fmt::Debug for NodeTree<'_, '_, '_> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     // 递归只在这里停止：一个 `…` 代替整棵子树，更深的节点不再读取
     let Some(remaining_depth) = self.remaining_depth.checked_sub(1) else {
       return f.write_str("…");
     };
-    let ast = self.ast;
-    // 子节点只存编号；包成视图交给 field，标准库打印时会递归调用它们的 fmt
-    let node = |id| NodeTree {
-      ast,
-      id,
-      remaining_depth,
-    };
-    let list = |range| NodeListTree {
-      ast,
-      range,
-      remaining_depth,
-    };
-    let Span { start, end } = ast.span(self.id);
+    let Span { start, end } = self.ast.span(self.id);
     // Range 的 Debug 输出 `4..11`，比 `Span { start: 4, end: 11 }` 紧凑
-    let span = start..end;
-
-    // 不写 `_ =>`：新增 NodeData 变体时，编译器会要求在这里补上
-    match ast.data(self.id) {
-      NodeData::Program { statements } => f
-        .debug_struct("Program")
-        .field("span", &span)
-        .field("statements", &list(statements))
-        .finish(),
-      NodeData::FunctionDeclaration {
-        name,
-        parameters,
-        body,
-      } => f
-        .debug_struct("FunctionDeclaration")
-        .field("span", &span)
-        .field("name", &node(name))
-        .field("parameters", &list(parameters))
-        .field("body", &list(body))
-        .finish(),
-      NodeData::Identifier { text } => f
-        .debug_struct("Identifier")
-        .field("span", &span)
-        .field("text", &ast.text(text))
-        .finish(),
-      NodeData::InterfaceDeclaration { name, members } => f
-        .debug_struct("InterfaceDeclaration")
-        .field("span", &span)
-        .field("name", &node(name))
-        .field("members", &list(members))
-        .finish(),
-      NodeData::PropertySignature { name, ty } => f
-        .debug_struct("PropertySignature")
-        .field("span", &span)
-        .field("name", &node(name))
-        .field("ty", &node(ty))
-        .finish(),
-      NodeData::KeywordType { kind } => f
-        .debug_struct("KeywordType")
-        .field("span", &span)
-        .field("kind", &kind)
-        .finish(),
-      NodeData::StringLiteral { text } => f
-        .debug_struct("StringLiteral")
-        .field("span", &span)
-        .field("text", &ast.text(text))
-        .finish(),
-      NodeData::NumberLiteral { value } => f
-        .debug_struct("NumberLiteral")
-        .field("span", &span)
-        .field("value", &value)
-        .finish(),
-      NodeData::BooleanLiteral { value } => f
-        .debug_struct("BooleanLiteral")
-        .field("span", &span)
-        .field("value", &value)
-        .finish(),
-      NodeData::NullLiteral => f.debug_struct("NullLiteral").field("span", &span).finish(),
-      NodeData::VariableDeclaration { kind, declarations } => f
-        .debug_struct("VariableDeclaration")
-        .field("span", &span)
-        .field("kind", &kind)
-        .field("declarations", &list(declarations))
-        .finish(),
-      NodeData::VariableDeclarator {
-        binding,
-        initializer,
-      } => f
-        .debug_struct("VariableDeclarator")
-        .field("span", &span)
-        .field("binding", &node(binding))
-        .field("initializer", &initializer.map(node))
-        .finish(),
-      NodeData::BinaryExpression {
-        operator,
-        left,
-        right,
-      } => f
-        .debug_struct("BinaryExpression")
-        .field("span", &span)
-        .field("operator", &operator)
-        .field("left", &node(left))
-        .field("right", &node(right))
-        .finish(),
-      NodeData::ParenthesizedExpression { expression } => f
-        .debug_struct("ParenthesizedExpression")
-        .field("span", &span)
-        .field("expression", &node(expression))
-        .finish(),
-      NodeData::UnaryExpression { operator, argument } => f
-        .debug_struct("UnaryExpression")
-        .field("span", &span)
-        .field("operator", &operator)
-        .field("argument", &node(argument))
-        .finish(),
-      NodeData::UpdateExpression { operator, argument } => f
-        .debug_struct("UpdateExpression")
-        .field("span", &span)
-        .field("operator", &operator)
-        .field("argument", &node(argument))
-        .finish(),
-      NodeData::ReturnStatement { argument } => f
-        .debug_struct("ReturnStatement")
-        .field("span", &span)
-        .field("argument", &argument.map(node))
-        .finish(),
-      NodeData::StaticMemberExpression { object, property } => f
-        .debug_struct("StaticMemberExpression")
-        .field("span", &span)
-        .field("object", &node(object))
-        .field("property", &node(property))
-        .finish(),
-      NodeData::ComputedMemberExpression { object, property } => f
-        .debug_struct("ComputedMemberExpression")
-        .field("span", &span)
-        .field("object", &node(object))
-        .field("property", &node(property))
-        .finish(),
-      NodeData::CallExpression { callee, arguments } => f
-        .debug_struct("CallExpression")
-        .field("span", &span)
-        .field("callee", &node(callee))
-        .field("arguments", &list(arguments))
-        .finish(),
-      NodeData::ExpressionStatement { expression } => f
-        .debug_struct("ExpressionStatement")
-        .field("span", &span)
-        .field("expression", &node(expression))
-        .finish(),
-      NodeData::EmptyStatement => f
-        .debug_struct("EmptyStatement")
-        .field("span", &span)
-        .finish(),
-      NodeData::BlockStatement { body } => f
-        .debug_struct("BlockStatement")
-        .field("span", &span)
-        .field("body", &list(body))
-        .finish(),
-      NodeData::AssignmentExpression {
-        operator,
-        left,
-        right,
-      } => f
-        .debug_struct("AssignmentExpression")
-        .field("span", &span)
-        .field("operator", &operator)
-        .field("left", &node(left))
-        .field("right", &node(right))
-        .finish(),
-      NodeData::ConditionalExpression {
-        test,
-        consequent,
-        alternate,
-      } => f
-        .debug_struct("ConditionalExpression")
-        .field("span", &span)
-        .field("test", &node(test))
-        .field("consequent", &node(consequent))
-        .field("alternate", &node(alternate))
-        .finish(),
-      NodeData::SequenceExpression { expressions } => f
-        .debug_struct("SequenceExpression")
-        .field("span", &span)
-        .field("expressions", &list(expressions))
-        .finish(),
-      NodeData::IfStatement {
-        test,
-        consequent,
-        alternate,
-      } => f
-        .debug_struct("IfStatement")
-        .field("span", &span)
-        .field("test", &node(test))
-        .field("consequent", &node(consequent))
-        .field("alternate", &alternate.map(node))
-        .finish(),
-      NodeData::WhileStatement { test, body } => f
-        .debug_struct("WhileStatement")
-        .field("span", &span)
-        .field("test", &node(test))
-        .field("body", &node(body))
-        .finish(),
-      NodeData::DoWhileStatement { body, test } => f
-        .debug_struct("DoWhileStatement")
-        .field("span", &span)
-        .field("body", &node(body))
-        .field("test", &node(test))
-        .finish(),
-      NodeData::WithStatement { object, body } => f
-        .debug_struct("WithStatement")
-        .field("span", &span)
-        .field("object", &node(object))
-        .field("body", &node(body))
-        .finish(),
-      NodeData::ThrowStatement { argument } => f
-        .debug_struct("ThrowStatement")
-        .field("span", &span)
-        .field("argument", &node(argument))
-        .finish(),
-      NodeData::DebuggerStatement => f
-        .debug_struct("DebuggerStatement")
-        .field("span", &span)
-        .finish(),
-      NodeData::BreakStatement { label } => f
-        .debug_struct("BreakStatement")
-        .field("span", &span)
-        .field("label", &label.map(node))
-        .finish(),
-      NodeData::ContinueStatement { label } => f
-        .debug_struct("ContinueStatement")
-        .field("span", &span)
-        .field("label", &label.map(node))
-        .finish(),
-      NodeData::LabeledStatement { label, body } => f
-        .debug_struct("LabeledStatement")
-        .field("span", &span)
-        .field("label", &node(label))
-        .field("body", &node(body))
-        .finish(),
-      NodeData::SwitchStatement {
-        discriminant,
-        cases,
-      } => f
-        .debug_struct("SwitchStatement")
-        .field("span", &span)
-        .field("discriminant", &node(discriminant))
-        .field("cases", &list(cases))
-        .finish(),
-      NodeData::SwitchCase { test, consequent } => f
-        .debug_struct("SwitchCase")
-        .field("span", &span)
-        .field("test", &test.map(node))
-        .field("consequent", &list(consequent))
-        .finish(),
-      NodeData::TryStatement {
-        block,
-        handler,
-        finalizer,
-      } => f
-        .debug_struct("TryStatement")
-        .field("span", &span)
-        .field("block", &node(block))
-        .field("handler", &handler.map(node))
-        .field("finalizer", &finalizer.map(node))
-        .finish(),
-      NodeData::CatchClause { param, body } => f
-        .debug_struct("CatchClause")
-        .field("span", &span)
-        .field("param", &param.map(node))
-        .field("body", &node(body))
-        .finish(),
-      NodeData::ForStatement {
-        init,
-        test,
-        update,
-        body,
-      } => f
-        .debug_struct("ForStatement")
-        .field("span", &span)
-        .field("init", &init.map(node))
-        .field("test", &test.map(node))
-        .field("update", &update.map(node))
-        .field("body", &node(body))
-        .finish(),
-      NodeData::ForInStatement { left, right, body } => f
-        .debug_struct("ForInStatement")
-        .field("span", &span)
-        .field("left", &node(left))
-        .field("right", &node(right))
-        .field("body", &node(body))
-        .finish(),
-      NodeData::ForOfStatement { left, right, body } => f
-        .debug_struct("ForOfStatement")
-        .field("span", &span)
-        .field("left", &node(left))
-        .field("right", &node(right))
-        .field("body", &node(body))
-        .finish(),
-    }
+    fmt_node(
+      f,
+      self.ast,
+      self.ast.data(self.id),
+      start..end,
+      remaining_depth,
+    )
   }
 }
 

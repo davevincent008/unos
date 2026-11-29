@@ -93,136 +93,110 @@ pub enum TextRef {
   Pool { start: u32, len: u32 },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BinaryOp {
-  Add,
-  Multiply,
-  Divide,
-  Exponentiate,
-  Subtract,
-  Remainder,
-  Equal,
-  NotEqual,
-  StrictEqual,
-  StrictNotEqual,
-  BitwiseAnd,
-  BitwiseXor,
-  BitwiseOr,
-  LogicalAnd,
-  LogicalOr,
-  NullishCoalesce,
-  In,
-  Instanceof,
-  LessThan,
-  GreaterThan,
-  LessThanEqual,
-  GreaterThanEqual,
-  LeftShift,
-  SignedRightShift,
-  UnsignedRightShift,
+/// 声明一个运算符或种类枚举，同时生成 `symbol()`（源码写法或显示名）和 wire 编码。
+///
+/// 编码从 1 开始，0 保留给未使用的 payload 字。编码是对外契约，与 README 的 wire 表一致；
+/// `js/read.mjs` 的编码表由测试从 `WIRE_CODES` 生成。
+macro_rules! wire_enum {
+  (
+    $(#[$meta:meta])*
+    pub enum $name:ident {
+      $($(#[$variant_meta:meta])* $variant:ident = $code:literal => $symbol:literal),* $(,)?
+    }
+  ) => {
+    $(#[$meta])*
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum $name {
+      $($(#[$variant_meta])* $variant),*
+    }
+
+    impl $name {
+      pub fn symbol(self) -> &'static str {
+        match self {
+          $(Self::$variant => $symbol),*
+        }
+      }
+
+      #[inline]
+      pub(crate) const fn wire_code(self) -> u32 {
+        match self {
+          $(Self::$variant => $code),*
+        }
+      }
+
+      /// 全部 `(wire 编码, symbol)`，按编码排列。
+      #[cfg(test)]
+      pub(crate) const WIRE_CODES: &[(u32, &str)] = &[$(($code, $symbol)),*];
+    }
+  };
 }
 
-impl BinaryOp {
-  pub fn symbol(self) -> &'static str {
-    match self {
-      Self::Add => "+",
-      Self::Multiply => "*",
-      Self::Divide => "/",
-      Self::Exponentiate => "**",
-      Self::Subtract => "-",
-      Self::Remainder => "%",
-      Self::Equal => "==",
-      Self::NotEqual => "!=",
-      Self::StrictEqual => "===",
-      Self::StrictNotEqual => "!==",
-      Self::BitwiseAnd => "&",
-      Self::BitwiseXor => "^",
-      Self::BitwiseOr => "|",
-      Self::LogicalAnd => "&&",
-      Self::LogicalOr => "||",
-      Self::NullishCoalesce => "??",
-      Self::In => "in",
-      Self::Instanceof => "instanceof",
-      Self::LessThan => "<",
-      Self::GreaterThan => ">",
-      Self::LessThanEqual => "<=",
-      Self::GreaterThanEqual => ">=",
-      Self::LeftShift => "<<",
-      Self::SignedRightShift => ">>",
-      Self::UnsignedRightShift => ">>>",
-    }
+wire_enum! {
+  pub enum BinaryOp {
+    Add = 1 => "+",
+    Multiply = 2 => "*",
+    Divide = 3 => "/",
+    Exponentiate = 4 => "**",
+    Subtract = 5 => "-",
+    Remainder = 6 => "%",
+    Equal = 7 => "==",
+    NotEqual = 8 => "!=",
+    StrictEqual = 9 => "===",
+    StrictNotEqual = 10 => "!==",
+    BitwiseAnd = 11 => "&",
+    BitwiseXor = 12 => "^",
+    BitwiseOr = 13 => "|",
+    LogicalAnd = 14 => "&&",
+    LogicalOr = 15 => "||",
+    NullishCoalesce = 16 => "??",
+    In = 17 => "in",
+    Instanceof = 18 => "instanceof",
+    LessThan = 19 => "<",
+    GreaterThan = 20 => ">",
+    LessThanEqual = 21 => "<=",
+    GreaterThanEqual = 22 => ">=",
+    LeftShift = 23 => "<<",
+    SignedRightShift = 24 => ">>",
+    UnsignedRightShift = 25 => ">>>",
   }
 }
 
-/// 一元运算符（ES2026 §13.5 UnaryExpression）。`await` 需要 `[Await]` 上下文，尚未支持。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UnaryOp {
-  Plus,
-  Minus,
-  LogicalNot,
-  BitwiseNot,
-  Typeof,
-  Void,
-  Delete,
-}
-
-impl UnaryOp {
-  pub fn symbol(self) -> &'static str {
-    match self {
-      Self::Plus => "+",
-      Self::Minus => "-",
-      Self::LogicalNot => "!",
-      Self::BitwiseNot => "~",
-      Self::Typeof => "typeof",
-      Self::Void => "void",
-      Self::Delete => "delete",
-    }
+wire_enum! {
+  /// 一元运算符（ES2026 §13.5 UnaryExpression）。`await` 需要 `[Await]` 上下文，尚未支持。
+  pub enum UnaryOp {
+    Plus = 1 => "+",
+    Minus = 2 => "-",
+    LogicalNot = 3 => "!",
+    BitwiseNot = 4 => "~",
+    Typeof = 5 => "typeof",
+    Void = 6 => "void",
+    Delete = 7 => "delete",
   }
 }
 
-/// 赋值运算符（ES2026 §13.15 AssignmentOperator 与逻辑赋值）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AssignmentOp {
-  Assign,
-  Add,
-  Subtract,
-  Multiply,
-  Divide,
-  Remainder,
-  Exponentiate,
-  BitwiseAnd,
-  BitwiseOr,
-  BitwiseXor,
-  LogicalAnd,
-  LogicalOr,
-  NullishCoalesce,
-  LeftShift,
-  SignedRightShift,
-  UnsignedRightShift,
+wire_enum! {
+  /// 赋值运算符（ES2026 §13.15 AssignmentOperator 与逻辑赋值）。
+  pub enum AssignmentOp {
+    Assign = 1 => "=",
+    Add = 2 => "+=",
+    Subtract = 3 => "-=",
+    Multiply = 4 => "*=",
+    Divide = 5 => "/=",
+    Remainder = 6 => "%=",
+    Exponentiate = 7 => "**=",
+    BitwiseAnd = 8 => "&=",
+    BitwiseOr = 9 => "|=",
+    BitwiseXor = 10 => "^=",
+    LogicalAnd = 11 => "&&=",
+    LogicalOr = 12 => "||=",
+    NullishCoalesce = 13 => "??=",
+    LeftShift = 14 => "<<=",
+    SignedRightShift = 15 => ">>=",
+    UnsignedRightShift = 16 => ">>>=",
+  }
 }
 
 impl AssignmentOp {
-  pub fn symbol(self) -> &'static str {
-    match self {
-      Self::Assign => "=",
-      Self::Add => "+=",
-      Self::Subtract => "-=",
-      Self::Multiply => "*=",
-      Self::Divide => "/=",
-      Self::Remainder => "%=",
-      Self::Exponentiate => "**=",
-      Self::BitwiseAnd => "&=",
-      Self::BitwiseOr => "|=",
-      Self::BitwiseXor => "^=",
-      Self::LogicalAnd => "&&=",
-      Self::LogicalOr => "||=",
-      Self::NullishCoalesce => "??=",
-      Self::LeftShift => "<<=",
-      Self::SignedRightShift => ">>=",
-      Self::UnsignedRightShift => ">>>=",
-    }
-  }
-
   /// `&&=`、`||=`、`??=`：左侧必须是 simple，不适用 web-compat（ES2026 §13.15.1）。
   pub fn is_logical(self) -> bool {
     matches!(
@@ -232,224 +206,57 @@ impl AssignmentOp {
   }
 }
 
-/// An increment or decrement operator and its position relative to the operand.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UpdateOp {
-  PrefixIncrement,
-  PostfixIncrement,
-  PrefixDecrement,
-  PostfixDecrement,
+wire_enum! {
+  /// An increment or decrement operator and its position relative to the operand.
+  pub enum UpdateOp {
+    PrefixIncrement = 1 => "prefix ++",
+    PostfixIncrement = 2 => "postfix ++",
+    PrefixDecrement = 3 => "prefix --",
+    PostfixDecrement = 4 => "postfix --",
+  }
 }
 
-/// A primitive keyword in a TypeScript type annotation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeywordTypeKind {
-  String,
-  Number,
-  Boolean,
+wire_enum! {
+  /// A primitive keyword in a TypeScript type annotation.
+  pub enum KeywordTypeKind {
+    String = 1 => "string",
+    Number = 2 => "number",
+    Boolean = 3 => "boolean",
+  }
 }
 
-/// The keyword that introduces a variable declaration.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VariableKind {
-  /// A `var` declaration.
-  Var,
-  /// A `let` declaration.
-  Let,
-  /// A `const` declaration.
-  Const,
+wire_enum! {
+  /// The keyword that introduces a variable declaration.
+  pub enum VariableKind {
+    /// A `var` declaration.
+    Var = 1 => "var",
+    /// A `let` declaration.
+    Let = 2 => "let",
+    /// A `const` declaration.
+    Const = 3 => "const",
+  }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum NodeData {
-  Program {
-    statements: NodeRange,
-  },
-  InterfaceDeclaration {
-    name: NodeId,
-    members: NodeRange,
-  },
-  PropertySignature {
-    name: NodeId,
-    ty: NodeId,
-  },
-  KeywordType {
-    kind: KeywordTypeKind,
-  },
-  FunctionDeclaration {
-    name: NodeId,
-    parameters: NodeRange,
-    body: NodeRange,
-  },
-  Identifier {
-    text: TextRef,
-  },
-  StringLiteral {
-    text: TextRef,
-  },
-  NumberLiteral {
-    value: f64,
-  },
-  BooleanLiteral {
-    value: bool,
-  },
-  NullLiteral,
-  VariableDeclaration {
-    kind: VariableKind,
-    declarations: NodeRange,
-  },
-  VariableDeclarator {
-    binding: NodeId,
-    initializer: Option<NodeId>,
-  },
-  BinaryExpression {
-    operator: BinaryOp,
-    left: NodeId,
-    right: NodeId,
-  },
-  ParenthesizedExpression {
-    expression: NodeId,
-  },
-  UnaryExpression {
-    operator: UnaryOp,
-    argument: NodeId,
-  },
-  UpdateExpression {
-    operator: UpdateOp,
-    argument: NodeId,
-  },
-  ReturnStatement {
-    argument: Option<NodeId>,
-  },
-  /// `object.property`；`property` 是按 IdentifierName 解析的 `Identifier`，可以是保留字。
-  StaticMemberExpression {
-    object: NodeId,
-    property: NodeId,
-  },
-  /// `object[property]`
-  ComputedMemberExpression {
-    object: NodeId,
-    property: NodeId,
-  },
-  /// `callee(arguments)`
-  CallExpression {
-    callee: NodeId,
-    arguments: NodeRange,
-  },
-  /// `expression;`，也表示指令序言中的指令（ES2026 §11.2.1、§14.5）。
-  ExpressionStatement {
-    expression: NodeId,
-  },
-  /// `;`（ES2026 §14.4）
-  EmptyStatement,
-  /// `{ body }`（ES2026 §14.2）
-  BlockStatement {
-    body: NodeRange,
-  },
-  /// `left operator right`（ES2026 §13.15）。`left` 是简单赋值目标：标识符、成员访问，
-  /// 或非严格代码中 `=`、复合赋值左侧的调用；可以带括号。
-  AssignmentExpression {
-    operator: AssignmentOp,
-    left: NodeId,
-    right: NodeId,
-  },
-  /// `test ? consequent : alternate`（ES2026 §13.14）
-  ConditionalExpression {
-    test: NodeId,
-    consequent: NodeId,
-    alternate: NodeId,
-  },
-  /// `a, b, …`（ES2026 §13.16），至少两项，按源码顺序扁平存放。
-  SequenceExpression {
-    expressions: NodeRange,
-  },
-  /// `if (test) consequent else alternate`（ES2026 §14.6），`else` 子句可省略。
-  IfStatement {
-    test: NodeId,
-    consequent: NodeId,
-    alternate: Option<NodeId>,
-  },
-  /// `while (test) body`（ES2026 §14.7.3）
-  WhileStatement {
-    test: NodeId,
-    body: NodeId,
-  },
-  /// `do body while (test);`（ES2026 §14.7.2）
-  DoWhileStatement {
-    body: NodeId,
-    test: NodeId,
-  },
-  /// `with (object) body`（ES2026 §14.11），只出现在非严格代码中。
-  WithStatement {
-    object: NodeId,
-    body: NodeId,
-  },
-  /// `throw argument;`（ES2026 §14.14）
-  ThrowStatement {
-    argument: NodeId,
-  },
-  /// `debugger;`（ES2026 §14.16）
-  DebuggerStatement,
-  /// `break;` 或 `break label;`（ES2026 §14.9）。`label` 是 Identifier 节点。
-  BreakStatement {
-    label: Option<NodeId>,
-  },
-  /// `continue;` 或 `continue label;`（ES2026 §14.8）。`label` 是 Identifier 节点。
-  ContinueStatement {
-    label: Option<NodeId>,
-  },
-  /// `label: body`（ES2026 §14.13）。`label` 是 Identifier 节点；`a: b: c;` 是两层嵌套。
-  LabeledStatement {
-    label: NodeId,
-    body: NodeId,
-  },
-  /// `switch (discriminant) { cases }`（ES2026 §14.12）。`cases` 是按源码顺序排列的
-  /// SwitchCase 节点，其中至多一个 `default`。
-  SwitchStatement {
-    discriminant: NodeId,
-    cases: NodeRange,
-  },
-  /// `case test: consequent` 或 `default: consequent`（ES2026 §14.12），`test` 为 `None` 表示
-  /// `default`。`consequent` 可以为空，空子句贯穿到下一个子句。
-  SwitchCase {
-    test: Option<NodeId>,
-    consequent: NodeRange,
-  },
-  /// `try block handler finalizer`（ES2026 §14.15）。`block` 与 `finalizer` 是 BlockStatement
-  /// 节点，`handler` 是 CatchClause 节点；二者至少有一个。
-  TryStatement {
-    block: NodeId,
-    handler: Option<NodeId>,
-    finalizer: Option<NodeId>,
-  },
-  /// `catch (param) body` 或省略绑定的 `catch body`（ES2026 §14.15）。`param` 是 Identifier
-  /// 节点，`body` 是 BlockStatement 节点。
-  CatchClause {
-    param: Option<NodeId>,
-    body: NodeId,
-  },
-  /// `for (init; test; update) body`（ES2026 §14.7.4）。`init` 是 VariableDeclaration 节点或
-  /// 表达式；三项都可以省略。
-  ForStatement {
-    init: Option<NodeId>,
-    test: Option<NodeId>,
-    update: Option<NodeId>,
-    body: NodeId,
-  },
-  /// `for (left in right) body`（ES2026 §14.7.5）。`left` 是只有一个声明符且没有初始值的
-  /// VariableDeclaration 节点，或者赋值目标表达式。
-  ForInStatement {
-    left: NodeId,
-    right: NodeId,
-    body: NodeId,
-  },
-  /// `for (left of right) body`（ES2026 §14.7.5），`left` 与 ForInStatement 相同。
-  ForOfStatement {
-    left: NodeId,
-    right: NodeId,
-    body: NodeId,
-  },
+/// 由 [`crate::nodes`] 的清单生成 [`NodeData`]。
+macro_rules! define_node_data {
+  (
+    $(
+      $(#[$meta:meta])*
+      $name:ident = $tag:literal $({ $($field:ident : $ty:ty),* $(,)? })?
+    ),* $(,)?
+  ) => {
+    /// 节点的类型和内容。字段顺序与 wire payload 一致。
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum NodeData {
+      $(
+        $(#[$meta])*
+        $name $({ $($field: $ty),* })?,
+      )*
+    }
+  };
 }
+
+crate::nodes::for_each_node!(define_node_data);
 
 // 扁平 AST 的每个节点都存一份 NodeData，最大的变体决定所有节点的大小。
 // 新字段放不下时改用子节点或 extras 保存，不要放宽这条断言。

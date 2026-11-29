@@ -1,0 +1,216 @@
+//! AST 节点的唯一清单。
+//!
+//! 每种节点在这里写一行：wire tag 编号、文档和字段。字段的声明顺序就是 wire payload 的顺序，
+//! 也是调试树打印字段的顺序。无字段的节点写成 `Name = N,`，生成单元变体。
+//!
+//! 各使用方在自己的模块里定义一个生成宏，再调用 `for_each_node!(生成宏)`，由同一份清单生成：
+//!
+//! - `ast.rs`：[`NodeData`](crate::ast::NodeData)
+//! - `wire/wire_tag.rs`：`WireTag`
+//! - `wire/mod.rs`：每种节点的 payload 编码，并在编译期检查 payload 不超过 6 个字
+//! - `ast_tree.rs`：调试树视图
+//! - `wire/schema.rs`（仅测试）：README wire 表与 `js/read.mjs` 生成段的布局表
+//!
+//! 字段类型按 trait 分派编码和调试视图（`wire::WireField`、`ast_tree::TreeField`），
+//! 可用的类型有 `NodeId`、`Option<NodeId>`、`NodeRange`、`TextRef`、`f64`、`bool` 和
+//! `ast.rs` 里用 `wire_enum!` 声明的运算符与种类枚举。
+//!
+//! tag 编号是对外契约：已有编号不能修改或复用，新节点取下一个未用的编号。
+
+/// 用节点清单调用 `$callback!`。清单的语法见模块文档。
+macro_rules! for_each_node {
+  ($callback:ident) => {
+    $callback! {
+      Program = 1 {
+        statements: NodeRange,
+      },
+      FunctionDeclaration = 2 {
+        name: NodeId,
+        parameters: NodeRange,
+        body: NodeRange,
+      },
+      Identifier = 3 {
+        text: TextRef,
+      },
+      /// 不含引号的字符串内容。
+      StringLiteral = 4 {
+        text: TextRef,
+      },
+      VariableDeclaration = 5 {
+        kind: VariableKind,
+        declarations: NodeRange,
+      },
+      BinaryExpression = 6 {
+        left: NodeId,
+        right: NodeId,
+        operator: BinaryOp,
+      },
+      ReturnStatement = 7 {
+        argument: Option<NodeId>,
+      },
+      NumberLiteral = 8 {
+        value: f64,
+      },
+      NullLiteral = 9,
+      BooleanLiteral = 10 {
+        value: bool,
+      },
+      ParenthesizedExpression = 11 {
+        expression: NodeId,
+      },
+      UnaryExpression = 12 {
+        argument: NodeId,
+        operator: UnaryOp,
+      },
+      InterfaceDeclaration = 13 {
+        name: NodeId,
+        members: NodeRange,
+      },
+      PropertySignature = 14 {
+        name: NodeId,
+        ty: NodeId,
+      },
+      KeywordType = 15 {
+        kind: KeywordTypeKind,
+      },
+      UpdateExpression = 16 {
+        argument: NodeId,
+        operator: UpdateOp,
+      },
+      VariableDeclarator = 17 {
+        binding: NodeId,
+        initializer: Option<NodeId>,
+      },
+      /// `object.property`；`property` 是按 IdentifierName 解析的 `Identifier`，可以是保留字。
+      StaticMemberExpression = 18 {
+        object: NodeId,
+        property: NodeId,
+      },
+      /// `object[property]`
+      ComputedMemberExpression = 19 {
+        object: NodeId,
+        property: NodeId,
+      },
+      /// `callee(arguments)`
+      CallExpression = 20 {
+        callee: NodeId,
+        arguments: NodeRange,
+      },
+      /// `expression;`，也表示指令序言中的指令（ES2026 §11.2.1、§14.5）。
+      ExpressionStatement = 21 {
+        expression: NodeId,
+      },
+      /// `;`（ES2026 §14.4）
+      EmptyStatement = 22,
+      /// `{ body }`（ES2026 §14.2）
+      BlockStatement = 23 {
+        body: NodeRange,
+      },
+      /// `left operator right`（ES2026 §13.15）。`left` 是简单赋值目标：标识符、成员访问，
+      /// 或非严格代码中 `=`、复合赋值左侧的调用；可以带括号。
+      AssignmentExpression = 24 {
+        left: NodeId,
+        right: NodeId,
+        operator: AssignmentOp,
+      },
+      /// `test ? consequent : alternate`（ES2026 §13.14）
+      ConditionalExpression = 25 {
+        test: NodeId,
+        consequent: NodeId,
+        alternate: NodeId,
+      },
+      /// `a, b, …`（ES2026 §13.16），至少两项，按源码顺序扁平存放。
+      SequenceExpression = 26 {
+        expressions: NodeRange,
+      },
+      /// `if (test) consequent else alternate`（ES2026 §14.6），`else` 子句可省略。
+      IfStatement = 27 {
+        test: NodeId,
+        consequent: NodeId,
+        alternate: Option<NodeId>,
+      },
+      /// `while (test) body`（ES2026 §14.7.3）
+      WhileStatement = 28 {
+        test: NodeId,
+        body: NodeId,
+      },
+      /// `do body while (test);`（ES2026 §14.7.2）
+      DoWhileStatement = 29 {
+        body: NodeId,
+        test: NodeId,
+      },
+      /// `throw argument;`（ES2026 §14.14）
+      ThrowStatement = 30 {
+        argument: NodeId,
+      },
+      /// `debugger;`（ES2026 §14.16）
+      DebuggerStatement = 31,
+      /// `break;` 或 `break label;`（ES2026 §14.9）。`label` 是 Identifier 节点。
+      BreakStatement = 32 {
+        label: Option<NodeId>,
+      },
+      /// `continue;` 或 `continue label;`（ES2026 §14.8）。`label` 是 Identifier 节点。
+      ContinueStatement = 33 {
+        label: Option<NodeId>,
+      },
+      /// `label: body`（ES2026 §14.13）。`label` 是 Identifier 节点；`a: b: c;` 是两层嵌套。
+      LabeledStatement = 34 {
+        label: NodeId,
+        body: NodeId,
+      },
+      /// `switch (discriminant) { cases }`（ES2026 §14.12）。`cases` 是按源码顺序排列的
+      /// SwitchCase 节点，其中至多一个 `default`。
+      SwitchStatement = 35 {
+        discriminant: NodeId,
+        cases: NodeRange,
+      },
+      /// `case test: consequent` 或 `default: consequent`（ES2026 §14.12），`test` 为 `None` 表示
+      /// `default`。`consequent` 可以为空，空子句贯穿到下一个子句。
+      SwitchCase = 36 {
+        test: Option<NodeId>,
+        consequent: NodeRange,
+      },
+      /// `try block handler finalizer`（ES2026 §14.15）。`block` 与 `finalizer` 是 BlockStatement
+      /// 节点，`handler` 是 CatchClause 节点；二者至少有一个。
+      TryStatement = 37 {
+        block: NodeId,
+        handler: Option<NodeId>,
+        finalizer: Option<NodeId>,
+      },
+      /// `catch (param) body` 或省略绑定的 `catch body`（ES2026 §14.15）。`param` 是 Identifier
+      /// 节点，`body` 是 BlockStatement 节点。
+      CatchClause = 38 {
+        param: Option<NodeId>,
+        body: NodeId,
+      },
+      /// `with (object) body`（ES2026 §14.11），只出现在非严格代码中。
+      WithStatement = 39 {
+        object: NodeId,
+        body: NodeId,
+      },
+      /// `for (init; test; update) body`（ES2026 §14.7.4）。`init` 是 VariableDeclaration 节点或
+      /// 表达式；三项都可以省略。
+      ForStatement = 40 {
+        init: Option<NodeId>,
+        test: Option<NodeId>,
+        update: Option<NodeId>,
+        body: NodeId,
+      },
+      /// `for (left in right) body`（ES2026 §14.7.5）。`left` 是只有一个声明符且没有初始值的
+      /// VariableDeclaration 节点，或者赋值目标表达式。
+      ForInStatement = 41 {
+        left: NodeId,
+        right: NodeId,
+        body: NodeId,
+      },
+      /// `for (left of right) body`（ES2026 §14.7.5），`left` 与 ForInStatement 相同。
+      ForOfStatement = 42 {
+        left: NodeId,
+        right: NodeId,
+        body: NodeId,
+      },
+    }
+  };
+}
+
+pub(crate) use for_each_node;
