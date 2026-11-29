@@ -1,5 +1,5 @@
 use super::meta::{Features, Meta, Phase, parse_frontmatter};
-use super::{Mode, Outcome, dir_key, run_mode};
+use super::{Mode, Outcome, Pipeline, dir_key, run_mode};
 use bumpalo::Bump;
 
 #[test]
@@ -75,19 +75,39 @@ fn flags_select_modes() {
 #[test]
 fn outcomes_follow_is_syntax_error() {
   let arena = Bump::new();
-  assert_eq!(run_mode("x;", Mode::Sloppy, false, &arena), Outcome::Pass);
   assert_eq!(
-    run_mode("x;", Mode::Module, true, &arena),
+    run_mode("x;", Mode::Sloppy, false, Pipeline::Full, &arena),
+    Outcome::Pass
+  );
+  assert_eq!(
+    run_mode("x;", Mode::Module, true, Pipeline::Full, &arena),
     Outcome::WrongAccept
   );
   assert_eq!(
-    run_mode("var 1;", Mode::Sloppy, true, &arena),
+    run_mode("var 1;", Mode::Sloppy, true, Pipeline::Full, &arena),
     Outcome::Pass
   );
   assert!(matches!(
-    run_mode("var 1;", Mode::Sloppy, false, &arena),
+    run_mode("var 1;", Mode::Sloppy, false, Pipeline::Full, &arena),
     Outcome::WrongReject(_)
   ));
+}
+
+#[test]
+fn staged_pipeline_reports_scope_errors() {
+  let arena = Bump::new();
+  for pipeline in [Pipeline::Full, Pipeline::Staged] {
+    assert_eq!(
+      run_mode("let a; let a;", Mode::Sloppy, true, pipeline, &arena),
+      Outcome::Pass,
+      "{pipeline:?}"
+    );
+    assert_eq!(
+      run_mode("{ let a; } let a;", Mode::Module, false, pipeline, &arena),
+      Outcome::Pass,
+      "{pipeline:?}"
+    );
+  }
 }
 
 #[test]

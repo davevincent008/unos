@@ -69,7 +69,7 @@ pub(in crate::parser) enum AssignmentTargetType {
   Invalid,
 }
 
-impl Parser<'_, '_> {
+impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ES2026 §13.16 Expression，包括逗号表达式。
   pub(super) fn expression(&mut self) -> Result<NodeId, ParseError> {
     self.expression_bp(0, ExpressionFlags::NONE)

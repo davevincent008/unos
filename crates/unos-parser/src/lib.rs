@@ -23,6 +23,8 @@ pub mod ast;
 mod ast_tree;
 mod nodes;
 mod parser;
+pub mod semantic;
+pub mod syntax;
 mod wire;
 
 pub use parser::{

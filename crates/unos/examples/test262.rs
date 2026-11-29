@@ -10,6 +10,9 @@
 //! - `--depth <N>`：按目录汇总时取 `test/` 下的前 N 层，默认 2。
 //! - `--list-failures`：逐个列出未通过的用例、模式与诊断。
 //! - `--timeout <秒>`：单个用例的解析超时，默认 10；超时视为卡死，立即以失败退出。
+//! - `--staged`：改用 `syntax::parse` 后接 `semantic::check`，代替一遍完成检查的
+//!   `parse_with_options`。两种管线的接受与拒绝应逐项一致，只有首错可能不同；对比两次运行的
+//!   `--list-failures` 输出可以验证这一点。
 //!
 //! 判定规则见 `AGENTS.md` 的“验收”一节：
 //! - 只计 `test/language`、`test/built-ins` 与 `test/annexB`，跳过 ECMA-402（`intl402`）、
@@ -36,7 +39,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
-use unos_parser::{Language, ParseOptions, SourceType, UnsupportedSyntax, parse_with_options};
+use unos_parser::{
+  Language, ParseError, ParseOptions, SourceType, UnsupportedSyntax, parse_with_options, semantic,
+  syntax,
+};
 
 #[path = "test262/meta.rs"]
 mod meta;
@@ -58,6 +64,25 @@ struct Args {
   depth: usize,
   list_failures: bool,
   timeout: Duration,
+  pipeline: Pipeline,
+}
+
+/// 从源码到早期错误的解析管线。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pipeline {
+  /// `parse_with_options`：解析时一并检查作用域。
+  Full,
+  /// `syntax::parse` 后接 `semantic::check`。
+  Staged,
+}
+
+impl Pipeline {
+  fn parse(self, text: &str, arena: &Bump, options: ParseOptions) -> Result<(), ParseError> {
+    match self {
+      Self::Full => parse_with_options(text, arena, options).map(|_| ()),
+      Self::Staged => semantic::check(&syntax::parse(text, arena, options)?),
+    }
+  }
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -67,6 +92,7 @@ fn parse_args() -> Result<Args, String> {
     depth: 2,
     list_failures: false,
     timeout: Duration::from_secs(10),
+    pipeline: Pipeline::Full,
   };
   let mut iter = env::args().skip(1);
   while let Some(arg) = iter.next() {
@@ -86,6 +112,7 @@ fn parse_args() -> Result<Args, String> {
         args.timeout = Duration::from_secs(secs);
       }
       "--list-failures" => args.list_failures = true,
+      "--staged" => args.pipeline = Pipeline::Staged,
       other => return Err(format!("未知参数 {other}")),
     }
   }
@@ -224,7 +251,7 @@ fn main() -> ExitCode {
   }
 
   let started = Instant::now();
-  let Some(records) = run_all(&test_root, &cases, &features, args.timeout) else {
+  let Some(records) = run_all(&test_root, &cases, &features, args.timeout, args.pipeline) else {
     return ExitCode::FAILURE;
   };
   let report = Report::build(&cases, &records, args.depth);
@@ -275,6 +302,7 @@ fn run_all(
   cases: &[String],
   features: &Features,
   timeout: Duration,
+  pipeline: Pipeline,
 ) -> Option<Vec<Record>> {
   // 解析 panic 由 catch_unwind 记入结果，不打印默认的 panic 信息
   panic::set_hook(Box::new(|_| {}));
@@ -294,7 +322,7 @@ fn run_all(
           let index = next.fetch_add(1, Ordering::Relaxed);
           let Some(rel) = cases.get(index) else { break };
           *slot.lock().unwrap() = Some((index, Instant::now()));
-          let record = run_case(&root.join(rel), features, &mut arena);
+          let record = run_case(&root.join(rel), features, pipeline, &mut arena);
           *slot.lock().unwrap() = None;
           if sender.send((index, record)).is_err() {
             break;
@@ -331,7 +359,7 @@ fn run_all(
   records.into_iter().collect()
 }
 
-fn run_case(path: &Path, features: &Features, arena: &mut Bump) -> Record {
+fn run_case(path: &Path, features: &Features, pipeline: Pipeline, arena: &mut Bump) -> Record {
   let Ok(bytes) = fs::read(path) else {
     return Record::Skipped(Skip::NotUtf8);
   };
@@ -349,7 +377,7 @@ fn run_case(path: &Path, features: &Features, arena: &mut Bump) -> Record {
     .iter()
     .map(|&mode| {
       arena.reset();
-      (mode, run_mode(&source, mode, negative, arena))
+      (mode, run_mode(&source, mode, negative, pipeline, arena))
     })
     .collect();
   Record::Ran {
@@ -359,7 +387,7 @@ fn run_case(path: &Path, features: &Features, arena: &mut Bump) -> Record {
   }
 }
 
-fn run_mode(source: &str, mode: Mode, negative: bool, arena: &Bump) -> Outcome {
+fn run_mode(source: &str, mode: Mode, negative: bool, pipeline: Pipeline, arena: &Bump) -> Outcome {
   let strict_source;
   let (text, source_type) = match mode {
     Mode::Sloppy => (source, SourceType::Script),
@@ -374,9 +402,7 @@ fn run_mode(source: &str, mode: Mode, negative: bool, arena: &Bump) -> Outcome {
     source_type,
     ..ParseOptions::default()
   };
-  let result = panic::catch_unwind(AssertUnwindSafe(|| {
-    parse_with_options(text, arena, options).map(|_| ())
-  }));
+  let result = panic::catch_unwind(AssertUnwindSafe(|| pipeline.parse(text, arena, options)));
   match result {
     Err(payload) => Outcome::Panic(panic_message(payload.as_ref())),
     Ok(Ok(())) if negative => Outcome::WrongAccept,

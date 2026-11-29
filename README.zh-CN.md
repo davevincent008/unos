@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/davevincent008/unos/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/davevincent008/unos/actions/workflows/ci.yml)
 
-用 Rust 实现面向 JavaScript 与 TypeScript 的高性能词法分析器、语法解析器项目。长期目标是实现完整 JavaScript 与 TypeScript parser，包括 JSX/TSX 和 TypeScript 声明文件，性能对标 [Yuku](https://yuku.fyi/parser/ast/)。目前支持下述 JavaScript 子集，以及由必填基础类型属性组成的顶层 TypeScript 接口。尚未进行性能对比。静态 Pratt、扁平 AST 和 arena 分配是设计选择，不代表已经取得性能优势。
+用 Rust 实现面向 JavaScript 与 TypeScript 的高性能词法分析器、语法解析器项目。长期目标是实现完整 JavaScript 与 TypeScript parser，包括 JSX/TSX 和 TypeScript 声明文件，性能对标 [Yuku](https://yuku.fyi/parser/ast/)。目前支持下述 JavaScript 子集，以及由必填基础类型属性组成的顶层 TypeScript 接口。性能对比以两边共同支持的语法子集为准。
 
 ## Workspace 和解析库
 
@@ -38,6 +38,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 源码和 arena 必须在 AST 使用期间保持有效。`Ast::node_count()` 返回节点总数；即使源码为空，解析结果也包含一个 `Program` 根节点。目前两个包都禁止发布到 crates.io。
 
 `parse` 和 `ParseOptions::default()` 默认选择 TypeScript 模式和 Script 目标符号。若需使用 JavaScript 模式，将 `ParseOptions::language` 设为 `Language::JavaScript`，再调用 `parse_with_options`；将 `ParseOptions::source_type` 设为 `SourceType::Module` 可按 Module 代码解析。
+
+### 解析与语义分析
+
+只需要 AST 时调用 `syntax::parse(source, &arena, options)`。返回的 `Parsed` 保留语言和 Script/Module 模式，通过 `.ast()` 可以遍历语法树或编码 wire。语法入口仍检查文法、严格形参及控制流上下文。JS 中 `let x; let x;` 这类声明冲突由后续阶段检查。
+
+| 入口 | 结果 |
+|---|---|
+| `parse`、`parse_with_options` | 在解析过程中完成现有检查，包括 JS 声明冲突，返回 AST 或首个诊断 |
+| `semantic::check(&parsed)` | 返回首个延后的作用域诊断及其 UTF-8 字节偏移 |
+| `semantic::analyze(&parsed, AnalyzeOptions::default().with_check(check))` | 生成文件内作用域和名称绑定模型。启用检查后，同一次 AST 遍历也会报告延后的诊断 |
+
+用 `Semantic::name(node)` 查询名称，可区分显式声明、函数隐式的 `arguments`、未绑定名称和受 `with` 影响的动态查找。类型名与值名分开。静态属性名和标签不计作变量引用。运行 `cargo run --release --locked -p unos --example bench_parse -- --stages` 可分别测量预建树上的各阶段和从源码开始的各条路径，并查看 AST arena 和模型的保留容量。CodSpeed 单独跟踪各阶段指令数。
 
 ## 运行示例和测试
 

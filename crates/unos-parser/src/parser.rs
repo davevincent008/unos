@@ -5,7 +5,7 @@ mod identifier;
 mod lexer;
 mod numeric_literal;
 mod pattern;
-mod scope;
+pub(crate) mod scope;
 mod statement;
 mod string_literal;
 mod token_kind;
@@ -20,7 +20,7 @@ use identifier::{
 };
 use lexer::{Lexer, Token};
 use pattern::CoverError;
-use scope::Binding;
+use scope::Declarations;
 use statement::StatementList;
 use string_literal::decode_string_into;
 pub use token_kind::TokenKind;
@@ -129,13 +129,23 @@ pub fn parse_with_options<'src, 'arena>(
   arena: &'arena Bump,
   options: ParseOptions,
 ) -> Result<Ast<'src, 'arena>, ParseError> {
+  parse_source::<true>(source, arena, options).map(|(ast, _)| ast)
+}
+
+/// 解析源码，返回语法树和 [`Parser::scope_rules`]。`CHECK` 为假时不做作用域查重，
+/// 由 [`crate::semantic::check`] 在树上补做。
+pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
+  source: &'src str,
+  arena: &'arena Bump,
+  options: ParseOptions,
+) -> Result<(Ast<'src, 'arena>, bool), ParseError> {
   if source.len() > u32::MAX as usize {
     return Err(ParseError {
       offset: 0,
       kind: ParseErrorKind::SourceTooLarge,
     });
   }
-  let mut parser = Parser {
+  let mut parser = Parser::<CHECK> {
     // ES2026 Annex B.1.1：Module 没有 HTML 风格注释；tsc 的 scanner 也不识别
     lexer: Lexer::new(source).with_html_comments(
       options.language == Language::JavaScript && options.source_type == SourceType::Script,
@@ -149,8 +159,8 @@ pub fn parse_with_options<'src, 'arena>(
     prev_token_end: 0,
     ast: Ast::new(source, arena),
     list_scratch: Vec::new(),
-    bindings: Vec::new(),
-    lexical_bindings: 0,
+    declarations: Declarations::default(),
+    scope_rules: false,
     numeric_scratch: String::new(),
     context: Context::initial(options),
     labels: Vec::new(),
@@ -163,7 +173,7 @@ pub fn parse_with_options<'src, 'arena>(
   // 因为初始化的token是eof，所以这里先前进一步
   parser.advance()?;
   parser.program()?;
-  Ok(parser.ast)
+  Ok((parser.ast, parser.scope_rules))
 }
 
 /// 语句与表达式的上下文标志，打包在一个字节里。
@@ -243,7 +253,7 @@ impl Context {
   }
 }
 
-struct Parser<'src, 'arena> {
+struct Parser<'src, 'arena, const CHECK: bool> {
   lexer: Lexer<'src>,
   /// lexer提供的最新Token
   current_token: Token,
@@ -262,11 +272,12 @@ struct Parser<'src, 'arena> {
   /// 出错时不截断：parser 遇到第一个错误就返回并丢弃 Parser。以后加入错误恢复或
   /// 试探回溯时，回退点必须把它截断回记录的长度。
   list_scratch: Vec<NodeId>,
-  /// 当前位置可见作用域的声明名，用于重复声明的早期错误，见 [`scope`]。只在 JavaScript
-  /// 模式下记录，整次解析复用同一块内存。
-  bindings: Vec<Binding>,
-  /// `bindings` 中词法名的个数，退出作用域时据此判断本层有没有词法名。
-  lexical_bindings: usize,
+  declarations: Declarations,
+  /// 是否出现过可能产生声明冲突的语法：词法声明、带参数的 catch，或 Module 中的函数声明。
+  /// 为假时所有声明名都是可以重复的 var 名，[`crate::semantic::check`] 无需遍历语法树。
+  /// 不论 `CHECK` 与语言都记录，每处只是一次写入。新增词法声明类语法（class、import、
+  /// `using`、块级函数等）时必须在此置位，debug 构建中由 `semantic` 的逐节点扫描核对。
+  scope_rules: bool,
   /// 去掉数字分隔符后的十进制原文，整次解析复用同一块内存。
   numeric_scratch: String,
   /// 函数、循环、`switch`、严格模式与 `[In]`、`[Await]`、`[Yield]` 文法参数，见 [`Context`]。
@@ -286,7 +297,7 @@ struct Parser<'src, 'arena> {
   cover_error: CoverError,
 }
 
-impl<'src, 'arena> Parser<'src, 'arena> {
+impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   fn error(&self, kind: ParseErrorKind) -> ParseError {
     ParseError {
       kind,

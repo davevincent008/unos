@@ -59,7 +59,7 @@ impl CoverError {
   }
 }
 
-impl Parser<'_, '_> {
+impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 记录一个 cover 早期错误，只保留最早的一个。
   pub(super) fn record_cover_error(&mut self, offset: u32, kind: CoverErrorKind) {
     self.cover_error = self.cover_error.earlier(CoverError { offset, kind });
