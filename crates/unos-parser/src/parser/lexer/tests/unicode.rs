@@ -133,3 +133,18 @@ fn numeric_suffix_checks_unicode_start() {
     );
   }
 }
+
+// ASCII 快路径遇到非 ASCII 字节后转入慢路径：非标识符字符（这里是 U+3000 空白）结束名称，
+// 已扫过的 ASCII 前缀照常查关键字。
+#[test]
+fn ascii_prefix_ends_before_non_ascii_non_identifier() {
+  let mut lexer = Lexer::new("if\u{3000}ab\u{00A0}c");
+  for (kind, start, end) in [
+    (TokenKind::If, 0, 2),
+    (TokenKind::Ident, 5, 7),
+    (TokenKind::Ident, 9, 10),
+  ] {
+    let token = lexer.next().unwrap();
+    assert_eq!((token.kind, token.span), (kind, Span::new(start, end)));
+  }
+}

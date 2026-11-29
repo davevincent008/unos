@@ -151,3 +151,36 @@ fn string_contents_do_not_set_trivia_flags() {
     assert!(!lexer.next().unwrap().line_break_before);
   }
 }
+
+// 字节级注释扫描只在 `E2` 字节上细看是否为 LS、PS：同样以 `E2` 开头的其他字符（如 U+2014 `—`、
+// U+2027）不是行终止符（ES2026 §12.3）。
+#[test]
+fn comments_skip_e2_prefixed_non_terminators() {
+  for gap in [
+    "//—‧ x\n",
+    "/*—‧*/",
+    "/*—\u{2028}*/",
+    "//—\u{2029}",
+    "/** a * b **/",
+  ] {
+    let source = format!("a{gap}b");
+    let mut lexer = Lexer::new(&source);
+    lexer.next().unwrap();
+    let b = lexer.next().unwrap();
+    assert_eq!(b.span, Span::new(1 + gap.len(), 2 + gap.len()), "{gap:?}");
+    let expected = gap.contains(['\n', '\u{2028}', '\u{2029}']);
+    assert_eq!(b.line_break_before, expected, "{gap:?}");
+  }
+
+  // 单行注释在 LS 处结束，`x` 在下一行
+  let mut lexer = Lexer::new("//—\u{2028}x");
+  let x = lexer.next().unwrap();
+  assert_eq!(x.span, Span::new(8, 9));
+  assert!(x.line_break_before);
+
+  let error = Lexer::new("/*—*").next().unwrap_err();
+  assert_eq!(
+    (error.offset, error.kind),
+    (0, ParseErrorKind::UnterminatedBlockComment)
+  );
+}
