@@ -3,23 +3,34 @@
 mod model;
 mod walk;
 
-use crate::{
-  Language, ParseError, SourceType,
-  ast::{NodeData, VariableKind},
-  syntax::Parsed,
-};
+use crate::{Language, ParseError, syntax::Parsed};
 pub use model::{BindingResolution, Name, NameSpace, Scope, ScopeId, ScopeKind, Semantic};
 
-/// 没有词法声明、catch 参数或 Module 函数声明时，所有 var 名都可以重名。
-/// 只扫描已有的扁平节点，创建语法树期间无需记录标志或事件。
+/// 没有词法声明、catch 参数或 Module 函数声明时，所有 var 名都可以重名，无需遍历语法树。
+/// 是否出现这些语法由 parser 记录（见 `Parser::scope_rules`）。
 fn needs_scope_check(parsed: &Parsed<'_, '_>) -> bool {
-  parsed.options.language == Language::JavaScript
-    && parsed.ast().node_data().iter().any(|node| match node {
-      NodeData::VariableDeclaration { kind, .. } => *kind != VariableKind::Var,
-      NodeData::CatchClause { param: Some(_), .. } => true,
-      NodeData::FunctionDeclaration { .. } => parsed.options.source_type == SourceType::Module,
-      _ => false,
-    })
+  #[cfg(debug_assertions)]
+  assert_eq!(
+    parsed.scope_rules,
+    scan_scope_rules(parsed),
+    "parser 记录的 scope_rules 与逐节点扫描不一致：新增的声明类语法须在 parser 中置位"
+  );
+  parsed.options.language == Language::JavaScript && parsed.scope_rules
+}
+
+/// 逐节点扫描得出的 `scope_rules`，只在 debug 构建中核对 parser 的记录。
+#[cfg(debug_assertions)]
+fn scan_scope_rules(parsed: &Parsed<'_, '_>) -> bool {
+  use crate::{
+    SourceType,
+    ast::{NodeData, VariableKind},
+  };
+  parsed.ast().node_data().iter().any(|node| match node {
+    NodeData::VariableDeclaration { kind, .. } => *kind != VariableKind::Var,
+    NodeData::CatchClause { param: Some(_), .. } => true,
+    NodeData::FunctionDeclaration { .. } => parsed.options.source_type == SourceType::Module,
+    _ => false,
+  })
 }
 
 /// 检查 JS 声明名的作用域冲突。TS 的语法类诊断已由语法入口处理。

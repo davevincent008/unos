@@ -22,7 +22,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let name = self.identifier(NameRole::Binding)?;
     // 顶层函数声明在 Script 中按 var 名处理（ES2026 §16.1.1 的 TopLevelVarDeclaredNames），
     // 在 Module 中是词法名（§16.2.1.1 的 LexicallyDeclaredNames 包含 HoistableDeclaration）。
-    self.declare(name, self.options.source_type == SourceType::Module);
+    let module = self.options.source_type == SourceType::Module;
+    self.scope_rules |= module;
+    self.declare(name, module);
     // parser.go 的 `parseFunctionDeclaration` 调用 `parseTypeParameters`。
     if self.current_token.kind == TokenKind::Less && self.is_ts() {
       return Err(self.unsupported(UnsupportedSyntax::TypeParameters));

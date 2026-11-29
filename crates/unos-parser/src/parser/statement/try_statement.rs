@@ -63,6 +63,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
       }
       self.expect(TokenKind::RParen)?;
+      self.scope_rules = true;
       Some(param)
     } else {
       None

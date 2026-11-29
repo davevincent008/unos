@@ -25,6 +25,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     kind: VariableKind,
     for_head: bool,
   ) -> Result<NodeRange, ParseError> {
+    self.scope_rules |= kind != VariableKind::Var;
     self.advance()?;
     // Future initializers, such as function bodies and object literals, will
     // append their own child lists. Collect the siblings here and append them

@@ -182,3 +182,92 @@ fn walks_long_left_associative_chains_without_recursion() {
   let model = semantic::analyze(&tree, AnalyzeOptions { check: true }).unwrap();
   assert_eq!(model.names().len(), 20_002);
 }
+
+/// 一遍解析报出作用域诊断的输入，parser 必须记下 `scope_rules`，否则独立检查会跳过遍历而漏报。
+#[test]
+fn scope_rules_covers_every_scope_diagnostic() {
+  let cases = [
+    "let a; { var a; }",
+    "{ var a; } let a;",
+    "let a; let a;",
+    "const a = 1; var a;",
+    "let [a, a] = x;",
+    "function f({x}, [y]) { let y; }",
+    "const f = (x) => { let x; };",
+    "(function (a) { let a; });",
+    "try {} catch(x) { let x; }",
+    "try {} catch(x) { var x; }",
+    "try {} catch({x,y:x}) {}",
+    "try {} catch([e]) { let e; }",
+    "try {} catch({x}) { { var x; } }",
+    "switch(a){case 1: let x; default: let x;}",
+    "for (let x;;) { var x; }",
+    "for (const x of xs) { var x; }",
+    "for (let x in o) { var x; }",
+    "{ let a; { var a; } }",
+    "label: { let a; let a; }",
+    "with (o) { let a; var a; }",
+    "function f(){} function f(){}",
+    "function f(){} var f;",
+  ];
+  let mut reported = 0;
+  for source_type in [SourceType::Script, SourceType::Module] {
+    let options = ParseOptions {
+      source_type,
+      ..js()
+    };
+    for src in cases {
+      let arena = Bump::new();
+      let Err(error) = parse_with_options(src, &arena, options) else {
+        continue;
+      };
+      if !matches!(
+        error.kind,
+        crate::ParseErrorKind::Redeclaration { .. }
+          | crate::ParseErrorKind::Unsupported(crate::UnsupportedSyntax::CatchParameterVar)
+      ) {
+        continue;
+      }
+      reported += 1;
+      let tree = syntax::parse(src, &arena, options).unwrap();
+      assert!(tree.scope_rules, "{source_type:?} {src}");
+      assert_eq!(
+        semantic::check(&tree).err(),
+        Some(error),
+        "{source_type:?} {src}"
+      );
+    }
+  }
+  // 防止用例因别的错误全部被跳过。
+  assert!(
+    reported >= cases.len(),
+    "only {reported} cases reported scope errors"
+  );
+}
+
+/// 只有 var 名和 Script 函数声明时不需要作用域检查，独立检查不遍历语法树。
+#[test]
+fn scope_rules_stays_clear_without_lexical_names() {
+  let cases = [
+    "var a; var a;",
+    "var [a, a] = x;",
+    "function f(a) { var a; }",
+    "function f(){} function f(){} var f;",
+    "for (var x of xs) { var x; }",
+    "try {} catch {} finally {}",
+    "var g = (a) => { var a; };",
+  ];
+  for src in cases {
+    let arena = Bump::new();
+    let tree = syntax::parse(src, &arena, js()).unwrap();
+    assert!(!tree.scope_rules, "{src}");
+    semantic::check(&tree).unwrap();
+  }
+  let arena = Bump::new();
+  let module = ParseOptions {
+    source_type: SourceType::Module,
+    ..js()
+  };
+  let tree = syntax::parse("function f(){}", &arena, module).unwrap();
+  assert!(tree.scope_rules);
+}

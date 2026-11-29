@@ -129,14 +129,16 @@ pub fn parse_with_options<'src, 'arena>(
   arena: &'arena Bump,
   options: ParseOptions,
 ) -> Result<Ast<'src, 'arena>, ParseError> {
-  parse_source::<true>(source, arena, options)
+  parse_source::<true>(source, arena, options).map(|(ast, _)| ast)
 }
 
+/// 解析源码，返回语法树和 [`Parser::scope_rules`]。`CHECK` 为假时不做作用域查重，
+/// 由 [`crate::semantic::check`] 在树上补做。
 pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
   source: &'src str,
   arena: &'arena Bump,
   options: ParseOptions,
-) -> Result<Ast<'src, 'arena>, ParseError> {
+) -> Result<(Ast<'src, 'arena>, bool), ParseError> {
   if source.len() > u32::MAX as usize {
     return Err(ParseError {
       offset: 0,
@@ -158,6 +160,7 @@ pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
     ast: Ast::new(source, arena),
     list_scratch: Vec::new(),
     declarations: Declarations::default(),
+    scope_rules: false,
     numeric_scratch: String::new(),
     context: Context::initial(options),
     labels: Vec::new(),
@@ -170,7 +173,7 @@ pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
   // 因为初始化的token是eof，所以这里先前进一步
   parser.advance()?;
   parser.program()?;
-  Ok(parser.ast)
+  Ok((parser.ast, parser.scope_rules))
 }
 
 /// 语句与表达式的上下文标志，打包在一个字节里。
@@ -270,6 +273,11 @@ struct Parser<'src, 'arena, const CHECK: bool> {
   /// 试探回溯时，回退点必须把它截断回记录的长度。
   list_scratch: Vec<NodeId>,
   declarations: Declarations,
+  /// 是否出现过可能产生声明冲突的语法：词法声明、带参数的 catch，或 Module 中的函数声明。
+  /// 为假时所有声明名都是可以重复的 var 名，[`crate::semantic::check`] 无需遍历语法树。
+  /// 不论 `CHECK` 与语言都记录，每处只是一次写入。新增词法声明类语法（class、import、
+  /// `using`、块级函数等）时必须在此置位，debug 构建中由 `semantic` 的逐节点扫描核对。
+  scope_rules: bool,
   /// 去掉数字分隔符后的十进制原文，整次解析复用同一块内存。
   numeric_scratch: String,
   /// 函数、循环、`switch`、严格模式与 `[In]`、`[Await]`、`[Yield]` 文法参数，见 [`Context`]。

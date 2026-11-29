@@ -8,6 +8,8 @@ use bumpalo::Bump;
 pub struct Parsed<'src, 'arena> {
   ast: Ast<'src, 'arena>,
   pub(crate) options: ParseOptions,
+  /// 解析时是否遇到可能产生声明冲突的语法，见 `Parser::scope_rules`。
+  pub(crate) scope_rules: bool,
 }
 
 impl<'src, 'arena> Parsed<'src, 'arena> {
@@ -43,8 +45,10 @@ pub fn parse<'src, 'arena>(
   arena: &'arena Bump,
   options: ParseOptions,
 ) -> Result<Parsed<'src, 'arena>, ParseError> {
+  let (ast, scope_rules) = parse_source::<false>(source, arena, options)?;
   Ok(Parsed {
-    ast: parse_source::<false>(source, arena, options)?,
+    ast,
     options,
+    scope_rules,
   })
 }
