@@ -50,12 +50,11 @@ pub enum SourceType {
 /// 解析配置；[`Default`] 给出 [`parse`] 使用的默认值。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParseOptions {
-  /// 表达式和嵌套语句最多嵌套的层数，默认 [`DEFAULT_MAX_NESTING_DEPTH`]。
+  /// 表达式和嵌套语句最多嵌套的层数，默认 [`DEFAULT_MAX_NESTING_DEPTH`]；绝大多数调用方无须设置。
   ///
-  /// 最外层表达式算第一层，每个括号分组、前置运算的操作数或 `**` 的右操作数都再加一层；
-  /// 每个块语句 `{ … }`、`if`、`while` 和 `do` 语句也加一层，其中的表达式和语句在这一层上继续累计。
-  /// 后置更新和左结合运算链不累计层数。超过上限返回 [`ParseErrorKind::NestingTooDeep`]，
-  /// 设为 0 时任何表达式都会被拒绝。
+  /// 上限只计嵌套层数（括号分组、前置运算的操作数、块语句、`if` 等），与文件大小无关；
+  /// 左结合运算链和成员、调用链不累计层数，完整计数规则见 README。超过上限返回
+  /// [`ParseErrorKind::NestingTooDeep`]，不会耗尽调用栈。
   ///
   /// 默认值使 debug 构建在 2 MiB 线程栈上也有余量；调高时须由调用方保证线程栈
   /// 足够大，否则深层输入可能让进程因栈溢出而终止。
