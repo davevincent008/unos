@@ -1,6 +1,6 @@
 use super::names::first_duplicate_identifier;
 use super::{
-  Context, NameRole, ParseError, ParseErrorKind, Parser, SourceType, StatementList, TokenKind,
+  BodyKind, Context, NameRole, ParseError, ParseErrorKind, Parser, SourceType, TokenKind,
   UnsupportedSyntax, is_name_token, validate_name,
 };
 use crate::ast::{FunctionFlags, NodeData, NodeId, NodeRange};
@@ -183,7 +183,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 参数的绑定名按 var 名进入函数作用域：函数体的词法名不能与之同名（ES2026 §15.2.1、
   /// §15.3.1）。参数列表不是简单参数列表时，函数体的指令序言不能含 `"use strict"`，严格代码中
-  /// 也要扫描序言（见 [`StatementList::NonSimpleFunctionBody`]）。
+  /// 也要扫描序言（见 [`BodyKind::NonSimpleFunctionBody`]）。
   pub(super) fn function_body(&mut self, parameters: NodeRange) -> Result<NodeRange, ParseError> {
     let scope = self.enter_scope();
     let mut simple = true;
@@ -205,12 +205,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
     }
     let top = self.scratch.list.len();
-    let list = if simple {
-      StatementList::FunctionBody
+    let body_kind = if simple {
+      BodyKind::FunctionBody
     } else {
-      StatementList::NonSimpleFunctionBody
+      BodyKind::NonSimpleFunctionBody
     };
-    self.statement_list(list)?;
+    self.statement_list(body_kind)?;
     self.exit_function_scope(scope)?;
     self.expect(TokenKind::RBrace)?;
     Ok(self.flush_list(top))

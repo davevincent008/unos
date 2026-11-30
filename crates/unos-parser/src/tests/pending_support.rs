@@ -389,7 +389,7 @@ fn typescript_functions_in_statement_position() {
 
 #[test]
 fn declarations_in_case_clauses() {
-  // ES2026 §14.12：CaseClause 的 StatementList 可以含函数和 class 声明，与块相同（§14.12.1、
+  // ES2026 §14.12：CaseClause 的 StatementList 可以包含函数和类声明，与块相同（§14.12.1、
   // Annex B.3.2 的块级函数语义）；TypeScript 的接口声明同样可以出现在子句中。尚未支持。
   for (language, source, needle) in [
     (

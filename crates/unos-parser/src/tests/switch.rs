@@ -106,7 +106,7 @@ fn last(source: &str, needle: &str) -> usize {
 #[test]
 fn case_block_shapes() {
   // ES2026 §14.12 CaseBlock：`{ CaseClauses? DefaultClause? CaseClauses? }`，`default` 可以在
-  // 任意位置；子句的 StatementList 可以为空，空子句贯穿到下一个子句。
+  // 任意位置；子句可以省略 StatementList，空子句贯穿到下一个子句。
   for language in BOTH {
     for (source, expected) in [
       ("switch (a) {}", "switch[a]{  }"),

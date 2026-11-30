@@ -31,7 +31,7 @@
 - [ ] AST 布局：`FunctionDeclaration` 载荷已用满 `NodeData` 的 24 字节；async、generator、类型参数、返回类型需改用子节点或 extras，布尔修饰符（`async`、`generator`、`readonly`、`declare`、`static`、`abstract`、`override` 等）打包为位标志，保持 `size_of::<NodeData>() <= 24` 与 wire 6 个 payload 字限制
 - [ ] 子节点列表支持空位（数组 elision，如 `NO_NODE` 哨兵），更多节点支持可选子节点（`Option<NodeId>` 已借 `NonZeroU32` 压缩为 4 字节）；空位已用零载荷的 `Elision` 节点表示，可选子节点待做
 - [ ] Arena：补测试验证外部 `Bump::reset()` 后的多文件批处理复用（其余纪律见 `AGENTS.md`）
-- [x] 顶层与函数体共用 StatementList
+- [x] 顶层与函数体共用 `statement_list` 解析语句列表
 - [ ] 名称与语法上下文：`in`、`yield`、`await`、`return`、`default`、strict、类、`super`、`new.target`、`static {}`、ambient；严格模式、`[Await]`（Module 顶层）、`[Yield]` 已是 `Context` 位，`Context::YIELD` 目前从不设置
 - [x] cover grammar：对象/数组字面量与模式、括号表达式与箭头参数、`async (...)` 调用与 async 箭头头（见 `parser/expression/arrow.rs`、`parser/expression/literal.rs` 与 `parser/pattern.rs`；字面量原地改写为模式，延迟早期错误以 `CoverError` 标量记录）
 - [ ] 回溯检查点：以纯标量水位线 O(1) 回滚 lexer、当前 token、`node_data`、`node_spans`、extras、字符串池、`Scratch` 中的各栈、上下文、深度；限定回溯范围并禁止失败路径堆分配

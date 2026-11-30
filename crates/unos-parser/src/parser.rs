@@ -26,7 +26,7 @@ use lexer::{Lexer, Token};
 use names::NameKey;
 use pattern::CoverError;
 use scope::Declarations;
-use statement::StatementList;
+use statement::BodyKind;
 use string_literal::decode_string_into;
 pub use token_kind::TokenKind;
 
@@ -428,7 +428,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     // 再把顶层列表连续写入 AST。
     let top = self.scratch.list.len();
     let scope = self.enter_scope();
-    self.statement_list(StatementList::Program)?;
+    self.statement_list(BodyKind::Program)?;
     self.exit_function_scope(scope)?;
     let range = self.flush_list(top);
     let root = self.ast.add_node(

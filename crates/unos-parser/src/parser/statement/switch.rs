@@ -1,4 +1,4 @@
-use super::StatementList;
+use super::BodyKind;
 use crate::ast::{NodeData, NodeId, NodeRange};
 use crate::parser::{Context, ParseError, ParseErrorKind, Parser, TokenKind};
 
@@ -68,7 +68,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       };
       // 子句结束于最后一条语句；空子句结束于 `:`。
       let statements = self.scratch.list.len();
-      self.statement_list(StatementList::CaseClause)?;
+      self.statement_list(BodyKind::CaseClause)?;
       let consequent = self.flush_list(statements);
       let clause = self.finish(
         keyword.span.start,

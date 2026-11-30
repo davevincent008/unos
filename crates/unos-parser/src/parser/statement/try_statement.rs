@@ -1,4 +1,4 @@
-use super::StatementList;
+use super::BodyKind;
 use crate::ast::{NodeData, NodeId, VariableKind};
 use crate::parser::names::{NameKey, SHORT_NAME_LIST, contains_name, sort_by_name};
 use crate::parser::{ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
@@ -94,7 +94,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         parser.scratch.list.truncate(names);
       }
       let top = parser.scratch.list.len();
-      parser.statement_list(StatementList::Block)?;
+      parser.statement_list(BodyKind::Block)?;
       if parser.is_ts() {
         parser.check_catch_parameter_lexical(param, top)?;
       }

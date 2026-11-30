@@ -13,7 +13,7 @@ mod try_statement;
 
 /// 语句列表所在的位置，决定它以哪个 token 结束、能包含哪些声明、有没有指令序言。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum StatementList {
+pub(super) enum BodyKind {
   /// Script 或 Module 的顶层，以 `Eof` 结束，有指令序言。
   Program,
   /// 函数体，以 `}` 结束，有指令序言。
@@ -51,7 +51,7 @@ pub(super) struct Label {
   iteration: bool,
 }
 
-impl StatementList {
+impl BodyKind {
   /// `kind` 是否结束这个列表。除 `case` 子句外都只比较一种 token。
   #[inline]
   fn at_end(self, kind: TokenKind) -> bool {
@@ -67,19 +67,19 @@ impl StatementList {
 }
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
-  /// 解析语句直到 `list` 的结束 token，逐条压入 `scratch.list`，不消费结束 token。
+  /// 逐条解析语句并压入 `scratch.list`，遇到 `body_kind` 对应的结束 token 时停在该 token 上。
   ///
   /// 调用方记录 `top` 并负责 [`Self::flush_list`]。
-  pub(super) fn statement_list(&mut self, list: StatementList) -> Result<(), ParseError> {
+  pub(super) fn statement_list(&mut self, body_kind: BodyKind) -> Result<(), ParseError> {
     // 指令序言只影响非严格代码：TypeScript 和 Module 本来就是严格模式，`"use strict"` 在
     // 其中只是普通的表达式语句，不必逐条检查。
-    let mut prologue = (matches!(list, StatementList::Program | StatementList::FunctionBody)
+    let mut prologue = (matches!(body_kind, BodyKind::Program | BodyKind::FunctionBody)
       && !self.strict())
-      || list == StatementList::NonSimpleFunctionBody;
-    while !list.at_end(self.state.current_token.kind) {
-      let statement = self.statement_list_item(list)?;
+      || body_kind == BodyKind::NonSimpleFunctionBody;
+    while !body_kind.at_end(self.state.current_token.kind) {
+      let statement = self.statement_list_item(body_kind)?;
       if prologue {
-        prologue = self.directive(statement, list)?;
+        prologue = self.directive(statement, body_kind)?;
       }
       self.scratch.list.push(statement);
     }
@@ -94,7 +94,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// Use Strict Directive。
   ///
   /// 非严格代码中每个函数体都会对首条语句调用一次，因此不标 `#[cold]`。
-  fn directive(&self, statement: NodeId, list: StatementList) -> Result<bool, ParseError> {
+  fn directive(&self, statement: NodeId, body_kind: BodyKind) -> Result<bool, ParseError> {
     let NodeData::ExpressionStatement { expression } = self.ast.data(statement) else {
       return Ok(false);
     };
@@ -104,7 +104,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let span = self.ast.span(expression);
     let raw = self.ast.source_text(span);
     if &raw[1..raw.len() - 1] == "use strict" {
-      let kind = if list == StatementList::NonSimpleFunctionBody {
+      let kind = if body_kind == BodyKind::NonSimpleFunctionBody {
         ParseErrorKind::UseStrictWithNonSimpleParameters
       } else {
         ParseErrorKind::Unsupported(UnsupportedSyntax::UseStrictDirective)
@@ -120,13 +120,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ES2026 §14 StatementListItem：一条语句或声明，顶层、函数体与块共用。
   ///
   /// 先处理只能出现在这里的声明和列表的结束 token，其余交给 [`Self::statement`]。
-  fn statement_list_item(&mut self, list: StatementList) -> Result<NodeId, ParseError> {
+  fn statement_list_item(&mut self, body_kind: BodyKind) -> Result<NodeId, ParseError> {
     match self.state.current_token.kind {
       // 块内的函数声明是词法声明，涉及块级作用域的早期错误（ES2026 §14.2.1）和
       // Annex B.3.2 的语义，与嵌套函数一起待支持。
-      TokenKind::Function if list == StatementList::Program => self.function_declaration(),
-      TokenKind::Ident => self.identifier_statement(Some(list), StatementPosition::ListItem),
-      TokenKind::Eof if matches!(list, StatementList::Block | StatementList::CaseClause) => {
+      TokenKind::Function if body_kind == BodyKind::Program => self.function_declaration(),
+      TokenKind::Ident => self.identifier_statement(Some(body_kind), StatementPosition::ListItem),
+      TokenKind::Eof if matches!(body_kind, BodyKind::Block | BodyKind::CaseClause) => {
         Err(self.error(ParseErrorKind::UnexpectedToken {
           expected: TokenKind::RBrace,
           found: TokenKind::Eof,
@@ -241,21 +241,21 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 以标识符开头的语句：TypeScript 接口声明、`let` 声明，或表达式语句。
   ///
-  /// `list` 为 `None` 表示 Statement 位置（[`Self::statement`]：子句或标签语句的体），那里不能有声明。
+  /// `body_kind` 为 `None` 表示 Statement 位置（[`Self::statement`]：子句或标签语句的体），那里不能有声明。
   fn identifier_statement(
     &mut self,
-    list: Option<StatementList>,
+    body_kind: Option<BodyKind>,
     position: StatementPosition,
   ) -> Result<NodeId, ParseError> {
     if self.at_interface_declaration()? {
       // 函数体、块和子句中的接口声明待支持。
-      return if list == Some(StatementList::Program) {
+      return if body_kind == Some(BodyKind::Program) {
         self.interface_declaration()
       } else {
         Err(self.unsupported_statement())
       };
     }
-    if list.is_some() {
+    if body_kind.is_some() {
       if self.at_let_declaration()? {
         return self.variable_declaration(VariableKind::Let);
       }
@@ -400,7 +400,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  /// ES2026 §14.2 Block：`{ StatementList }`。与表达式和其他嵌套语句共用嵌套深度计数，
+  /// ES2026 §14.2 Block：`{ StatementList? }`。与表达式和其他嵌套语句共用嵌套深度计数，
   /// 深层嵌套的块不会耗尽线程栈。
   ///
   /// 块是词法作用域：§14.2.1 的 LexicallyDeclaredNames 早期错误在块结束时检查，块内的
@@ -410,7 +410,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let start = parser.expect(TokenKind::LBrace)?.start;
       let top = parser.scratch.list.len();
       let scope = parser.enter_scope();
-      parser.statement_list(StatementList::Block)?;
+      parser.statement_list(BodyKind::Block)?;
       parser.exit_block_scope(scope)?;
       parser.expect(TokenKind::RBrace)?;
       let body = parser.flush_list(top);
