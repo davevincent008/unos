@@ -71,8 +71,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 调用方记录 `top` 并负责 [`Self::flush_list`]。
   pub(super) fn statement_list(&mut self, body_kind: BodyKind) -> Result<(), ParseError> {
-    // 指令序言只影响非严格代码：TypeScript 和 Module 本来就是严格模式，`"use strict"` 在
-    // 其中只是普通的表达式语句，不必逐条检查。
+    // 指令序言(Directive Prologue)
+    // 只影响非严格代码：
+    // TypeScript 和 Module 本来就是严格模式
+    // `"use strict"` 在其中只是普通的表达式语句，不必逐条检查。
     let mut prologue = (matches!(body_kind, BodyKind::Program | BodyKind::FunctionBody)
       && !self.strict())
       || body_kind == BodyKind::NonSimpleFunctionBody;
