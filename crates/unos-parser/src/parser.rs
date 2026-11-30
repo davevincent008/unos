@@ -102,9 +102,11 @@ pub fn parse<'src, 'arena>(
 ///
 /// # Errors
 ///
-/// 遇到第一个诊断就返回 [`ParseError`]，其中包含错误种类和字节偏移。源码超过
-/// `u32::MAX` 字节时返回 [`ParseErrorKind::SourceTooLarge`]，表达式嵌套超过
-/// [`ParseOptions::max_nesting_depth`] 时返回 [`ParseErrorKind::NestingTooDeep`]。
+/// 遇到第一个诊断就返回 [`ParseError`]，其中包含错误种类和字节偏移。
+///
+/// 源码超过`u32::MAX` 字节时返回 [`ParseErrorKind::SourceTooLarge`]
+///
+/// 表达式嵌套超过 [`ParseOptions::max_nesting_depth`] 时返回 [`ParseErrorKind::NestingTooDeep`]。
 ///
 /// ```
 /// use bumpalo::Bump;
@@ -156,7 +158,6 @@ pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
     });
   }
   let mut parser = Parser::<CHECK> {
-    // ES2026 Annex B.1.1：Module 没有 HTML 风格注释；tsc 的 scanner 也不识别
     lexer: Lexer::new(source).with_html_comments(
       options.language == Language::JavaScript && options.source_type == SourceType::Script,
     ),

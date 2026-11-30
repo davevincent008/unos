@@ -50,9 +50,15 @@ const _: () = assert!(std::mem::size_of::<Token>() <= 16);
 
 #[derive(Clone)]
 pub(super) struct Lexer<'src> {
+  /// 源代码字符序列
   source: &'src str,
+
+  /// 当前解析的游标
   cursor: usize,
+
   /// 是否识别 Annex B.1.1 的 HTML 风格注释：只用于 JavaScript Script
+  ///
+  /// 传统 JavaScript 脚本（Script）里，`<!--` 也可以开始一条**单行注释**，效果和 `//` 类似，到行尾就结束，不需要配对的 `-->`
   html_comments: bool,
 }
 
@@ -136,6 +142,9 @@ impl<'src> Lexer<'src> {
     }
   }
 
+  /// 传统 JavaScript 脚本（Script）里，`<!--` 也可以开始一条 **单行注释** ，效果和 `//` 类似，到行尾就结束，不需要配对的 `-->`
+  ///
+  /// ES2026 Annex B.1.1：Module 没有 HTML 风格注释；tsc 的 scanner 也不识别
   pub(super) fn with_html_comments(mut self, enabled: bool) -> Self {
     self.html_comments = enabled;
     self
