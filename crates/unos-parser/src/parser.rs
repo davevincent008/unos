@@ -1,4 +1,5 @@
 mod error;
+mod error_kind;
 mod expression;
 mod function;
 mod identifier;
@@ -15,7 +16,8 @@ mod typescript;
 use crate::DEFAULT_MAX_NESTING_DEPTH;
 use crate::ast::{Ast, NodeData, NodeId, NodeRange, Span, TextRef};
 use bumpalo::Bump;
-pub use error::{ParseError, ParseErrorKind, UnsupportedSyntax};
+pub use error::{ParseError, UnsupportedSyntax};
+pub use error_kind::ParseErrorKind;
 use identifier::{
   Contextual, NameRole, decode_identifier_into, is_name_token, validate_name,
   validate_unescaped_ident,
@@ -36,7 +38,11 @@ pub enum Language {
   TypeScript,
 }
 
-/// ECMAScript 的目标符号，由 [`ParseOptions::source_type`] 选择；默认 Script。
+/// 整份源码要按普通脚本（Script）还是 ES 模块（Module）来解析
+///
+/// 由 [`ParseOptions::source_type`] 指定；默认 Script。
+///
+/// 比如文件顶层声明了一个变量 var await = 1; Script模式下能通过，Module模式下报语法错误
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SourceType {
   /// Script（ES2026 §16.1）。JavaScript 模式下是非严格代码；TypeScript 模式始终严格。
@@ -63,8 +69,10 @@ pub struct ParseOptions {
   /// 默认值使 debug 构建在 2 MiB 线程栈上也有余量；调高时须由调用方保证线程栈
   /// 足够大，否则深层输入可能让进程因栈溢出而终止。
   pub max_nesting_depth: u32,
+
   /// 源码语言，默认 [`Language::TypeScript`]。用 [`Language::JavaScript`] 选择 JavaScript 模式。
   pub language: Language,
+
   /// 目标符号，默认 [`SourceType::Script`]。
   pub source_type: SourceType,
 }
@@ -79,7 +87,7 @@ impl Default for ParseOptions {
   }
 }
 
-/// 用 TypeScript 模式解析 `source`，等价于向 [`parse_with_options`] 传入 [`ParseOptions::default()`]。
+/// 用 TypeScript 模式解析 `source`字符串，等价于向 [`parse_with_options`] 传入 [`ParseOptions::default()`]。
 ///
 /// # Errors
 ///

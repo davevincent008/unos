@@ -17,9 +17,9 @@ use super::names::{NameKey, Named, SHORT_NAME_LIST, name_groups, name_hash, sort
 use super::{ParseError, ParseErrorKind, Parser, UnsupportedSyntax};
 use crate::ast::{Ast, NodeId};
 
-/// 声明名表中的一项：绑定名的 `Identifier` 节点、名称的散列值，以及它是否为词法声明。
+/// 声明名表中的一项：绑定名的 `Identifier` 节点、名称的哈希值，以及它是否为词法声明。
 ///
-/// 散列值在声明时算一次。查重先比较散列值，相等时才取回两个名称比较原文；长名表也按散列值
+/// 哈希值在声明时算一次。查重先比较哈希值，相等时才取回两个名称比较原文；长名表也按哈希值
 /// 排序，避免每次比较都经节点表查名称。
 #[derive(Clone, Copy, Debug)]
 struct Binding {
@@ -165,7 +165,7 @@ impl Declarations {
   /// 参数之间的重名由 `check_duplicate_parameters` 负责。
   ///
   /// 有多处冲突时报告源码中最早出现的冲突后项。短名表逐对比较；长名表复制到暂存栈末尾，
-  /// 按（散列值、名称、节点编号）排序后逐组检查（见 `names` 模块），`O(n log n)`，检查完截断
+  /// 按（哈希值、名称、节点编号）排序后逐组检查（见 `names` 模块），`O(n log n)`，检查完截断
   /// 回原长度，不另外分配。
   fn check_redeclarations(&mut self, ast: &Ast<'_, '_>, top: usize) -> Result<(), ParseError> {
     let name = |binding: Binding| ast.identifier_name(binding.name);

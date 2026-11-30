@@ -19,13 +19,23 @@ use crate::ast::{Ast, NodeId};
 /// 同一输入按 Script 解析（不检查重名）约 6.4–6.5 ms，查重开销从约 0.71 ms 降到约 0.35 ms。
 pub(crate) const SHORT_NAME_LIST: usize = 8;
 
-/// 名称的 64 位散列（FxHash 的乘法常量）。只用于把同名项排到一起和快速排除不同名，
-/// 冲突由原文比较确认，散列碰撞不影响结果。
+/// name的 64 位哈希（FxHash 的乘法常量）。只用于把同名项排到一起和快速排除不同名，
+/// 冲突由原文比较确认，哈希碰撞不影响结果。
+///
+/// 整个过程遵守同一套固定规则，因此相同名称一定算出相同数字，解析器就可以缓存这个数字，在查重时先用它快速排除不同名
 #[inline]
 pub(crate) fn name_hash(name: &str) -> u64 {
+  /// 无袖里乾坤数 Nothing-up-my-sleeve number
+  ///
+  /// 取值约等于 2^{64} / pi（即 64 位无符号整数最大值除以圆周率 pi 取整）
+  ///
+  /// 在乘法哈希中用于将输入数据的比特位尽量均匀地打散
   const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
   let mut hash = name.len() as u64;
   for &byte in name.as_bytes() {
+    // rotate_left(5) 把当前的 64 个二进制位循环左移 5 位, 左端移出去的位会绕回右端
+    // ^ 是按位异或 对齐两个数的二进制位，每一位上，相同得 0，不同得 1
+    // wrapping_mul(SEED) 做乘法，只保留结果的低 64 位
     hash = (hash.rotate_left(5) ^ u64::from(byte)).wrapping_mul(SEED);
   }
   hash
