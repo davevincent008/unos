@@ -43,7 +43,9 @@ impl std::fmt::Debug for NodeId {
 /// 左闭右开的字节位置下标的范围
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
+  /// 开始位置，从0开始
   pub start: u32,
+  /// 结束为止，并不包含end
   pub end: u32,
 }
 

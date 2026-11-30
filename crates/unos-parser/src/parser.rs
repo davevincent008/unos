@@ -254,7 +254,7 @@ impl Context {
 /// 与 [`Scratch`] 分开存放：以后的试探回溯只需复制这一份，再记下 lexer 游标与各数组的长度
 /// （`Ast` 的节点数组、extras、字符串池与 [`Scratch`] 中的各栈），失败时整体写回并截断，
 /// 不必逐字段维护回退逻辑。新增随解析位置变化的标量放这里；整次解析复用的缓冲放 [`Scratch`]。
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct State {
   /// lexer提供的最新Token
   current_token: Token,
