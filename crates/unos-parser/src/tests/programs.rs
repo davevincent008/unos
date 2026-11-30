@@ -38,7 +38,7 @@ fn parses_example() {
 
 #[test]
 fn nested_lists_do_not_overlap() {
-  // Every child list shares Parser::list_scratch. Release comparison with 006f6b3
+  // Every child list shares Parser::scratch.list. Release comparison with 006f6b3
   // on arm64, Rust 1.100.0, built and linked as in expressions.rs. Each input is
   // repeated 20,000 times and parsed in a fresh arena; median of three run medians
   // (5 warmups, 30 samples per run), before → after:

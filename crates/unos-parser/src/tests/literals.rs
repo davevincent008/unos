@@ -468,6 +468,20 @@ fn typescript_duplicate_property_names() {
     ParseErrorKind::DuplicateObjectProperty,
     typescript,
   );
+  // 超过 `SHORT_NAME_LIST` 项时按名称散列排序后分组：规范化后同名的数字与字符串仍归为一组，
+  // 有多组冲突时报告源码中最早的后项。
+  let fill: Vec<String> = (0..20).map(|i| format!("p{i}: 1")).collect();
+  let source = format!(
+    "x = {{ {}, 16: 1, b() {{}}, '16': 2, 0x10: 3, b() {{}} }};",
+    fill.join(", ")
+  );
+  assert_syntax_error(
+    &source,
+    at(&source, "'16'"),
+    ParseErrorKind::DuplicateObjectProperty,
+    typescript,
+  );
+  assert_parses(&source, options(Language::JavaScript));
   for source in [
     "x = { get a() {}, set a(v) {} };",
     "x = { a: 1, b: 1, '0': 1, 1: 1 };",

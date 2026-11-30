@@ -1,7 +1,8 @@
 use super::{Context, ParseError, ParseErrorKind, TokenKind};
 use bumpalo::collections::String as ArenaString;
 
-/// 由同一份词表生成 [`keyword_kind`] 和 [`is_keyword_kind`]，两者不会不同步。
+/// 由同一份词表生成 [`keyword_kind`]、[`is_keyword_kind`] 和 lexer 用的 [`classify_word`]，几者不会不同步。
+/// `contextual` 一节是上下文关键字（[`Contextual`]），lexer 查保留字的同一次 `match` 里顺带分类。
 ///
 /// 为了性能：未转义标识符在 lexer 中查一次关键字，名称校验时再查一次，查表是标识符解析
 /// 的热点。展开后的 `match` 让编译器先按长度分支，再把字节当整数与常量比较。本地 release
@@ -13,7 +14,7 @@ use bumpalo::collections::String as ArenaString;
 /// [`MIN_KEYWORD_LEN`]，lexer 据此跳过过短名称的查表。
 ///
 /// 注意事项：
-/// - 增删关键字只改下面的 `reserved_words!` 调用；`TokenKind` 必须有同名变体，否则编译失败。
+/// - 增删关键字只改下面的 `reserved_words!` 调用（保留字放 `reserved`，上下文关键字放 `contextual`）；`TokenKind` 必须有同名变体，否则编译失败。
 /// - 只放 ES2026 的 ReservedWord（§12.7.2）。`validate_name` 的兜底分支把表中的词都当作保留字，
 ///   只有 `await`、`yield` 由前面的分支按上下文处理。`async`、`of`、`get` 等可以当名字的词放进来
 ///   会被误判为保留字；`let`、`static` 等仅在严格模式下保留的词靠分支顺序才不出错，也不要放进来。
@@ -21,7 +22,10 @@ use bumpalo::collections::String as ArenaString;
 /// - 词与 kind 的对应由 lexer 测试 `reserved_word_tokens_match_exact_spellings` 独立校验。
 /// - 不要改回遍历表(迭代器)或者改用二分查找，性能不会比match好
 macro_rules! reserved_words {
-  ($($word:literal => $kind:ident),* $(,)?) => {
+  (
+    reserved { $($word:literal => $kind:ident),* $(,)? }
+    contextual { $($context_word:literal => $context_kind:ident),* $(,)? }
+  ) => {
     /// 查找关键字，`name` 须是不含转义的名称。
     pub(super) fn keyword_kind(name: &[u8]) -> Option<TokenKind> {
       Some(match name {
@@ -35,7 +39,7 @@ macro_rules! reserved_words {
       matches!(kind, $(TokenKind::$kind)|*)
     }
 
-    /// 最短保留字的字节数。更短的名称一定不是保留字。
+    /// 最短保留字的字节数。更短的名称一定不是保留字，也不是上下文关键字。
     pub(super) const MIN_KEYWORD_LEN: usize = {
       let lens = [$($word.len()),*];
       let mut min = usize::MAX;
@@ -48,48 +52,116 @@ macro_rules! reserved_words {
       }
       min
     };
+
+    // lexer 对短于 `MIN_KEYWORD_LEN` 的名称跳过查表，上下文关键字不能更短。
+    const _: () = {
+      let lens = [$($context_word.len()),*];
+      let mut i = 0;
+      while i < lens.len() {
+        assert!(lens[i] >= MIN_KEYWORD_LEN, "contextual keyword shorter than MIN_KEYWORD_LEN");
+        i += 1;
+      }
+    };
+
+    /// 上下文关键字：在 lexer 中仍是 [`TokenKind::Ident`]，只在特定语法位置有特殊含义
+    /// （如 `async`、`of`、TypeScript 的 `interface`、`readonly`）。
+    ///
+    /// lexer 只给不含转义的拼写分类（`Token::contextual`），含转义的拼写（如 `\u0061sync`）
+    /// 总是 [`Contextual::None`]，parser 因此不必逐处检查转义。是否按关键字处理仍由 parser 按位置决定。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(u8)]
+    pub(super) enum Contextual {
+      /// 不是上下文关键字，或者不是标识符 token。
+      None,
+      $($context_kind,)*
+    }
+
+    /// 不含转义的名称的 token 种类与上下文关键字分类，一次 `match` 同时查两张词表。
+    ///
+    /// 内联进 `Lexer::next_into`：`bench_parse --once=parse` 的 Callgrind 总 Ir 为 3 504.7M，
+    /// 标 `#[inline(never)]` 时为 3 518.6M。
+    #[inline]
+    pub(super) fn classify_word(name: &[u8]) -> (TokenKind, Contextual) {
+      match name {
+        $($word => (TokenKind::$kind, Contextual::None),)*
+        $($context_word => (TokenKind::Ident, Contextual::$context_kind),)*
+        _ => (TokenKind::Ident, Contextual::None),
+      }
+    }
+
+    /// 全部上下文关键字的拼写与分类，供测试核对。
+    #[cfg(test)]
+    pub(super) const CONTEXTUAL_WORDS: &[(&[u8], Contextual)] =
+      &[$(($context_word, Contextual::$context_kind)),*];
   };
 }
 
 reserved_words! {
-  b"await" => Await,
-  b"break" => Break,
-  b"case" => Case,
-  b"catch" => Catch,
-  b"class" => Class,
-  b"const" => Const,
-  b"continue" => Continue,
-  b"debugger" => Debugger,
-  b"default" => Default,
-  b"delete" => Delete,
-  b"do" => Do,
-  b"else" => Else,
-  b"enum" => Enum,
-  b"export" => Export,
-  b"extends" => Extends,
-  b"false" => False,
-  b"finally" => Finally,
-  b"for" => For,
-  b"function" => Function,
-  b"if" => If,
-  b"import" => Import,
-  b"in" => In,
-  b"instanceof" => Instanceof,
-  b"new" => New,
-  b"null" => Null,
-  b"return" => Return,
-  b"super" => Super,
-  b"switch" => Switch,
-  b"this" => This,
-  b"throw" => Throw,
-  b"true" => True,
-  b"try" => Try,
-  b"typeof" => Typeof,
-  b"var" => Var,
-  b"void" => Void,
-  b"while" => While,
-  b"with" => With,
-  b"yield" => Yield,
+  reserved {
+    b"await" => Await,
+    b"break" => Break,
+    b"case" => Case,
+    b"catch" => Catch,
+    b"class" => Class,
+    b"const" => Const,
+    b"continue" => Continue,
+    b"debugger" => Debugger,
+    b"default" => Default,
+    b"delete" => Delete,
+    b"do" => Do,
+    b"else" => Else,
+    b"enum" => Enum,
+    b"export" => Export,
+    b"extends" => Extends,
+    b"false" => False,
+    b"finally" => Finally,
+    b"for" => For,
+    b"function" => Function,
+    b"if" => If,
+    b"import" => Import,
+    b"in" => In,
+    b"instanceof" => Instanceof,
+    b"new" => New,
+    b"null" => Null,
+    b"return" => Return,
+    b"super" => Super,
+    b"switch" => Switch,
+    b"this" => This,
+    b"throw" => Throw,
+    b"true" => True,
+    b"try" => Try,
+    b"typeof" => Typeof,
+    b"var" => Var,
+    b"void" => Void,
+    b"while" => While,
+    b"with" => With,
+    b"yield" => Yield,
+  }
+  // 只放 parser 实际按位置识别的词；新增时在这里加一行，再在使用处匹配 `Contextual`。
+  contextual {
+    b"abstract" => Abstract,
+    b"as" => As,
+    b"asserts" => Asserts,
+    b"async" => Async,
+    b"boolean" => Boolean,
+    b"get" => Get,
+    b"infer" => Infer,
+    b"interface" => Interface,
+    b"keyof" => Keyof,
+    b"let" => Let,
+    b"number" => Number,
+    b"of" => Of,
+    b"override" => Override,
+    b"private" => Private,
+    b"protected" => Protected,
+    b"public" => Public,
+    b"readonly" => Readonly,
+    b"satisfies" => Satisfies,
+    b"set" => Set,
+    b"string" => String,
+    b"unique" => Unique,
+    b"using" => Using,
+  }
 }
 
 pub(super) fn is_name_token(kind: TokenKind) -> bool {

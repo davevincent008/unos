@@ -1,6 +1,6 @@
 use super::StatementList;
 use crate::ast::{NodeData, NodeId, VariableKind};
-use crate::parser::function::SHORT_PARAMETER_LIST;
+use crate::parser::names::{NameKey, SHORT_NAME_LIST, contains_name, sort_by_name};
 use crate::parser::{ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
@@ -14,12 +14,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::Try)?.start;
       let block = parser.block_statement()?;
-      let handler = if parser.current_token.kind == TokenKind::Catch {
+      let handler = if parser.state.current_token.kind == TokenKind::Catch {
         Some(parser.catch_clause()?)
       } else {
         None
       };
-      let finalizer = if parser.current_token.kind == TokenKind::Finally {
+      let finalizer = if parser.state.current_token.kind == TokenKind::Finally {
         parser.advance()?;
         Some(parser.block_statement()?)
       } else if handler.is_none() {
@@ -56,14 +56,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - 绑定模式中的名称不能重复（JavaScript；tsc 的 TS2300 来自 binder）。
   fn catch_clause(&mut self) -> Result<NodeId, ParseError> {
     let start = self.expect(TokenKind::Catch)?.start;
-    let param = if self.current_token.kind == TokenKind::LParen {
+    let param = if self.state.current_token.kind == TokenKind::LParen {
       self.advance()?;
       let param = self.binding_target()?;
-      if self.is_ts() && self.current_token.kind == TokenKind::Colon {
+      if self.is_ts() && self.state.current_token.kind == TokenKind::Colon {
         return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
       }
       self.expect(TokenKind::RParen)?;
-      self.scope_rules = true;
+      self.state.scope_rules = true;
       Some(param)
     } else {
       None
@@ -85,15 +85,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let start = parser.expect(TokenKind::LBrace)?.start;
       let scope = parser.enter_scope();
       if !identifier && parser.checks_redeclaration() {
-        let names = parser.list_scratch.len();
+        let names = parser.scratch.list.len();
         parser.push_bound_names(param);
-        for i in names..parser.list_scratch.len() {
-          let name = parser.list_scratch[i];
+        for i in names..parser.scratch.list.len() {
+          let name = parser.scratch.list[i];
           parser.declare(name, true);
         }
-        parser.list_scratch.truncate(names);
+        parser.scratch.list.truncate(names);
       }
-      let top = parser.list_scratch.len();
+      let top = parser.scratch.list.len();
       parser.statement_list(StatementList::Block)?;
       if parser.is_ts() {
         parser.check_catch_parameter_lexical(param, top)?;
@@ -110,18 +110,18 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// TypeScript 模式不记录声明名表（见 `scope` 模块），TS2492 改为扫描 catch 块直接的
-  /// `let`、`const` 声明（`list_scratch[top..]`）。tsc `checkCatchClause` 比较 catch 子句的
+  /// `let`、`const` 声明（`scratch.list[top..]`）。tsc `checkCatchClause` 比较 catch 子句的
   /// 全部 locals，绑定模式中的每个名称都算。
   ///
-  /// 参数名收集在暂存栈末尾；不超过 [`SHORT_PARAMETER_LIST`] 个时逐个比较，更多时排序后二分
-  /// 查找，`O(n log n)`。
+  /// 参数名收集在暂存栈末尾；不超过 [`SHORT_NAME_LIST`] 个时逐个比较，更多时按名称散列排序后
+  /// 二分查找（见 `names` 模块），`O(n log n)`。
   fn check_catch_parameter_lexical(&mut self, param: NodeId, top: usize) -> Result<(), ParseError> {
-    let end = self.list_scratch.len();
+    let end = self.scratch.list.len();
     self.push_bound_names(param);
-    let params_end = self.list_scratch.len();
+    let params_end = self.scratch.list.len();
     // 块直接声明的 `let`、`const` 名称，按源码顺序
     for i in top..end {
-      let statement = self.list_scratch[i];
+      let statement = self.scratch.list[i];
       let NodeData::VariableDeclaration { kind, declarations } = self.ast.data(statement) else {
         continue;
       };
@@ -137,24 +137,27 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
     }
     let ast = &self.ast;
-    let (names, declared) = self.list_scratch[end..].split_at_mut(params_end - end);
-    let short = names.len() <= SHORT_PARAMETER_LIST;
-    if !short {
-      names.sort_unstable_by(|&a, &b| ast.identifier_name(a).cmp(ast.identifier_name(b)));
-    }
-    let conflict = declared.iter().copied().find(|&binding| {
-      let wanted = ast.identifier_name(binding);
-      if short {
-        names
-          .iter()
-          .any(|&name| ast.identifier_name(name) == wanted)
-      } else {
-        names
-          .binary_search_by(|&name| ast.identifier_name(name).cmp(wanted))
-          .is_ok()
-      }
-    });
-    self.list_scratch.truncate(end);
+    let name = |id: NodeId| ast.identifier_name(id);
+    let (names, declared) = self.scratch.list[end..].split_at(params_end - end);
+    let conflict = if names.len() <= SHORT_NAME_LIST {
+      declared.iter().copied().find(|&binding| {
+        let wanted = name(binding);
+        names.iter().any(|&param| name(param) == wanted)
+      })
+    } else {
+      let keys = &mut self.scratch.names;
+      let base = keys.len();
+      keys.extend(names.iter().map(|&param| NameKey::identifier(ast, param)));
+      sort_by_name(&mut keys[base..], |a, b| name(a).cmp(name(b)));
+      let conflict = declared.iter().copied().find(|&binding| {
+        contains_name(&keys[base..], NameKey::identifier(ast, binding), |a, b| {
+          name(a).cmp(name(b))
+        })
+      });
+      keys.truncate(base);
+      conflict
+    };
+    self.scratch.list.truncate(end);
     match conflict {
       Some(binding) => Err(self.catch_parameter_redeclaration(binding)),
       None => Ok(()),

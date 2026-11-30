@@ -13,11 +13,9 @@
 //! 继续参与外层的检查。因此一个 var 名会在每层含词法声明的外层块里各被检查一次，层数受
 //! `max_nesting_depth` 约束。
 
+use super::names::{NameKey, Named, SHORT_NAME_LIST, name_groups, name_hash, sort_by_name};
 use super::{ParseError, ParseErrorKind, Parser, UnsupportedSyntax};
 use crate::ast::{Ast, NodeId};
-
-/// 查重时不超过这个长度的名表逐对比较，更长的名表改用排序，与参数查重相同。
-const SHORT_BINDING_LIST: usize = super::function::SHORT_PARAMETER_LIST;
 
 /// 声明名表中的一项：绑定名的 `Identifier` 节点、名称的散列值，以及它是否为词法声明。
 ///
@@ -30,16 +28,14 @@ struct Binding {
   lexical: bool,
 }
 
-/// 名称的 64 位散列（FxHash 的乘法常量）。只用于把同名项排到一起和快速排除不同名，
-/// 冲突由原文比较确认，散列碰撞不影响结果。
-#[inline]
-fn name_hash(name: &str) -> u64 {
-  const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
-  let mut hash = name.len() as u64;
-  for &byte in name.as_bytes() {
-    hash = (hash.rotate_left(5) ^ u64::from(byte)).wrapping_mul(SEED);
+impl Named for Binding {
+  #[inline]
+  fn key(&self) -> NameKey {
+    NameKey {
+      hash: self.hash,
+      id: self.name,
+    }
   }
-  hash
 }
 
 /// 作用域开始时声明名表的状态。
@@ -169,12 +165,13 @@ impl Declarations {
   /// 参数之间的重名由 `check_duplicate_parameters` 负责。
   ///
   /// 有多处冲突时报告源码中最早出现的冲突后项。短名表逐对比较；长名表复制到暂存栈末尾，
-  /// 按（散列值、名称、节点编号）排序后逐组检查，`O(n log n)`，检查完截断回原长度，不另外分配。
+  /// 按（散列值、名称、节点编号）排序后逐组检查（见 `names` 模块），`O(n log n)`，检查完截断
+  /// 回原长度，不另外分配。
   fn check_redeclarations(&mut self, ast: &Ast<'_, '_>, top: usize) -> Result<(), ParseError> {
     let name = |binding: Binding| ast.identifier_name(binding.name);
     let same_name = |a: Binding, b: Binding| a.hash == b.hash && name(a) == name(b);
     let list = &self.bindings[top..];
-    let conflict = if list.len() <= SHORT_BINDING_LIST {
+    let conflict = if list.len() <= SHORT_NAME_LIST {
       // 按源码顺序找第一个与前面某项冲突的名称
       list.iter().enumerate().find_map(|(i, &later)| {
         list[..i]
@@ -186,23 +183,20 @@ impl Declarations {
       let end = self.bindings.len();
       self.bindings.extend_from_within(top..end);
       let sorted = &mut self.bindings[end..];
-      // 先按散列值、散列相同再按原文排序，同名项因此相邻；节点编号按源码顺序递增，同名项
-      // 按出现顺序排列
-      sorted.sort_unstable_by(|&a, &b| {
-        a.hash
-          .cmp(&b.hash)
-          .then_with(|| name(a).cmp(name(b)))
-          .then(a.name.index().cmp(&b.name.index()))
+      // 同名项相邻，并按出现顺序排列（见 `names` 模块）
+      sort_by_name(sorted, |a, b| {
+        ast.identifier_name(a).cmp(ast.identifier_name(b))
       });
-      let conflict = sorted
-        .chunk_by(|&a, &b| same_name(a, b))
-        .filter_map(|group| match group {
-          // 第一项是词法名时与第二项冲突，否则第一个词法名与它之前的 var 名冲突
-          [first, second, ..] if first.lexical => Some(*second),
-          [_, rest @ ..] => rest.iter().find(|binding| binding.lexical).copied(),
-          [] => None,
-        })
-        .min_by_key(|binding| binding.name.index());
+      let conflict = name_groups(sorted, |a, b| {
+        ast.identifier_name(a) == ast.identifier_name(b)
+      })
+      .filter_map(|group| match group {
+        // 第一项是词法名时与第二项冲突，否则第一个词法名与它之前的 var 名冲突
+        [first, second, ..] if first.lexical => Some(*second),
+        [_, rest @ ..] => rest.iter().find(|binding| binding.lexical).copied(),
+        [] => None,
+      })
+      .min_by_key(|binding| binding.name.index());
       self.bindings.truncate(end);
       conflict
     };
@@ -232,24 +226,30 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[inline]
   pub(super) fn declare(&mut self, name: NodeId, lexical: bool) {
     if self.checks_redeclaration() {
-      self.declarations.declare(&self.ast, name, lexical);
+      self.scratch.declarations.declare(&self.ast, name, lexical);
     }
   }
 
   pub(super) fn enter_scope(&self) -> ScopeMark {
-    self.declarations.enter_scope()
+    self.scratch.declarations.enter_scope()
   }
 
   pub(super) fn exit_block_scope(&mut self, mark: ScopeMark) -> Result<(), ParseError> {
     if CHECK {
-      self.declarations.exit_block_scope(&self.ast, mark)?;
+      self
+        .scratch
+        .declarations
+        .exit_block_scope(&self.ast, mark)?;
     }
     Ok(())
   }
 
   pub(super) fn exit_function_scope(&mut self, mark: ScopeMark) -> Result<(), ParseError> {
     if CHECK {
-      self.declarations.exit_function_scope(&self.ast, mark)?;
+      self
+        .scratch
+        .declarations
+        .exit_function_scope(&self.ast, mark)?;
     }
     Ok(())
   }
@@ -260,7 +260,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     param: NodeId,
   ) -> Result<(), ParseError> {
     if self.checks_redeclaration() {
-      self.declarations.exit_catch_scope(&self.ast, mark, param)?;
+      self
+        .scratch
+        .declarations
+        .exit_catch_scope(&self.ast, mark, param)?;
     }
     Ok(())
   }
