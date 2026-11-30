@@ -3,7 +3,7 @@
 //!
 //! 箭头函数是 AssignmentExpression，不能作运算符的操作数，所以只在赋值层的第一个操作数处
 //! 识别（[`Parser::cover_operand`]）。`( … )` 与 `async ( … )` 先按表达式解析各项，
-//! 项收集在 `list_scratch` 中；看到 `)` 之后的 token 再决定建括号表达式、调用，还是把各项
+//! 项收集在 `scratch.list` 中；看到 `)` 之后的 token 再决定建括号表达式、调用，还是把各项
 //! 原样改作参数。改作参数时不会留下没人引用的括号或逗号表达式节点。
 //!
 //! 对应 TypeScript main `tsc/internal/parser/parser.go` 的 `parseAssignmentExpressionOrHigherWorker`：
@@ -12,6 +12,7 @@
 
 use super::{ASSIGNMENT_BINDING_POWER, ExpressionFlags, SEQUENCE_ITEM_BINDING_POWER};
 use crate::ast::{AssignmentOp, FunctionFlags, NodeData, NodeId, Span, TextRef};
+use crate::parser::identifier::Contextual;
 use crate::parser::{
   Context, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
   is_name_token, validate_name,
@@ -34,9 +35,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `async` 先比较长度再比较原文。
   #[inline]
   pub(super) fn cover_operand(&mut self, flags: ExpressionFlags) -> Result<Operand, ParseError> {
-    match self.current_token.kind {
+    match self.state.current_token.kind {
       TokenKind::LParen => self.parenthesized_or_arrow(flags),
-      TokenKind::Ident if self.at_contextual_keyword("async") => self.async_operand(flags),
+      TokenKind::Ident if self.at_contextual(Contextual::Async) => self.async_operand(flags),
       _ => Ok(Operand::NotCover),
     }
   }
@@ -50,7 +51,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     min_bp: u8,
     flags: ExpressionFlags,
   ) -> Result<NodeId, ParseError> {
-    if min_bp == 0 && self.current_token.kind == TokenKind::Comma {
+    if min_bp == 0 && self.state.current_token.kind == TokenKind::Comma {
       return self.sequence(arrow, flags);
     }
     Ok(arrow)
@@ -58,15 +59,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 赋值层的 `( … )`：括号表达式，或箭头函数的参数列表。
   fn parenthesized_or_arrow(&mut self, flags: ExpressionFlags) -> Result<Operand, ParseError> {
-    let start = self.current_token.span.start;
-    let top = self.list_scratch.len();
+    let start = self.state.current_token.span.start;
+    let top = self.scratch.list.len();
     let arrow_only = self.cover_items(true)?;
-    if arrow_only || self.current_token.kind == TokenKind::Arrow {
-      let context = self.context;
+    if arrow_only || self.state.current_token.kind == TokenKind::Arrow {
+      let context = self.state.context;
       let arrow = self.arrow_function(start, top, FunctionFlags::NONE, context, flags)?;
       return Ok(Operand::Arrow(arrow));
     }
-    if self.current_token.kind == TokenKind::Colon && self.is_ts() {
+    if self.state.current_token.kind == TokenKind::Colon && self.is_ts() {
       self.return_type_colon(top, flags)?;
     }
     self.check_cover_errors_from(start)?;
@@ -77,14 +78,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 运算符操作数位置的 `( … )`，只能是括号表达式：`-(a) => 1` 中的 `=>` 由二元运算链的
   /// 调用方报错，`-()`、`-(a,)` 在 `)` 处报缺少表达式。
   pub(super) fn parenthesized_expression(&mut self) -> Result<NodeId, ParseError> {
-    let start = self.current_token.span.start;
-    let top = self.list_scratch.len();
+    let start = self.state.current_token.span.start;
+    let top = self.scratch.list.len();
     self.cover_items(false)?;
     self.check_cover_errors_from(start)?;
     Ok(self.finish_parenthesized(start, top))
   }
 
-  /// 解析 `( … )`，各项压入 `list_scratch`，消费 `)`。括号内是 Expression[+In]。
+  /// 解析 `( … )`，各项压入 `scratch.list`，消费 `)`。括号内是 Expression[+In]。
   ///
   /// 返回 `true` 表示括号只能是箭头参数：`()`、带尾逗号的 `( Expression , )` 与带剩余参数的
   /// `( … , ...BindingIdentifier )`、`( …, ...BindingPattern )`（ES2026 §15.3
@@ -97,7 +98,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// [`Self::at_modifier_arrow_parameter`]）。
   fn cover_items(&mut self, allow_arrow: bool) -> Result<bool, ParseError> {
     self.expect(TokenKind::LParen)?;
-    if self.current_token.kind == TokenKind::RParen {
+    if self.state.current_token.kind == TokenKind::RParen {
       if !allow_arrow {
         return Err(self.error(ParseErrorKind::ExpectedExpression));
       }
@@ -112,35 +113,35 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let mut item_bp = SEQUENCE_ITEM_BINDING_POWER;
       let mut item_flags = ExpressionFlags::NONE;
       loop {
-        if parser.current_token.kind == TokenKind::DotDotDot {
+        if parser.state.current_token.kind == TokenKind::DotDotDot {
           if !allow_arrow {
             return Err(parser.error(ParseErrorKind::ExpectedExpression));
           }
           let rest = parser.binding_rest_element(false)?;
-          if parser.is_ts() && parser.current_token.kind == TokenKind::Colon {
+          if parser.is_ts() && parser.state.current_token.kind == TokenKind::Colon {
             return Err(parser.unsupported(UnsupportedSyntax::TypeAnnotation));
           }
           parser.check_rest_is_last(rest)?;
-          parser.list_scratch.push(rest);
+          parser.scratch.list.push(rest);
           parser.expect(TokenKind::RParen)?;
           return Ok(true);
         }
         let item = parser.pattern_candidate(item_bp, item_flags)?;
-        parser.list_scratch.push(item);
-        if parser.current_token.kind == TokenKind::Colon
+        parser.scratch.list.push(item);
+        if parser.state.current_token.kind == TokenKind::Colon
           && parser.is_ts()
           && parser.may_be_annotated_parameter(item)
         {
           return Err(parser.unsupported(UnsupportedSyntax::TypeAnnotation));
         }
-        if parser.current_token.kind != TokenKind::Comma {
+        if parser.state.current_token.kind != TokenKind::Comma {
           break;
         }
         parser.advance()?;
         if parser.is_ts() && parser.at_modifier_arrow_parameter() {
           return Err(parser.unsupported(UnsupportedSyntax::ArrowFunction));
         }
-        if parser.current_token.kind == TokenKind::RParen {
+        if parser.state.current_token.kind == TokenKind::RParen {
           if !allow_arrow {
             return Err(parser.error(ParseErrorKind::ExpectedExpression));
           }
@@ -155,16 +156,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     })
   }
 
-  /// 用 `list_scratch[top..]` 的各项建括号表达式：一项时直接包住，多项时先建逗号表达式。
+  /// 用 `scratch.list[top..]` 的各项建括号表达式：一项时直接包住，多项时先建逗号表达式。
   fn finish_parenthesized(&mut self, start: u32, top: usize) -> NodeId {
-    let expression = if self.list_scratch.len() - top == 1 {
+    let expression = if self.scratch.list.len() - top == 1 {
       self
-        .list_scratch
+        .scratch
+        .list
         .pop()
         .expect("a parenthesized expression has an item")
     } else {
-      let first = self.list_scratch[top];
-      let last = self.list_scratch[self.list_scratch.len() - 1];
+      let first = self.scratch.list[top];
+      let last = self.scratch.list[self.scratch.list.len() - 1];
       let span = Span {
         start: self.ast.span(first).start,
         end: self.ast.span(last).end,
@@ -209,16 +211,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 外层上下文中解析参数，binder 的 `checkContextualIdentifier` 只在节点带 AwaitContext 时报告
   /// `await`，所以按外层上下文校验。
   fn async_simple_arrow(&mut self, flags: ExpressionFlags) -> Result<NodeId, ParseError> {
-    let start = self.current_token.span.start;
+    let start = self.state.current_token.span.start;
     self.advance()?;
     let context = if self.is_ts() {
-      self.context
+      self.state.context
     } else {
-      self.context.with(Context::AWAIT)
+      self.state.context.with(Context::AWAIT)
     };
     let parameter = self.with_context(context, |parser| parser.identifier(NameRole::Binding))?;
-    let top = self.list_scratch.len();
-    self.list_scratch.push(parameter);
+    let top = self.scratch.list.len();
+    self.scratch.list.push(parameter);
     self.arrow_function(start, top, FunctionFlags::ASYNC, context, flags)
   }
 
@@ -226,21 +228,21 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// （ES2026 §15.9 CoverCallExpressionAndAsyncArrowHead）。当前 token 是 `async`，下一个是
   /// 同一行的 `(`。
   ///
-  /// 实参收集在 `list_scratch` 中。是调用时，`async` 的标识符节点在实参之后才建立，箭头函数
+  /// 实参收集在 `scratch.list` 中。是调用时，`async` 的标识符节点在实参之后才建立，箭头函数
   /// 因此不会留下没人引用的节点。TypeScript 中能直接判定为箭头参数的写法报尚未支持，规则与
   /// [`Self::cover_items`] 相同。
   fn async_call_or_arrow(&mut self, flags: ExpressionFlags) -> Result<Operand, ParseError> {
-    let callee_span = self.current_token.span;
+    let callee_span = self.state.current_token.span;
     self.advance()?;
     self.expect(TokenKind::LParen)?;
-    let top = self.list_scratch.len();
+    let top = self.scratch.list.len();
     if self.is_ts() && self.at_modifier_arrow_parameter() {
       return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
     }
     self.with_in_allowed(|parser| {
-      while parser.current_token.kind != TokenKind::RParen {
-        let argument = if parser.current_token.kind == TokenKind::DotDotDot {
-          let start = parser.current_token.span.start;
+      while parser.state.current_token.kind != TokenKind::RParen {
+        let argument = if parser.state.current_token.kind == TokenKind::DotDotDot {
+          let start = parser.state.current_token.span.start;
           parser.advance()?;
           let argument =
             parser.pattern_candidate(ASSIGNMENT_BINDING_POWER, ExpressionFlags::NONE)?;
@@ -248,14 +250,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         } else {
           parser.pattern_candidate(ASSIGNMENT_BINDING_POWER, ExpressionFlags::NONE)?
         };
-        parser.list_scratch.push(argument);
-        if parser.current_token.kind == TokenKind::Colon
+        parser.scratch.list.push(argument);
+        if parser.state.current_token.kind == TokenKind::Colon
           && parser.is_ts()
           && parser.may_be_annotated_parameter(argument)
         {
           return Err(parser.unsupported(UnsupportedSyntax::TypeAnnotation));
         }
-        if parser.current_token.kind != TokenKind::Comma {
+        if parser.state.current_token.kind != TokenKind::Comma {
           break;
         }
         parser.advance()?;
@@ -266,15 +268,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       parser.expect_after_expression(TokenKind::RParen)?;
       Ok(())
     })?;
-    if self.current_token.kind == TokenKind::Arrow {
+    if self.state.current_token.kind == TokenKind::Arrow {
       // ES2026 §15.9 AsyncArrowHead : async ArrowFormalParameters[~Yield, +Await]；tsc 的
       // `parseParenthesizedArrowFunctionExpression` 同样在 await 上下文中解析参数。
-      let context = self.context.with(Context::AWAIT);
+      let context = self.state.context.with(Context::AWAIT);
       let arrow =
         self.arrow_function(callee_span.start, top, FunctionFlags::ASYNC, context, flags)?;
       return Ok(Operand::Arrow(arrow));
     }
-    if self.current_token.kind == TokenKind::Colon && self.is_ts() {
+    if self.state.current_token.kind == TokenKind::Colon && self.is_ts() {
       self.return_type_colon(top, flags)?;
     }
     self.check_cover_errors_from(callee_span.start)?;
@@ -301,7 +303,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `allowReturnTypeInArrowFunction = false` 解析 `?` 分支。
   #[cold]
   fn return_type_colon(&mut self, top: usize, flags: ExpressionFlags) -> Result<(), ParseError> {
-    let parameters = &self.list_scratch[top..];
+    let parameters = &self.scratch.list[top..];
     let all_parameters = parameters.iter().all(|&id| match self.ast.data(id) {
       NodeData::AssignmentExpression {
         operator: AssignmentOp::Assign,
@@ -315,7 +317,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Ok(());
     }
     if flags.contains(ExpressionFlags::COLON_FOLLOWS) {
-      self.ambiguous_return_colon = self.current_token.span.start;
+      self.state.ambiguous_return_colon = self.state.current_token.span.start;
       return Ok(());
     }
     Err(self.unsupported(UnsupportedSyntax::TypeAnnotation))
@@ -328,13 +330,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     flags: ExpressionFlags,
   ) -> Result<NodeId, ParseError> {
     let start = self.ast.span(parameter).start;
-    let top = self.list_scratch.len();
-    self.list_scratch.push(parameter);
-    let context = self.context;
+    let top = self.scratch.list.len();
+    self.scratch.list.push(parameter);
+    let context = self.state.context;
     self.arrow_function(start, top, FunctionFlags::NONE, context, flags)
   }
 
-  /// 把 `list_scratch[top..]` 改作参数，解析 `=>` 和函数体，返回箭头函数节点。当前 token
+  /// 把 `scratch.list[top..]` 改作参数，解析 `=>` 和函数体，返回箭头函数节点。当前 token
   /// 应为 `=>`；`parameter_context` 是校验参数名的上下文。
   ///
   /// - `=>` 之前不能换行（ES2026 §15.3、§15.9；tsc 的 TS1200）。
@@ -349,7 +351,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     parameter_context: Context,
     flags: ExpressionFlags,
   ) -> Result<NodeId, ParseError> {
-    let arrow = self.current_token;
+    let arrow = self.state.current_token;
     if arrow.kind != TokenKind::Arrow {
       return Err(self.error(ParseErrorKind::UnexpectedToken {
         expected: TokenKind::Arrow,
@@ -363,14 +365,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.resolve_cover_errors(start);
     self.advance()?;
     let parameters = self.flush_list(top);
-    let body = if self.current_token.kind == TokenKind::LBrace {
+    let body = if self.state.current_token.kind == TokenKind::LBrace {
       self.in_function(function_flags, |parser| {
         let start = parser.expect(TokenKind::LBrace)?.start;
         let body = parser.function_body(parameters)?;
         Ok(parser.finish(start, NodeData::BlockStatement { body }))
       })?
     } else {
-      let mut context = self.context.without(Context::YIELD.with(Context::AWAIT));
+      let mut context = self
+        .state
+        .context
+        .without(Context::YIELD.with(Context::AWAIT));
       if function_flags.is_async() {
         context = context.with(Context::AWAIT);
       }
@@ -411,10 +416,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 的名称也算在内。TypeScript 的重名由 binder 的 `declareSymbol` 报 TS2300，不是语法诊断，
   /// 与函数声明一致，不检查。
   fn arrow_parameters(&mut self, top: usize, context: Context) -> Result<(), ParseError> {
-    let end = self.list_scratch.len();
+    let end = self.scratch.list.len();
     let mut simple = true;
     for i in top..end {
-      let item = self.list_scratch[i];
+      let item = self.scratch.list[i];
       if let NodeData::Identifier { text } = self.ast.data(item) {
         validate_name(self.ast.text(text), NameRole::Binding, context)
           .map_err(|kind| self.error_at(item, kind))?;

@@ -62,33 +62,33 @@ impl CoverError {
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 记录一个 cover 早期错误，只保留最早的一个。
   pub(super) fn record_cover_error(&mut self, offset: u32, kind: CoverErrorKind) {
-    self.cover_error = self.cover_error.earlier(CoverError { offset, kind });
+    self.state.cover_error = self.state.cover_error.earlier(CoverError { offset, kind });
   }
 
   /// 取出当前的记录，置为没有。解析可能成为模式的一项之前调用，之后用
   /// [`Self::merge_cover_error`] 并回外层的记录。
   #[inline]
   pub(super) fn take_cover_error(&mut self) -> CoverError {
-    std::mem::replace(&mut self.cover_error, CoverError::NONE)
+    std::mem::replace(&mut self.state.cover_error, CoverError::NONE)
   }
 
   #[inline]
   pub(super) fn merge_cover_error(&mut self, outer: CoverError) {
-    self.cover_error = self.cover_error.earlier(outer);
+    self.state.cover_error = self.state.cover_error.earlier(outer);
   }
 
   /// 从 `start` 开始的字面量已改写为模式：清除其中的记录。
   #[inline]
   pub(super) fn resolve_cover_errors(&mut self, start: u32) {
-    if self.cover_error.offset >= start {
-      self.cover_error = CoverError::NONE;
+    if self.state.cover_error.offset >= start {
+      self.state.cover_error = CoverError::NONE;
     }
   }
 
   /// 有从 `start` 开始的部分留下的记录时报告它：那部分已确定是表达式。
   #[inline]
   pub(super) fn check_cover_errors_from(&self, start: u32) -> Result<(), ParseError> {
-    if self.cover_error.is_some() && self.cover_error.offset >= start {
+    if self.state.cover_error.is_some() && self.state.cover_error.offset >= start {
       return Err(self.cover_error_unresolved());
     }
     Ok(())
@@ -108,7 +108,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 记录的 cover 早期错误已确定成立。
   #[cold]
   pub(super) fn cover_error_unresolved(&self) -> ParseError {
-    let kind = match self.cover_error.kind {
+    let kind = match self.state.cover_error.kind {
       CoverErrorKind::InitializedName => ParseErrorKind::CoverInitializedName,
       CoverErrorKind::DuplicateProto => ParseErrorKind::DuplicateProto,
       CoverErrorKind::DuplicateProperty => ParseErrorKind::DuplicateObjectProperty,
@@ -117,7 +117,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       CoverErrorKind::PropertyAndAccessor => ParseErrorKind::ObjectPropertyAndAccessor,
     };
     ParseError {
-      offset: self.cover_error.offset as usize,
+      offset: self.state.cover_error.offset as usize,
       kind,
     }
   }
@@ -125,7 +125,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// BindingIdentifier 或 BindingPattern（ES2026 §14.3.3；parser.go 的 `parseIdentifierOrPattern`）。
   #[inline]
   pub(super) fn binding_target(&mut self) -> Result<NodeId, ParseError> {
-    match self.current_token.kind {
+    match self.state.current_token.kind {
       TokenKind::LBracket => self.array_binding_pattern(),
       TokenKind::LBrace => self.object_binding_pattern(),
       _ => self.identifier(NameRole::Binding),
@@ -136,7 +136,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// SingleNameBinding、BindingElement；§15.1 FormalParameter）。带默认值时是 AssignmentPattern。
   #[inline]
   pub(super) fn binding_element(&mut self) -> Result<NodeId, ParseError> {
-    let start = self.current_token.span.start;
+    let start = self.state.current_token.span.start;
     let target = self.binding_target()?;
     self.binding_initializer(start, target)
   }
@@ -144,7 +144,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `target` 之后可选的 `= AssignmentExpression[+In]`。
   #[inline]
   fn binding_initializer(&mut self, start: u32, target: NodeId) -> Result<NodeId, ParseError> {
-    if self.current_token.kind != TokenKind::Equal {
+    if self.state.current_token.kind != TokenKind::Equal {
       return Ok(target);
     }
     self.advance()?;
@@ -163,7 +163,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// grammarchecks.go 的 `checkGrammarBindingElement`、`checkGrammarParameterList` 报 TS2462、
   /// TS1014、TS1013）。当前 token 是剩余元素之后的 token。
   pub(super) fn check_rest_is_last(&self, rest: NodeId) -> Result<(), ParseError> {
-    if self.current_token.kind != TokenKind::Comma {
+    if self.state.current_token.kind != TokenKind::Comma {
       return Ok(());
     }
     let next = self.peek_token()?.kind;
@@ -193,7 +193,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     } else {
       self.binding_target()?
     };
-    if self.current_token.kind == TokenKind::Equal {
+    if self.state.current_token.kind == TokenKind::Equal {
       return Err(self.error(ParseErrorKind::RestElementInitializer));
     }
     Ok(self.finish(start, NodeData::RestElement { argument }))
@@ -203,12 +203,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   fn array_binding_pattern(&mut self) -> Result<NodeId, ParseError> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::LBracket)?.start;
-      let top = parser.list_scratch.len();
-      while parser.current_token.kind != TokenKind::RBracket {
-        let element = match parser.current_token.kind {
+      let top = parser.scratch.list.len();
+      while parser.state.current_token.kind != TokenKind::RBracket {
+        let element = match parser.state.current_token.kind {
           TokenKind::Comma => {
             let hole = parser.elision();
-            parser.list_scratch.push(hole);
+            parser.scratch.list.push(hole);
             parser.advance()?;
             continue;
           }
@@ -219,8 +219,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           }
           _ => parser.binding_element()?,
         };
-        parser.list_scratch.push(element);
-        if parser.current_token.kind != TokenKind::Comma {
+        parser.scratch.list.push(element);
+        if parser.state.current_token.kind != TokenKind::Comma {
           break;
         }
         parser.advance()?;
@@ -239,17 +239,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   fn object_binding_pattern(&mut self) -> Result<NodeId, ParseError> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::LBrace)?.start;
-      let top = parser.list_scratch.len();
-      while parser.current_token.kind != TokenKind::RBrace {
-        let property = if parser.current_token.kind == TokenKind::DotDotDot {
+      let top = parser.scratch.list.len();
+      while parser.state.current_token.kind != TokenKind::RBrace {
+        let property = if parser.state.current_token.kind == TokenKind::DotDotDot {
           let rest = parser.binding_rest_element(true)?;
           parser.check_rest_is_last(rest)?;
           rest
         } else {
           parser.binding_property()?
         };
-        parser.list_scratch.push(property);
-        if parser.current_token.kind != TokenKind::Comma {
+        parser.scratch.list.push(property);
+        if parser.state.current_token.kind != TokenKind::Comma {
           break;
         }
         parser.advance()?;
@@ -262,13 +262,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 对象绑定模式中的一项 BindingProperty。
   fn binding_property(&mut self) -> Result<NodeId, ParseError> {
-    let start = self.current_token.span.start;
+    let start = self.state.current_token.span.start;
     let (key, computed) = self.property_key()?;
     if !computed
-      && self.current_token.kind != TokenKind::Colon
+      && self.state.current_token.kind != TokenKind::Colon
       && let NodeData::Identifier { text } = self.ast.data(key)
     {
-      validate_name(self.ast.text(text), NameRole::Binding, self.context)
+      validate_name(self.ast.text(text), NameRole::Binding, self.state.context)
         .map_err(|kind| self.error_at(key, kind))?;
       let value = self.binding_initializer(start, key)?;
       return Ok(self.finish(
@@ -644,13 +644,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 把绑定目标 `target`（标识符、绑定模式、AssignmentPattern 或 RestElement）绑定的各个
-  /// Identifier 按源码顺序压入 `list_scratch`（ES2026 §8.2.1 BoundNames）。
+  /// Identifier 按源码顺序压入 `scratch.list`（ES2026 §8.2.1 BoundNames）。
   ///
   /// 递归深度不超过模式的嵌套层数，而模式的每一层都计入了
   /// [`ParseOptions::max_nesting_depth`](crate::ParseOptions::max_nesting_depth)。
   pub(super) fn push_bound_names(&mut self, target: NodeId) {
     match self.ast.data(target) {
-      NodeData::Identifier { .. } => self.list_scratch.push(target),
+      NodeData::Identifier { .. } => self.scratch.list.push(target),
       NodeData::ArrayPattern { elements: items }
       | NodeData::ObjectPattern { properties: items } => {
         for i in 0..items.len as usize {

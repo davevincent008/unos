@@ -9,6 +9,8 @@
 
 use super::{ASSIGNMENT_BINDING_POWER, ExpressionFlags};
 use crate::ast::{AssignmentOp, FunctionFlags, NodeData, NodeId, PropertyKind, Span};
+use crate::parser::identifier::Contextual;
+use crate::parser::names::{NameKey, name_groups, name_hash, sort_by_name};
 use crate::parser::pattern::CoverErrorKind;
 use crate::parser::{
   NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
@@ -156,6 +158,11 @@ impl StaticName<'_> {
     }
   }
 
+  /// 规范化名称的散列，见 [`name_hash`]。
+  fn hash(self) -> u64 {
+    self.with_text(name_hash)
+  }
+
   fn same(self, other: Self) -> bool {
     match (self, other) {
       (Self::Text(a), Self::Text(b)) => a == b,
@@ -181,7 +188,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ) -> Result<NodeId, ParseError> {
     let outer = self.take_cover_error();
     let item = self.expression_bp(min_bp, flags.with(ExpressionFlags::MAY_BE_PATTERN))?;
-    if self.cover_error.is_some()
+    if self.state.cover_error.is_some()
       && !matches!(
         self.ast.data(item),
         NodeData::ArrayExpression { .. } | NodeData::ObjectExpression { .. }
@@ -200,7 +207,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 当前 `,` 处的空位：Span 为空，位于这个逗号。
   pub(in crate::parser) fn elision(&mut self) -> NodeId {
-    let at = self.current_token.span.start;
+    let at = self.state.current_token.span.start;
     self
       .ast
       .add_node(NodeData::Elision, Span { start: at, end: at })
@@ -210,26 +217,26 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   pub(super) fn array_literal(&mut self) -> Result<NodeId, ParseError> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::LBracket)?.start;
-      let top = parser.list_scratch.len();
+      let top = parser.scratch.list.len();
       parser.with_in_allowed(|parser| {
-        while parser.current_token.kind != TokenKind::RBracket {
-          let element = match parser.current_token.kind {
+        while parser.state.current_token.kind != TokenKind::RBracket {
+          let element = match parser.state.current_token.kind {
             TokenKind::Comma => {
               let hole = parser.elision();
-              parser.list_scratch.push(hole);
+              parser.scratch.list.push(hole);
               parser.advance()?;
               continue;
             }
             TokenKind::DotDotDot => {
-              let start = parser.current_token.span.start;
+              let start = parser.state.current_token.span.start;
               parser.advance()?;
               let argument = parser.assignment_candidate()?;
               parser.finish(start, NodeData::SpreadElement { argument })
             }
             _ => parser.assignment_candidate()?,
           };
-          parser.list_scratch.push(element);
-          if parser.current_token.kind != TokenKind::Comma {
+          parser.scratch.list.push(element);
+          if parser.state.current_token.kind != TokenKind::Comma {
             break;
           }
           parser.advance()?;
@@ -250,16 +257,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   pub(super) fn object_literal(&mut self) -> Result<NodeId, ParseError> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::LBrace)?.start;
-      let top = parser.list_scratch.len();
+      let top = parser.scratch.list.len();
       parser.with_in_allowed(|parser| {
         let mut proto_seen = false;
-        while parser.current_token.kind != TokenKind::RBrace {
+        while parser.state.current_token.kind != TokenKind::RBrace {
           // 每一项从没有记录开始：计算属性名、方法体等表达式位置不受前面各项的记录影响。
           let outer = parser.take_cover_error();
           let property = parser.property_definition(&mut proto_seen)?;
           parser.merge_cover_error(outer);
-          parser.list_scratch.push(property);
-          if parser.current_token.kind != TokenKind::Comma {
+          parser.scratch.list.push(property);
+          if parser.state.current_token.kind != TokenKind::Comma {
             break;
           }
           parser.advance()?;
@@ -279,7 +286,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `[ AssignmentExpression[+In] ]`。返回属性名节点和它是否为计算属性名。对象字面量与对象
   /// 绑定模式共用。
   pub(in crate::parser) fn property_key(&mut self) -> Result<(NodeId, bool), ParseError> {
-    match self.current_token.kind {
+    match self.state.current_token.kind {
       TokenKind::String => Ok((self.string_literal()?, false)),
       TokenKind::Number => Ok((self.number_literal()?, false)),
       TokenKind::LBracket => {
@@ -305,21 +312,21 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// PropertyDefinition（ES2026 §13.2.5）：`...` 展开、`key: value`、简写、CoverInitializedName
   /// `key = value`，以及方法、`async` 方法、getter 和 setter。generator 方法尚未支持。
   fn property_definition(&mut self, proto_seen: &mut bool) -> Result<NodeId, ParseError> {
-    let start = self.current_token.span.start;
-    match self.current_token.kind {
+    let start = self.state.current_token.span.start;
+    match self.state.current_token.kind {
       TokenKind::DotDotDot => {
         self.advance()?;
         let argument = self.assignment_expression()?;
         return Ok(self.finish(start, NodeData::SpreadElement { argument }));
       }
       TokenKind::Star => return Err(self.unsupported(UnsupportedSyntax::Generator)),
-      TokenKind::Ident if !self.current_token.contains_escape => {
-        let word = self.ast.source_text(self.current_token.span);
-        if matches!(word, "get" | "set" | "async") {
+      TokenKind::Ident => {
+        let word = self.state.current_token.contextual;
+        if matches!(word, Contextual::Get | Contextual::Set | Contextual::Async) {
           let next = self.peek_token()?;
           let modifier = match word {
             // `async [no LineTerminator here] PropertyName`（ES2026 §15.8 AsyncMethod）
-            "async" => {
+            Contextual::Async => {
               !next.line_break_before
                 && (Self::starts_property_name(next.kind) || next.kind == TokenKind::Star)
             }
@@ -327,12 +334,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           };
           if modifier {
             let (kind, flags) = match word {
-              "get" => (PropertyKind::Get, FunctionFlags::NONE),
-              "set" => (PropertyKind::Set, FunctionFlags::NONE),
+              Contextual::Get => (PropertyKind::Get, FunctionFlags::NONE),
+              Contextual::Set => (PropertyKind::Set, FunctionFlags::NONE),
               _ => (PropertyKind::Method, FunctionFlags::ASYNC),
             };
             self.advance()?;
-            if self.current_token.kind == TokenKind::Star {
+            if self.state.current_token.kind == TokenKind::Star {
               return Err(self.unsupported(UnsupportedSyntax::Generator));
             }
             let (key, computed) = self.property_key()?;
@@ -343,7 +350,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       _ => {}
     }
     let (key, computed) = self.property_key()?;
-    match self.current_token.kind {
+    match self.state.current_token.kind {
       TokenKind::Colon => {
         self.advance()?;
         let value = self.assignment_candidate()?;
@@ -401,11 +408,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     validate_name(
       self.ast.identifier_name(key),
       NameRole::Reference,
-      self.context,
+      self.state.context,
     )
     .map_err(|kind| self.error_at(key, kind))?;
-    let value = if self.current_token.kind == TokenKind::Equal {
-      let equal = self.current_token.span.start;
+    let value = if self.state.current_token.kind == TokenKind::Equal {
+      let equal = self.state.current_token.span.start;
       self.advance()?;
       let right = self.assignment_expression()?;
       self.record_cover_error(equal, CoverErrorKind::InitializedName);
@@ -445,11 +452,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     kind: PropertyKind,
     flags: FunctionFlags,
   ) -> Result<NodeId, ParseError> {
-    if self.current_token.kind == TokenKind::Less && self.is_ts() {
+    if self.state.current_token.kind == TokenKind::Less && self.is_ts() {
       return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
     }
-    let function_start = self.current_token.span.start;
-    if self.current_token.kind != TokenKind::LParen {
+    let function_start = self.state.current_token.span.start;
+    if self.state.current_token.kind != TokenKind::LParen {
       return Err(self.unexpected_after_expression(TokenKind::LParen));
     }
     let (parameters, body) =
@@ -491,51 +498,44 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ))
   }
 
-  /// TypeScript：对象字面量 `list_scratch[top..]` 中的同名属性（tsc grammarchecks.go 的
+  /// TypeScript：对象字面量 `scratch.list[top..]` 中的同名属性（tsc grammarchecks.go 的
   /// `checkGrammarObjectLiteralExpression`，`inDestructuring` 为假时）。对每个名称按源码顺序
   /// 模拟 tsc 的 `seen` 表：两个方法报 TS2300，两个属性赋值（含简写）报 TS1117，getter 与
   /// setter 各一个可以共存、再重复报 TS1118，访问器与属性或方法报 TS1119。最早的冲突记为
   /// cover 早期错误，位置是后一项的属性名。
   ///
-  /// 有静态名称的项复制到暂存栈末尾，按（名称、源码顺序）排序后逐组检查，`O(n log n)`，
-  /// 检查完截断回原长度，不另外分配。
+  /// 有静态名称的项把（散列、节点）压到暂存栈末尾，按（散列、名称、源码顺序）排序后逐组检查
+  /// （见 `names` 模块），`O(n log n)`，检查完截断回原长度，不另外分配。
   fn check_duplicate_properties(&mut self, top: usize) {
-    let end = self.list_scratch.len();
+    let end = self.scratch.list.len();
     if end - top < 2 {
       return;
     }
-    self.list_scratch.extend_from_within(top..end);
     let ast = &self.ast;
-    let copy = &mut self.list_scratch[end..];
     let name = |id: NodeId| match ast.data(id) {
       NodeData::Property { key, computed, .. } => static_property_name(ast, key, computed),
       _ => None,
     };
-    let mut named = 0;
-    for i in 0..copy.len() {
-      if name(copy[i]).is_some() {
-        copy[named] = copy[i];
-        named += 1;
-      }
-    }
-    let named = &mut copy[..named];
-    // 节点编号按源码顺序递增
-    named.sort_unstable_by(|&a, &b| match (name(a), name(b)) {
-      (Some(x), Some(y)) => x.cmp(y).then(a.index().cmp(&b.index())),
-      _ => std::cmp::Ordering::Equal,
-    });
-    let same = |a: NodeId, b: NodeId| match (name(a), name(b)) {
-      (Some(x), Some(y)) => x.same(y),
-      _ => false,
-    };
+    let keys = &mut self.scratch.names;
+    let base = keys.len();
+    keys.extend(self.scratch.list[top..end].iter().filter_map(|&id| {
+      name(id).map(|static_name| NameKey {
+        hash: static_name.hash(),
+        id,
+      })
+    }));
+    let named = &mut keys[base..];
+    let static_name = |id: NodeId| name(id).expect("keys hold properties with static names");
+    // 节点编号按源码顺序递增，同名项按出现顺序排列（见 `names` 模块）
+    sort_by_name(named, |a, b| static_name(a).cmp(static_name(b)));
     let meaning = |id: NodeId| match ast.data(id) {
       NodeData::Property { kind, .. } => Meaning::of(kind),
       _ => unreachable!("named object members are properties"),
     };
     let mut conflict: Option<(NodeId, CoverErrorKind)> = None;
-    for group in named.chunk_by(|&a, &b| same(a, b)) {
-      let mut existing = meaning(group[0]);
-      for &property in &group[1..] {
+    for group in name_groups(named, |a, b| static_name(a).same(static_name(b))) {
+      let mut existing = meaning(group[0].id);
+      for &NameKey { id: property, .. } in &group[1..] {
         let current = meaning(property);
         let kind = if current == Meaning::METHOD && existing == Meaning::METHOD {
           Some(CoverErrorKind::DuplicateMethod)
@@ -561,7 +561,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }
       }
     }
-    self.list_scratch.truncate(end);
+    keys.truncate(base);
     if let Some((property, kind)) = conflict {
       let NodeData::Property { key, .. } = self.ast.data(property) else {
         unreachable!("conflicts are properties");

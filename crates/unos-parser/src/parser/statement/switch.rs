@@ -22,7 +22,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let start = parser.expect(TokenKind::Switch)?.start;
       let discriminant = parser.parenthesized_condition()?;
       parser.expect(TokenKind::LBrace)?;
-      let cases = parser.with_context(parser.context.with(Context::SWITCH), Self::case_block)?;
+      let cases =
+        parser.with_context(parser.state.context.with(Context::SWITCH), Self::case_block)?;
       parser.expect(TokenKind::RBrace)?;
       Ok(parser.finish(
         start,
@@ -36,11 +37,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// CaseBlock 中 `{` 与 `}` 之间的子句，不消费 `}`。
   fn case_block(&mut self) -> Result<NodeRange, ParseError> {
-    let top = self.list_scratch.len();
+    let top = self.scratch.list.len();
     let scope = self.enter_scope();
     let mut has_default = false;
     loop {
-      let keyword = self.current_token;
+      let keyword = self.state.current_token;
       let test = match keyword.kind {
         TokenKind::Case => {
           self.advance()?;
@@ -66,14 +67,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }
       };
       // 子句结束于最后一条语句；空子句结束于 `:`。
-      let statements = self.list_scratch.len();
+      let statements = self.scratch.list.len();
       self.statement_list(StatementList::CaseClause)?;
       let consequent = self.flush_list(statements);
       let clause = self.finish(
         keyword.span.start,
         NodeData::SwitchCase { test, consequent },
       );
-      self.list_scratch.push(clause);
+      self.scratch.list.push(clause);
     }
     self.exit_block_scope(scope)?;
     Ok(self.flush_list(top))

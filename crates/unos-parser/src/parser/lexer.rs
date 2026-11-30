@@ -1,5 +1,6 @@
 use super::identifier::{
-  MIN_KEYWORD_LEN, is_identifier_part, is_identifier_start, keyword_kind, read_unicode_escape,
+  Contextual, MIN_KEYWORD_LEN, classify_word, is_identifier_part, is_identifier_start,
+  keyword_kind, read_unicode_escape,
 };
 use super::string_literal::read_string_escape;
 use super::token_kind::TokenKind;
@@ -29,6 +30,8 @@ pub(super) struct Token {
   pub(super) line_break_before: bool,
   /// 用于 IdentifierName 和字符串，表示原文中含有已验证的转义。对数字表示原文含数字分隔符 `_`。
   pub(super) contains_escape: bool,
+  /// 不含转义的标识符是哪个上下文关键字；其余 token 为 [`Contextual::None`]。
+  pub(super) contextual: Contextual,
 }
 
 impl Token {
@@ -38,6 +41,7 @@ impl Token {
     span: Span::from_source_offsets(0, 0),
     line_break_before: false,
     contains_escape: false,
+    contextual: Contextual::None,
   };
 }
 
@@ -250,26 +254,31 @@ impl<'src> Lexer<'src> {
 
   /// 首字节已确认为 ASCII 标识符起始，游标位于它之后。从首个非 ASCII 字节或转义接续慢路径。
   #[inline]
-  fn scan_ascii_identifier(&mut self, start: usize) -> Result<(TokenKind, bool), ParseError> {
+  fn scan_ascii_identifier(
+    &mut self,
+    start: usize,
+  ) -> Result<(TokenKind, bool, Contextual), ParseError> {
     let bytes = self.source.as_bytes();
     let mut end = start + 1;
     while let Some(&byte) = bytes.get(end) {
       if BYTE_CLASS[usize::from(byte)] & ID_PART == 0 {
         if byte >= 0x80 || byte == b'\\' {
           self.cursor = end;
-          return self.scan_identifier_slow(start);
+          // 含转义或非 ASCII 字符的名称不是上下文关键字
+          let (kind, escaped) = self.scan_identifier_slow(start)?;
+          return Ok((kind, escaped, Contextual::None));
         }
         break;
       }
       end += 1;
     }
     self.cursor = end;
-    let kind = if end - start < MIN_KEYWORD_LEN {
-      TokenKind::Ident
+    Ok(if end - start < MIN_KEYWORD_LEN {
+      (TokenKind::Ident, false, Contextual::None)
     } else {
-      keyword_kind(&bytes[start..end]).unwrap_or(TokenKind::Ident)
-    };
-    Ok((kind, false))
+      let (kind, contextual) = classify_word(&bytes[start..end]);
+      (kind, false, contextual)
+    })
   }
 
   /// 标识符的慢路径：从游标处继续，逐 `char` 处理 Unicode 字符和 `\u` 转义。
@@ -541,11 +550,13 @@ impl<'src> Lexer<'src> {
           span: Span::from_source_offsets(start, start),
           line_break_before,
           contains_escape: false,
+          contextual: Contextual::None,
         };
         return Ok(());
       };
       self.cursor = start + 1;
       let mut contains_escape = false;
+      let mut contextual = Contextual::None;
       // 运算符按最长匹配。此处先扫描除法标点，表达式开头的 `/` 由 parser 决定是否重扫。
       let kind = match byte {
         b' ' | b'\t' | 0x0B | 0x0C => continue,
@@ -558,8 +569,9 @@ impl<'src> Lexer<'src> {
           continue;
         }
         ascii_id_start!() => {
-          let (kind, escaped) = self.scan_ascii_identifier(start)?;
+          let (kind, escaped, word) = self.scan_ascii_identifier(start)?;
           contains_escape = escaped;
+          contextual = word;
           kind
         }
         b'\\' => {
@@ -740,6 +752,7 @@ impl<'src> Lexer<'src> {
         span: Span::from_source_offsets(start, self.cursor),
         line_break_before,
         contains_escape,
+        contextual,
       };
       return Ok(());
     }

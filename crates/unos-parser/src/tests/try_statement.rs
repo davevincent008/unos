@@ -405,6 +405,20 @@ fn catch_parameter_conflicts_with_block_lexical_names() {
       );
     }
   }
+  // 参数名超过 `SHORT_NAME_LIST` 个时按名称散列排序后二分查找（TS 模式走这条检查）。
+  let names: Vec<String> = (0..20).map(|i| format!("e{i}")).collect();
+  let source = format!(
+    "try {{}} catch ({{ {} }}) {{ let a, e13; }}",
+    names.join(", ")
+  );
+  for language in BOTH {
+    assert_error(
+      &source,
+      options(language),
+      last(&source, "e13"),
+      redeclaration("e13"),
+    );
+  }
   // 块内自身的重复声明仍只在 JavaScript 模式报告。
   let source = "try {} catch (e) { let a; let a; }";
   assert_error(

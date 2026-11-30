@@ -3,6 +3,7 @@ use super::{
   is_name_token,
 };
 use crate::ast::{NodeData, NodeId, TextRef, VariableKind};
+use crate::parser::identifier::Contextual;
 
 mod declaration;
 mod for_statement;
@@ -66,7 +67,7 @@ impl StatementList {
 }
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
-  /// 解析语句直到 `list` 的结束 token，逐条压入 `list_scratch`，不消费结束 token。
+  /// 解析语句直到 `list` 的结束 token，逐条压入 `scratch.list`，不消费结束 token。
   ///
   /// 调用方记录 `top` 并负责 [`Self::flush_list`]。
   pub(super) fn statement_list(&mut self, list: StatementList) -> Result<(), ParseError> {
@@ -75,12 +76,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let mut prologue = (matches!(list, StatementList::Program | StatementList::FunctionBody)
       && !self.strict())
       || list == StatementList::NonSimpleFunctionBody;
-    while !list.at_end(self.current_token.kind) {
+    while !list.at_end(self.state.current_token.kind) {
       let statement = self.statement_list_item(list)?;
       if prologue {
         prologue = self.directive(statement, list)?;
       }
-      self.list_scratch.push(statement);
+      self.scratch.list.push(statement);
     }
     Ok(())
   }
@@ -120,7 +121,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 先处理只能出现在这里的声明和列表的结束 token，其余交给 [`Self::statement`]。
   fn statement_list_item(&mut self, list: StatementList) -> Result<NodeId, ParseError> {
-    match self.current_token.kind {
+    match self.state.current_token.kind {
       // 块内的函数声明是词法声明，涉及块级作用域的早期错误（ES2026 §14.2.1）和
       // Annex B.3.2 的语义，与嵌套函数一起待支持。
       TokenKind::Function if list == StatementList::Program => self.function_declaration(),
@@ -155,9 +156,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 嵌套的语句（块、`if`、循环）各加一层嵌套深度，深层嵌套不会耗尽线程栈。
   fn statement(&mut self, position: StatementPosition) -> Result<NodeId, ParseError> {
-    match self.current_token.kind {
+    match self.state.current_token.kind {
       TokenKind::Var => self.variable_declaration(VariableKind::Var),
-      TokenKind::Return if self.context.contains(Context::FUNCTION) => self.return_statement(),
+      TokenKind::Return if self.state.context.contains(Context::FUNCTION) => {
+        self.return_statement()
+      }
       TokenKind::Return => Err(self.error(ParseErrorKind::ReturnOutsideFunction)),
       TokenKind::Ident => self.identifier_statement(None, position),
       // `yield`、`await` 后紧跟 `:` 只能是标签：AwaitExpression 和 YieldExpression 的操作数不能以
@@ -229,7 +232,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 按所在位置报告尚未支持的语句。
   #[cold]
   fn unsupported_statement(&self) -> ParseError {
-    self.unsupported(if self.context.contains(Context::FUNCTION) {
+    self.unsupported(if self.state.context.contains(Context::FUNCTION) {
       UnsupportedSyntax::Statement
     } else {
       UnsupportedSyntax::TopLevelStatement
@@ -273,7 +276,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `async [no LineTerminator here] function`）。
   #[inline]
   pub(in crate::parser) fn at_async_function(&self) -> Result<bool, ParseError> {
-    if !self.at_contextual_keyword("async") {
+    if !self.at_contextual(Contextual::Async) {
       return Ok(false);
     }
     let next = self.peek_token()?;
@@ -304,7 +307,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///   `checkGrammarForDisallowedBlockScopedVariableStatement` 报 TS1156，前瞻与
   ///   [`Self::at_let_declaration`] 相同。
   fn at_let_in_statement_position(&self) -> Result<bool, ParseError> {
-    if !self.at_contextual_keyword("let") {
+    if !self.at_contextual(Contextual::Let) {
       return Ok(false);
     }
     match self.options.language {
@@ -323,7 +326,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 必须在表达式之前判断：严格模式下 `let` 是保留字，按表达式解析会误报语法错误。
   /// 只多一次源码比较，名称不是 `let` 时不预读。
   fn at_let_declaration(&self) -> Result<bool, ParseError> {
-    if !self.at_contextual_keyword("let") {
+    if !self.at_contextual(Contextual::Let) {
       return Ok(false);
     }
     let next = self.peek_token()?.kind;
@@ -340,7 +343,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let expression = self.expression()?;
     // `Identifier :` 是标签语句（ES2026 §14.13）。标签与 `:` 之间可以换行，因此必须在
     // 自动插入分号之前判断。括号中的名称不是 LabelIdentifier：`(a): b` 是语法错误。
-    if self.current_token.kind == TokenKind::Colon
+    if self.state.current_token.kind == TokenKind::Colon
       && matches!(self.ast.data(expression), NodeData::Identifier { .. })
     {
       return self.labelled_statement(expression, position);
@@ -366,7 +369,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 只在出错时调用，不增加成功路径的开销。
   #[cold]
   fn expression_statement_error(&self, expression: NodeId, error: ParseError) -> ParseError {
-    let token = self.current_token;
+    let token = self.state.current_token;
     if !error.kind.is_syntax_error()
       || token.line_break_before
       || !(is_name_token(token.kind) || matches!(token.kind, TokenKind::LBrace | TokenKind::String))
@@ -405,7 +408,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   fn block_statement(&mut self) -> Result<NodeId, ParseError> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::LBrace)?.start;
-      let top = parser.list_scratch.len();
+      let top = parser.scratch.list.len();
       let scope = parser.enter_scope();
       parser.statement_list(StatementList::Block)?;
       parser.exit_block_scope(scope)?;
@@ -424,7 +427,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let start = parser.expect(TokenKind::If)?.start;
       let test = parser.parenthesized_condition()?;
       let consequent = parser.statement(StatementPosition::IfClause)?;
-      let alternate = if parser.current_token.kind == TokenKind::Else {
+      let alternate = if parser.state.current_token.kind == TokenKind::Else {
         parser.advance()?;
         Some(parser.statement(StatementPosition::IfClause)?)
       } else {
@@ -489,7 +492,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let body = parser.loop_body()?;
       parser.expect(TokenKind::While)?;
       let test = parser.parenthesized_condition()?;
-      if parser.current_token.kind == TokenKind::Semi {
+      if parser.state.current_token.kind == TokenKind::Semi {
         parser.advance()?;
       }
       Ok(parser.finish(start, NodeData::DoWhileStatement { body, test }))
@@ -509,7 +512,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 在循环上下文中解析循环体，结束后恢复外层上下文。
   fn loop_body(&mut self) -> Result<NodeId, ParseError> {
-    self.with_context(self.context.with(Context::ITERATION), |parser| {
+    self.with_context(self.state.context.with(Context::ITERATION), |parser| {
       parser.statement(StatementPosition::Body)
     })
   }
@@ -520,7 +523,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 由 checker 的 `checkThrowStatement` 在 `throw` 结束处报 TS1142（语法诊断）。
   fn throw_statement(&mut self) -> Result<NodeId, ParseError> {
     let keyword = self.expect(TokenKind::Throw)?;
-    if self.current_token.line_break_before {
+    if self.state.current_token.line_break_before {
       return Err(ParseError {
         offset: keyword.end as usize,
         kind: ParseErrorKind::LineBreakAfterThrow,
@@ -554,10 +557,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `checkGrammarBreakOrContinueStatement` 报 TS1104、TS1105、TS1107、TS1115、TS1116，规则相同，
   /// 位置都是语句本身。
   fn break_or_continue_statement(&mut self) -> Result<NodeId, ParseError> {
-    let keyword = self.current_token;
+    let keyword = self.state.current_token;
     let is_break = keyword.kind == TokenKind::Break;
     self.advance()?;
-    let token = self.current_token;
+    let token = self.state.current_token;
     let label = if !token.line_break_before
       && matches!(
         token.kind,
@@ -570,15 +573,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let valid = match label {
       Some(label) => {
         let name = self.ast.identifier_name(label);
-        self.labels[self.label_base..]
+        self.scratch.labels[self.state.label_base..]
           .iter()
           .rev()
           .find(|outer| self.ast.identifier_name(outer.label) == name)
           .is_some_and(|outer| is_break || outer.iteration)
       }
       None => {
-        self.context.contains(Context::ITERATION)
-          || (is_break && self.context.contains(Context::SWITCH))
+        self.state.context.contains(Context::ITERATION)
+          || (is_break && self.state.context.contains(Context::SWITCH))
       }
     };
     if !valid {
@@ -603,7 +606,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   fn return_statement(&mut self) -> Result<NodeId, ParseError> {
     let keyword = self.expect(TokenKind::Return)?;
-    let token = self.current_token;
+    let token = self.state.current_token;
     // `return [no LineTerminator here] Expression` 是受限产生式：换行后不再解析返回值
     let argument = if token.line_break_before
       || matches!(
@@ -627,7 +630,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 能延续表达式的 token（运算符、`?`、`,`、赋值运算符等）已经被表达式解析消费；
   /// 尚未支持的延续由表达式解析或 lexer 报告，不会到达这里。
   fn statement_semicolon(&mut self) -> Result<(), ParseError> {
-    let token = self.current_token;
+    let token = self.state.current_token;
     if token.kind == TokenKind::Semi {
       return self.advance();
     }
