@@ -47,7 +47,13 @@ pub(crate) struct ScopeMark {
 
 #[derive(Default)]
 pub(crate) struct Declarations {
+  /// 变量声明的绑定记录列表
+  /// 每遇到一个声明的名字，解析器就往清单里放一条 Binding 记录
   bindings: Vec<Binding>,
+
+  /// `bindings` 里有多少项的 `lexical`(词法绑定) 标记为 true
+  ///
+  /// 只统计 `let` 和 `const` 声明的变量. `var` 不计入统计
   lexical_bindings: usize,
 }
 
