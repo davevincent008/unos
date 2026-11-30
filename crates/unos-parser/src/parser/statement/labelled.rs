@@ -23,11 +23,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     first: NodeId,
     position: StatementPosition,
   ) -> Result<NodeId, ParseError> {
-    let chain = self.labels.len();
-    let depth = self.depth;
+    let chain = self.scratch.labels.len();
+    let depth = self.state.depth;
     let result = self.labelled_chain(first, position, chain);
-    self.labels.truncate(chain);
-    self.depth = depth;
+    self.scratch.labels.truncate(chain);
+    self.state.depth = depth;
     result
   }
 
@@ -43,7 +43,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.push_label(label)?;
       self.expect(TokenKind::Colon)?;
       if !(matches!(
-        self.current_token.kind,
+        self.state.current_token.kind,
         TokenKind::Ident | TokenKind::Yield | TokenKind::Await
       ) && self.peek_token()?.kind == TokenKind::Colon)
       {
@@ -58,12 +58,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         kind: ParseErrorKind::LabelNotAllowedHere,
       });
     }
-    match self.current_token.kind {
+    match self.state.current_token.kind {
       TokenKind::Function => return Err(self.labelled_function(position)?),
       // 循环的 label set 包含直接标记它的整串标签（§14.7.1.2 LoopEvaluation、§14.13.4
       // LabelledEvaluation）。
       TokenKind::While | TokenKind::Do | TokenKind::For => {
-        for label in &mut self.labels[chain..] {
+        for label in &mut self.scratch.labels[chain..] {
           label.iteration = true;
         }
       }
@@ -71,7 +71,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     let mut body = self.statement(position)?;
     let end = self.ast.span(body).end;
-    for label in self.labels[chain..].iter().rev() {
+    for label in self.scratch.labels[chain..].iter().rev() {
       let start = self.ast.span(label.label).start;
       body = self.ast.add_node(
         NodeData::LabeledStatement {
@@ -87,21 +87,21 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 检查 §14.13.1 ContainsDuplicateLabels 后压入一个标签，并加一层嵌套深度。
   fn push_label(&mut self, label: NodeId) -> Result<(), ParseError> {
     let name = self.ast.identifier_name(label);
-    if self.labels[self.label_base..]
+    if self.scratch.labels[self.state.label_base..]
       .iter()
       .any(|outer| self.ast.identifier_name(outer.label) == name)
     {
       return Err(self.duplicate_label(label));
     }
     let limit = self.options.max_nesting_depth;
-    if self.depth == limit {
+    if self.state.depth == limit {
       return Err(ParseError {
         offset: self.ast.span(label).start as usize,
         kind: ParseErrorKind::NestingTooDeep { limit },
       });
     }
-    self.depth += 1;
-    self.labels.push(Label {
+    self.state.depth += 1;
+    self.scratch.labels.push(Label {
       label,
       iteration: false,
     });
@@ -126,7 +126,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// LabelledItem 包含 VariableStatement）。这里只覆盖已能识别的声明开头；`type`、`namespace`、
   /// `import` 等其余声明仍由 [`Self::statement`] 报尚未支持。
   fn at_labelled_declaration(&self) -> Result<bool, ParseError> {
-    Ok(match self.current_token.kind {
+    Ok(match self.state.current_token.kind {
       TokenKind::Var
       | TokenKind::Const
       | TokenKind::Function

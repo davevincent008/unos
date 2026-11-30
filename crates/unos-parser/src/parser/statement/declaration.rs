@@ -9,7 +9,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// [`Self::at_let_declaration`] 判断，因此这里直接跳过关键字。TypeScript main
   /// `tsc/internal/parser/parser.go` 的 `parseVariableStatement`。
   pub(super) fn variable_declaration(&mut self, kind: VariableKind) -> Result<NodeId, ParseError> {
-    let start = self.current_token.span.start;
+    let start = self.state.current_token.span.start;
     let declarations = self.declaration_list(kind, false)?;
     self.statement_semicolon()?;
     Ok(self.finish(start, NodeData::VariableDeclaration { kind, declarations }))
@@ -25,16 +25,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     kind: VariableKind,
     for_head: bool,
   ) -> Result<NodeRange, ParseError> {
-    self.scope_rules |= kind != VariableKind::Var;
+    self.state.scope_rules |= kind != VariableKind::Var;
     self.advance()?;
     // Future initializers, such as function bodies and object literals, will
     // append their own child lists. Collect the siblings here and append them
     // to extras together once the list is complete.
-    let top = self.list_scratch.len();
+    let top = self.scratch.list.len();
     loop {
       let declarator = self.variable_declarator(kind, for_head)?;
-      self.list_scratch.push(declarator);
-      if self.current_token.kind != TokenKind::Comma {
+      self.scratch.list.push(declarator);
+      if self.state.current_token.kind != TokenKind::Comma {
         break;
       }
       self.advance()?;
@@ -54,10 +54,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     kind: VariableKind,
     for_head: bool,
   ) -> Result<NodeId, ParseError> {
-    let start = self.current_token.span.start;
+    let start = self.state.current_token.span.start;
     let lexical = kind != VariableKind::Var;
     let pattern = matches!(
-      self.current_token.kind,
+      self.state.current_token.kind,
       TokenKind::LBrace | TokenKind::LBracket
     );
     let binding = if pattern {
@@ -70,10 +70,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.declare(binding, lexical);
       binding
     };
-    if self.is_ts() && self.current_token.kind == TokenKind::Colon {
+    if self.is_ts() && self.state.current_token.kind == TokenKind::Colon {
       return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
     }
-    let initializer = if self.current_token.kind == TokenKind::Equal {
+    let initializer = if self.state.current_token.kind == TokenKind::Equal {
       self.advance()?;
       Some(self.assignment_expression()?)
     } else if for_head {
@@ -107,16 +107,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if !CHECK && !lexical {
       return Ok(pattern);
     }
-    let top = self.list_scratch.len();
+    let top = self.scratch.list.len();
     self.push_bound_names(pattern);
-    for i in top..self.list_scratch.len() {
-      let name = self.list_scratch[i];
+    for i in top..self.scratch.list.len() {
+      let name = self.scratch.list[i];
       if lexical && self.binding_is_let(name) {
         return Err(self.lexical_binding_error(name, ParseErrorKind::LetInLexicalBinding));
       }
       self.declare(name, lexical);
     }
-    self.list_scratch.truncate(top);
+    self.scratch.list.truncate(top);
     Ok(pattern)
   }
 

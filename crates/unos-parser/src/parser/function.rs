@@ -1,21 +1,15 @@
+use super::names::first_duplicate_identifier;
 use super::{
   Context, NameRole, ParseError, ParseErrorKind, Parser, SourceType, StatementList, TokenKind,
   UnsupportedSyntax, is_name_token, validate_name,
 };
 use crate::ast::{FunctionFlags, NodeData, NodeId, NodeRange};
-
-/// 检查参数重名时，不超过这个长度的参数列表逐对比较，更长的列表改用排序。
-///
-/// 常见函数只有几个参数，逐对比较省掉了排序的固定开销。release 构建下用 `bench_parse` 交替运行 9 轮：
-/// `function f(a, b, c) { return a; }` × 20 000 按 Module 解析，从 7.138 ms 降到 6.848 ms；
-/// 同一输入按 Script 解析（不检查重名）约 6.4–6.5 ms，查重开销从约 0.71 ms 降到约 0.35 ms。
-/// 同时去掉了 `check_duplicate_parameters` 上的 `#[cold]`：Module 代码里每个函数都会调用它。
-pub(super) const SHORT_PARAMETER_LIST: usize = 8;
+use crate::parser::identifier::Contextual;
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   pub(super) fn function_declaration(&mut self) -> Result<NodeId, ParseError> {
     let start = self.expect(TokenKind::Function)?.start;
-    if self.current_token.kind == TokenKind::Star {
+    if self.state.current_token.kind == TokenKind::Star {
       return Err(self.unsupported(UnsupportedSyntax::Generator));
     }
     // 函数名属于外层作用域，按外层的名称规则校验；参数和函数体在函数内的规则下解析。
@@ -23,10 +17,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     // 顶层函数声明在 Script 中按 var 名处理（ES2026 §16.1.1 的 TopLevelVarDeclaredNames），
     // 在 Module 中是词法名（§16.2.1.1 的 LexicallyDeclaredNames 包含 HoistableDeclaration）。
     let module = self.options.source_type == SourceType::Module;
-    self.scope_rules |= module;
+    self.state.scope_rules |= module;
     self.declare(name, module);
     // parser.go 的 `parseFunctionDeclaration` 调用 `parseTypeParameters`。
-    if self.current_token.kind == TokenKind::Less && self.is_ts() {
+    if self.state.current_token.kind == TokenKind::Less && self.is_ts() {
       return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
     }
     let (parameters, body) = self.in_function(FunctionFlags::NONE, |parser| {
@@ -54,17 +48,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     flags: FunctionFlags,
   ) -> Result<NodeId, ParseError> {
     self.expect(TokenKind::Function)?;
-    if self.current_token.kind == TokenKind::Star {
+    if self.state.current_token.kind == TokenKind::Star {
       return Err(self.unsupported(UnsupportedSyntax::Generator));
     }
     let (name, parameters, body) = self.in_function(flags, |parser| {
-      let name = if is_name_token(parser.current_token.kind) {
+      let name = if is_name_token(parser.state.current_token.kind) {
         Some(parser.identifier(NameRole::Binding)?)
       } else {
         None
       };
       // parser.go 的 `parseFunctionExpression` 调用 `parseTypeParameters`。
-      if parser.current_token.kind == TokenKind::Less && parser.is_ts() {
+      if parser.state.current_token.kind == TokenKind::Less && parser.is_ts() {
         return Err(parser.unsupported(UnsupportedSyntax::TypeParameters));
       }
       let (parameters, body) = parser.parameters_and_body(false, false)?;
@@ -95,15 +89,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     //   `await` 仍是保留字（`Context::MODULE`），TypeScript 的函数内可以用作名称。
     // - 外层的标签不参与 §14.13.1 ContainsDuplicateLabels 的检查。
     let mut inner = self
+      .state
       .context
       .only(Context::STRICT.with(Context::MODULE))
       .with(Context::FUNCTION);
     if flags.is_async() {
       inner = inner.with(Context::AWAIT);
     }
-    let label_base = std::mem::replace(&mut self.label_base, self.labels.len());
+    let label_base = std::mem::replace(&mut self.state.label_base, self.scratch.labels.len());
     let result = self.with_context(inner, parse);
-    self.label_base = label_base;
+    self.state.label_base = label_base;
     result
   }
 
@@ -121,11 +116,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ) -> Result<(NodeRange, NodeRange), ParseError> {
     self.expect(TokenKind::LParen)?;
     let typescript = self.is_ts();
-    let top = self.list_scratch.len();
-    while self.current_token.kind != TokenKind::RParen {
+    let top = self.scratch.list.len();
+    while self.state.current_token.kind != TokenKind::RParen {
       let parameter = self.parameter()?;
-      self.list_scratch.push(parameter);
-      match self.current_token.kind {
+      self.scratch.list.push(parameter);
+      match self.state.current_token.kind {
         TokenKind::Comma => self.advance()?,
         TokenKind::Colon if typescript => {
           return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
@@ -141,7 +136,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     // ES2026 §15.1.1：非简单参数列表（§15.1.3 IsSimpleParameterList）总是不能重名，严格模式
     // 与 UniqueFormalParameters 也不能。TypeScript 的重名是 binder 的 TS2300，不是语法诊断。
     if !typescript {
-      let simple = self.list_scratch[top..]
+      let simple = self.scratch.list[top..]
         .iter()
         .all(|&id| matches!(self.ast.data(id), NodeData::Identifier { .. }));
       if !simple {
@@ -152,7 +147,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     let parameters = self.flush_list(top);
     if typescript {
-      let token = self.current_token;
+      let token = self.state.current_token;
       match token.kind {
         // 返回类型注解
         TokenKind::Colon => return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation)),
@@ -171,15 +166,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     Ok((parameters, body))
   }
 
-  /// `list_scratch[top..]` 中各参数的绑定名不能重名：先把名称收集到暂存栈末尾，查完截断。
+  /// `scratch.list[top..]` 中各参数的绑定名不能重名：先把名称收集到暂存栈末尾，查完截断。
   pub(super) fn check_duplicate_bound_names(&mut self, top: usize) -> Result<(), ParseError> {
-    let end = self.list_scratch.len();
+    let end = self.scratch.list.len();
     for i in top..end {
-      let parameter = self.list_scratch[i];
+      let parameter = self.scratch.list[i];
       self.push_bound_names(parameter);
     }
     let result = self.check_duplicate_parameters(end);
-    self.list_scratch.truncate(end);
+    self.scratch.list.truncate(end);
     result
   }
 
@@ -200,16 +195,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       simple = false;
       if self.checks_redeclaration() {
-        let names = self.list_scratch.len();
+        let names = self.scratch.list.len();
         self.push_bound_names(parameter);
-        for j in names..self.list_scratch.len() {
-          let name = self.list_scratch[j];
+        for j in names..self.scratch.list.len() {
+          let name = self.scratch.list[j];
           self.declare(name, false);
         }
-        self.list_scratch.truncate(names);
+        self.scratch.list.truncate(names);
       }
     }
-    let top = self.list_scratch.len();
+    let top = self.scratch.list.len();
     let list = if simple {
       StatementList::FunctionBody
     } else {
@@ -221,43 +216,18 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     Ok(self.flush_list(top))
   }
 
-  /// 严格模式代码中，参数列表 `list_scratch[top..]` 不能有重名（ES2026 §15.2.1 把
+  /// 严格模式代码中，参数列表 `scratch.list[top..]` 不能有重名（ES2026 §15.2.1 把
   /// UniqueFormalParameters 的早期错误应用到严格模式的 FormalParameters，见 §15.1.1）。
   ///
-  /// 不超过 [`SHORT_PARAMETER_LIST`] 个参数时逐对比较，更长的列表按名称排序后比较相邻项，
-  /// 避免逐对比较的二次复杂度。排序在 `list_scratch` 末尾的一份副本上进行，检查完截断回原长度，
-  /// 不另外分配内存。有多组重名时报告源码中最早出现的第二个同名参数。
+  /// 查重见 [`first_duplicate_identifier`]：短列表逐对比较，长列表按名称散列排序，`O(n log n)`。
+  /// 有多组重名时报告源码中最早出现的第二个同名参数。Module 代码里每个函数都会调用它，不标 `#[cold]`。
   pub(super) fn check_duplicate_parameters(&mut self, top: usize) -> Result<(), ParseError> {
     let ast = &self.ast;
-    let name = |id: NodeId| ast.identifier_name(id);
-    let params = &self.list_scratch[top..];
-    let duplicate = if params.len() <= SHORT_PARAMETER_LIST {
-      // 按源码顺序找第一个与前面某个参数同名的参数
-      params.iter().enumerate().find_map(|(i, &id)| {
-        params[..i]
-          .iter()
-          .any(|&p| name(p) == name(id))
-          .then_some(id)
-      })
-    } else {
-      let end = self.list_scratch.len();
-      self.list_scratch.extend_from_within(top..end);
-      let names = &mut self.list_scratch[end..];
-      // 节点编号按源码顺序递增，同名参数因此按出现顺序排列
-      names.sort_unstable_by(|&a, &b| name(a).cmp(name(b)).then(a.index().cmp(&b.index())));
-      let duplicate = names
-        .windows(2)
-        .filter(|pair| name(pair[0]) == name(pair[1]))
-        .map(|pair| pair[1])
-        .min_by_key(|id| id.index());
-      self.list_scratch.truncate(end);
-      duplicate
-    };
-    match duplicate {
+    match first_duplicate_identifier(ast, &self.scratch.list[top..], &mut self.scratch.names) {
       Some(id) => Err(ParseError {
         offset: ast.span(id).start as usize,
         kind: ParseErrorKind::DuplicateParameter {
-          name: name(id).to_owned(),
+          name: ast.identifier_name(id).to_owned(),
         },
       }),
       None => Ok(()),
@@ -267,10 +237,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 解析一个参数：BindingElement（标识符或绑定模式，可带默认值）或剩余参数
   /// （ES2026 §15.1 FormalParameter、FunctionRestParameter）。
   fn parameter(&mut self) -> Result<NodeId, ParseError> {
-    match self.current_token.kind {
+    match self.state.current_token.kind {
       TokenKind::DotDotDot => {
         let rest = self.binding_rest_element(false)?;
-        if self.is_ts() && self.current_token.kind == TokenKind::Colon {
+        if self.is_ts() && self.state.current_token.kind == TokenKind::Colon {
           return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
         }
         self.check_rest_is_last(rest)?;
@@ -294,8 +264,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 语法诊断，仍按语法错误处理。含转义的名称不在这里解码，视为可以。
   pub(super) fn at_parameter_modifier(&self) -> bool {
     if !matches!(
-      self.ast.source_text(self.current_token.span),
-      "public" | "private" | "protected" | "readonly" | "override"
+      self.state.current_token.contextual,
+      Contextual::Public
+        | Contextual::Private
+        | Contextual::Protected
+        | Contextual::Readonly
+        | Contextual::Override
     ) {
       return false;
     }
@@ -303,7 +277,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let name = self.ast.source_text(next.span);
       !next.line_break_before
         && is_name_token(next.kind)
-        && (next.contains_escape || validate_name(name, NameRole::Binding, self.context).is_ok())
+        && (next.contains_escape
+          || validate_name(name, NameRole::Binding, self.state.context).is_ok())
     })
   }
 }

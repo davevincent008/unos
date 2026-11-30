@@ -1,4 +1,5 @@
 use crate::ast::{AssignmentOp, NodeData, NodeId, VariableKind};
+use crate::parser::identifier::Contextual;
 use crate::parser::{
   Context, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
 };
@@ -20,9 +21,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   pub(super) fn for_statement(&mut self) -> Result<NodeId, ParseError> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::For)?.start;
-      if parser.current_token.kind == TokenKind::Await
-        && (parser.context.contains(Context::AWAIT)
-          || (parser.is_ts() && !parser.context.contains(Context::FUNCTION)))
+      if parser.state.current_token.kind == TokenKind::Await
+        && (parser.state.context.contains(Context::AWAIT)
+          || (parser.is_ts() && !parser.state.context.contains(Context::FUNCTION)))
       {
         return Err(parser.unsupported(UnsupportedSyntax::ForAwait));
       }
@@ -36,7 +37,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// [`Self::for_statement`] 中 `(` 之后的部分。
   fn for_head_and_body(&mut self, start: u32) -> Result<NodeId, ParseError> {
-    let kind = match self.current_token.kind {
+    let kind = match self.state.current_token.kind {
       TokenKind::Var => Some(VariableKind::Var),
       TokenKind::Const => Some(VariableKind::Const),
       // `let in` 不开始声明：`in` 是保留字，不能作绑定名，非严格代码中 `let` 是 for-in 的左侧。
@@ -50,12 +51,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if kind.is_none() && self.at_using_declaration()? {
       return Err(self.unsupported_statement());
     }
-    let head_start = self.current_token.span.start;
+    let head_start = self.state.current_token.span.start;
     // ES2026 §14.7.5 for-of 的 `[lookahead ∉ { let, async of }]`：记下表达式是否以未转义的
     // `let` 开头；`async of` 在 `of` 处由 `check_for_of_left` 判断。
-    let starts_with_let = kind.is_none() && self.at_contextual_keyword("let");
+    let starts_with_let = kind.is_none() && self.at_contextual(Contextual::Let);
     let init = self.with_context(
-      self.context.with(Context::DISALLOW_IN),
+      self.state.context.with(Context::DISALLOW_IN),
       |parser| match kind {
         Some(kind) => {
           let declarations = parser.declaration_list(kind, true)?;
@@ -65,14 +66,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           );
           Ok(Some((declaration, Some(kind))))
         }
-        None if parser.current_token.kind == TokenKind::Semi => Ok(None),
+        None if parser.state.current_token.kind == TokenKind::Semi => Ok(None),
         None => Ok(Some((parser.expression_or_pattern()?, None))),
       },
     )?;
 
-    let of = self.at_contextual_keyword("of");
+    let of = self.at_contextual(Contextual::Of);
     if let Some((left, kind)) = init
-      && (of || self.current_token.kind == TokenKind::In)
+      && (of || self.state.current_token.kind == TokenKind::In)
     {
       match kind {
         Some(kind) => self.check_for_in_of_declaration(left, kind, of)?,
@@ -91,7 +92,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           self.validate_assignment_target(AssignmentOp::Assign, left)?;
         }
       }
-      if self.cover_error.is_some() {
+      if self.state.cover_error.is_some() {
         return Err(self.cover_error_unresolved());
       }
       self.advance()?;
@@ -111,7 +112,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Ok(self.finish(start, data));
     }
 
-    if self.cover_error.is_some() {
+    if self.state.cover_error.is_some() {
       return Err(self.cover_error_unresolved());
     }
     if let Some((declaration, Some(kind))) = init {
@@ -119,13 +120,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     let init = init.map(|(init, _)| init);
     self.expect_after_expression(TokenKind::Semi)?;
-    let test = if self.current_token.kind == TokenKind::Semi {
+    let test = if self.state.current_token.kind == TokenKind::Semi {
       None
     } else {
       Some(self.expression()?)
     };
     self.expect_after_expression(TokenKind::Semi)?;
-    let update = if self.current_token.kind == TokenKind::RParen {
+    let update = if self.state.current_token.kind == TokenKind::RParen {
       None
     } else {
       Some(self.expression()?)
@@ -147,7 +148,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `nextTokenIsBindingIdentifierOrStartOfDestructuringOnSameLineDisallowOf` 判断：`using`
   /// 之后同一行是名称（`of` 除外）、`{` 或 `[`。JavaScript 中 `using` 只是标识符。
   fn at_using_declaration(&self) -> Result<bool, ParseError> {
-    if !self.is_ts() || !self.at_contextual_keyword("using") {
+    if !self.is_ts() || !self.at_contextual(Contextual::Using) {
       return Ok(false);
     }
     let next = self.peek_token()?;
@@ -156,7 +157,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     Ok(match next.kind {
       TokenKind::LBrace | TokenKind::LBracket => true,
-      TokenKind::Ident => self.ast.source_text(next.span) != "of",
+      TokenKind::Ident => next.contextual != Contextual::Of,
       kind => is_name_token(kind),
     })
   }

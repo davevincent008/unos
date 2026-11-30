@@ -4,6 +4,7 @@ use super::{
 };
 use crate::ast::{KeywordTypeKind, NodeData, NodeId};
 use crate::parser::Token;
+use crate::parser::identifier::Contextual;
 use crate::parser::lexer::Lexer;
 
 /// [`Parser::may_start_type_arguments_in_expression`] 最多前瞻的 token 数。
@@ -92,7 +93,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let mut stack = [Open::Angle; 2 * TYPE_ARGUMENT_LOOKAHEAD];
     // `<<` 中的第二个 `<` 开始第一个类型实参，即泛型函数类型 `<T>(…) => …` 的类型参数。
     // `<<` 中的第二个 `<` 开始第一个类型实参，即泛型函数类型 `<T>(…) => …` 的类型参数。
-    let mut depth = usize::from(self.current_token.kind == TokenKind::LessLess);
+    let mut depth = usize::from(self.state.current_token.kind == TokenKind::LessLess);
     // 栈中 `(`、`[`、`{` 的个数；为 0 时尚未闭合的只有 `<`。
     let mut non_angle = 0;
     // 最外层上一个 token 是否结束了一个完整的类型，如 `b`、`b[]`、`(b)`、`b<c>`。
@@ -234,8 +235,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Ident => {
         token.contains_escape
           || matches!(
-            self.ast.source_text(token.span),
-            "keyof" | "unique" | "readonly" | "infer" | "asserts" | "abstract"
+            token.contextual,
+            Contextual::Keyof
+              | Contextual::Unique
+              | Contextual::Readonly
+              | Contextual::Infer
+              | Contextual::Asserts
+              | Contextual::Abstract
           )
       }
       _ => false,
@@ -314,7 +320,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       | TokenKind::Percent
       | TokenKind::StarStar => true,
       TokenKind::Ident => {
-        next.contains_escape || matches!(self.ast.source_text(next.span), "as" | "satisfies")
+        next.contains_escape || matches!(next.contextual, Contextual::As | Contextual::Satisfies)
       }
       // `isStartOfExpression` 中不需要再前瞻的 token：`b < c > d` 是两个比较。
       TokenKind::String
@@ -354,7 +360,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// （binder.go 的 `checkContextualIdentifier`）；Module 顶层的 `await` 也在名称处报错，
   /// 与 `reparseTopLevelAwait` 在 [Await] 上下文中重新解析后的位置一致。
   pub(super) fn at_interface_declaration(&self) -> Result<bool, ParseError> {
-    if !self.is_ts() || !self.at_contextual_keyword("interface") {
+    if !self.is_ts() || !self.at_contextual(Contextual::Interface) {
       return Ok(false);
     }
     let next = self.peek_token()?;
@@ -368,21 +374,24 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 调用前须由 [`Self::at_interface_declaration`] 确认当前位置是接口声明。
   pub(super) fn interface_declaration(&mut self) -> Result<NodeId, ParseError> {
-    let start = self.current_token.span.start;
+    let start = self.state.current_token.span.start;
     self.advance()?;
     let name = self.identifier(NameRole::TypeBinding)?;
     // parser.go 的 `parseInterfaceDeclaration` 调用 `parseTypeParameters`。
-    if self.current_token.kind == TokenKind::Less {
+    if self.state.current_token.kind == TokenKind::Less {
       return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
     }
-    if self.current_token.kind == TokenKind::Extends {
+    if self.state.current_token.kind == TokenKind::Extends {
       return Err(self.unsupported(UnsupportedSyntax::InterfaceHeritage));
     }
     self.expect(TokenKind::LBrace)?;
-    let top = self.list_scratch.len();
-    while !matches!(self.current_token.kind, TokenKind::RBrace | TokenKind::Eof) {
+    let top = self.scratch.list.len();
+    while !matches!(
+      self.state.current_token.kind,
+      TokenKind::RBrace | TokenKind::Eof
+    ) {
       let member = self.property_signature()?;
-      self.list_scratch.push(member);
+      self.scratch.list.push(member);
     }
     self.expect(TokenKind::RBrace)?;
     let members = self.flush_list(top);
@@ -392,13 +401,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   fn property_signature(&mut self) -> Result<NodeId, ParseError> {
     // 字符串或数字属性名、调用签名、计算属性名或索引签名
     if matches!(
-      self.current_token.kind,
+      self.state.current_token.kind,
       TokenKind::String | TokenKind::Number | TokenKind::LParen | TokenKind::LBracket
     ) {
-      return Err(self.unsupported(UnsupportedSyntax::TypeMember(self.current_token.kind)));
+      return Err(self.unsupported(UnsupportedSyntax::TypeMember(self.state.current_token.kind)));
     }
     let name = self.identifier(NameRole::IdentifierName)?;
-    let token = self.current_token;
+    let token = self.state.current_token;
     // 没有类型注解的属性、方法签名、可选成员 `a?`、`readonly` 等修饰符后的名称，
     // 或靠换行分隔的下一个成员
     if token.kind != TokenKind::Colon
@@ -421,16 +430,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     // 联合与交叉类型；parser.go 的 parseUnionOrIntersectionType 不限制运算符前的换行，
     // 所以必须先于换行判断
     if matches!(
-      self.current_token.kind,
+      self.state.current_token.kind,
       TokenKind::Pipe | TokenKind::Ampersand
     ) {
       return Err(self.unsupported(UnsupportedSyntax::Type));
     }
     // 显式的分隔符计入成员；靠 `}`、源码末尾或换行分隔时成员结束于类型。
-    match self.current_token.kind {
+    match self.state.current_token.kind {
       TokenKind::Comma | TokenKind::Semi => self.advance()?,
       TokenKind::RBrace | TokenKind::Eof => {}
-      _ if self.current_token.line_break_before => {}
+      _ if self.state.current_token.line_break_before => {}
       // 同一行的 `extends` 开始条件类型 `A extends B ? C : D`
       TokenKind::Extends => return Err(self.unsupported(UnsupportedSyntax::ConditionalType)),
       _ => return Err(self.error(ParseErrorKind::ExpectedMemberSeparator)),
@@ -443,13 +452,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 解析一个类型，目前只支持 `string`、`number`、`boolean` 关键字类型。
   ///
-  /// 与 [`Self::at_contextual_keyword`] 一样比较源码原文，含转义的拼写不算关键字类型。
+  /// 与 [`Self::at_contextual`] 一样按 lexer 的分类判断，含转义的拼写不算关键字类型。
   fn ts_type(&mut self) -> Result<NodeId, ParseError> {
-    let span = self.current_token.span;
-    let kind = match (self.current_token.kind, self.ast.source_text(span)) {
-      (TokenKind::Ident, "string") => KeywordTypeKind::String,
-      (TokenKind::Ident, "number") => KeywordTypeKind::Number,
-      (TokenKind::Ident, "boolean") => KeywordTypeKind::Boolean,
+    let span = self.state.current_token.span;
+    let kind = match self.state.current_token.contextual {
+      Contextual::String => KeywordTypeKind::String,
+      Contextual::Number => KeywordTypeKind::Number,
+      Contextual::Boolean => KeywordTypeKind::Boolean,
       _ if self.can_start_type()? => return Err(self.unsupported(UnsupportedSyntax::Type)),
       _ => return Err(self.error(ParseErrorKind::ExpectedType)),
     };
@@ -457,7 +466,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     // parser.go 的 parseNonArrayType：关键字后紧跟 `.` 时（不论换行）按限定名的类型引用解析，
     // 如 `string.x`；parsePostfixTypeOrHigher：同一行的 `[` 开始数组类型或索引访问类型。
     // 换行后的 `[` 不延续类型，而是开始下一个成员。
-    let token = self.current_token;
+    let token = self.state.current_token;
     if token.kind == TokenKind::Dot
       || (token.kind == TokenKind::LBracket && !token.line_break_before)
     {
@@ -478,7 +487,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 简化：`(` 不做括号类型或函数类型的前瞻，一律视为类型开头。这样只会把个别缺少类型的输入
   /// 报成“尚未支持”，不会把合法类型报成语法错误。
   fn can_start_type(&self) -> Result<bool, ParseError> {
-    Ok(match self.current_token.kind {
+    Ok(match self.state.current_token.kind {
       TokenKind::Ident
       | TokenKind::String
       | TokenKind::Number
@@ -503,8 +512,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       // JSDoc 的 `!T`
       | TokenKind::Bang
       | TokenKind::QuestionQuestion => true,
-      TokenKind::Await => !self.context.await_reserved(),
-      TokenKind::Yield => !self.context.contains(Context::YIELD),
+      TokenKind::Await => !self.state.context.await_reserved(),
+      TokenKind::Yield => !self.state.context.contains(Context::YIELD),
       // 负数字面量类型，如 `-1`
       TokenKind::Minus => self.peek_token()?.kind == TokenKind::Number,
       _ => false,

@@ -3,6 +3,7 @@ mod expression;
 mod function;
 mod identifier;
 mod lexer;
+pub(crate) mod names;
 mod numeric_literal;
 mod pattern;
 pub(crate) mod scope;
@@ -16,9 +17,11 @@ use crate::ast::{Ast, NodeData, NodeId, NodeRange, Span, TextRef};
 use bumpalo::Bump;
 pub use error::{ParseError, ParseErrorKind, UnsupportedSyntax};
 use identifier::{
-  NameRole, decode_identifier_into, is_name_token, validate_name, validate_unescaped_ident,
+  Contextual, NameRole, decode_identifier_into, is_name_token, validate_name,
+  validate_unescaped_ident,
 };
 use lexer::{Lexer, Token};
+use names::NameKey;
 use pattern::CoverError;
 use scope::Declarations;
 use statement::StatementList;
@@ -149,25 +152,15 @@ pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
     lexer: Lexer::new(source).with_html_comments(
       options.language == Language::JavaScript && options.source_type == SourceType::Script,
     ),
-    current_token: Token::EOF_AT_START,
-    prev_token_end: 0,
+    state: State::initial(options),
     ast: Ast::new(source, arena),
-    list_scratch: Vec::new(),
-    declarations: Declarations::default(),
-    scope_rules: false,
-    numeric_scratch: String::new(),
-    context: Context::initial(options),
-    labels: Vec::new(),
-    label_base: 0,
-    ambiguous_return_colon: u32::MAX,
-    cover_error: CoverError::NONE,
+    scratch: Scratch::default(),
     options,
-    depth: 0,
   };
   // 因为初始化的token是eof，所以这里先前进一步
   parser.advance()?;
   parser.program()?;
-  Ok((parser.ast, parser.scope_rules))
+  Ok((parser.ast, parser.state.scope_rules))
 }
 
 /// 语句与表达式的上下文标志，打包在一个字节里。
@@ -247,73 +240,109 @@ impl Context {
   }
 }
 
-struct Parser<'src, 'arena, const CHECK: bool> {
-  lexer: Lexer<'src>,
+/// 解析位置上的全部标量状态，可以整体复制。
+///
+/// 与 [`Scratch`] 分开存放：以后的试探回溯只需复制这一份，再记下 lexer 游标与各数组的长度
+/// （`Ast` 的节点数组、extras、字符串池与 [`Scratch`] 中的各栈），失败时整体写回并截断，
+/// 不必逐字段维护回退逻辑。新增随解析位置变化的标量放这里；整次解析复用的缓冲放 [`Scratch`]。
+#[derive(Clone, Copy)]
+struct State {
   /// lexer提供的最新Token
   current_token: Token,
-  /// 最后一个已消费 token 的结束位置，由 [`Self::advance`] 维护。
+  /// 最后一个已消费 token 的结束位置，由 [`Parser::advance`] 维护。
   ///
-  /// 节点在最后一个 token 被消费后才加入（见 [`Self::finish`]），所以它就是节点的结尾：显式的
+  /// 节点在最后一个 token 被消费后才加入（见 [`Parser::finish`]），所以它就是节点的结尾：显式的
   /// `;`、`)`、`]`，或自动插入分号时语句最后一个 token。不必再回读子节点的 Span。
   prev_token_end: u32,
-  ast: Ast<'src, 'arena>,
-  /// 所有子节点列表共用的暂存栈，整次解析复用同一块内存。
-  ///
-  /// 收集列表前记下当前长度 `top`，子节点依次压栈，收齐后由 [`Self::flush_list`]
-  /// 把 `top` 之后的部分连续写入 extras 并截断回 `top`。递归下降保证内层列表先于
-  /// 外层完成，所以各层只用自己 `top` 之上的部分，互不覆盖。
-  ///
-  /// 出错时不截断：parser 遇到第一个错误就返回并丢弃 Parser。以后加入错误恢复或
-  /// 试探回溯时，回退点必须把它截断回记录的长度。
-  list_scratch: Vec<NodeId>,
-  declarations: Declarations,
-  /// 是否出现过可能产生声明冲突的语法：词法声明、带参数的 catch，或 Module 中的函数声明。
-  /// 为假时所有声明名都是可以重复的 var 名，[`crate::semantic::check`] 无需遍历语法树。
-  /// 不论 `CHECK` 与语言都记录，每处只是一次写入。新增词法声明类语法（class、import、
-  /// `using`、块级函数等）时必须在此置位，debug 构建中由 `semantic` 的逐节点扫描核对。
-  scope_rules: bool,
-  /// 去掉数字分隔符后的十进制原文，整次解析复用同一块内存。
-  numeric_scratch: String,
   /// 函数、循环、`switch`、严格模式与 `[In]`、`[Await]`、`[Yield]` 文法参数，见 [`Context`]。
   context: Context,
-  /// 外层标签语句的标签，由外到内排列，整次解析复用同一块内存。见 [`statement::Label`]。
-  labels: Vec<statement::Label>,
-  /// 当前函数的第一个标签在 `labels` 中的下标：标签的查找不跨越函数边界。
-  label_base: usize,
-  options: ParseOptions,
   /// 当前表达式与嵌套语句的层数，不超过 `options.max_nesting_depth`
   depth: u32,
+  /// 当前函数的第一个标签在 [`Scratch::labels`] 中的下标：标签的查找不跨越函数边界。
+  label_base: usize,
   /// TypeScript：条件表达式 `?` 分支中，可作箭头参数的 `( … )` 后紧跟的 `:` 的位置；没有时
   /// 为 `u32::MAX`。这个 `:` 可能是返回类型注解，也可能结束 `?` 分支，由条件表达式在
   /// 解析完 `:` 分支后检查。只在 TypeScript 的这种歧义里写入。
   ambiguous_return_colon: u32,
   /// 字面量中只在它没有成为解构模式时才成立的早期错误，见 [`pattern`] 模块。
   cover_error: CoverError,
+  /// 是否出现过可能产生声明冲突的语法：词法声明、带参数的 catch，或 Module 中的函数声明。
+  /// 为假时所有声明名都是可以重复的 var 名，[`crate::semantic::check`] 无需遍历语法树。
+  /// 不论 `CHECK` 与语言都记录，每处只是一次写入。新增词法声明类语法（class、import、
+  /// `using`、块级函数等）时必须在此置位，debug 构建中由 `semantic` 的逐节点扫描核对。
+  scope_rules: bool,
+}
+
+impl State {
+  fn initial(options: ParseOptions) -> Self {
+    Self {
+      current_token: Token::EOF_AT_START,
+      prev_token_end: 0,
+      context: Context::initial(options),
+      depth: 0,
+      label_base: 0,
+      ambiguous_return_colon: u32::MAX,
+      cover_error: CoverError::NONE,
+      scope_rules: false,
+    }
+  }
+}
+
+/// 整次解析复用的暂存缓冲：各自按栈使用，用完截断回进入时的长度，不随节点或 token 分配。
+#[derive(Default)]
+struct Scratch {
+  /// 所有子节点列表共用的暂存栈。
+  ///
+  /// 收集列表前记下当前长度 `top`，子节点依次压栈，收齐后由 [`Parser::flush_list`]
+  /// 把 `top` 之后的部分连续写入 extras 并截断回 `top`。递归下降保证内层列表先于
+  /// 外层完成，所以各层只用自己 `top` 之上的部分，互不覆盖。
+  ///
+  /// 出错时不截断：parser 遇到第一个错误就返回并丢弃 Parser。以后加入错误恢复或
+  /// 试探回溯时，回退点必须把它截断回记录的长度。
+  list: Vec<NodeId>,
+  /// 长名称列表查重时的（散列、节点）暂存，见 [`names`]。
+  names: Vec<NameKey>,
+  /// JS 声明名表，见 [`scope`]。
+  declarations: Declarations,
+  /// 去掉数字分隔符后的十进制原文。
+  numeric: String,
+  /// 外层标签语句的标签，由外到内排列。见 [`statement::Label`]。
+  labels: Vec<statement::Label>,
+}
+
+struct Parser<'src, 'arena, const CHECK: bool> {
+  lexer: Lexer<'src>,
+  /// 解析位置上的标量状态，见 [`State`]。
+  state: State,
+  ast: Ast<'src, 'arena>,
+  /// 整次解析复用的暂存缓冲，见 [`Scratch`]。
+  scratch: Scratch,
+  options: ParseOptions,
 }
 
 impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   fn error(&self, kind: ParseErrorKind) -> ParseError {
     ParseError {
       kind,
-      offset: self.current_token.span.start as usize,
+      offset: self.state.current_token.span.start as usize,
     }
   }
 
   /// 前进到下一个词法token
   fn advance(&mut self) -> Result<(), ParseError> {
-    self.prev_token_end = self.current_token.span.end;
-    self.lexer.next_into(&mut self.current_token)
+    self.state.prev_token_end = self.state.current_token.span.end;
+    self.lexer.next_into(&mut self.state.current_token)
   }
 
   /// 核对类型,返回当前Span,再向Lexer要下一枚Token
   fn expect(&mut self, kind: TokenKind) -> Result<Span, ParseError> {
-    if self.current_token.kind != kind {
+    if self.state.current_token.kind != kind {
       return Err(self.error(ParseErrorKind::UnexpectedToken {
         expected: kind,
-        found: self.current_token.kind,
+        found: self.state.current_token.kind,
       }));
     }
-    let span = self.current_token.span;
+    let span = self.state.current_token.span;
     self.advance()?;
     Ok(span)
   }
@@ -321,7 +350,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   /// 当前位置是否为严格模式代码。
   #[inline]
   fn strict(&self) -> bool {
-    self.context.contains(Context::STRICT)
+    self.state.context.contains(Context::STRICT)
   }
 
   /// 是否为 TypeScript 模式。TS 专有分支先判断它，再做额外扫描或前瞻，不给 JavaScript 热路径加税。
@@ -336,7 +365,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   fn finish(&mut self, start: u32, data: NodeData) -> NodeId {
     let span = Span {
       start,
-      end: self.prev_token_end,
+      end: self.state.prev_token_end,
     };
     self.ast.add_node(data, span)
   }
@@ -358,30 +387,25 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     context: Context,
     parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
   ) -> Result<T, ParseError> {
-    let outer = std::mem::replace(&mut self.context, context);
+    let outer = std::mem::replace(&mut self.state.context, context);
     let result = parse(self);
-    self.context = outer;
+    self.state.context = outer;
     result
   }
 
   /// 当前 token 是否为未转义拼写的上下文关键字 `word`，例如 TypeScript 的 `interface`。
   ///
-  /// 这类词在 lexer 中仍是 `Ident`，由 parser 按位置判断。比较的是源码原文，
-  /// 含转义的拼写（如 `interf\u0061ce`）不相等，因此不会被当成关键字。
-  ///
-  /// 先比较长度：大多数名称在这一步就被排除，不必切出源码切片（`&str` 切片要检查字符边界）。
+  /// 这类词在 lexer 中仍是 `Ident`，lexer 查保留字时顺带给出分类（[`Token::contextual`]），
+  /// 由 parser 按位置判断。含转义的拼写（如 `interf\u0061ce`）不分类，因此不会被当成关键字。
   #[inline]
-  fn at_contextual_keyword(&self, word: &str) -> bool {
-    let span = self.current_token.span;
-    self.current_token.kind == TokenKind::Ident
-      && (span.end - span.start) as usize == word.len()
-      && self.ast.source_text(span) == word
+  fn at_contextual(&self, word: Contextual) -> bool {
+    self.state.current_token.contextual == word
   }
 
-  /// 把 `list_scratch[top..]` 连续写入 extras，截断回 `top`，返回这段列表的范围。
+  /// 把 `scratch.list[top..]` 连续写入 extras，截断回 `top`，返回这段列表的范围。
   fn flush_list(&mut self, top: usize) -> NodeRange {
-    let range = self.ast.add_children(&self.list_scratch[top..]);
-    self.list_scratch.truncate(top);
+    let range = self.ast.add_children(&self.scratch.list[top..]);
+    self.scratch.list.truncate(top);
     range
   }
 
@@ -391,9 +415,9 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   ///
   /// 根节点的范围覆盖整个源码。
   fn program(&mut self) -> Result<(), ParseError> {
-    // 顶层节点 ID 先压在 list_scratch 栈底，等函数参数和函数体的子列表写完后，
+    // 顶层节点 ID 先压在 scratch.list 栈底，等函数参数和函数体的子列表写完后，
     // 再把顶层列表连续写入 AST。
-    let top = self.list_scratch.len();
+    let top = self.scratch.list.len();
     let scope = self.enter_scope();
     self.statement_list(StatementList::Program)?;
     self.exit_function_scope(scope)?;
@@ -408,7 +432,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
 
   /// 识别标识符
   fn identifier(&mut self, role: NameRole) -> Result<NodeId, ParseError> {
-    let token = self.current_token;
+    let token = self.state.current_token;
 
     if !is_name_token(token.kind) {
       return Err(self.error(ParseErrorKind::UnexpectedToken {
@@ -425,14 +449,17 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
       let text = self
         .ast
         .intern_with(|pool| decode_identifier_into(raw, pool));
-      (text, validate_name(self.ast.text(text), role, self.context))
+      (
+        text,
+        validate_name(self.ast.text(text), role, self.state.context),
+      )
     } else {
       let text = TextRef::Source(token.span);
       let ast = &self.ast;
       let checked = if token.kind == TokenKind::Ident {
-        validate_unescaped_ident(|| ast.text(text), role, self.context)
+        validate_unescaped_ident(|| ast.text(text), role, self.state.context)
       } else {
-        validate_name(ast.text(text), role, self.context)
+        validate_name(ast.text(text), role, self.state.context)
       };
       (text, checked)
     };

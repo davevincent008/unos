@@ -881,3 +881,35 @@ fn min_keyword_len_skips_only_non_keywords() {
     );
   }
 }
+
+/// 上下文关键字仍是 `Ident`，只有不含转义的原拼写才带分类；前后缀、大小写不同或含转义都不算。
+#[test]
+fn contextual_keywords_are_classified_only_when_unescaped() {
+  use crate::parser::identifier::{CONTEXTUAL_WORDS, Contextual};
+  for &(word, contextual) in CONTEXTUAL_WORDS {
+    let word = std::str::from_utf8(word).unwrap();
+    let token = Lexer::new(word).next().unwrap();
+    assert_eq!(token.kind, TokenKind::Ident, "{word:?}");
+    assert_eq!(token.contextual, contextual, "{word:?}");
+    assert_ne!(contextual, Contextual::None, "{word:?}");
+    // 含转义的拼写、前后缀与大小写变体都不分类
+    let escaped = format!("\\u{:04x}{}", word.as_bytes()[0], &word[1..]);
+    let upper = word.to_ascii_uppercase();
+    for variant in [
+      escaped.as_str(),
+      &format!("{word}x"),
+      &format!("_{word}"),
+      &upper,
+      &format!("{word}\u{e9}"),
+    ] {
+      let token = Lexer::new(variant).next().unwrap();
+      assert_eq!(token.kind, TokenKind::Ident, "{variant:?}");
+      assert_eq!(token.contextual, Contextual::None, "{variant:?}");
+    }
+  }
+  // 保留字与其他 token 不带分类
+  for source in ["if", "await", "a", "1", "'as'", "+"] {
+    let token = Lexer::new(source).next().unwrap();
+    assert_eq!(token.contextual, Contextual::None, "{source:?}");
+  }
+}

@@ -330,7 +330,7 @@ fn arrow_parameters_are_unique() {
     duplicate(),
     javascript_module(),
   );
-  // 长参数列表按排序查重，不逐对比较（`SHORT_PARAMETER_LIST`）。
+  // 长参数列表按名称散列排序后查重，不逐对比较（`SHORT_NAME_LIST`）。
   let names: Vec<String> = (0..10_000).map(|i| format!("a{i}")).collect();
   let source = format!("var x = ({}, a7) => 1;", names.join(", "));
   assert_eq!(
@@ -339,6 +339,16 @@ fn arrow_parameters_are_unique() {
       name: "a7".to_owned()
     }
   );
+  // 有多组重名时报告源码中最早出现的第二个同名参数，与排序后的组序无关。
+  let source = format!("var x = ({}, z, a9, z, a3) => 1;", names.join(", "));
+  let error = parse_error(&source, javascript);
+  assert_eq!(
+    error.kind,
+    ParseErrorKind::DuplicateParameter {
+      name: "a9".to_owned()
+    }
+  );
+  assert_eq!(Some(error.offset), source.find("a9, z"));
   // TypeScript：重名由 binder 的 `declareSymbol` 报 TS2300，不是语法诊断。
   assert_parses("var x = (a, a) => 1;", options(Language::TypeScript));
 }
