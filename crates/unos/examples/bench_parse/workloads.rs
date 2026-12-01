@@ -141,14 +141,15 @@ pub fn build_workloads() -> Vec<Workload> {
   // class 声明与 class 表达式：类体在严格模式中解析，成员先经 `static`、`get`、`set`、`async`
   // 前瞻；字段初始值是独立的上下文（JavaScript 还检查 `arguments`），constructor 与 static
   // `prototype` 按名称检查，`super` 按方法与派生类 constructor 的上下文检查，static 块是独立的
-  // var 作用域。类名是词法声明，
+  // var 作用域；私有名称在类体结束时查重、解析引用（JavaScript）。类名是词法声明，
   // 各不相同。TypeScript 不查这些名称与 `super` 的位置，用同一输入对照。
   let classes: String = (0..10_000)
     .map(|i| {
       format!(
         "class C{i} extends B {{ constructor(a) {{ super(a); this.a = a; }} static s = 1; x = this.a + 1; \
          get y() {{ return super.y; }} set y(v) {{}} *g() {{ yield 1; }} async m(b) {{ await super.m(b); }} \
-         static [k] = () => this; static {{ let t = this.s; }} }}\nvar e = class {{ 'n'() {{}} async *h() {{}} }};\n"
+         static [k] = () => this; static {{ let t = this.s; }} #p = 1; #q() {{ return #p in this && this.#p; }} }}\n\
+         var e = class {{ 'n'() {{}} async *h() {{}} }};\n"
       )
     })
     .collect();

@@ -66,13 +66,8 @@ pub(super) struct Lexer<'src> {
 ///
 /// 其余字符不能开始任何 token，报告 [`ParseErrorKind::InvalidCharacter`]。`@` 在 ES2026 中
 /// 不是 token，但 TypeScript 用它写装饰器；lexer 不区分语言，统一按尚未支持处理。
-fn starts_unsupported_token(ch: char, next: Option<char>) -> bool {
-  match ch {
-    '@' | '`' => true,
-    // PrivateIdentifier :: # IdentifierName（ES2026 §12.7）。源码起点的 hashbang 由 next 处理。
-    '#' => next.is_some_and(can_start_identifier),
-    _ => false,
-  }
+fn starts_unsupported_token(ch: char) -> bool {
+  matches!(ch, '@' | '`')
 }
 
 /// 数字字面量的诊断，与热循环分开
@@ -288,6 +283,29 @@ impl<'src> Lexer<'src> {
       let (kind, contextual) = classify_word(&bytes[start..end]);
       (kind, false, contextual)
     })
+  }
+
+  /// `#` 之后的 IdentifierName，游标位于 `#` 之后。返回名称是否含转义；`#` 之后不能开始
+  /// 标识符时报 `#` 是无效字符。
+  ///
+  /// 私有名称很少见，统一走逐字符的慢路径：若复用 `scan_ascii_identifier`，它多一个调用方后
+  /// 不再内联进 `next_into`，解析 Ir 多出约 4%（Callgrind 实测）。
+  #[inline(never)]
+  fn scan_private_name(&mut self, start: usize) -> Result<bool, ParseError> {
+    let name_start = start + 1;
+    let starts_name = match self.peek() {
+      Some('\\') => true,
+      Some(ch) => is_identifier_start(ch),
+      None => false,
+    };
+    if !starts_name {
+      return Err(ParseError {
+        offset: start,
+        kind: ParseErrorKind::InvalidCharacter { character: '#' },
+      });
+    }
+    let (_, escaped) = self.scan_identifier_slow(name_start)?;
+    Ok(escaped)
   }
 
   /// 标识符的慢路径：从游标处继续，逐 `char` 处理 Unicode 字符和 `\u` 转义。
@@ -744,11 +762,17 @@ impl<'src> Lexer<'src> {
           contains_escape = self.scan_string(byte)?;
           TokenKind::String
         }
+        // PrivateIdentifier :: # IdentifierName（ES2026 §12.7）。源码起点的 `#!` 已按 hashbang
+        // 跳过；`#` 本身不能写成转义。
+        b'#' => {
+          contains_escape = self.scan_private_name(start)?;
+          TokenKind::PrivateName
+        }
         _ => {
           let ch = char::from(byte);
           return Err(ParseError {
             offset: start,
-            kind: if starts_unsupported_token(ch, self.peek()) {
+            kind: if starts_unsupported_token(ch) {
               ParseErrorKind::Unsupported(UnsupportedSyntax::Character(ch))
             } else {
               ParseErrorKind::InvalidCharacter { character: ch }

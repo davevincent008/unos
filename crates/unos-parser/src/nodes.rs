@@ -342,6 +342,12 @@ macro_rules! for_each_node {
       StaticBlock = 64 {
         body: NodeRange,
       },
+      /// `#name`（ES2026 §12.7 PrivateIdentifier）：私有成员的 `key`、StaticMemberExpression 的
+      /// `property`（`object.#name`），或 `#name in object` 中 BinaryExpression 的 `left`。`text`
+      /// 不含 `#`，Span 包括 `#`。
+      PrivateIdentifier = 65 {
+        text: TextRef,
+      },
     }
   };
 }

@@ -22,6 +22,7 @@ mod new_and_this;
 mod nulls;
 mod numbers;
 mod pending_support;
+mod private_names;
 mod programs;
 mod relational_and_shift;
 mod semantic;

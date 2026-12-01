@@ -232,19 +232,15 @@ fn typescript_non_null_assertion() {
 }
 
 #[test]
-fn optional_chains_and_private_names_next_to_member_access() {
-  // ES2026 §13.3 OptionalExpression and MemberExpression `.` PrivateIdentifier. Each form
-  // must still be reported as unsupported rather than as a syntax error.
-  for (source, needle, syntax) in [
-    (
-      "var a = b?.c;",
-      "?.",
-      UnsupportedSyntax::Operator(TokenKind::QuestionDot),
-    ),
-    ("var a = b.#c;", "#", UnsupportedSyntax::Character('#')),
-  ] {
-    assert_current_error(source, at(source, needle), syntax);
-  }
+fn optional_chains_next_to_member_access() {
+  // ES2026 §13.3 OptionalExpression. It must still be reported as unsupported rather than as a
+  // syntax error. Private names are covered by the `private_names` module.
+  let source = "var a = b?.c;";
+  assert_current_error(
+    source,
+    at(source, "?."),
+    UnsupportedSyntax::Operator(TokenKind::QuestionDot),
+  );
 }
 
 #[test]

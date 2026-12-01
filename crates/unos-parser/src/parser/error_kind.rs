@@ -241,6 +241,24 @@ pub enum ParseErrorKind {
   /// class 的 static 块中的 AwaitExpression 或 `for await`（ES2026 §15.7.1 ContainsAwait；tsc 的
   /// TS18037、TS18038）。
   AwaitInStaticBlock,
+  /// 类体之外的私有名称：两种模式下的 `#x in o`（tsc grammarchecks.go 的
+  /// `checkGrammarPrivateIdentifierExpression`，TS18016），以及 JavaScript 的 `o.#x`（ES2026 §16.1.1
+  /// 等的 AllPrivateIdentifiersValid）。
+  PrivateNameOutsideClass,
+  /// JavaScript：外层 class 都没有声明的私有名称（ES2026 §15.7.1、§16.1.1 的
+  /// AllPrivateIdentifiersValid）。tsc 由 checker 报普通诊断，TypeScript 模式接受。
+  UndeclaredPrivateName { name: String },
+  /// JavaScript：同一个类体中重复的私有名称，同为 static 或同为非 static 的一对 getter、setter
+  /// 除外（ES2026 §15.7.1）。tsc 由 binder 的符号表报告，TypeScript 模式接受。
+  DuplicatePrivateName { name: String },
+  /// `#constructor`（ES2026 §15.7.1；tsc binder 的 `checkPrivateIdentifier`，TS18012）。
+  PrivateConstructorName,
+  /// JavaScript：严格代码中 `delete` 的操作数是 `object.#name`（ES2026 §13.5.1.1）。tsc 的 TS18011
+  /// 来自 checker，TypeScript 模式接受。
+  DeletePrivateName,
+  /// 私有名称只能出现在 `.` 之后、成员名位置，或直接作关系运算 `#x in o` 的左项（ES2026
+  /// §13.10）；例如 `#x;`、`(#x) in o`、`1 + #x in o`。
+  UnexpectedPrivateName,
   /// 输入用到了尚未实现的语法，合法与否未知。
   Unsupported(UnsupportedSyntax),
 }
@@ -453,6 +471,22 @@ impl fmt::Display for ParseErrorKind {
       Self::AwaitInStaticBlock => {
         f.write_str("'await' is not allowed in class static initialization blocks")
       }
+      Self::PrivateNameOutsideClass => {
+        f.write_str("private names are only valid inside class bodies")
+      }
+      Self::UndeclaredPrivateName { name } => {
+        write!(f, "private name '#{name}' must be declared in an enclosing class")
+      }
+      Self::DuplicatePrivateName { name } => {
+        write!(f, "private name '#{name}' has already been declared")
+      }
+      Self::PrivateConstructorName => f.write_str("'#constructor' is a reserved word"),
+      Self::DeletePrivateName => {
+        f.write_str("private fields cannot be deleted")
+      }
+      Self::UnexpectedPrivateName => f.write_str(
+        "a private name can only follow '.' or be the left operand of 'in'",
+      ),
       Self::Unsupported(syntax) => syntax.fmt(f),
     }
   }

@@ -8,6 +8,7 @@ mod lexer;
 pub(crate) mod names;
 mod numeric_literal;
 mod pattern;
+mod private_names;
 pub(crate) mod scope;
 mod statement;
 mod string_literal;
@@ -315,6 +316,8 @@ struct State {
   /// 不论 `CHECK` 与语言都记录，每处只是一次写入。新增词法声明类语法（class、import、
   /// `using`、块级函数等）时必须在此置位，debug 构建中由 `semantic` 的逐节点扫描核对。
   scope_rules: bool,
+  /// 外层类体的层数（不含 `extends` 子句），为 0 时私有名称不可能有声明，见 [`private_names`]。
+  class_depth: u32,
   /// 正在解析的函数体所属函数的名称与参数，供函数体中的严格模式指令追溯校验
   /// （见 `statement` 模块的 `directive`）。由 `function_body` 写入，只在函数体的序言指令中读取。
   function_head: FunctionHead,
@@ -333,6 +336,7 @@ impl State {
       await_offset: u32::MAX,
       yield_offset: u32::MAX,
       scope_rules: false,
+      class_depth: 0,
       function_head: FunctionHead {
         name: None,
         parameters: NodeRange { start: 0, len: 0 },
@@ -361,6 +365,8 @@ struct Scratch {
   numeric: String,
   /// 外层标签语句的标签，由外到内排列。见 [`statement::Label`]。
   labels: Vec<statement::Label>,
+  /// 私有名称的声明与未解析的引用，见 [`private_names`]。
+  private_names: private_names::PrivateNames,
 }
 
 struct Parser<'src, 'arena, const CHECK: bool> {

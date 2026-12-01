@@ -7,6 +7,7 @@ use crate::ast::{
   AssignmentOp, BinaryOp, FunctionFlags, NodeData, NodeId, Span, TextRef, UnaryOp, UpdateOp,
 };
 use crate::parser::identifier::{Contextual, decoded_name_is};
+use crate::parser::private_names::PrivateUse;
 use arrow::Operand;
 
 /// 赋值表达式的下限，高于预留给逗号运算符的 1。
@@ -212,7 +213,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           Operand::NotCover => {}
         }
       }
-      self.prefix()?
+      self.prefix(min_bp)?
     };
     loop {
       // 运算符位置的 `>` 与紧随的 `>`、`=` 合并（tsc parser.go `parseBinaryExpressionRest` 先调用
@@ -469,7 +470,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  fn prefix(&mut self) -> Result<NodeId, ParseError> {
+  /// 前缀运算与操作数。`min_bp` 是所在二元运算链的下限，只用于判断私有名称能否开始
+  /// `#x in o`。
+  fn prefix(&mut self, min_bp: u8) -> Result<NodeId, ParseError> {
     match self.state.current_token.kind {
       TokenKind::Plus => self.unary(UnaryOp::Plus),
       TokenKind::Minus => self.unary(UnaryOp::Minus),
@@ -481,11 +484,30 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::PlusPlus => self.prefix_update(UpdateOp::PrefixIncrement),
       TokenKind::MinusMinus => self.prefix_update(UpdateOp::PrefixDecrement),
       TokenKind::Await if self.state.context.contains(Context::AWAIT) => self.await_expression(),
+      TokenKind::PrivateName => self.private_name_in(min_bp),
       _ => {
         let argument = self.left_hand_side()?;
         self.postfix_update(argument)
       }
     }
+  }
+
+  /// `[+In] PrivateIdentifier in ShiftExpression`（ES2026 §13.10 RelationalExpression）：私有名称只能
+  /// 直接作关系运算 `in` 的左项，不能加括号，也不能作更高优先级运算的操作数（`1 + #x in o`）。
+  /// 返回 PrivateIdentifier 节点，`in` 由调用方的二元运算链接上。tsc 的 `parseBinaryExpressionOrHigher`
+  /// 同样只在 `#x` 之后紧跟 `in` 时接受。
+  #[cold]
+  fn private_name_in(&mut self, min_bp: u8) -> Result<NodeId, ParseError> {
+    const RELATIONAL_BINDING_POWER: u8 = 15;
+    if min_bp > RELATIONAL_BINDING_POWER
+      || self.state.context.contains(Context::DISALLOW_IN)
+      || self.peek_token()?.kind != TokenKind::In
+    {
+      return Err(self.error(ParseErrorKind::UnexpectedPrivateName));
+    }
+    let name = self.private_identifier()?;
+    self.reference_private(name, PrivateUse::In)?;
+    Ok(name)
   }
 
   /// 基本表达式 `primary` 之后的成员、调用和后缀 `++`、`--`：cover 没有成为箭头函数时，
@@ -631,6 +653,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           name: self.ast.text(text).to_owned(),
         },
       )),
+      // ES2026 §13.5.1.1：`delete o.#x` 同样是早期错误（括号内亦然）。tsc 的 TS18011 来自 checker，
+      // TypeScript 接受。
+      NodeData::StaticMemberExpression { property, .. }
+        if !self.is_ts()
+          && matches!(self.ast.data(property), NodeData::PrivateIdentifier { .. }) =>
+      {
+        Err(self.restricted_target(operand, ParseErrorKind::DeletePrivateName))
+      }
       _ => Ok(()),
     }
   }
@@ -846,6 +876,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let dot = self.expect(TokenKind::Dot)?;
     let token = self.state.current_token;
     if !is_name_token(token.kind) {
+      if token.kind == TokenKind::PrivateName {
+        return self.private_member(object);
+      }
       return Err(self.error(ParseErrorKind::ExpectedPropertyName));
     }
     // TypeScript main `parser.go` 的 `parseRightSideOfDot`：`.` 之后换行，名称与下一个名称
@@ -863,6 +896,22 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       });
     }
     let property = self.identifier(NameRole::IdentifierName)?;
+    Ok(self.finish(
+      self.ast.span(object).start,
+      NodeData::StaticMemberExpression { object, property },
+    ))
+  }
+
+  /// `object . PrivateIdentifier`（ES2026 §13.3 MemberExpression、CallExpression），当前 token 是
+  /// 私有名称。`super.#x` 不是 SuperProperty（§13.3.7 只有 `super . IdentifierName`）；tsc 的
+  /// `parseSuperExpression` 接受它，由 checker 报普通诊断，TypeScript 模式接受。
+  #[cold]
+  fn private_member(&mut self, object: NodeId) -> Result<NodeId, ParseError> {
+    if !self.is_ts() && matches!(self.ast.data(object), NodeData::Super) {
+      return Err(self.error(ParseErrorKind::ExpectedPropertyName));
+    }
+    let property = self.private_identifier()?;
+    self.reference_private(property, PrivateUse::Member)?;
     Ok(self.finish(
       self.ast.span(object).start,
       NodeData::StaticMemberExpression { object, property },

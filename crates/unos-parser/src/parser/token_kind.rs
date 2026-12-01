@@ -41,6 +41,8 @@ pub enum TokenKind {
   With,
   Yield,
   Ident,
+  /// PrivateIdentifier `#name`（ES2026 §12.7），Span 包括 `#`；名称部分可以含转义。
+  PrivateName,
   String,
   Number,
   LParen,
@@ -148,6 +150,7 @@ impl fmt::Display for TokenKind {
       Self::With => "`with`",
       Self::Yield => "`yield`",
       Self::Ident => "identifier",
+      Self::PrivateName => "private name",
       Self::String => "string literal",
       Self::Number => "numeric literal",
       Self::LParen => "`(`",

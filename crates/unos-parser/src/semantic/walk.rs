@@ -439,6 +439,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       | NullLiteral
       | ThisExpression
       | Super
+      | PrivateIdentifier { .. }
       | NewTarget
       | KeywordType { .. }
       | PropertySignature { .. }

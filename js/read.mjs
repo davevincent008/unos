@@ -203,6 +203,7 @@ const LAYOUT = Object.freeze({
     62: ["PropertyDefinition", ["key", "node"], ["value", "node?"], ["flags", "ClassElementFlags"]],
     63: ["Super"],
     64: ["StaticBlock", ["body", "list"]],
+    65: ["PrivateIdentifier", ["text", "text"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

@@ -22,6 +22,7 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
   match ast.data(id) {
     NodeData::NumberLiteral { value } => value.to_string(),
     NodeData::Identifier { text } => ast.text(text).to_owned(),
+    NodeData::PrivateIdentifier { text } => format!("#{}", ast.text(text)),
     NodeData::BooleanLiteral { value } => value.to_string(),
     NodeData::NullLiteral => "null".to_owned(),
     NodeData::StringLiteral { text } => format!("{:?}", ast.text(text)),

@@ -302,11 +302,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 当前 token 之后的 `next` 能否开始属性名：`get`、`set`、`async` 之后是属性名时才是修饰符
-  /// （parser.go 的 `parseContextualModifier` 与 `canFollowModifier`）。
+  /// （parser.go 的 `parseContextualModifier` 与 `canFollowModifier`）。私有名称也算：类体中它开始
+  /// 私有成员名，对象字面量随后在属性名处报错。
   pub(in crate::parser) fn starts_property_name(next: TokenKind) -> bool {
     matches!(
       next,
-      TokenKind::String | TokenKind::Number | TokenKind::LBracket
+      TokenKind::String | TokenKind::Number | TokenKind::LBracket | TokenKind::PrivateName
     ) || is_name_token(next)
   }
 

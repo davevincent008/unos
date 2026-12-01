@@ -13,6 +13,7 @@
 
 use super::function::MethodShape;
 use super::identifier::Contextual;
+use super::private_names::PrivateKind;
 use super::{
   BodyKind, Context, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
   is_name_token,
@@ -124,6 +125,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       derived,
       constructor_seen: false,
     };
+    let private_scope = self.enter_private_scope();
     loop {
       match self.state.current_token.kind {
         TokenKind::RBrace => break,
@@ -141,6 +143,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
     }
     self.expect(TokenKind::RBrace)?;
+    self.exit_private_scope(private_scope)?;
     Ok(self.flush_list(top))
   }
 
@@ -211,7 +214,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       _ => {}
     }
-    let (key, computed) = self.property_key()?;
+    // ClassElementName：PropertyName 或 PrivateIdentifier（ES2026 §15.7）。
+    let private = self.state.current_token.kind == TokenKind::PrivateName;
+    let (key, computed) = if private {
+      (self.private_identifier()?, false)
+    } else {
+      self.property_key()?
+    };
     if computed {
       element_flags = element_flags.with(ClassElementFlags::COMPUTED);
     }
@@ -226,21 +235,26 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         self.state.current_token.kind,
       )));
     }
-    match shape {
-      Some(shape) => self.class_method(start, key, element_flags, function_flags, shape, body),
+    let shape = match shape {
       None
         if self.state.current_token.kind == TokenKind::LParen
           || (self.state.current_token.kind == TokenKind::Less && self.is_ts()) =>
       {
-        self.class_method(
-          start,
-          key,
-          element_flags,
-          function_flags,
-          MethodShape::Method,
-          body,
-        )
+        Some(MethodShape::Method)
       }
+      shape => shape,
+    };
+    if private {
+      let kind = match shape {
+        None => PrivateKind::Field,
+        Some(MethodShape::Method) => PrivateKind::Method,
+        Some(MethodShape::Getter) => PrivateKind::Getter,
+        Some(MethodShape::Setter) => PrivateKind::Setter,
+      };
+      self.declare_private(key, kind, element_flags.is_static())?;
+    }
+    match shape {
+      Some(shape) => self.class_method(start, key, element_flags, function_flags, shape, body),
       None => self.class_field(start, key, element_flags),
     }
   }
@@ -424,7 +438,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       && self.ast.source_text(token.span) == word
   }
 
-  /// `key` 是否为 StringValue 等于 `word` 的 Identifier 或 StringLiteral（ES2026 §15.7.1 的 PropName）。
+  /// `key` 是否为 StringValue 等于 `word` 的 Identifier 或 StringLiteral（ES2026 §15.7.1 的 PropName；
+  /// PrivateIdentifier 的 PropName 为空）。
   fn property_name_is(&self, key: NodeId, word: &str) -> bool {
     match self.ast.data(key) {
       NodeData::Identifier { text } | NodeData::StringLiteral { text } => {
