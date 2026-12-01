@@ -139,9 +139,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 解析 `(参数) { 函数体 }`，返回参数列表和函数体语句列表。
   ///
-  /// `declaration` 为真时是函数声明：TypeScript 中没有函数体的重载签名只能是声明
-  /// （parser.go 的 `parseFunctionBlockOrSemicolon`）；函数表达式必须有函数体。`unique` 为真时
-  /// 参数是 UniqueFormalParameters（方法），不论严格性都不能重名。`name` 是函数声明或函数表达式
+  /// `declaration` 为true时是函数声明：TypeScript 中没有函数体的重载签名只能是声明
+  /// （parser.go 的 `parseFunctionBlockOrSemicolon`）；函数表达式必须有函数体。
+  ///
+  /// `unique` 为true时参数是 UniqueFormalParameters（方法），不论严格性都不能重名。`name` 是函数声明或函数表达式
   /// 的名称，函数体以严格模式指令开头时与参数一起追溯校验。
   ///
   /// 参数列表允许尾逗号，剩余参数之后除外（ES2026 §15.1 FormalParameters）。
