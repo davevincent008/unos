@@ -111,6 +111,14 @@ pub fn build_workloads() -> Vec<Workload> {
     "function t({ u, v = w }, [x, y] = z, ...rest) {} for (const [a, b] of c) try {} catch ({ d }) {}\n",
   )
   .repeat(5_000);
+  // 严格模式指令、`this`、`new` 与 `new.target`：JavaScript 的 Script 中每个函数体以严格模式
+  // 指令开头，要切换严格模式并追溯校验函数名与参数；TypeScript 始终严格，指令只是表达式语句，
+  // 用同一输入对照。`new` 的 callee 是成员链，实参属于最内层的 `new`。
+  let constructors = concat!(
+    "function C(a, b) { 'use strict'; this.a = new.target ? new D(a).e : new new F()(b); }\n",
+    "var o = { m() { return new this.G(...a, this[b]); } }, n = new H;\n",
+  )
+  .repeat(10_000);
   vec![
     Workload {
       name: "arithmetic-js",
@@ -314,6 +322,16 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "literals-ts",
       source: literals,
+      options: typescript,
+    },
+    Workload {
+      name: "new-this-js",
+      source: constructors.clone(),
+      options: javascript,
+    },
+    Workload {
+      name: "new-this-ts",
+      source: constructors,
       options: typescript,
     },
   ]
