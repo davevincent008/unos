@@ -25,8 +25,6 @@ pub enum UnsupportedSyntax {
   TopLevelStatement,
   /// 函数体内尚未支持的语句或声明，包括嵌套的函数声明。
   Statement,
-  /// `function*` 与 `async function*`：generator 声明或表达式。
-  Generator,
   /// catch 块中与 catch 参数同名的 `var` 声明：只有支持 Annex B.3.4 VariableStatements in
   /// Catch Blocks 的宿主接受（ES2026 §14.15.1 的 normative-optional 条款，不限严格性）。
   CatchParameterVar,
@@ -92,7 +90,6 @@ impl fmt::Display for UnsupportedSyntax {
       }
       Self::TopLevelStatement => f.write_str("this top-level statement is not supported yet"),
       Self::Statement => f.write_str("this statement is not supported inside functions yet"),
-      Self::Generator => f.write_str("generator functions are not supported yet"),
       Self::CatchParameterVar => {
         f.write_str("`var` declarations that redeclare a catch parameter are not supported yet")
       }

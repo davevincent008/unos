@@ -112,7 +112,7 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
         shape_list(ast, ast.children(parameters)),
       )
     }
-    // `(function f (a b) {语句数})`、`(async function (a) {0})`。
+    // `(function f (a b) {语句数})`、`(async function (a) {0})`、`(function* g () {0})`。
     NodeData::FunctionExpression {
       name,
       parameters,
@@ -121,8 +121,9 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
     } => {
       let name = name.map_or(String::new(), |name| format!("{} ", shape(ast, name)));
       format!(
-        "({}function {name}({}) {{{}}})",
+        "({}function{} {name}({}) {{{}}})",
         if flags.is_async() { "async " } else { "" },
+        if flags.is_generator() { "*" } else { "" },
         shape_list(ast, ast.children(parameters)),
         ast.children(body).len(),
       )
@@ -173,6 +174,15 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
     NodeData::ThisExpression => "this".to_owned(),
     NodeData::NewTarget => "new.target".to_owned(),
     NodeData::AwaitExpression { argument } => format!("(await {})", shape(ast, argument)),
+    // `(yield)`、`(yield a)`、`(yield* a)`
+    NodeData::YieldExpression { argument, delegate } => match argument {
+      Some(argument) => format!(
+        "(yield{} {})",
+        if delegate { "*" } else { "" },
+        shape(ast, argument)
+      ),
+      None => "(yield)".to_owned(),
+    },
     NodeData::NewExpression { callee, arguments } => {
       let mut text = format!("(new {}", shape(ast, callee));
       for &argument in ast.children(arguments) {

@@ -309,7 +309,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       ExpressionStatement { expression } | ParenthesizedExpression { expression } => {
         self.node(expression)
       }
-      ReturnStatement { argument } => self.optional(argument),
+      ReturnStatement { argument } | YieldExpression { argument, .. } => self.optional(argument),
       UnaryExpression { argument, .. }
       | UpdateExpression { argument, .. }
       | AwaitExpression { argument }

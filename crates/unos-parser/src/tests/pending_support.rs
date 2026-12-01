@@ -132,27 +132,6 @@ fn expression_starts() {
 }
 
 #[test]
-fn generator_forms() {
-  // ES2026 §15.5 GeneratorDeclaration and GeneratorExpression, §15.6
-  // AsyncGeneratorExpression.
-  for (source, needle, syntax) in [
-    ("function* g() {}", "*", UnsupportedSyntax::Generator),
-    (
-      "var g = function* () {};",
-      "*",
-      UnsupportedSyntax::Generator,
-    ),
-    (
-      "var g = async function* () {};",
-      "*",
-      UnsupportedSyntax::Generator,
-    ),
-  ] {
-    assert_current_error(source, at(source, needle), syntax);
-  }
-}
-
-#[test]
 fn legacy_leading_zero_literals() {
   // ES2026 §12.9.3 LegacyOctalIntegerLiteral / NonOctalDecimalIntegerLiteral: valid only in
   // non-strict code (§12.9.3.1).

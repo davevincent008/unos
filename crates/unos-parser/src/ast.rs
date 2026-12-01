@@ -267,9 +267,11 @@ impl FunctionFlags {
   pub const NONE: Self = Self(0);
   /// `async` 函数或 async 箭头函数。
   pub const ASYNC: Self = Self(1);
+  /// generator：`function*`、`async function*` 与 generator 方法（ES2026 §15.5、§15.6）。
+  pub const GENERATOR: Self = Self(1 << 1);
 
   /// 全部 `(位掩码, 名称)`，按位排列。
-  pub(crate) const WIRE_BITS: &[(u32, &str)] = &[(1, "async")];
+  pub(crate) const WIRE_BITS: &[(u32, &str)] = &[(1, "async"), (2, "generator")];
 
   #[inline]
   #[must_use]
@@ -288,6 +290,13 @@ impl FunctionFlags {
   #[must_use]
   pub const fn is_async(self) -> bool {
     self.contains(Self::ASYNC)
+  }
+
+  /// 函数是否为 generator。
+  #[inline]
+  #[must_use]
+  pub const fn is_generator(self) -> bool {
+    self.contains(Self::GENERATOR)
   }
 
   #[inline]

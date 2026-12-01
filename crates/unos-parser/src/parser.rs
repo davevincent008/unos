@@ -202,7 +202,8 @@ impl Context {
   /// `[Await]`（ES2026 §5.1.5 文法参数）：`await` 不能用作名称，可能开始 AwaitExpression。
   /// 在 Module 顶层、async 函数体和 async 箭头函数中设置；普通函数和普通箭头函数的体清除它。
   const AWAIT: Self = Self(1 << 6);
-  /// `[Yield]`：generator 函数体中 `yield` 不能用作名称。generator 尚未支持，目前从不设置。
+  /// `[Yield]`（ES2026 §5.1.5 文法参数）：`yield` 不能用作名称，开始 YieldExpression。在
+  /// generator 的参数与函数体中设置；普通函数、箭头函数的体清除它。
   const YIELD: Self = Self(1 << 7);
   /// `new.target` 可以出现（ES2026 §16.1.1、§16.2.1 的早期错误不进入普通函数）：位于普通函数
   /// 或方法的参数与函数体内。箭头函数沿用外层的值（§15.3 箭头函数没有自己的 `new.target`）。
@@ -282,6 +283,8 @@ struct State {
   /// 最早一处可能成为参数内 `await` 的源码位置：AwaitExpression，或作名称的 `await`；没有时
   /// 为 `u32::MAX`。函数边界与箭头函数体内清空，cover 括号按段保存，见 [`Parser::record_await`]。
   await_offset: u32,
+  /// 与 `await_offset` 相同，记录最早一处 YieldExpression；没有时为 `u32::MAX`。
+  yield_offset: u32,
   /// 是否出现过可能产生声明冲突的语法：词法声明、带参数的 catch，或 Module 中的函数声明。
   /// 为假时所有声明名都是可以重复的 var 名，[`crate::semantic::check`] 无需遍历语法树。
   /// 不论 `CHECK` 与语言都记录，每处只是一次写入。新增词法声明类语法（class、import、
@@ -303,6 +306,7 @@ impl State {
       ambiguous_return_colon: u32::MAX,
       cover_error: CoverError::NONE,
       await_offset: u32::MAX,
+      yield_offset: u32::MAX,
       scope_rules: false,
       function_head: FunctionHead {
         name: None,

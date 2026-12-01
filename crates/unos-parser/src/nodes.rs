@@ -24,8 +24,8 @@ macro_rules! for_each_node {
       Program = 1 {
         statements: NodeRange,
       },
-      /// `function name (parameters) { body }`（ES2026 §15.2 FunctionDeclaration，§15.8
-      /// AsyncFunctionDeclaration）。`body` 是函数体的语句列表。
+      /// `function name (parameters) { body }`（ES2026 §15.2 FunctionDeclaration，§15.5、§15.6
+      /// generator 声明，§15.8 AsyncFunctionDeclaration）。`body` 是函数体的语句列表。
       FunctionDeclaration = 2 {
         name: NodeId,
         parameters: NodeRange,
@@ -214,8 +214,8 @@ macro_rules! for_each_node {
         body: NodeId,
         is_await: bool,
       },
-      /// `function name? (parameters) { body }`（ES2026 §15.2 FunctionExpression，§15.8
-      /// AsyncFunctionExpression）。`body` 是函数体的语句列表。
+      /// `function name? (parameters) { body }`（ES2026 §15.2 FunctionExpression，§15.5、§15.6
+      /// generator 表达式，§15.8 AsyncFunctionExpression）。`body` 是函数体的语句列表。
       FunctionExpression = 43 {
         name: Option<NodeId>,
         parameters: NodeRange,
@@ -295,6 +295,12 @@ macro_rules! for_each_node {
       /// 函数与 async 箭头函数的参数和函数体，以及 Module 顶层。
       AwaitExpression = 57 {
         argument: NodeId,
+      },
+      /// `yield`、`yield argument` 与 `yield* argument`（ES2026 §15.5 YieldExpression），只出现在
+      /// generator 的参数与函数体中。`delegate` 表示 `yield*`，此时总有 `argument`。
+      YieldExpression = 58 {
+        argument: Option<NodeId>,
+        delegate: bool,
       },
     }
   };

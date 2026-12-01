@@ -155,6 +155,9 @@ pub enum ParseErrorKind {
   /// 参数中含 AwaitExpression，或 async 箭头函数的参数含 `await`（ES2026 §15.8.1、§15.3.1、
   /// §15.9.1；async 箭头头在 `[+Await]` 中重新解析，`await` 不能作名称）；位置是这个 `await`。
   AwaitInParameters,
+  /// 参数中含 YieldExpression：generator 的参数（ES2026 §15.5.1、§15.6.1、§15.4.1），或
+  /// `[+Yield]` 中箭头函数的参数（§15.3.1、§15.9.1）；位置是这个 `yield`。
+  YieldInParameters,
   /// 箭头函数的 `=>` 之前换行（ES2026 §15.3、§15.9 的 `[no LineTerminator here]`；tsc checker
   /// `checkGrammarArrowFunction` 的 TS1200）；位置是 `=>`。
   LineTerminatorBeforeArrow,
@@ -346,6 +349,9 @@ impl fmt::Display for ParseErrorKind {
       Self::ForAwaitWithoutOf => f.write_str("'for await' is only valid with a 'for...of' head"),
       Self::AwaitInParameters => {
         f.write_str("'await' is not allowed in the parameters of an async function or arrow")
+      }
+      Self::YieldInParameters => {
+        f.write_str("'yield' expressions are not allowed in parameters")
       }
       Self::LineTerminatorBeforeArrow => f.write_str("line terminator not permitted before arrow"),
       Self::InvalidArrowParameter => f.write_str("invalid arrow function parameter"),

@@ -10,6 +10,7 @@ mod early_errors;
 mod expressions;
 mod for_statement;
 mod functions;
+mod generators;
 mod identifiers;
 mod js_wire;
 mod labels;

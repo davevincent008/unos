@@ -568,20 +568,7 @@ fn methods_and_accessors() {
 
 #[test]
 fn object_literal_forms_waiting_for_other_features() {
-  // ES2026 §15.5 GeneratorMethod、§15.6 AsyncGeneratorMethod；TypeScript 方法的类型参数与返回类型。
-  for language in BOTH {
-    for (source, needle) in [("x = { *a() {} };", "*"), ("x = { async *a() {} };", "*")] {
-      let error = parse_error(source, options(language));
-      assert_eq!(
-        (error.offset, error.kind),
-        (
-          at(source, needle),
-          ParseErrorKind::Unsupported(UnsupportedSyntax::Generator)
-        ),
-        "{source:?}"
-      );
-    }
-  }
+  // TypeScript 方法的类型参数与返回类型。
   let typescript = options(Language::TypeScript);
   for (source, needle, syntax) in [
     ("x = { a<T>() {} };", "<", UnsupportedSyntax::TypeParameters),

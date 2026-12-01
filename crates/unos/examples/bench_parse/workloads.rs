@@ -130,6 +130,14 @@ pub fn build_workloads() -> Vec<Workload> {
       )
     })
     .collect();
+  // generator 与 YieldExpression：`yield` 在赋值层识别，操作数是否存在取决于下一个 token；
+  // 参数默认值中的箭头函数经过 cover 括号的参数记录段，generator 方法走对象字面量的 `*` 分支。
+  // TypeScript 用同一输入对照。
+  let generators = concat!(
+    "function* g(a, b = (c) => c) { yield; yield a; const d = yield* g(a, b); return yield d + 1; }\n",
+    "var o = { *m(x) { while (x) x = yield x; }, async *n() { yield await this; } }, h = function* () {};\n",
+  )
+  .repeat(10_000);
   vec![
     Workload {
       name: "arithmetic-js",
@@ -343,6 +351,16 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "new-this-ts",
       source: constructors,
+      options: typescript,
+    },
+    Workload {
+      name: "generators-js",
+      source: generators.clone(),
+      options: javascript,
+    },
+    Workload {
+      name: "generators-ts",
+      source: generators,
       options: typescript,
     },
     Workload {

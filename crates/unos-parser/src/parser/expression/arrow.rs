@@ -21,8 +21,9 @@ use crate::parser::{
 
 /// [`Parser::cover_operand`] 的结果。
 pub(super) enum Operand {
-  /// 完整的箭头函数：之后只能接逗号（见 [`Parser::after_arrow`]）。
-  Arrow(NodeId),
+  /// 完整的 AssignmentExpression：箭头函数或 YieldExpression，之后只能接逗号（见
+  /// [`Parser::after_arrow`]）。
+  Complete(NodeId),
   /// cover 没有成为箭头函数：括号表达式或 `async (…)` 调用，已接上成员、调用和后缀更新，
   /// 交给二元运算链继续。
   Expression(NodeId),
@@ -39,12 +40,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     match self.state.current_token.kind {
       TokenKind::LParen => self.parenthesized_or_arrow(flags),
       TokenKind::Ident if self.at_contextual(Contextual::Async) => self.async_operand(flags),
+      // YieldExpression 也只在 AssignmentExpression 层（ES2026 §13.15），同样不能作运算符的
+      // 操作数。不在赋值层时 `[+Yield]` 中的 `yield` 按名称校验报保留字。
+      TokenKind::Yield if self.state.context.contains(Context::YIELD) => {
+        self.yield_expression(flags).map(Operand::Complete)
+      }
       _ => Ok(Operand::NotCover),
     }
   }
 
-  /// 箭头函数之后：箭头函数不能作运算符、后缀、条件或赋值的操作数（ES2026 §13.15），
-  /// 只有下限为 0 时还能接逗号。`x => {}(1)` 因此由调用方在 `(` 处报错；`(` 之前换行时
+  /// 箭头函数或 YieldExpression 之后：它们不能作运算符、后缀、条件或赋值的操作数（ES2026
+  /// §13.15），只有下限为 0 时还能接逗号。`x => {}(1)` 因此由调用方在 `(` 处报错；`(` 之前换行时
   /// 按 ASI 成为两条语句。
   pub(super) fn after_arrow(
     &mut self,
@@ -60,10 +66,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 赋值层的 `( … )`：括号表达式，或箭头函数的参数列表。
   fn parenthesized_or_arrow(&mut self, flags: ExpressionFlags) -> Result<Operand, ParseError> {
-    self.with_await_segment(|parser| parser.parenthesized_or_arrow_segment(flags))
+    self.with_parameter_segment(|parser| parser.parenthesized_or_arrow_segment(flags))
   }
 
-  /// [`Self::parenthesized_or_arrow`] 在独立的 `await` 记录段中的部分。
+  /// [`Self::parenthesized_or_arrow`] 在独立的参数记录段中的部分。
   fn parenthesized_or_arrow_segment(
     &mut self,
     flags: ExpressionFlags,
@@ -74,7 +80,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if arrow_only || self.state.current_token.kind == TokenKind::Arrow {
       let context = self.state.context;
       let arrow = self.arrow_function(start, top, FunctionFlags::NONE, context, true, flags)?;
-      return Ok(Operand::Arrow(arrow));
+      return Ok(Operand::Complete(arrow));
     }
     if self.state.current_token.kind == TokenKind::Colon && self.is_ts() {
       self.return_type_colon(top, flags)?;
@@ -207,7 +213,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           .next()
           .is_ok_and(|arrow| arrow.kind == TokenKind::Arrow && !arrow.line_break_before)
       {
-        return self.async_simple_arrow(flags).map(Operand::Arrow);
+        return self.async_simple_arrow(flags).map(Operand::Complete);
       }
     }
     Ok(Operand::NotCover)
@@ -241,10 +247,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 因此不会留下没人引用的节点。TypeScript 中能直接判定为箭头参数的写法报尚未支持，规则与
   /// [`Self::cover_items`] 相同。
   fn async_call_or_arrow(&mut self, flags: ExpressionFlags) -> Result<Operand, ParseError> {
-    self.with_await_segment(|parser| parser.async_call_or_arrow_segment(flags))
+    self.with_parameter_segment(|parser| parser.async_call_or_arrow_segment(flags))
   }
 
-  /// [`Self::async_call_or_arrow`] 在独立的 `await` 记录段中的部分。
+  /// [`Self::async_call_or_arrow`] 在独立的参数记录段中的部分。
   fn async_call_or_arrow_segment(&mut self, flags: ExpressionFlags) -> Result<Operand, ParseError> {
     let callee_span = self.state.current_token.span;
     self.advance()?;
@@ -294,7 +300,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         true,
         flags,
       )?;
-      return Ok(Operand::Arrow(arrow));
+      return Ok(Operand::Complete(arrow));
     }
     if self.state.current_token.kind == TokenKind::Colon && self.is_ts() {
       self.return_type_colon(top, flags)?;
@@ -357,7 +363,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 把 `scratch.list[top..]` 改作参数，解析 `=>` 和函数体，返回箭头函数节点。当前 token
-  /// 应为 `=>`；`parameter_context` 是校验参数名的上下文；`cover` 表示参数来自在独立 `await`
+  /// 应为 `=>`；`parameter_context` 是校验参数名的上下文；`cover` 表示参数来自在独立参数
   /// 记录段中解析的 cover 括号。
   ///
   /// - `=>` 之前不能换行（ES2026 §15.3、§15.9；tsc 的 TS1200）。
@@ -384,18 +390,21 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Err(self.error(ParseErrorKind::LineTerminatorBeforeArrow));
     }
     self.arrow_parameters(top, parameter_context)?;
-    // 参数中的 `await`，见 `record_await`。只有 cover 括号（`( … )`、`async ( … )`）在独立的
-    // 记录段中解析，`x =>` 与 `async x =>` 的参数名已在 `arrow_parameters` 或解析名称时校验。
+    // 参数中的 `await` 与 `yield`，见 `record_await`。只有 cover 括号（`( … )`、`async ( … )`）
+    // 在独立的记录段中解析，`x =>` 与 `async x =>` 的参数名已在 `arrow_parameters` 或解析名称时
+    // 校验。
     // - async 箭头（ES2026 §15.9.1）：实参已在外层上下文中解析，改按 `[+Await]` 重新解析时，
     //   任何 AwaitExpression 或作名称的 `await` 都是错误，包括嵌套箭头参数中的 `await`。tsc
     //   同样在 await 上下文中解析这些参数（嵌套箭头沿用该上下文）。
     // - `[+Await]` 中的普通箭头（§15.3.1）：参数不能含 AwaitExpression；那里 `await` 不能作
     //   名称，记录只可能来自 AwaitExpression。
-    if cover
-      && self.state.await_offset != u32::MAX
-      && (function_flags.is_async() || parameter_context.contains(Context::AWAIT))
-    {
-      return Err(self.await_in_parameters());
+    // - `[+Yield]` 中的箭头（§15.3.1、§15.9.1）：参数不能含 YieldExpression。只有那里才有
+    //   YieldExpression，`yield` 名称不受限（ArrowParameters 沿用外层的 `[Yield]`）。
+    if cover {
+      self.check_parameter_marks(
+        function_flags.is_async() || parameter_context.contains(Context::AWAIT),
+        parameter_context.contains(Context::YIELD),
+      )?;
     }
     self.resolve_cover_errors(start);
     self.advance()?;
@@ -418,12 +427,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         context = context.with(Context::AWAIT);
       }
       // 箭头函数体不是参数的一部分（ES2026 §8.5.1 Contains 不进入 ConciseBody 查找
-      // AwaitExpression），体内的记录丢弃；`{ … }` 体由函数边界处理。
-      let await_offset = std::mem::replace(&mut self.state.await_offset, u32::MAX);
+      // AwaitExpression 与 YieldExpression），体内的记录丢弃；`{ … }` 体由函数边界处理。
+      let marks = self.take_parameter_marks();
       let body = self.with_context(context, |parser| {
         parser.expression_bp(ASSIGNMENT_BINDING_POWER, flags.right_edge())
       });
-      self.state.await_offset = await_offset;
+      self.restore_parameter_marks(marks);
       body?
     };
     Ok(self.finish(

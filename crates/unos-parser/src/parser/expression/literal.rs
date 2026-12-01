@@ -310,7 +310,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// PropertyDefinition（ES2026 §13.2.5）：`...` 展开、`key: value`、简写、CoverInitializedName
-  /// `key = value`，以及方法、`async` 方法、getter 和 setter。generator 方法尚未支持。
+  /// `key = value`，以及方法、`async` 方法、generator 方法（`*m() {}`、`async *m() {}`，ES2026
+  /// §15.5 GeneratorMethod、§15.6 AsyncGeneratorMethod）、getter 和 setter。
   fn property_definition(&mut self, proto_seen: &mut bool) -> Result<NodeId, ParseError> {
     let start = self.state.current_token.span.start;
     match self.state.current_token.kind {
@@ -319,7 +320,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         let argument = self.assignment_expression()?;
         return Ok(self.finish(start, NodeData::SpreadElement { argument }));
       }
-      TokenKind::Star => return Err(self.unsupported(UnsupportedSyntax::Generator)),
+      TokenKind::Star => {
+        self.advance()?;
+        let (key, computed) = self.property_key()?;
+        return self.method_property(
+          start,
+          key,
+          computed,
+          PropertyKind::Method,
+          FunctionFlags::GENERATOR,
+        );
+      }
       TokenKind::Ident => {
         let word = self.state.current_token.contextual;
         if matches!(word, Contextual::Get | Contextual::Set | Contextual::Async) {
@@ -333,14 +344,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
             _ => Self::starts_property_name(next.kind),
           };
           if modifier {
-            let (kind, flags) = match word {
+            let (kind, mut flags) = match word {
               Contextual::Get => (PropertyKind::Get, FunctionFlags::NONE),
               Contextual::Set => (PropertyKind::Set, FunctionFlags::NONE),
               _ => (PropertyKind::Method, FunctionFlags::ASYNC),
             };
             self.advance()?;
+            // 只有 `async` 之后可以是 `*`：`get`、`set` 之后的 `*` 不开始属性名，上面已按普通
+            // 属性名处理。
             if self.state.current_token.kind == TokenKind::Star {
-              return Err(self.unsupported(UnsupportedSyntax::Generator));
+              self.advance()?;
+              flags = flags.with(FunctionFlags::GENERATOR);
             }
             let (key, computed) = self.property_key()?;
             return self.method_property(start, key, computed, kind, flags);

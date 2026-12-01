@@ -121,6 +121,7 @@ const ENUMS = Object.freeze({
 const FLAGS = Object.freeze({
     FunctionFlags: Object.freeze([
         [1, "async"],
+        [2, "generator"],
     ]),
 });
 // LAYOUT[tag] = [name, ...fields]; each field is [name, kind] where kind is "node",
@@ -185,6 +186,7 @@ const LAYOUT = Object.freeze({
     55: ["NewExpression", ["callee", "node"], ["arguments", "list"]],
     56: ["NewTarget"],
     57: ["AwaitExpression", ["argument", "node"]],
+    58: ["YieldExpression", ["argument", "node?"], ["delegate", "bool"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

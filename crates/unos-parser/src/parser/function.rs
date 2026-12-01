@@ -18,20 +18,20 @@ pub(super) struct FunctionHead {
 }
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
-  /// ES2026 §15.2 FunctionDeclaration 与 §15.8 AsyncFunctionDeclaration。当前 token 是
-  /// `function`，`start` 是声明的起点（`async` 或 `function`）。
+  /// ES2026 §15.2 FunctionDeclaration、§15.5 GeneratorDeclaration、§15.6
+  /// AsyncGeneratorDeclaration 与 §15.8 AsyncFunctionDeclaration。当前 token 是 `function`，
+  /// `start` 是声明的起点（`async` 或 `function`），`flags` 只含 `async`，`*` 在这里读取。
   ///
   /// 名称是 `BindingIdentifier[?Yield, ?Await]`，按外层上下文校验：Script 顶层的
-  /// `async function await() {}` 合法；参数与函数体在函数内的上下文中解析，async 时为 `[+Await]`。
+  /// `async function await() {}`、`function* yield() {}` 合法；参数与函数体在函数内的上下文中
+  /// 解析，async 时为 `[+Await]`，generator 时为 `[+Yield]`。
   pub(super) fn function_declaration(
     &mut self,
     start: u32,
     flags: FunctionFlags,
   ) -> Result<NodeId, ParseError> {
     self.expect(TokenKind::Function)?;
-    if self.state.current_token.kind == TokenKind::Star {
-      return Err(self.unsupported(UnsupportedSyntax::Generator));
-    }
+    let flags = self.generator_star(flags)?;
     // 函数名属于外层作用域，按外层的名称规则校验；参数和函数体在函数内的规则下解析。
     let name = self.identifier(NameRole::Binding)?;
     // 顶层函数声明在 Script 中按 var 名处理（ES2026 §16.1.1 的 TopLevelVarDeclaredNames），
@@ -57,21 +57,21 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ))
   }
 
-  /// ES2026 §15.2 FunctionExpression 与 §15.8 AsyncFunctionExpression。当前 token 是 `function`，
-  /// `start` 是表达式的起点（`async` 或 `function`）。
+  /// ES2026 §15.2 FunctionExpression、§15.5 GeneratorExpression、§15.6
+  /// AsyncGeneratorExpression 与 §15.8 AsyncFunctionExpression。当前 token 是 `function`，
+  /// `start` 是表达式的起点（`async` 或 `function`），`flags` 只含 `async`，`*` 在这里读取。
   ///
   /// 名称只在函数自身的作用域中绑定，不声明到外层；它按函数内的上下文校验：普通函数表达式的
   /// 名称是 `BindingIdentifier[~Yield, ~Await]`，async 函数表达式的是 `[~Yield, +Await]`，
-  /// 所以 `(function await() {})` 在 Script 中合法，`(async function await() {})` 不合法。
+  /// generator 表达式的是 `[+Yield, ~Await]`，所以 `(function await() {})` 在 Script 中合法，
+  /// `(async function await() {})`、`(function* yield() {})` 不合法。
   pub(super) fn function_expression(
     &mut self,
     start: u32,
     flags: FunctionFlags,
   ) -> Result<NodeId, ParseError> {
     self.expect(TokenKind::Function)?;
-    if self.state.current_token.kind == TokenKind::Star {
-      return Err(self.unsupported(UnsupportedSyntax::Generator));
-    }
+    let flags = self.generator_star(flags)?;
     let (name, parameters, body) = self.in_function(flags, |parser| {
       let name = if is_name_token(parser.state.current_token.kind) {
         Some(parser.identifier(NameRole::Binding)?)
@@ -96,8 +96,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ))
   }
 
+  /// `function` 之后可选的 `*`：有时消费它，并在 `flags` 中加上 generator。
+  #[inline]
+  fn generator_star(&mut self, flags: FunctionFlags) -> Result<FunctionFlags, ParseError> {
+    if self.state.current_token.kind != TokenKind::Star {
+      return Ok(flags);
+    }
+    self.advance()?;
+    Ok(flags.with(FunctionFlags::GENERATOR))
+  }
+
   /// 在函数的名称规则下运行 `parse`，结束后恢复外层规则。`flags` 含 `async` 时函数体在
-  /// `[Await]` 中（ES2026 §15.8 AsyncFunctionBody、§15.9 AsyncConciseBody）。
+  /// `[Await]` 中（ES2026 §15.8 AsyncFunctionBody、§15.9 AsyncConciseBody），含 generator 时在
+  /// `[Yield]` 中（§15.5 GeneratorBody、§15.6 AsyncGeneratorBody）。
   pub(super) fn in_function<T>(
     &mut self,
     flags: FunctionFlags,
@@ -129,7 +140,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     // 函数边界只保留严格模式与 JavaScript Module 两位，再设置 FUNCTION：
     // - `break`、`continue` 不能跨越函数边界（ES2026 §14.8.1、§14.9.1 的
     //   ContainsUndefinedContinueTarget / ContainsUndefinedBreakTarget 不进入函数体）。
-    // - 参数与函数体回到 `[+In]`；普通函数不在 `[Await]`、`[Yield]` 中。JavaScript Module 中
+    // - 参数与函数体回到 `[+In]`；普通函数不在 `[Await]`、`[Yield]` 中，async 与 generator
+    //   分别设置这两位。JavaScript Module 中
     //   `await` 仍是保留字（`Context::MODULE`），TypeScript 的函数内可以用作名称。
     // - 外层的标签不参与 §14.13.1 ContainsDuplicateLabels 的检查。
     let mut inner = self
@@ -141,13 +153,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if flags.is_async() {
       inner = inner.with(Context::AWAIT);
     }
+    if flags.is_generator() {
+      inner = inner.with(Context::YIELD);
+    }
     let label_base = std::mem::replace(&mut self.state.label_base, self.scratch.labels.len());
-    // Contains 不进入非箭头函数（ES2026 §8.5.1），函数内的 `await` 与外层的参数无关；箭头函数
-    // 体同样不是箭头参数的一部分。见 [`Parser::record_await`]。
-    let await_offset = std::mem::replace(&mut self.state.await_offset, u32::MAX);
+    // Contains 不进入非箭头函数（ES2026 §8.5.1），函数内的 `await`、`yield` 与外层的参数无关；
+    // 箭头函数体同样不是箭头参数的一部分。见 [`Parser::record_await`]。
+    let marks = self.take_parameter_marks();
     let result = self.with_context(inner, parse);
     self.state.label_base = label_base;
-    self.state.await_offset = await_offset;
+    self.restore_parameter_marks(marks);
     result
   }
 
@@ -185,11 +200,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
     }
     self.expect(TokenKind::RParen)?;
-    // ES2026 §15.8.1、§15.4.1（AsyncMethod）：async 函数的参数不能含 AwaitExpression。参数在
-    // `[+Await]` 中解析，`await` 不能作名称，记录只可能来自 AwaitExpression。函数边界已清空记录。
-    if self.state.await_offset != u32::MAX && self.state.context.contains(Context::AWAIT) {
-      return Err(self.await_in_parameters());
-    }
+    // ES2026 §15.8.1、§15.4.1（AsyncMethod、GeneratorMethod、AsyncGeneratorMethod）、§15.5.1、
+    // §15.6.1：async 函数的参数不能含 AwaitExpression，generator 的参数不能含 YieldExpression。
+    // 参数在 `[+Await]`/`[+Yield]` 中解析，`await`/`yield` 不能作名称，记录只可能来自表达式；
+    // 函数边界已清空记录。tsc 在 `checkGrammarAwaitOrAwaitUsing`、`checkGrammarYieldExpression`
+    // 中报告（TS2524、TS2523）。
+    let context = self.state.context;
+    self.check_parameter_marks(
+      context.contains(Context::AWAIT),
+      context.contains(Context::YIELD),
+    )?;
     // ES2026 §15.1.1：非简单参数列表（§15.1.3 IsSimpleParameterList）总是不能重名，严格模式
     // 与 UniqueFormalParameters 也不能。TypeScript 的重名是 binder 的 TS2300，不是语法诊断。
     if !typescript {
@@ -223,7 +243,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     Ok((parameters, body))
   }
 
-  /// 记录一处 AwaitExpression 或作名称的 `await`，只保留最早的一处。
+  /// 记录一处 AwaitExpression 或作名称的 `await`，只保留最早的一处。YieldExpression 另有记录
+  /// （[`Self::record_yield`]），规则相同，只是 `yield` 名称不受限。
   ///
   /// 参数是否含 `await` 要等参数确定后才知道：箭头函数的参数先按表达式解析（cover grammar），
   /// 看到 `=>` 才改作参数。记录随解析推进，在以下位置查询：
@@ -233,7 +254,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - 箭头函数改写参数时：async 箭头头在 `[+Await]` 中重新解析（§15.9.1），任何 `await`
   ///   都是错误，包括嵌套箭头参数中的 `await` 名称；`[+Await]` 中的普通箭头参数不能含
   ///   AwaitExpression（§15.3.1）。cover 括号进入时保存外层记录、结束时并回，见
-  ///   [`Self::with_await_segment`]。
+  ///   [`Self::with_parameter_segment`]。
   ///
   /// Contains 不进入非箭头函数，箭头函数体也不是参数的一部分，这两处都在进入时清空、退出时恢复。
   #[inline]
@@ -241,25 +262,80 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.state.await_offset = self.state.await_offset.min(offset);
   }
 
-  /// 在独立的 `await` 记录段中运行 `parse`：开始时清空记录，结束后与外层记录合并（保留较早
-  /// 的一处）。`parse` 结束时的记录覆盖了这段源码中的全部 `await`。
+  /// 记录一处 YieldExpression，只保留最早的一处。在 generator 参数之后（§15.5.1、§15.6.1）与
+  /// `[+Yield]` 中的箭头函数改写参数时（§15.3.1、§15.9.1）查询，其余同 [`Self::record_await`]。
   #[inline]
-  pub(super) fn with_await_segment<T>(
+  pub(super) fn record_yield(&mut self, offset: u32) {
+    self.state.yield_offset = self.state.yield_offset.min(offset);
+  }
+
+  /// 取出 `await` 与 `yield` 的记录，置为没有。
+  #[inline]
+  pub(super) fn take_parameter_marks(&mut self) -> (u32, u32) {
+    (
+      std::mem::replace(&mut self.state.await_offset, u32::MAX),
+      std::mem::replace(&mut self.state.yield_offset, u32::MAX),
+    )
+  }
+
+  /// 恢复 [`Self::take_parameter_marks`] 取出的记录，丢弃当前的记录。
+  #[inline]
+  pub(super) fn restore_parameter_marks(&mut self, (await_offset, yield_offset): (u32, u32)) {
+    self.state.await_offset = await_offset;
+    self.state.yield_offset = yield_offset;
+  }
+
+  /// 在独立的记录段中运行 `parse`：开始时清空 `await` 与 `yield` 的记录，结束后与外层记录合并
+  /// （保留较早的一处）。`parse` 结束时的记录覆盖了这段源码中的全部 `await` 与 `yield`。
+  #[inline]
+  pub(super) fn with_parameter_segment<T>(
     &mut self,
     parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
   ) -> Result<T, ParseError> {
-    let outer = std::mem::replace(&mut self.state.await_offset, u32::MAX);
+    let (await_offset, yield_offset) = self.take_parameter_marks();
     let result = parse(self);
-    self.record_await(outer);
+    self.record_await(await_offset);
+    self.record_yield(yield_offset);
     result
   }
 
-  /// 参数中的 `await` 已确定是早期错误，位置是记录的最早一处。
+  /// 当前记录中有适用的 `await`（`check_await`）或 `yield`（`check_yield`）时报告源码中较早的
+  /// 一处。没有记录时只多两次比较。
+  #[inline]
+  pub(super) fn check_parameter_marks(
+    &self,
+    check_await: bool,
+    check_yield: bool,
+  ) -> Result<(), ParseError> {
+    let await_offset = if check_await {
+      self.state.await_offset
+    } else {
+      u32::MAX
+    };
+    let yield_offset = if check_yield {
+      self.state.yield_offset
+    } else {
+      u32::MAX
+    };
+    if await_offset == u32::MAX && yield_offset == u32::MAX {
+      return Ok(());
+    }
+    Err(Self::parameter_mark_error(await_offset, yield_offset))
+  }
+
+  /// 参数中的 `await` 或 `yield` 已确定是早期错误，位置是较早的一处。
   #[cold]
-  pub(super) fn await_in_parameters(&self) -> ParseError {
-    ParseError {
-      offset: self.state.await_offset as usize,
-      kind: ParseErrorKind::AwaitInParameters,
+  fn parameter_mark_error(await_offset: u32, yield_offset: u32) -> ParseError {
+    if await_offset < yield_offset {
+      ParseError {
+        offset: await_offset as usize,
+        kind: ParseErrorKind::AwaitInParameters,
+      }
+    } else {
+      ParseError {
+        offset: yield_offset as usize,
+        kind: ParseErrorKind::YieldInParameters,
+      }
     }
   }
 

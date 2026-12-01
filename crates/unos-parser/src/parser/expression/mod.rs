@@ -207,7 +207,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let mut left = 'operand: {
       if min_bp <= ASSIGNMENT_BINDING_POWER {
         match self.cover_operand(flags)? {
-          Operand::Arrow(arrow) => return self.after_arrow(arrow, min_bp, flags),
+          Operand::Complete(expression) => return self.after_arrow(expression, min_bp, flags),
           Operand::Expression(expression) => break 'operand expression,
           Operand::NotCover => {}
         }
@@ -531,6 +531,75 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.advance()?;
     let argument = self.expression_bp(PREFIX_BINDING_POWER, ExpressionFlags::NONE)?;
     Ok(self.finish(start, NodeData::AwaitExpression { argument }))
+  }
+
+  /// YieldExpression（ES2026 §15.5），只在 `[+Yield]` 的赋值层调用，当前 token 是 `yield`：
+  ///
+  /// - `yield`、`yield AssignmentExpression`、`yield* AssignmentExpression`，`yield` 与操作数
+  ///   或 `*` 之间不能换行；
+  /// - 同一行的下一个 token 能开始表达式时就是操作数，否则没有操作数（如 `yield)`、`yield;`、
+  ///   `yield ? a : b` 中的 `?`）。与 tsc `parser.go` 的 `parseYieldExpression` 相同；tsc 的
+  ///   `isStartOfExpression` 还把二元运算符算作开始，那些写法两边都是语法错误，只是报错位置
+  ///   不同。
+  ///
+  /// 操作数沿用外层的 `[In]` 与调用方的 `COLON_FOLLOWS`：它位于表达式的右边缘。参数中的
+  /// YieldExpression 由 [`Self::record_yield`] 的记录报错。
+  pub(super) fn yield_expression(&mut self, flags: ExpressionFlags) -> Result<NodeId, ParseError> {
+    let start = self.state.current_token.span.start;
+    self.record_yield(start);
+    self.advance()?;
+    let token = self.state.current_token;
+    let (argument, delegate) = if token.line_break_before {
+      (None, false)
+    } else if token.kind == TokenKind::Star {
+      self.advance()?;
+      let argument = self.expression_bp(ASSIGNMENT_BINDING_POWER, flags.right_edge())?;
+      (Some(argument), true)
+    } else if self.starts_expression(token.kind) {
+      let argument = self.expression_bp(ASSIGNMENT_BINDING_POWER, flags.right_edge())?;
+      (Some(argument), false)
+    } else {
+      (None, false)
+    };
+    Ok(self.finish(start, NodeData::YieldExpression { argument, delegate }))
+  }
+
+  /// `kind` 能否开始表达式（ES2026 §13 各表达式的首个 token；tsc `parser.go` 的
+  /// `isStartOfExpression` 去掉为容错而算入的二元运算符）。名称 token 中只有非保留字与能开始
+  /// 表达式的关键字；TypeScript 中 `<` 还能开始类型断言与泛型箭头。
+  fn starts_expression(&self, kind: TokenKind) -> bool {
+    match kind {
+      TokenKind::Ident
+      | TokenKind::String
+      | TokenKind::Number
+      | TokenKind::LParen
+      | TokenKind::LBracket
+      | TokenKind::LBrace
+      | TokenKind::Plus
+      | TokenKind::Minus
+      | TokenKind::Bang
+      | TokenKind::Tilde
+      | TokenKind::PlusPlus
+      | TokenKind::MinusMinus
+      | TokenKind::Slash
+      | TokenKind::SlashEqual
+      | TokenKind::Await
+      | TokenKind::Yield
+      | TokenKind::Class
+      | TokenKind::Delete
+      | TokenKind::False
+      | TokenKind::Function
+      | TokenKind::Import
+      | TokenKind::New
+      | TokenKind::Null
+      | TokenKind::Super
+      | TokenKind::This
+      | TokenKind::True
+      | TokenKind::Typeof
+      | TokenKind::Void => true,
+      TokenKind::Less => self.is_ts(),
+      _ => false,
+    }
   }
 
   /// 严格代码中 `delete` 的操作数不能是标识符引用，只在严格代码中调用。
