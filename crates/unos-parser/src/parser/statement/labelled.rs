@@ -1,6 +1,6 @@
 use super::{Label, StatementPosition};
 use crate::ast::{NodeData, NodeId, Span};
-use crate::parser::{NameRole, ParseError, ParseErrorKind, Parser, TokenKind};
+use crate::parser::{ParseError, ParseErrorKind, Parser, TokenKind};
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ES2026 §14.13 LabelledStatement：`LabelIdentifier : LabelledItem`。
@@ -50,7 +50,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         break;
       }
       // LabelIdentifier 的名称规则与 IdentifierReference 相同（ES2026 §13.1.1）。
-      label = self.identifier(NameRole::Reference)?;
+      label = self.label_identifier()?;
     }
     if self.is_ts() && self.at_labelled_declaration()? {
       return Err(ParseError {

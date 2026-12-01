@@ -724,7 +724,8 @@ fn javascript_reads_every_wire_tag() {
   // `with` is a syntax error in strict code, so it lives in a separate sloppy JavaScript Script,
   // together with function expressions and arrow functions (both bodies and both flag values),
   // object and array literals, assignment patterns, `this`, `new` and `new.target`, and an
-  // async function declaration with `for await` and `await`, and a generator with `yield`.
+  // async function declaration with `for await` and `await`, a generator with `yield`, and class
+  // declarations and expressions with methods and fields.
   let sloppy_source = concat!(
     "with (shape) area();\n",
     "var f = function named(a) { return async x => x; }, g = async function () {}, h = () => {};\n",
@@ -733,6 +734,8 @@ fn javascript_reads_every_wire_tag() {
     "function C() { this.c = new.target; new new C(this); }\n",
     "async function A(x) { for await (x of l) await x; }\n",
     "function* G() { yield; yield* G(); }\n",
+    "class K extends C { constructor(a) { super(a); } static *m() {} get [p]() { return super.p; } x = 1; static y }\n",
+    "var k = class {};\n",
   );
   let arena = Bump::new();
   let ast = parse(source, &arena).unwrap();
@@ -898,6 +901,45 @@ fn javascript_reads_every_wire_tag() {
       "        YieldExpression(true)\n",
       "          CallExpression\n",
       "            Identifier(\"G\")\n",
+      "  ClassDeclaration\n",
+      "    Identifier(\"K\")\n",
+      "    super_class:\n",
+      "      Identifier(\"C\")\n",
+      "    body:\n",
+      "      MethodDefinition(constructor, none)\n",
+      "        Identifier(\"constructor\")\n",
+      "        FunctionExpression(none)\n",
+      "          parameters:\n",
+      "            Identifier(\"a\")\n",
+      "          body:\n",
+      "            ExpressionStatement\n",
+      "              CallExpression\n",
+      "                Super\n",
+      "                Identifier(\"a\")\n",
+      "      MethodDefinition(method, static)\n",
+      "        Identifier(\"m\")\n",
+      "        FunctionExpression(generator)\n",
+      "          parameters:\n",
+      "          body:\n",
+      "      MethodDefinition(get, computed)\n",
+      "        Identifier(\"p\")\n",
+      "        FunctionExpression(none)\n",
+      "          parameters:\n",
+      "          body:\n",
+      "            ReturnStatement\n",
+      "              StaticMemberExpression\n",
+      "                Super\n",
+      "                Identifier(\"p\")\n",
+      "      PropertyDefinition(none)\n",
+      "        Identifier(\"x\")\n",
+      "        NumberLiteral(1)\n",
+      "      PropertyDefinition(static)\n",
+      "        Identifier(\"y\")\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"k\")\n",
+      "      ClassExpression\n",
+      "        body:\n",
     )
   );
 

@@ -3,7 +3,7 @@ use super::{
   is_name_token,
 };
 use crate::ast::{FunctionFlags, NodeData, NodeId, TextRef, VariableKind};
-use crate::parser::identifier::Contextual;
+use crate::parser::identifier::{Contextual, decoded_name_is};
 
 mod declaration;
 mod for_statement;
@@ -155,8 +155,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         Err(self.unsupported_statement())
       }
       TokenKind::Const => self.variable_declaration(VariableKind::Const),
+      // class 声明可以出现在任何语句列表中（ES2026 §14 Declaration）。
+      TokenKind::Class => self.class_declaration(),
       // 尚未支持的声明。必须先于表达式语句：表达式会把关键字当成保留字名称，报告确定的语法错误。
-      TokenKind::Class | TokenKind::Function => Err(self.unsupported_statement()),
+      TokenKind::Function => Err(self.unsupported_statement()),
       _ => self.statement(StatementPosition::ListItem),
     }
   }
@@ -179,7 +181,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       // `:` 开始。直接按 LabelIdentifier 校验名称，Module 中的 `await: ;` 因此报保留字，而不是
       // 由表达式解析报 top-level await 尚未支持。
       TokenKind::Yield | TokenKind::Await if self.peek_token()?.kind == TokenKind::Colon => {
-        let label = self.identifier(NameRole::Reference)?;
+        let label = self.label_identifier()?;
         self.labelled_statement(label, position)
       }
       TokenKind::Semi => {
@@ -287,7 +289,39 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     } else if self.at_async_function()? {
       return Err(self.async_function_in_statement_position());
     }
+    // class 初始值与 static 块中，`arguments:` 是标签而不是 IdentifierReference，不受
+    // ContainsArguments 限制；表达式会把它按引用拒绝，所以先按标签解析。
+    if self.state.context.contains(Context::NO_ARGUMENTS) && self.at_arguments_label()? {
+      let label = self.label_identifier()?;
+      return self.labelled_statement(label, position);
+    }
     self.expression_statement(position)
+  }
+
+  /// LabelIdentifier（ES2026 §13.1.1）：名称规则与 IdentifierReference 相同，但不是引用，class
+  /// 初始值与 static 块中的 `arguments:`、`break arguments` 因此合法（§15.7.1 ContainsArguments
+  /// 只看 IdentifierReference）。不另设 `NameRole`：多一个变体会让热路径上的角色比较变慢。
+  pub(super) fn label_identifier(&mut self) -> Result<NodeId, ParseError> {
+    let context = self.state.context;
+    if context.contains(Context::NO_ARGUMENTS) {
+      return self.with_context(context.without(Context::NO_ARGUMENTS), |parser| {
+        parser.identifier(NameRole::Reference)
+      });
+    }
+    self.identifier(NameRole::Reference)
+  }
+
+  /// 当前标识符是否为 `arguments`（按解码后的名称）且后接 `:`。
+  #[cold]
+  fn at_arguments_label(&self) -> Result<bool, ParseError> {
+    let token = self.state.current_token;
+    let raw = self.ast.source_text(token.span);
+    let arguments = if token.contains_escape {
+      decoded_name_is(raw, "arguments")
+    } else {
+      raw == "arguments"
+    };
+    Ok(arguments && self.peek_token()?.kind == TokenKind::Colon)
   }
 
   /// 当前未转义的 `async` 之后是否在同一行紧跟 `function`（ES2026 §15.8 的
@@ -584,7 +618,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         token.kind,
         TokenKind::Ident | TokenKind::Yield | TokenKind::Await
       ) {
-      Some(self.identifier(NameRole::Reference)?)
+      Some(self.label_identifier()?)
     } else {
       None
     };
@@ -647,7 +681,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 能延续表达式的 token（运算符、`?`、`,`、赋值运算符等）已经被表达式解析消费；
   /// 尚未支持的延续由表达式解析或 lexer 报告，不会到达这里。
-  fn statement_semicolon(&mut self) -> Result<(), ParseError> {
+  pub(super) fn statement_semicolon(&mut self) -> Result<(), ParseError> {
     let token = self.state.current_token;
     if token.kind == TokenKind::Semi {
       return self.advance();

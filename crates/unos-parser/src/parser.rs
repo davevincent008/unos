@@ -1,3 +1,4 @@
+mod class;
 mod error;
 mod error_kind;
 mod expression;
@@ -20,7 +21,7 @@ pub use error::{ParseError, UnsupportedSyntax};
 pub use error_kind::ParseErrorKind;
 use function::FunctionHead;
 use identifier::{
-  Contextual, NameRole, decode_identifier_into, is_name_token, validate_name,
+  Contextual, NameRole, arguments_allowed, decode_identifier_into, is_name_token, validate_name,
   validate_unescaped_ident,
 };
 use lexer::{Lexer, Token};
@@ -208,6 +209,26 @@ impl Context {
   /// `new.target` 可以出现（ES2026 §16.1.1、§16.2.1 的早期错误不进入普通函数）：位于普通函数
   /// 或方法的参数与函数体内。箭头函数沿用外层的值（§15.3 箭头函数没有自己的 `new.target`）。
   const NEW_TARGET: Self = Self(1 << 8);
+  /// 位于 class 字段的初始值中（ES2026 §15.7 FieldDefinition 的 Initializer），中间没有函数边界：
+  /// AwaitExpression 与 YieldExpression 尚未支持（[`UnsupportedSyntax::AwaitOrYieldInClassField`]）。
+  /// 普通函数与箭头函数的边界都清除它。
+  const CLASS_FIELD: Self = Self(1 << 9);
+  /// JavaScript：`arguments` 不能作 IdentifierReference（ES2026 §15.7.1 的 ContainsArguments，由
+  /// `validate_name` 的严格规则检查；class 代码总是严格）：
+  /// 位于 class 字段初始值或 static 块中，中间没有普通函数边界。箭头函数沿用外层的值（ContainsArguments
+  /// 进入箭头函数）。TypeScript 不设这一位：tsc 的 TS2815 来自 checker 的普通诊断。
+  const NO_ARGUMENTS: Self = Self(1 << 10);
+  /// JavaScript：`super.x`、`super[x]` 可以出现（ES2026 §13.3.7 SuperProperty）：位于对象或 class
+  /// 的方法、class 字段初始值或 static 块中，中间没有普通函数边界（§15.2.1、§16.1.1 的 Contains
+  /// SuperProperty 不进入方法）。箭头函数沿用外层的值。
+  const SUPER_PROPERTY: Self = Self(1 << 11);
+  /// JavaScript：`super(…)` 可以出现（ES2026 §15.7.1 HasDirectSuper）：位于派生类（有 `extends`）
+  /// 的 constructor 中，中间没有普通函数边界。箭头函数沿用外层的值。
+  const SUPER_CALL: Self = Self(1 << 12);
+  /// 箭头函数从外层沿用的位：箭头函数没有自己的 `new.target`、`arguments` 与 `super`（ES2026
+  /// §15.3；Contains 进入箭头函数查找 NewTarget、SuperProperty 与 SuperCall）。
+  const ARROW_INHERITED: Self =
+    Self(Self::NEW_TARGET.0 | Self::NO_ARGUMENTS.0 | Self::SUPER_PROPERTY.0 | Self::SUPER_CALL.0);
 
   /// 解析开始时顶层的上下文，由语言和目标符号决定。
   fn initial(options: ParseOptions) -> Self {
@@ -502,10 +523,13 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
       (text, checked)
     };
 
-    checked.map_err(|kind| ParseError {
-      offset: token.span.start as usize,
-      kind,
-    })?;
+    // `arguments` 引用的放行在出错路径上判断，见 `validate_unescaped_ident`。
+    if let Err(kind) = checked {
+      arguments_allowed(kind, self.state.context).map_err(|kind| ParseError {
+        offset: token.span.start as usize,
+        kind,
+      })?;
+    }
 
     self.advance()?;
 

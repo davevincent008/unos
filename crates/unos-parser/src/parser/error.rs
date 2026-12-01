@@ -61,6 +61,18 @@ pub enum UnsupportedSyntax {
   TypeArguments,
   /// TypeScript 的类型参数列表，如 `interface I<T>`、`function f<T>()`。
   TypeParameters,
+
+  /// TypeScript 的 class 成员形式：`public`、`readonly`、`declare`、`accessor` 等修饰符，名称后的
+  /// `?`、`!`，以及索引签名；字段是遇到的 token。
+  ClassMember(TokenKind),
+  /// TypeScript class 的 `implements` 子句。
+  Implements,
+  /// class 字段初始值中的 AwaitExpression 或 YieldExpression。ES2026 §15.7 的
+  /// `Initializer[+In, ?Yield, ?Await]` 沿用外层的文法参数，§15.7.1 也没有相应的早期错误；
+  /// tsc 的 `parsePropertyDeclaration` 则在 `[~Yield, ~Await]` 中解析初始值。规范意图待核对。
+  AwaitOrYieldInClassField,
+  /// class 的 static 初始化块 `static { … }`（ES2026 §15.7 ClassStaticBlock）。
+  ClassStaticBlock,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -114,6 +126,14 @@ impl fmt::Display for UnsupportedSyntax {
       Self::ConditionalType => f.write_str("conditional types are not supported yet"),
       Self::TypeArguments => f.write_str("type arguments are not supported yet"),
       Self::TypeParameters => f.write_str("type parameters are not supported yet"),
+      Self::ClassMember(found) => {
+        write!(f, "class members with {found} are not supported yet")
+      }
+      Self::Implements => f.write_str("'implements' clauses are not supported yet"),
+      Self::AwaitOrYieldInClassField => f.write_str(
+        "'await' and 'yield' expressions in class field initializers are not supported yet",
+      ),
+      Self::ClassStaticBlock => f.write_str("class static blocks are not supported yet"),
     }
   }
 }

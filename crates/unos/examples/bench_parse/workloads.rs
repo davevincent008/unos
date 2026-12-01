@@ -138,6 +138,19 @@ pub fn build_workloads() -> Vec<Workload> {
     "var o = { *m(x) { while (x) x = yield x; }, async *n() { yield await this; } }, h = function* () {};\n",
   )
   .repeat(10_000);
+  // class 声明与 class 表达式：类体在严格模式中解析，成员先经 `static`、`get`、`set`、`async`
+  // 前瞻；字段初始值是独立的上下文（JavaScript 还检查 `arguments`），constructor 与 static
+  // `prototype` 按名称检查，`super` 按方法与派生类 constructor 的上下文检查。类名是词法声明，
+  // 各不相同。TypeScript 不查这些名称与 `super` 的位置，用同一输入对照。
+  let classes: String = (0..10_000)
+    .map(|i| {
+      format!(
+        "class C{i} extends B {{ constructor(a) {{ super(a); this.a = a; }} static s = 1; x = this.a + 1; \
+         get y() {{ return super.y; }} set y(v) {{}} *g() {{ yield 1; }} async m(b) {{ await super.m(b); }} \
+         static [k] = () => this; }}\nvar e = class {{ 'n'() {{}} async *h() {{}} }};\n"
+      )
+    })
+    .collect();
   vec![
     Workload {
       name: "arithmetic-js",
@@ -361,6 +374,16 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "generators-ts",
       source: generators,
+      options: typescript,
+    },
+    Workload {
+      name: "classes-js",
+      source: classes.clone(),
+      options: javascript,
+    },
+    Workload {
+      name: "classes-ts",
+      source: classes,
       options: typescript,
     },
     Workload {

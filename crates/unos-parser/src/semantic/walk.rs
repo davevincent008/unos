@@ -132,6 +132,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           }
         }
         ScopeKind::FunctionName
+        | ScopeKind::Class
         | ScopeKind::FunctionBody
         | ScopeKind::CatchBody
         | ScopeKind::With => {}
@@ -156,6 +157,23 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
     self.todo.push(Event::Exit);
     self.todo.push(Event::Body(id, body));
     self.list(parameters, Role::Parameter);
+  }
+  /// class 的作用域（ES2026 §15.7.14 ClassDefinitionEvaluation 的 classScope）：类表达式的名称
+  /// 在其中绑定，`extends` 子句与类体在其中求值。类声明的名称只记作外层的词法声明。
+  fn class(
+    &mut self,
+    id: NodeId,
+    local_name: Option<NodeId>,
+    super_class: Option<NodeId>,
+    body: NodeRange,
+  ) {
+    self.enter(id, ScopeKind::Class, None);
+    if let Some(name) = local_name {
+      self.name(name, Role::LocalName);
+    }
+    self.todo.push(Event::Exit);
+    self.list(body, Role::Use);
+    self.optional(super_class);
   }
   fn for_scope(&mut self, id: NodeId, init: Option<NodeId>) {
     if init.is_some_and(|n| {
@@ -305,6 +323,34 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         self.todo.push(Event::Enter(id, ScopeKind::With));
         self.node(object);
       }
+      ClassDeclaration {
+        name,
+        super_class,
+        body,
+      } => {
+        self.name(name, Role::Lexical);
+        self.class(id, None, super_class, body);
+      }
+      ClassExpression {
+        name,
+        super_class,
+        body,
+      } => self.class(id, name, super_class, body),
+      // 计算属性名在类作用域中求值；方法是函数，字段初始值只含表达式。
+      MethodDefinition {
+        key, value, flags, ..
+      } => {
+        self.node(value);
+        if flags.is_computed() {
+          self.node(key);
+        }
+      }
+      PropertyDefinition { key, value, flags } => {
+        self.optional(value);
+        if flags.is_computed() {
+          self.node(key);
+        }
+      }
       InterfaceDeclaration { name, .. } => self.name(name, Role::Type),
       ExpressionStatement { expression } | ParenthesizedExpression { expression } => {
         self.node(expression)
@@ -385,6 +431,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       | BooleanLiteral { .. }
       | NullLiteral
       | ThisExpression
+      | Super
       | NewTarget
       | KeywordType { .. }
       | PropertySignature { .. }

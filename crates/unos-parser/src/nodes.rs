@@ -12,7 +12,8 @@
 //! - `wire/schema.rs`（仅测试）：README wire 表与 `js/read.mjs` 生成段的布局表
 //!
 //! 字段类型按 trait 分派编码和调试视图（`wire::WireField`、`ast_tree::TreeField`），
-//! 可用的类型有 `NodeId`、`Option<NodeId>`、`NodeRange`、`TextRef`、`f64`、`bool`、位标志 `FunctionFlags` 和
+//! 可用的类型有 `NodeId`、`Option<NodeId>`、`NodeRange`、`TextRef`、`f64`、`bool`、位标志 `FunctionFlags`、
+//! `ClassElementFlags` 和
 //! `ast.rs` 里用 `wire_enum!` 声明的运算符与种类枚举。
 //!
 //! tag 编号是对外契约：已有编号不能修改或复用，新节点取下一个未用的编号。
@@ -302,6 +303,40 @@ macro_rules! for_each_node {
         argument: Option<NodeId>,
         delegate: bool,
       },
+      /// `class name extends super_class { body }`（ES2026 §15.7 ClassDeclaration）。`body` 是按
+      /// 源码顺序排列的 MethodDefinition 与 PropertyDefinition 节点，`;` 元素不进入 AST。
+      ClassDeclaration = 59 {
+        name: NodeId,
+        super_class: Option<NodeId>,
+        body: NodeRange,
+      },
+      /// `class name? extends super_class { body }`（ES2026 §15.7 ClassExpression），`body` 与
+      /// ClassDeclaration 相同。
+      ClassExpression = 60 {
+        name: Option<NodeId>,
+        super_class: Option<NodeId>,
+        body: NodeRange,
+      },
+      /// class 中的方法、getter、setter 或 constructor（ES2026 §15.7 ClassElement :
+      /// MethodDefinition 与 `static MethodDefinition`）。`key` 与 Property 的相同，计算属性名由
+      /// `flags` 标出；`value` 是没有名称的 FunctionExpression，Span 从 `(` 开始。
+      MethodDefinition = 61 {
+        key: NodeId,
+        value: NodeId,
+        kind: MethodKind,
+        flags: ClassElementFlags,
+      },
+      /// class 字段 `key = value`（ES2026 §15.7 FieldDefinition），`value` 是可省略的初始值。
+      /// `key` 与 MethodDefinition 的相同。
+      PropertyDefinition = 62 {
+        key: NodeId,
+        value: Option<NodeId>,
+        flags: ClassElementFlags,
+      },
+      /// `super`（ES2026 §13.3.7 SuperProperty 与 SuperCall）：只作 StaticMemberExpression、
+      /// ComputedMemberExpression 的 `object` 或 CallExpression 的 `callee`；TypeScript 中也可以是
+      /// NewExpression 的 `callee`。
+      Super = 63,
     }
   };
 }

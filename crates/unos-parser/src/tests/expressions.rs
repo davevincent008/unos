@@ -192,7 +192,64 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
       text.push(')');
       text
     }
+    // `(class C (extends B) (method m (function () {0})) (field x 1))`
+    NodeData::ClassExpression {
+      name,
+      super_class,
+      body,
+    } => {
+      let mut text = "(class".to_owned();
+      if let Some(name) = name {
+        text.push(' ');
+        text.push_str(&shape(ast, name));
+      }
+      if let Some(super_class) = super_class {
+        text.push_str(&format!(" (extends {})", shape(ast, super_class)));
+      }
+      for &element in ast.children(body) {
+        text.push(' ');
+        text.push_str(&shape(ast, element));
+      }
+      text.push(')');
+      text
+    }
+    // `(static get [a] (function () {0}))`、`(constructor constructor (function () {0}))`
+    NodeData::MethodDefinition {
+      key,
+      value,
+      kind,
+      flags,
+    } => format!(
+      "({}{} {} {})",
+      if flags.is_static() { "static " } else { "" },
+      kind.symbol(),
+      class_key(ast, key, flags.is_computed()),
+      shape(ast, value)
+    ),
+    // `(field x)`、`(static field [a] 1)`
+    NodeData::PropertyDefinition { key, value, flags } => {
+      let mut text = format!(
+        "({}field {}",
+        if flags.is_static() { "static " } else { "" },
+        class_key(ast, key, flags.is_computed())
+      );
+      if let Some(value) = value {
+        text.push(' ');
+        text.push_str(&shape(ast, value));
+      }
+      text.push(')');
+      text
+    }
     other => panic!("unexpected expression: {other:?}"),
+  }
+}
+
+/// class 元素的键：计算属性名写作 `[…]`。
+fn class_key(ast: &Ast<'_, '_>, key: NodeId, computed: bool) -> String {
+  if computed {
+    format!("[{}]", shape(ast, key))
+  } else {
+    shape(ast, key)
   }
 }
 

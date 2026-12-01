@@ -255,36 +255,92 @@ wire_enum! {
   }
 }
 
-/// 函数的布尔修饰符，打包为一个字节的位标志。
+wire_enum! {
+  /// class 中方法的种类（见 [`NodeData::MethodDefinition`]）。
+  pub enum MethodKind {
+    /// `constructor() {}`（ES2026 §15.7.1 的 ConstructorMethod）
+    Constructor = 1 => "constructor",
+    /// `key() {}`，包括 `async`、generator 方法
+    Method = 2 => "method",
+    /// `get key() {}`
+    Get = 3 => "get",
+    /// `set key(value) {}`
+    Set = 4 => "set",
+  }
+}
+
+/// 声明一组打包为一个字节的布尔修饰符。
 ///
 /// wire 中写作一个字的位掩码；各位的编号是对外契约，与 README 的 wire 表一致，
-/// `js/read.mjs` 的位名表由测试从 `FunctionFlags::WIRE_BITS` 生成。
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub struct FunctionFlags(u8);
+/// `js/read.mjs` 的位名表由测试从 `WIRE_BITS` 生成。`Debug` 打印已设置的位名，例如
+/// `FunctionFlags[async | generator]`。
+macro_rules! bit_flags {
+  (
+    $(#[$meta:meta])*
+    pub struct $name:ident {
+      $($(#[$bit_meta:meta])* $bit:ident = $value:literal => $symbol:literal),* $(,)?
+    }
+  ) => {
+    $(#[$meta])*
+    #[derive(Clone, Copy, Default, PartialEq, Eq)]
+    pub struct $name(u8);
+
+    impl $name {
+      /// 没有修饰符。
+      pub const NONE: Self = Self(0);
+      $($(#[$bit_meta])* pub const $bit: Self = Self($value);)*
+
+      /// 全部 `(位掩码, 名称)`，按位排列。
+      pub(crate) const WIRE_BITS: &[(u32, &str)] = &[$(($value, $symbol)),*];
+
+      #[inline]
+      #[must_use]
+      pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+      }
+
+      #[inline]
+      #[must_use]
+      pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+      }
+
+      #[inline]
+      pub(crate) const fn wire_bits(self) -> u32 {
+        self.0 as u32
+      }
+    }
+
+    impl std::fmt::Debug for $name {
+      fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(concat!(stringify!($name), "["))?;
+        let mut names = Self::WIRE_BITS
+          .iter()
+          .filter(|&&(bit, _)| self.wire_bits() & bit != 0)
+          .map(|&(_, name)| name);
+        if let Some(first) = names.next() {
+          f.write_str(first)?;
+          for name in names {
+            write!(f, " | {name}")?;
+          }
+        }
+        f.write_str("]")
+      }
+    }
+  };
+}
+
+bit_flags! {
+  /// 函数的布尔修饰符。
+  pub struct FunctionFlags {
+    /// `async` 函数或 async 箭头函数。
+    ASYNC = 1 => "async",
+    /// generator：`function*`、`async function*` 与 generator 方法（ES2026 §15.5、§15.6）。
+    GENERATOR = 2 => "generator",
+  }
+}
 
 impl FunctionFlags {
-  /// 没有修饰符。
-  pub const NONE: Self = Self(0);
-  /// `async` 函数或 async 箭头函数。
-  pub const ASYNC: Self = Self(1);
-  /// generator：`function*`、`async function*` 与 generator 方法（ES2026 §15.5、§15.6）。
-  pub const GENERATOR: Self = Self(1 << 1);
-
-  /// 全部 `(位掩码, 名称)`，按位排列。
-  pub(crate) const WIRE_BITS: &[(u32, &str)] = &[(1, "async"), (2, "generator")];
-
-  #[inline]
-  #[must_use]
-  pub const fn with(self, other: Self) -> Self {
-    Self(self.0 | other.0)
-  }
-
-  #[inline]
-  #[must_use]
-  pub const fn contains(self, other: Self) -> bool {
-    self.0 & other.0 == other.0
-  }
-
   /// 函数是否为 `async`。
   #[inline]
   #[must_use]
@@ -298,28 +354,33 @@ impl FunctionFlags {
   pub const fn is_generator(self) -> bool {
     self.contains(Self::GENERATOR)
   }
+}
 
-  #[inline]
-  pub(crate) const fn wire_bits(self) -> u32 {
-    self.0 as u32
+bit_flags! {
+  /// class 元素（[`NodeData::MethodDefinition`]、[`NodeData::PropertyDefinition`]）的布尔修饰符。
+  /// 以后 TypeScript 的 `readonly`、`abstract`、`override`、`declare`、`accessor`、可选与确定赋值
+  /// 标记和可访问性都追加在这里。
+  pub struct ClassElementFlags {
+    /// `static` 成员。
+    STATIC = 1 => "static",
+    /// 计算属性名 `[expression]`。
+    COMPUTED = 2 => "computed",
   }
 }
 
-/// 打印已设置的位名，例如 `FunctionFlags[async]`。
-impl std::fmt::Debug for FunctionFlags {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.write_str("FunctionFlags[")?;
-    let mut names = Self::WIRE_BITS
-      .iter()
-      .filter(|&&(bit, _)| self.wire_bits() & bit != 0)
-      .map(|&(_, name)| name);
-    if let Some(first) = names.next() {
-      f.write_str(first)?;
-      for name in names {
-        write!(f, " | {name}")?;
-      }
-    }
-    f.write_str("]")
+impl ClassElementFlags {
+  /// 是否为 `static` 成员。
+  #[inline]
+  #[must_use]
+  pub const fn is_static(self) -> bool {
+    self.contains(Self::STATIC)
+  }
+
+  /// 属性名是否为计算属性名。
+  #[inline]
+  #[must_use]
+  pub const fn is_computed(self) -> bool {
+    self.contains(Self::COMPUTED)
   }
 }
 

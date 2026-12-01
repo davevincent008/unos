@@ -6,7 +6,7 @@ mod walk;
 use crate::{Language, ParseError, syntax::Parsed};
 pub use model::{BindingResolution, Name, NameSpace, Scope, ScopeId, ScopeKind, Semantic};
 
-/// 没有词法声明、catch 参数或 Module 函数声明时，所有 var 名都可以重名，无需遍历语法树。
+/// 没有词法声明（含 class 声明）、catch 参数或 Module 函数声明时，所有 var 名都可以重名，无需遍历语法树。
 /// 是否出现这些语法由 parser 记录（见 `Parser::scope_rules`）。
 fn needs_scope_check(parsed: &Parsed<'_, '_>) -> bool {
   #[cfg(debug_assertions)]
@@ -29,6 +29,7 @@ fn scan_scope_rules(parsed: &Parsed<'_, '_>) -> bool {
     NodeData::VariableDeclaration { kind, .. } => *kind != VariableKind::Var,
     NodeData::CatchClause { param: Some(_), .. } => true,
     NodeData::FunctionDeclaration { .. } => parsed.options.source_type == SourceType::Module,
+    NodeData::ClassDeclaration { .. } => true,
     _ => false,
   })
 }

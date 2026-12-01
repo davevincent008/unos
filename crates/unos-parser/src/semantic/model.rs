@@ -33,6 +33,8 @@ pub enum ScopeKind {
   Catch,
   CatchBody,
   FunctionName,
+  /// class 的作用域：类表达式的名称、`extends` 子句与类体。
+  Class,
   Function,
   Arrow,
   FunctionBody,

@@ -9,6 +9,7 @@
 
 use super::{ASSIGNMENT_BINDING_POWER, ExpressionFlags};
 use crate::ast::{AssignmentOp, FunctionFlags, NodeData, NodeId, PropertyKind, Span};
+use crate::parser::function::MethodShape;
 use crate::parser::identifier::Contextual;
 use crate::parser::names::{NameKey, name_groups, name_hash, sort_by_name};
 use crate::parser::pattern::CoverErrorKind;
@@ -302,7 +303,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 当前 token 之后的 `next` 能否开始属性名：`get`、`set`、`async` 之后是属性名时才是修饰符
   /// （parser.go 的 `parseContextualModifier` 与 `canFollowModifier`）。
-  fn starts_property_name(next: TokenKind) -> bool {
+  pub(in crate::parser) fn starts_property_name(next: TokenKind) -> bool {
     matches!(
       next,
       TokenKind::String | TokenKind::Number | TokenKind::LBracket
@@ -452,12 +453,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ))
   }
 
-  /// 方法、getter 或 setter 的 `( 参数 ) { 函数体 }`，当前 token 应为 `(`（ES2026 §15.4
-  /// MethodDefinition、§15.8 AsyncMethod）。值是没有名称的 FunctionExpression，Span 从 `(` 开始。
-  ///
-  /// 方法的参数是 UniqueFormalParameters，不论严格性都不能重名。getter 没有参数，setter 恰好
-  /// 一个非剩余参数（PropertySetParameterList）；tsc 由 grammarchecks.go 的 `checkGrammarAccessor`
-  /// 报 TS1054、TS1049、TS1053。
+  /// 对象字面量中的方法、getter 或 setter（ES2026 §15.4 MethodDefinition、§15.8 AsyncMethod）。
+  /// 值是 [`Self::method_function`] 解析的 FunctionExpression。
   fn method_property(
     &mut self,
     start: u32,
@@ -466,42 +463,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     kind: PropertyKind,
     flags: FunctionFlags,
   ) -> Result<NodeId, ParseError> {
-    if self.state.current_token.kind == TokenKind::Less && self.is_ts() {
-      return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
-    }
-    let function_start = self.state.current_token.span.start;
-    if self.state.current_token.kind != TokenKind::LParen {
-      return Err(self.unexpected_after_expression(TokenKind::LParen));
-    }
-    let (parameters, body) = self.in_function(flags, |parser| {
-      parser.parameters_and_body(None, false, true)
-    })?;
-    let accessor_error = match kind {
-      PropertyKind::Get => parameters.len != 0,
-      PropertyKind::Set => {
-        parameters.len != 1
-          || matches!(
-            self.ast.data(self.ast.children(parameters)[0]),
-            NodeData::RestElement { .. }
-          )
-      }
-      _ => false,
+    let accessor = match kind {
+      PropertyKind::Get => MethodShape::Getter,
+      PropertyKind::Set => MethodShape::Setter,
+      _ => MethodShape::Method,
     };
-    if accessor_error {
-      return Err(ParseError {
-        offset: function_start as usize,
-        kind: ParseErrorKind::InvalidAccessorParameters,
-      });
-    }
-    let value = self.finish(
-      function_start,
-      NodeData::FunctionExpression {
-        name: None,
-        parameters,
-        body,
-        flags,
-      },
-    );
+    let value = self.method_function(flags, accessor, false, false)?;
     Ok(self.finish(
       start,
       NodeData::Property {

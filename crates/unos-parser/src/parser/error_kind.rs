@@ -214,6 +214,30 @@ pub enum ParseErrorKind {
   /// `new` 的 callee 之后紧跟 `?.`，例如 `new a?.b()`（ES2026 §13.3 的文法：OptionalChain 不能
   /// 位于 `new` 的 MemberExpression 中；tsc 的 TS1209）；位置是 `?.`。
   OptionalChainInNewCallee,
+  /// class 体中有多个 constructor（ES2026 §15.7.1 PrototypePropertyNameList 中的
+  /// `"constructor"` 不能多于一个）。tsc 的 TS2392 来自 checker 的普通诊断，TypeScript 模式接受。
+  DuplicateConstructor,
+  /// constructor 是 getter、setter、generator 或 async 方法（ES2026 §15.7.1 的 SpecialMethod），
+  /// 或者 TypeScript 中带 `async`、`static` 修饰符的 constructor（grammarchecks.go 的
+  /// `checkGrammarModifiers`，TS1089）。
+  InvalidConstructor,
+  /// 字段名为 `constructor`，或 static 字段名为 `constructor`（ES2026 §15.7.1；tsc 的 TS18006）。
+  ClassFieldNamedConstructor,
+  /// static 方法或字段名为 `prototype`（ES2026 §15.7.1）。tsc 的 TS2699 来自 checker 的普通诊断，
+  /// TypeScript 模式接受。
+  StaticPrototype,
+  /// class 字段初始值或 static 块中引用了 `arguments`（ES2026 §15.7.1 ContainsArguments，含其中的
+  /// 箭头函数）。tsc 的 TS2815 来自 checker 的普通诊断，TypeScript 模式接受。
+  ArgumentsInClassInitializer,
+  /// `super` 之后不是实参或成员访问，例如 `super;`、`super?.x`，以及 JavaScript 的 `new super()`
+  /// （ES2026 §13.3.7；tsc 的 TS17011）。
+  UnexpectedSuper,
+  /// JavaScript：方法、class 字段初始值与 static 块之外的 `super.x`、`super[x]`（ES2026 §15.2.1、
+  /// §16.1.1、§16.2.1 的 Contains SuperProperty）。tsc 由 checker 报普通诊断，TypeScript 模式接受。
+  SuperPropertyNotAllowed,
+  /// JavaScript：派生类 constructor 之外的 `super(…)`（ES2026 §15.7.1、§13.2.5.1 的 HasDirectSuper，
+  /// §15.2.1、§16.1.1 的 Contains SuperCall）。tsc 由 checker 报普通诊断，TypeScript 模式接受。
+  SuperCallNotAllowed,
   /// 输入用到了尚未实现的语法，合法与否未知。
   Unsupported(UnsupportedSyntax),
 }
@@ -401,6 +425,28 @@ impl fmt::Display for ParseErrorKind {
       Self::OptionalChainInNewCallee => {
         f.write_str("an optional chain cannot follow the callee of a new expression")
       }
+      Self::DuplicateConstructor => f.write_str("a class may only have one constructor"),
+      Self::InvalidConstructor => f.write_str(
+        "a class constructor cannot be a getter, setter, generator, async or static method",
+      ),
+      Self::ClassFieldNamedConstructor => {
+        f.write_str("classes may not have a field named 'constructor'")
+      }
+      Self::StaticPrototype => {
+        f.write_str("classes may not have a static member named 'prototype'")
+      }
+      Self::ArgumentsInClassInitializer => f.write_str(
+        "'arguments' is not allowed in class field initializers or static initialization blocks",
+      ),
+      Self::UnexpectedSuper => {
+        f.write_str("'super' must be followed by an argument list or member access")
+      }
+      Self::SuperPropertyNotAllowed => {
+        f.write_str("'super' property access is only valid inside methods")
+      }
+      Self::SuperCallNotAllowed => f.write_str(
+        "'super' calls are only valid in the constructor of a class with an 'extends' clause",
+      ),
       Self::Unsupported(syntax) => syntax.fmt(f),
     }
   }
