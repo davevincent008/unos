@@ -149,6 +149,12 @@ pub enum ParseErrorKind {
   /// for-of 的左侧是标识符 `async`（ES2026 §14.7.5 的同一前瞻限制；tsc checker
   /// `checkGrammarForInOrForOfStatement` 的 TS1106）；位置是 `async`。
   ForOfLeftIsAsync,
+  /// `for await` 的头部不是 for-of 形式，例如 `for await (x in y)`、`for await (;;)`（ES2026
+  /// §14.7.5 只有 ForInOfStatement 的 of 形式带 `await`）；位置是 `in` 或 `;`。
+  ForAwaitWithoutOf,
+  /// 参数中含 AwaitExpression，或 async 箭头函数的参数含 `await`（ES2026 §15.8.1、§15.3.1、
+  /// §15.9.1；async 箭头头在 `[+Await]` 中重新解析，`await` 不能作名称）；位置是这个 `await`。
+  AwaitInParameters,
   /// 箭头函数的 `=>` 之前换行（ES2026 §15.3、§15.9 的 `[no LineTerminator here]`；tsc checker
   /// `checkGrammarArrowFunction` 的 TS1200）；位置是 `=>`。
   LineTerminatorBeforeArrow,
@@ -336,6 +342,10 @@ impl fmt::Display for ParseErrorKind {
       ),
       Self::ForOfLeftStartsWithLet => {
         f.write_str("the left-hand side of a 'for...of' statement cannot start with 'let'")
+      }
+      Self::ForAwaitWithoutOf => f.write_str("'for await' is only valid with a 'for...of' head"),
+      Self::AwaitInParameters => {
+        f.write_str("'await' is not allowed in the parameters of an async function or arrow")
       }
       Self::LineTerminatorBeforeArrow => f.write_str("line terminator not permitted before arrow"),
       Self::InvalidArrowParameter => f.write_str("invalid arrow function parameter"),

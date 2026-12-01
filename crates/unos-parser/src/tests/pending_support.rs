@@ -132,9 +132,9 @@ fn expression_starts() {
 }
 
 #[test]
-fn generator_and_await_forms() {
+fn generator_forms() {
   // ES2026 §15.5 GeneratorDeclaration and GeneratorExpression, §15.6
-  // AsyncGeneratorExpression, and §15.8 AwaitExpression.
+  // AsyncGeneratorExpression.
   for (source, needle, syntax) in [
     ("function* g() {}", "*", UnsupportedSyntax::Generator),
     (
@@ -146,17 +146,6 @@ fn generator_and_await_forms() {
       "var g = async function* () {};",
       "*",
       UnsupportedSyntax::Generator,
-    ),
-    // ES2026 §15.8 AsyncFunctionBody 是 `[+Await]`：AwaitExpression 尚未支持。
-    (
-      "var f = async function () { await x; };",
-      "await",
-      UnsupportedSyntax::ExpressionStart(TokenKind::Await),
-    ),
-    (
-      "var f = async () => await x;",
-      "await",
-      UnsupportedSyntax::ExpressionStart(TokenKind::Await),
     ),
   ] {
     assert_current_error(source, at(source, needle), syntax);
@@ -288,13 +277,14 @@ fn optional_chains_and_private_names_next_to_member_access() {
 fn statement_forms_next_to_expression_statements() {
   // Valid statements that share a prefix with an expression statement.
   // - ES2026 §14.2 Block containing a function declaration (§14.2.1, Annex B.3.2).
-  // - ES2026 §15.8 `async function` declarations.
+  // - ES2026 §15.8 `async function` declarations nested in blocks and function bodies.
   use UnsupportedSyntax::{Statement, TopLevelStatement};
   for (source, offset, syntax) in [
     ("{ function f() {} }", 2, TopLevelStatement),
     ("function f() { function g() {} }", 15, Statement),
     ("function f() { { function g() {} } }", 17, Statement),
-    ("async function f() {}", 0, UnsupportedSyntax::AsyncFunction),
+    ("{ async function f() {} }", 2, TopLevelStatement),
+    ("function f() { async function g() {} }", 15, Statement),
     ("using x = a;", 0, TopLevelStatement),
     ("await using x = a;", 0, TopLevelStatement),
   ] {
@@ -509,21 +499,14 @@ fn for_statement_forms_waiting_for_other_features() {
     );
   }
   let arena = Bump::new();
-  // `for await` 在 Module 顶层合法（ES2026 §14.7.5 `[+Await]`、§16.2 Module 顶层是 await 上下文）；
-  // tsc 的 TS1431/TS1432 取决于文件是否为模块与 `module`/`target` 选项。
-  let module = ParseOptions {
-    language: Language::JavaScript,
-    source_type: SourceType::Module,
-    ..ParseOptions::default()
-  };
-  for options in [module, ParseOptions::default()] {
-    let error = parse_with_options("for await (x of xs) ;", &arena, options).unwrap_err();
-    assert_eq!(
-      (error.offset, error.kind),
-      (4, ParseErrorKind::Unsupported(UnsupportedSyntax::ForAwait)),
-      "{options:?}"
-    );
-  }
+  // TypeScript Script 顶层的 `for await`：tsc 的 TS1431/TS1432 取决于文件是否为模块与
+  // `module`/`target` 选项，尚未区分。
+  let error =
+    parse_with_options("for await (x of xs) ;", &arena, ParseOptions::default()).unwrap_err();
+  assert_eq!(
+    (error.offset, error.kind),
+    (4, ParseErrorKind::Unsupported(UnsupportedSyntax::ForAwait)),
+  );
   // TypeScript 的 `using` 声明（tsc `parseForOrForInOrForOfStatement` 的
   // `nextTokenIsBindingIdentifierOrStartOfDestructuringOnSameLineDisallowOf`）。
   for source in ["for (using x of xs) ;", "for (using x = a;;) ;"] {

@@ -172,6 +172,7 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
     NodeData::Elision => "<hole>".to_owned(),
     NodeData::ThisExpression => "this".to_owned(),
     NodeData::NewTarget => "new.target".to_owned(),
+    NodeData::AwaitExpression { argument } => format!("(await {})", shape(ast, argument)),
     NodeData::NewExpression { callee, arguments } => {
       let mut text = format!("(new {}", shape(ast, callee));
       for &argument in ast.children(arguments) {

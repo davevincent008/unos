@@ -279,6 +279,9 @@ struct State {
   ambiguous_return_colon: u32,
   /// 字面量中只在它没有成为解构模式时才成立的早期错误，见 [`pattern`] 模块。
   cover_error: CoverError,
+  /// 最早一处可能成为参数内 `await` 的源码位置：AwaitExpression，或作名称的 `await`；没有时
+  /// 为 `u32::MAX`。函数边界与箭头函数体内清空，cover 括号按段保存，见 [`Parser::record_await`]。
+  await_offset: u32,
   /// 是否出现过可能产生声明冲突的语法：词法声明、带参数的 catch，或 Module 中的函数声明。
   /// 为假时所有声明名都是可以重复的 var 名，[`crate::semantic::check`] 无需遍历语法树。
   /// 不论 `CHECK` 与语言都记录，每处只是一次写入。新增词法声明类语法（class、import、
@@ -299,6 +302,7 @@ impl State {
       label_base: 0,
       ambiguous_return_colon: u32::MAX,
       cover_error: CoverError::NONE,
+      await_offset: u32::MAX,
       scope_rules: false,
       function_head: FunctionHead {
         name: None,
@@ -464,22 +468,32 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     // 不含转义的名称直接引用源码；含转义的名称先解码进字符串池，再按解码值校验。
     // 校验失败时整次解析中止，池里多出的文本不会被使用。lexer 已对不含转义的 `Ident` 查过
     // 关键字表，校验时不再重查（见 `validate_unescaped_ident`）。
+    //
+    // 作名称的 `await`（含转义写法）若最终位于 async 箭头的参数中就是早期错误，见
+    // `record_await`。记录放在转义与非 `Ident` 两个分支里，不含转义的 `Ident` 不多做比较；
+    // 校验失败时解析中止，多出的记录不会被读取。
     let (text, checked) = if token.contains_escape {
       let raw = self.ast.source_text(token.span);
       let text = self
         .ast
         .intern_with(|pool| decode_identifier_into(raw, pool));
+      if self.ast.text(text) == "await" {
+        self.record_await(token.span.start);
+      }
       (
         text,
         validate_name(self.ast.text(text), role, self.state.context),
       )
     } else {
       let text = TextRef::Source(token.span);
-      let ast = &self.ast;
       let checked = if token.kind == TokenKind::Ident {
+        let ast = &self.ast;
         validate_unescaped_ident(|| ast.text(text), role, self.state.context)
       } else {
-        validate_name(ast.text(text), role, self.state.context)
+        if token.kind == TokenKind::Await {
+          self.record_await(token.span.start);
+        }
+        validate_name(self.ast.text(text), role, self.state.context)
       };
       (text, checked)
     };

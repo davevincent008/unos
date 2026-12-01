@@ -129,7 +129,7 @@ const FLAGS = Object.freeze({
 // (one bit-mask word), or an ENUMS key.
 const LAYOUT = Object.freeze({
     1: ["Program", ["statements", "list"]],
-    2: ["FunctionDeclaration", ["name", "node"], ["parameters", "list"], ["body", "list"]],
+    2: ["FunctionDeclaration", ["name", "node"], ["parameters", "list"], ["body", "list"], ["flags", "FunctionFlags"]],
     3: ["Identifier", ["text", "text"]],
     4: ["StringLiteral", ["text", "text"]],
     5: ["VariableDeclaration", ["kind", "VariableKind"], ["declarations", "list"]],
@@ -169,7 +169,7 @@ const LAYOUT = Object.freeze({
     39: ["WithStatement", ["object", "node"], ["body", "node"]],
     40: ["ForStatement", ["init", "node?"], ["test", "node?"], ["update", "node?"], ["body", "node"]],
     41: ["ForInStatement", ["left", "node"], ["right", "node"], ["body", "node"]],
-    42: ["ForOfStatement", ["left", "node"], ["right", "node"], ["body", "node"]],
+    42: ["ForOfStatement", ["left", "node"], ["right", "node"], ["body", "node"], ["is_await", "bool"]],
     43: ["FunctionExpression", ["name", "node?"], ["parameters", "list"], ["body", "list"], ["flags", "FunctionFlags"]],
     44: ["ArrowFunctionExpression", ["parameters", "list"], ["body", "node"], ["flags", "FunctionFlags"]],
     45: ["ArrayExpression", ["elements", "list"]],
@@ -184,6 +184,7 @@ const LAYOUT = Object.freeze({
     54: ["ThisExpression"],
     55: ["NewExpression", ["callee", "node"], ["arguments", "list"]],
     56: ["NewTarget"],
+    57: ["AwaitExpression", ["argument", "node"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

@@ -318,7 +318,7 @@ fn javascript_reads_return_without_argument() {
     String::from_utf8(output.stdout).unwrap(),
     concat!(
       "Program\n",
-      "  FunctionDeclaration\n",
+      "  FunctionDeclaration(none)\n",
       "    Identifier(\"f\")\n",
       "    parameters:\n",
       "    body:\n",
@@ -723,13 +723,15 @@ fn javascript_reads_every_wire_tag() {
   );
   // `with` is a syntax error in strict code, so it lives in a separate sloppy JavaScript Script,
   // together with function expressions and arrow functions (both bodies and both flag values),
-  // object and array literals, assignment patterns, `this`, `new` and `new.target`.
+  // object and array literals, assignment patterns, `this`, `new` and `new.target`, and an
+  // async function declaration with `for await` and `await`.
   let sloppy_source = concat!(
     "with (shape) area();\n",
     "var f = function named(a) { return async x => x; }, g = async function () {}, h = () => {};\n",
     "var o = { a: 1, b, [c]: 2, m() {}, get p() { return 1; }, set p(v) {}, ...o }, l = [1, , ...l];\n",
     "[o.a, ...o.b] = l; ({ a = 1, ...o.c } = o);\n",
     "function C() { this.c = new.target; new new C(this); }\n",
+    "async function A(x) { for await (x of l) await x; }\n",
   );
   let arena = Bump::new();
   let ast = parse(source, &arena).unwrap();
@@ -859,7 +861,7 @@ fn javascript_reads_every_wire_tag() {
       "              Identifier(\"o\")\n",
       "              Identifier(\"c\")\n",
       "        Identifier(\"o\")\n",
-      "  FunctionDeclaration\n",
+      "  FunctionDeclaration(none)\n",
       "    Identifier(\"C\")\n",
       "    parameters:\n",
       "    body:\n",
@@ -874,6 +876,17 @@ fn javascript_reads_every_wire_tag() {
       "          NewExpression\n",
       "            Identifier(\"C\")\n",
       "            ThisExpression\n",
+      "  FunctionDeclaration(async)\n",
+      "    Identifier(\"A\")\n",
+      "    parameters:\n",
+      "      Identifier(\"x\")\n",
+      "    body:\n",
+      "      ForOfStatement(true)\n",
+      "        Identifier(\"x\")\n",
+      "        Identifier(\"l\")\n",
+      "        ExpressionStatement\n",
+      "          AwaitExpression\n",
+      "            Identifier(\"x\")\n",
     )
   );
 
@@ -916,7 +929,7 @@ fn javascript_reads_every_wire_tag() {
       "    VariableDeclarator\n",
       "      Identifier(\"escaped\")\n",
       "      StringLiteral(\"A\")\n",
-      "  FunctionDeclaration\n",
+      "  FunctionDeclaration(none)\n",
       "    Identifier(\"area\")\n",
       "    parameters:\n",
       "      Identifier(\"width\")\n",
@@ -1031,7 +1044,7 @@ fn javascript_reads_every_wire_tag() {
       "          ForInStatement\n",
       "            Identifier(\"width\")\n",
       "            Identifier(\"height\")\n",
-      "            ForOfStatement\n",
+      "            ForOfStatement(false)\n",
       "              Identifier(\"height\")\n",
       "              Identifier(\"width\")\n",
       "              BreakStatement\n",

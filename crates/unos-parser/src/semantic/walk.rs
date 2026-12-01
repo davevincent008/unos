@@ -185,6 +185,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         name,
         parameters,
         body,
+        ..
       } => {
         self.name(
           name,
@@ -244,7 +245,10 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         self.optional(test);
         self.optional(init);
       }
-      ForInStatement { left, right, body } | ForOfStatement { left, right, body } => {
+      ForInStatement { left, right, body }
+      | ForOfStatement {
+        left, right, body, ..
+      } => {
         self.for_scope(id, Some(left));
         self.node(body);
         self.node(right);
@@ -308,6 +312,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       ReturnStatement { argument } => self.optional(argument),
       UnaryExpression { argument, .. }
       | UpdateExpression { argument, .. }
+      | AwaitExpression { argument }
       | ThrowStatement { argument }
       | SpreadElement { argument } => self.node(argument),
       BinaryExpression { left, right, .. } | AssignmentExpression { left, right, .. } => {

@@ -1,5 +1,6 @@
 mod asi;
 mod assignments;
+mod await_expression;
 mod booleans;
 mod control_flow;
 mod debug_tree;

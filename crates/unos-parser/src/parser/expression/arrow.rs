@@ -60,12 +60,20 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 赋值层的 `( … )`：括号表达式，或箭头函数的参数列表。
   fn parenthesized_or_arrow(&mut self, flags: ExpressionFlags) -> Result<Operand, ParseError> {
+    self.with_await_segment(|parser| parser.parenthesized_or_arrow_segment(flags))
+  }
+
+  /// [`Self::parenthesized_or_arrow`] 在独立的 `await` 记录段中的部分。
+  fn parenthesized_or_arrow_segment(
+    &mut self,
+    flags: ExpressionFlags,
+  ) -> Result<Operand, ParseError> {
     let start = self.state.current_token.span.start;
     let top = self.scratch.list.len();
     let arrow_only = self.cover_items(true)?;
     if arrow_only || self.state.current_token.kind == TokenKind::Arrow {
       let context = self.state.context;
-      let arrow = self.arrow_function(start, top, FunctionFlags::NONE, context, flags)?;
+      let arrow = self.arrow_function(start, top, FunctionFlags::NONE, context, true, flags)?;
       return Ok(Operand::Arrow(arrow));
     }
     if self.state.current_token.kind == TokenKind::Colon && self.is_ts() {
@@ -222,7 +230,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let parameter = self.with_context(context, |parser| parser.identifier(NameRole::Binding))?;
     let top = self.scratch.list.len();
     self.scratch.list.push(parameter);
-    self.arrow_function(start, top, FunctionFlags::ASYNC, context, flags)
+    self.arrow_function(start, top, FunctionFlags::ASYNC, context, false, flags)
   }
 
   /// `async ( … )`：同一行的 `=>` 之前是 async 箭头头，否则是以 `async` 为被调用者的调用
@@ -233,6 +241,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 因此不会留下没人引用的节点。TypeScript 中能直接判定为箭头参数的写法报尚未支持，规则与
   /// [`Self::cover_items`] 相同。
   fn async_call_or_arrow(&mut self, flags: ExpressionFlags) -> Result<Operand, ParseError> {
+    self.with_await_segment(|parser| parser.async_call_or_arrow_segment(flags))
+  }
+
+  /// [`Self::async_call_or_arrow`] 在独立的 `await` 记录段中的部分。
+  fn async_call_or_arrow_segment(&mut self, flags: ExpressionFlags) -> Result<Operand, ParseError> {
     let callee_span = self.state.current_token.span;
     self.advance()?;
     self.expect(TokenKind::LParen)?;
@@ -273,8 +286,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       // ES2026 §15.9 AsyncArrowHead : async ArrowFormalParameters[~Yield, +Await]；tsc 的
       // `parseParenthesizedArrowFunctionExpression` 同样在 await 上下文中解析参数。
       let context = self.state.context.with(Context::AWAIT);
-      let arrow =
-        self.arrow_function(callee_span.start, top, FunctionFlags::ASYNC, context, flags)?;
+      let arrow = self.arrow_function(
+        callee_span.start,
+        top,
+        FunctionFlags::ASYNC,
+        context,
+        true,
+        flags,
+      )?;
       return Ok(Operand::Arrow(arrow));
     }
     if self.state.current_token.kind == TokenKind::Colon && self.is_ts() {
@@ -334,11 +353,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let top = self.scratch.list.len();
     self.scratch.list.push(parameter);
     let context = self.state.context;
-    self.arrow_function(start, top, FunctionFlags::NONE, context, flags)
+    self.arrow_function(start, top, FunctionFlags::NONE, context, false, flags)
   }
 
   /// 把 `scratch.list[top..]` 改作参数，解析 `=>` 和函数体，返回箭头函数节点。当前 token
-  /// 应为 `=>`；`parameter_context` 是校验参数名的上下文。
+  /// 应为 `=>`；`parameter_context` 是校验参数名的上下文；`cover` 表示参数来自在独立 `await`
+  /// 记录段中解析的 cover 括号。
   ///
   /// - `=>` 之前不能换行（ES2026 §15.3、§15.9；tsc 的 TS1200）。
   /// - `{` 开始 `{ FunctionBody }`，在函数边界内解析；否则是 ExpressionBody[?In]：保留外层的
@@ -350,6 +370,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     top: usize,
     function_flags: FunctionFlags,
     parameter_context: Context,
+    cover: bool,
     flags: ExpressionFlags,
   ) -> Result<NodeId, ParseError> {
     let arrow = self.state.current_token;
@@ -363,6 +384,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Err(self.error(ParseErrorKind::LineTerminatorBeforeArrow));
     }
     self.arrow_parameters(top, parameter_context)?;
+    // 参数中的 `await`，见 `record_await`。只有 cover 括号（`( … )`、`async ( … )`）在独立的
+    // 记录段中解析，`x =>` 与 `async x =>` 的参数名已在 `arrow_parameters` 或解析名称时校验。
+    // - async 箭头（ES2026 §15.9.1）：实参已在外层上下文中解析，改按 `[+Await]` 重新解析时，
+    //   任何 AwaitExpression 或作名称的 `await` 都是错误，包括嵌套箭头参数中的 `await`。tsc
+    //   同样在 await 上下文中解析这些参数（嵌套箭头沿用该上下文）。
+    // - `[+Await]` 中的普通箭头（§15.3.1）：参数不能含 AwaitExpression；那里 `await` 不能作
+    //   名称，记录只可能来自 AwaitExpression。
+    if cover
+      && self.state.await_offset != u32::MAX
+      && (function_flags.is_async() || parameter_context.contains(Context::AWAIT))
+    {
+      return Err(self.await_in_parameters());
+    }
     self.resolve_cover_errors(start);
     self.advance()?;
     let parameters = self.flush_list(top);
@@ -383,9 +417,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if function_flags.is_async() {
         context = context.with(Context::AWAIT);
       }
-      self.with_context(context, |parser| {
+      // 箭头函数体不是参数的一部分（ES2026 §8.5.1 Contains 不进入 ConciseBody 查找
+      // AwaitExpression），体内的记录丢弃；`{ … }` 体由函数边界处理。
+      let await_offset = std::mem::replace(&mut self.state.await_offset, u32::MAX);
+      let body = self.with_context(context, |parser| {
         parser.expression_bp(ASSIGNMENT_BINDING_POWER, flags.right_edge())
-      })?
+      });
+      self.state.await_offset = await_offset;
+      body?
     };
     Ok(self.finish(
       start,

@@ -15,28 +15,32 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - 整条语句是一个词法作用域：§14.7.4.1、§14.7.5.1 要求 `let`/`const` 的绑定名不重复、不与
   ///   体的 VarDeclaredNames 相交，由 `scope` 模块在体结束时检查；`var` 名照常上传到外层。
   /// - 体按 [`StatementPosition::Body`] 解析，IsLabelledFunction 与声明都被拒绝。
-  /// - `for await` 需要 await 上下文：JS Module 与 TS 顶层报尚未支持；其他位置不在 await 上下文
-  ///   中，`await` 处报缺少 `(`（tsc checker `checkGrammarForInOrForOfStatement` 在函数内报
-  ///   TS1103）。
+  /// - `for await ( … of … )` 只在 `[+Await]` 中（ES2026 §14.7.5：async 函数体与 Module 顶层），
+  ///   只有 of 形式。TypeScript 非 await 上下文的顶层报尚未支持（tsc 是否接受取决于文件是否为
+  ///   模块）；其他位置的 `await` 处报缺少 `(`（tsc checker `checkGrammarForInOrForOfStatement`
+  ///   在函数内报 TS1103）。
   pub(super) fn for_statement(&mut self) -> Result<NodeId, ParseError> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::For)?.start;
-      if parser.state.current_token.kind == TokenKind::Await
-        && (parser.state.context.contains(Context::AWAIT)
-          || (parser.is_ts() && !parser.state.context.contains(Context::FUNCTION)))
-      {
-        return Err(parser.unsupported(UnsupportedSyntax::ForAwait));
+      let mut is_await = false;
+      if parser.state.current_token.kind == TokenKind::Await {
+        if parser.state.context.contains(Context::AWAIT) {
+          is_await = true;
+          parser.advance()?;
+        } else if parser.is_ts() && !parser.state.context.contains(Context::FUNCTION) {
+          return Err(parser.unsupported(UnsupportedSyntax::ForAwait));
+        }
       }
       parser.expect(TokenKind::LParen)?;
       let scope = parser.enter_scope();
-      let statement = parser.for_head_and_body(start)?;
+      let statement = parser.for_head_and_body(start, is_await)?;
       parser.exit_block_scope(scope)?;
       Ok(statement)
     })
   }
 
   /// [`Self::for_statement`] 中 `(` 之后的部分。
-  fn for_head_and_body(&mut self, start: u32) -> Result<NodeId, ParseError> {
+  fn for_head_and_body(&mut self, start: u32, is_await: bool) -> Result<NodeId, ParseError> {
     let kind = match self.state.current_token.kind {
       TokenKind::Var => Some(VariableKind::Var),
       TokenKind::Const => Some(VariableKind::Const),
@@ -72,12 +76,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     )?;
 
     let of = self.at_contextual(Contextual::Of);
+    if is_await && !(of && init.is_some()) {
+      return Err(self.error(ParseErrorKind::ForAwaitWithoutOf));
+    }
     if let Some((left, kind)) = init
       && (of || self.state.current_token.kind == TokenKind::In)
     {
       match kind {
         Some(kind) => self.check_for_in_of_declaration(left, kind, of)?,
-        None if of => self.check_for_of_left(left, starts_with_let)?,
+        None if of => self.check_for_of_left(left, starts_with_let, is_await)?,
         None => {}
       }
       if kind.is_none() {
@@ -105,7 +112,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.expect_after_expression(TokenKind::RParen)?;
       let body = self.loop_body()?;
       let data = if of {
-        NodeData::ForOfStatement { left, right, body }
+        NodeData::ForOfStatement {
+          left,
+          right,
+          body,
+          is_await,
+        }
       } else {
         NodeData::ForInStatement { left, right, body }
       };
@@ -206,7 +218,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 已作为保留字被拒绝。括号中的 `(async)`、`(let)` 不受限制。
   ///
   /// 当前 token 是 `of`。`async of => …` 已在表达式解析中成为 async 箭头函数，不会到达这里。
-  fn check_for_of_left(&self, left: NodeId, starts_with_let: bool) -> Result<(), ParseError> {
+  fn check_for_of_left(
+    &self,
+    left: NodeId,
+    starts_with_let: bool,
+    is_await: bool,
+  ) -> Result<(), ParseError> {
     let offset = self.ast.span(left).start as usize;
     if starts_with_let {
       return Err(ParseError {
@@ -214,7 +231,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         kind: ParseErrorKind::ForOfLeftStartsWithLet,
       });
     }
-    if !self.is_async_identifier(left) {
+    // `for await` 的前瞻限制只有 `let`（ES2026 §14.7.5 `for await ( [lookahead ≠ let]
+    // LeftHandSideExpression of …`），`for await (async of x)` 合法。
+    if is_await || !self.is_async_identifier(left) {
       return Ok(());
     }
     Err(ParseError {

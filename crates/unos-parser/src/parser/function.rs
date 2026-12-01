@@ -18,8 +18,17 @@ pub(super) struct FunctionHead {
 }
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
-  pub(super) fn function_declaration(&mut self) -> Result<NodeId, ParseError> {
-    let start = self.expect(TokenKind::Function)?.start;
+  /// ES2026 §15.2 FunctionDeclaration 与 §15.8 AsyncFunctionDeclaration。当前 token 是
+  /// `function`，`start` 是声明的起点（`async` 或 `function`）。
+  ///
+  /// 名称是 `BindingIdentifier[?Yield, ?Await]`，按外层上下文校验：Script 顶层的
+  /// `async function await() {}` 合法；参数与函数体在函数内的上下文中解析，async 时为 `[+Await]`。
+  pub(super) fn function_declaration(
+    &mut self,
+    start: u32,
+    flags: FunctionFlags,
+  ) -> Result<NodeId, ParseError> {
+    self.expect(TokenKind::Function)?;
     if self.state.current_token.kind == TokenKind::Star {
       return Err(self.unsupported(UnsupportedSyntax::Generator));
     }
@@ -34,7 +43,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if self.state.current_token.kind == TokenKind::Less && self.is_ts() {
       return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
     }
-    let (parameters, body) = self.in_function(FunctionFlags::NONE, |parser| {
+    let (parameters, body) = self.in_function(flags, |parser| {
       parser.parameters_and_body(Some(name), true, false)
     })?;
     Ok(self.finish(
@@ -43,6 +52,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         name,
         parameters,
         body,
+        flags,
       },
     ))
   }
@@ -132,8 +142,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       inner = inner.with(Context::AWAIT);
     }
     let label_base = std::mem::replace(&mut self.state.label_base, self.scratch.labels.len());
+    // Contains 不进入非箭头函数（ES2026 §8.5.1），函数内的 `await` 与外层的参数无关；箭头函数
+    // 体同样不是箭头参数的一部分。见 [`Parser::record_await`]。
+    let await_offset = std::mem::replace(&mut self.state.await_offset, u32::MAX);
     let result = self.with_context(inner, parse);
     self.state.label_base = label_base;
+    self.state.await_offset = await_offset;
     result
   }
 
@@ -171,6 +185,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
     }
     self.expect(TokenKind::RParen)?;
+    // ES2026 §15.8.1、§15.4.1（AsyncMethod）：async 函数的参数不能含 AwaitExpression。参数在
+    // `[+Await]` 中解析，`await` 不能作名称，记录只可能来自 AwaitExpression。函数边界已清空记录。
+    if self.state.await_offset != u32::MAX && self.state.context.contains(Context::AWAIT) {
+      return Err(self.await_in_parameters());
+    }
     // ES2026 §15.1.1：非简单参数列表（§15.1.3 IsSimpleParameterList）总是不能重名，严格模式
     // 与 UniqueFormalParameters 也不能。TypeScript 的重名是 binder 的 TS2300，不是语法诊断。
     if !typescript {
@@ -202,6 +221,46 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.expect(TokenKind::LBrace)?;
     let body = self.function_body(FunctionHead { name, parameters })?;
     Ok((parameters, body))
+  }
+
+  /// 记录一处 AwaitExpression 或作名称的 `await`，只保留最早的一处。
+  ///
+  /// 参数是否含 `await` 要等参数确定后才知道：箭头函数的参数先按表达式解析（cover grammar），
+  /// 看到 `=>` 才改作参数。记录随解析推进，在以下位置查询：
+  ///
+  /// - async 函数与 async 方法的参数之后（ES2026 §15.8.1、§15.4.1：FormalParameters Contains
+  ///   AwaitExpression）。函数边界清空记录，参数中的记录只能来自本函数的参数。
+  /// - 箭头函数改写参数时：async 箭头头在 `[+Await]` 中重新解析（§15.9.1），任何 `await`
+  ///   都是错误，包括嵌套箭头参数中的 `await` 名称；`[+Await]` 中的普通箭头参数不能含
+  ///   AwaitExpression（§15.3.1）。cover 括号进入时保存外层记录、结束时并回，见
+  ///   [`Self::with_await_segment`]。
+  ///
+  /// Contains 不进入非箭头函数，箭头函数体也不是参数的一部分，这两处都在进入时清空、退出时恢复。
+  #[inline]
+  pub(super) fn record_await(&mut self, offset: u32) {
+    self.state.await_offset = self.state.await_offset.min(offset);
+  }
+
+  /// 在独立的 `await` 记录段中运行 `parse`：开始时清空记录，结束后与外层记录合并（保留较早
+  /// 的一处）。`parse` 结束时的记录覆盖了这段源码中的全部 `await`。
+  #[inline]
+  pub(super) fn with_await_segment<T>(
+    &mut self,
+    parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+  ) -> Result<T, ParseError> {
+    let outer = std::mem::replace(&mut self.state.await_offset, u32::MAX);
+    let result = parse(self);
+    self.record_await(outer);
+    result
+  }
+
+  /// 参数中的 `await` 已确定是早期错误，位置是记录的最早一处。
+  #[cold]
+  pub(super) fn await_in_parameters(&self) -> ParseError {
+    ParseError {
+      offset: self.state.await_offset as usize,
+      kind: ParseErrorKind::AwaitInParameters,
+    }
   }
 
   /// `scratch.list[top..]` 中各参数的绑定名不能重名：先把名称收集到暂存栈末尾，查完截断。

@@ -1,4 +1,4 @@
-use crate::ast::{NodeData, Span, UpdateOp, VariableKind};
+use crate::ast::{FunctionFlags, NodeData, Span, UpdateOp, VariableKind};
 use crate::parser::{Language, ParseErrorKind, ParseOptions, parse, parse_with_options};
 use bumpalo::Bump;
 
@@ -19,6 +19,7 @@ fn parses_example() {
     name,
     parameters,
     body,
+    flags: FunctionFlags::NONE,
   } = ast.data(functions[0])
   else {
     panic!("function expected");

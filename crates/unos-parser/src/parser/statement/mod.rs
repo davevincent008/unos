@@ -2,7 +2,7 @@ use super::{
   Context, Language, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
   is_name_token,
 };
-use crate::ast::{NodeData, NodeId, TextRef, VariableKind};
+use crate::ast::{FunctionFlags, NodeData, NodeId, TextRef, VariableKind};
 use crate::parser::identifier::Contextual;
 
 mod declaration;
@@ -133,7 +133,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     match self.state.current_token.kind {
       // 块内的函数声明是词法声明，涉及块级作用域的早期错误（ES2026 §14.2.1）和
       // Annex B.3.2 的语义，与嵌套函数一起待支持。
-      TokenKind::Function if body_kind == BodyKind::Program => self.function_declaration(),
+      TokenKind::Function if body_kind == BodyKind::Program => {
+        let start = self.state.current_token.span.start;
+        self.function_declaration(start, FunctionFlags::NONE)
+      }
       TokenKind::Ident => self.identifier_statement(Some(body_kind), StatementPosition::ListItem),
       TokenKind::Eof if matches!(body_kind, BodyKind::Block | BodyKind::CaseClause) => {
         Err(self.error(ParseErrorKind::UnexpectedToken {
@@ -268,10 +271,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if self.at_let_declaration()? {
         return self.variable_declaration(VariableKind::Let);
       }
-      // async 函数声明（ES2026 §15.8）尚未支持。必须先于表达式语句：`async function` 能开始
-      // 表达式，但 ExpressionStatement 的前瞻限制排除它（§14.5）。
+      // async 函数声明（ES2026 §15.8）。必须先于表达式语句：`async function` 能开始表达式，
+      // 但 ExpressionStatement 的前瞻限制排除它（§14.5）。与普通函数声明相同，块与函数体内的
+      // 声明随嵌套函数待支持。
       if self.at_async_function()? {
-        return Err(self.unsupported(UnsupportedSyntax::AsyncFunction));
+        if body_kind != Some(BodyKind::Program) {
+          return Err(self.unsupported_statement());
+        }
+        let start = self.state.current_token.span.start;
+        self.advance()?;
+        return self.function_declaration(start, FunctionFlags::ASYNC);
       }
     } else if self.at_let_in_statement_position()? {
       return Err(self.error(ParseErrorKind::DeclarationInStatementPosition));

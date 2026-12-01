@@ -119,6 +119,17 @@ pub fn build_workloads() -> Vec<Workload> {
     "var o = { m() { return new this.G(...a, this[b]); } }, n = new H;\n",
   )
   .repeat(10_000);
+  // async 函数声明、AwaitExpression 与 `for await`：参数默认值中的 async 箭头经过 cover 括号的
+  // `await` 记录段，`await` 记录在函数边界清空；Module 顶层也是 `[+Await]`。函数名各不相同：
+  // Module 顶层的函数声明是词法声明。TypeScript 的 Module 用同一输入对照。
+  let awaits: String = (0..10_000)
+    .map(|i| {
+      format!(
+        "async function f{i}(a, b = async (c) => await c) {{ for await (const x of a) await x; \
+         const d = await (a, b); return (await b)(d) + await a.e; }}\nx = await y;\n"
+      )
+    })
+    .collect();
   vec![
     Workload {
       name: "arithmetic-js",
@@ -333,6 +344,19 @@ pub fn build_workloads() -> Vec<Workload> {
       name: "new-this-ts",
       source: constructors,
       options: typescript,
+    },
+    Workload {
+      name: "await-mjs",
+      source: awaits.clone(),
+      options: module,
+    },
+    Workload {
+      name: "await-ts",
+      source: awaits,
+      options: ParseOptions {
+        source_type: SourceType::Module,
+        ..typescript
+      },
     },
   ]
 }

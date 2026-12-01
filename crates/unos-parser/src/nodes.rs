@@ -24,10 +24,13 @@ macro_rules! for_each_node {
       Program = 1 {
         statements: NodeRange,
       },
+      /// `function name (parameters) { body }`（ES2026 §15.2 FunctionDeclaration，§15.8
+      /// AsyncFunctionDeclaration）。`body` 是函数体的语句列表。
       FunctionDeclaration = 2 {
         name: NodeId,
         parameters: NodeRange,
         body: NodeRange,
+        flags: FunctionFlags,
       },
       Identifier = 3 {
         text: TextRef,
@@ -203,11 +206,13 @@ macro_rules! for_each_node {
         right: NodeId,
         body: NodeId,
       },
-      /// `for (left of right) body`（ES2026 §14.7.5），`left` 与 ForInStatement 相同。
+      /// `for (left of right) body` 与 `for await (left of right) body`（ES2026 §14.7.5），
+      /// `left` 与 ForInStatement 相同。`is_await` 区分两者。
       ForOfStatement = 42 {
         left: NodeId,
         right: NodeId,
         body: NodeId,
+        is_await: bool,
       },
       /// `function name? (parameters) { body }`（ES2026 §15.2 FunctionExpression，§15.8
       /// AsyncFunctionExpression）。`body` 是函数体的语句列表。
@@ -286,6 +291,11 @@ macro_rules! for_each_node {
       },
       /// `new.target`（ES2026 §13.3.12 NewTarget）。
       NewTarget = 56,
+      /// `await argument`（ES2026 §15.8 AwaitExpression），只出现在 `[Await]` 上下文中：async
+      /// 函数与 async 箭头函数的参数和函数体，以及 Module 顶层。
+      AwaitExpression = 57 {
+        argument: NodeId,
+      },
     }
   };
 }

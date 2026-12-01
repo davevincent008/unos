@@ -74,9 +74,15 @@ fn outline(ast: &Ast<'_, '_>, id: NodeId) -> String {
         outline(ast, body)
       )
     }
-    NodeData::ForOfStatement { left, right, body } => {
+    NodeData::ForOfStatement {
+      left,
+      right,
+      body,
+      is_await,
+    } => {
       format!(
-        "for({} of {}) {}",
+        "for{}({} of {}) {}",
+        if is_await { " await" } else { "" },
         source(left),
         source(right),
         outline(ast, body)

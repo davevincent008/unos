@@ -256,8 +256,7 @@ fn accepts_eval_and_arguments_updates_in_non_strict_javascript() {
 
 mod module_code {
   use crate::{
-    Language, ParseError, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax,
-    parse_with_options,
+    Language, ParseError, ParseErrorKind, ParseOptions, SourceType, TokenKind, parse_with_options,
   };
   use bumpalo::Bump;
 
@@ -449,19 +448,17 @@ mod module_code {
   }
 
   #[test]
-  fn top_level_await_is_not_supported_yet() {
+  fn top_level_await_only_in_modules() {
     // ES2026 §16.2.1 and §15.8: Module code allows `await` expressions at the top level.
     // The same input is a syntax error in a Script, where `await` is an identifier.
     for language in [Language::JavaScript, Language::TypeScript] {
-      let error = parse_error("var x = await y;", options(language, SourceType::Module));
-      assert_eq!(
-        (error.offset, error.kind),
-        (
-          8,
-          ParseErrorKind::Unsupported(UnsupportedSyntax::ExpressionStart(TokenKind::Await))
-        ),
-        "{language:?}"
-      );
+      let arena = Bump::new();
+      parse_with_options(
+        "var x = await y;",
+        &arena,
+        options(language, SourceType::Module),
+      )
+      .unwrap_or_else(|error| panic!("{language:?}: {error}"));
       let error = parse_error("var x = await y;", options(language, SourceType::Script));
       assert_eq!(
         (error.offset, error.kind),

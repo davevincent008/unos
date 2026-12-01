@@ -30,7 +30,8 @@ pub enum UnsupportedSyntax {
   /// catch 块中与 catch 参数同名的 `var` 声明：只有支持 Annex B.3.4 VariableStatements in
   /// Catch Blocks 的宿主接受（ES2026 §14.15.1 的 normative-optional 条款，不限严格性）。
   CatchParameterVar,
-  /// `for await`：await 上下文（async 函数与 Module 顶层）尚未实现。
+  /// TypeScript Script 顶层的 `for await`：tsc 是否接受取决于文件是否为模块（TS1431、TS1432），
+  /// 尚未区分。async 函数体与 Module 顶层的 `for await` 已经支持。
   ForAwait,
   /// Annex B.3.5 Initializers in ForIn Statement Heads：非严格代码中的 `for (var x = a in b)`。
   ForInInitializer,
@@ -43,8 +44,6 @@ pub enum UnsupportedSyntax {
   ExpressionStart(TokenKind),
   /// 箭头函数，包括 async 箭头函数。
   ArrowFunction,
-  /// 语句列表中的 `async function` 声明（ES2026 §15.8）。async 函数表达式已经支持。
-  AsyncFunction,
   /// TypeScript 的 `as` 或 `satisfies` 表达式。
   TypeAssertion,
 
@@ -107,7 +106,6 @@ impl fmt::Display for UnsupportedSyntax {
         write!(f, "expressions starting with {found} are not supported yet")
       }
       Self::ArrowFunction => f.write_str("arrow functions are not supported yet"),
-      Self::AsyncFunction => f.write_str("async function declarations are not supported yet"),
       Self::TypeAssertion => f.write_str("`as` and `satisfies` expressions are not supported yet"),
       Self::TypeAnnotation => f.write_str("type annotations are not supported yet"),
       Self::FunctionOverload => f.write_str("function overload signatures are not supported yet"),

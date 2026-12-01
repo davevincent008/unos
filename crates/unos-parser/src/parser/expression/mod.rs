@@ -261,7 +261,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
       // 只检查直接左节点：括号包装的一元表达式是合法的。
       if operator == BinaryOp::Exponentiate
-        && matches!(self.ast.data(left), NodeData::UnaryExpression { .. })
+        && matches!(
+          self.ast.data(left),
+          NodeData::UnaryExpression { .. } | NodeData::AwaitExpression { .. }
+        )
       {
         return Err(self.error(ParseErrorKind::UnaryBeforeExponentiation));
       }
@@ -477,6 +480,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Delete => self.unary(UnaryOp::Delete),
       TokenKind::PlusPlus => self.prefix_update(UpdateOp::PrefixIncrement),
       TokenKind::MinusMinus => self.prefix_update(UpdateOp::PrefixDecrement),
+      TokenKind::Await if self.state.context.contains(Context::AWAIT) => self.await_expression(),
       _ => {
         let argument = self.left_hand_side()?;
         self.postfix_update(argument)
@@ -516,6 +520,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.validate_delete_operand(argument)?;
     }
     Ok(self.finish(start, NodeData::UnaryExpression { operator, argument }))
+  }
+
+  /// `await UnaryExpression`（ES2026 §15.8 AwaitExpression，§13.5 UnaryExpression 的一种），
+  /// 只在 `[+Await]` 中调用：async 函数与 async 箭头函数的参数和函数体，以及 Module 顶层
+  /// （§16.2.1）。参数中的 AwaitExpression 由 [`Self::record_await`] 的记录报错。
+  fn await_expression(&mut self) -> Result<NodeId, ParseError> {
+    let start = self.state.current_token.span.start;
+    self.record_await(start);
+    self.advance()?;
+    let argument = self.expression_bp(PREFIX_BINDING_POWER, ExpressionFlags::NONE)?;
+    Ok(self.finish(start, NodeData::AwaitExpression { argument }))
   }
 
   /// 严格代码中 `delete` 的操作数不能是标识符引用，只在严格代码中调用。
@@ -962,11 +977,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Number => self.number_literal(),
       TokenKind::LBracket => self.array_literal(),
       TokenKind::LBrace => self.object_literal(),
-      // `[Await]` 中的 `await` 可能开始 AwaitExpression：目前只有 Module 顶层的 top-level await
-      // （ES2026 §16.2.1 与 §15.8）。
-      TokenKind::Await if self.state.context.contains(Context::AWAIT) => {
-        Err(self.unsupported(UnsupportedSyntax::ExpressionStart(TokenKind::Await)))
-      }
       TokenKind::This => {
         let span = self.expect(TokenKind::This)?;
         Ok(self.ast.add_node(NodeData::ThisExpression, span))
