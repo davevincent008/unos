@@ -18,6 +18,7 @@ use crate::ast::{Ast, NodeData, NodeId, NodeRange, Span, TextRef};
 use bumpalo::Bump;
 pub use error::{ParseError, UnsupportedSyntax};
 pub use error_kind::ParseErrorKind;
+use function::FunctionHead;
 use identifier::{
   Contextual, NameRole, decode_identifier_into, is_name_token, validate_name,
   validate_unescaped_ident,
@@ -172,13 +173,13 @@ pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
   Ok((parser.ast, parser.state.scope_rules))
 }
 
-/// 语句与表达式的上下文标志，打包在一个字节里。
+/// 语句与表达式的上下文标志，打包在两个字节里。
 ///
 /// 函数边界、循环体、`switch` 与 `for` 头部各自设置或清除其中几位，结束时整体恢复外层的值
-/// （见 [`Parser::with_context`]），保存与恢复都只是一个字节的读写。名称规则（严格模式、
+/// （见 [`Parser::with_context`]），保存与恢复都只是一次 `u16` 的读写。名称规则（严格模式、
 /// `await`、`yield` 能否作名称）也由这里的位决定，见 [`validate_name`]。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Context(u8);
+struct Context(u16);
 
 impl Context {
   /// 位于函数的参数或函数体内。
@@ -203,6 +204,9 @@ impl Context {
   const AWAIT: Self = Self(1 << 6);
   /// `[Yield]`：generator 函数体中 `yield` 不能用作名称。generator 尚未支持，目前从不设置。
   const YIELD: Self = Self(1 << 7);
+  /// `new.target` 可以出现（ES2026 §16.1.1、§16.2.1 的早期错误不进入普通函数）：位于普通函数
+  /// 或方法的参数与函数体内。箭头函数沿用外层的值（§15.3 箭头函数没有自己的 `new.target`）。
+  const NEW_TARGET: Self = Self(1 << 8);
 
   /// 解析开始时顶层的上下文，由语言和目标符号决定。
   fn initial(options: ParseOptions) -> Self {
@@ -280,6 +284,9 @@ struct State {
   /// 不论 `CHECK` 与语言都记录，每处只是一次写入。新增词法声明类语法（class、import、
   /// `using`、块级函数等）时必须在此置位，debug 构建中由 `semantic` 的逐节点扫描核对。
   scope_rules: bool,
+  /// 正在解析的函数体所属函数的名称与参数，供函数体中的严格模式指令追溯校验
+  /// （见 `statement` 模块的 `directive`）。由 `function_body` 写入，只在函数体的序言指令中读取。
+  function_head: FunctionHead,
 }
 
 impl State {
@@ -293,6 +300,10 @@ impl State {
       ambiguous_return_colon: u32::MAX,
       cover_error: CoverError::NONE,
       scope_rules: false,
+      function_head: FunctionHead {
+        name: None,
+        parameters: NodeRange { start: 0, len: 0 },
+      },
     }
   }
 }

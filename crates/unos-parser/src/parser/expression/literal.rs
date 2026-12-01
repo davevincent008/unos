@@ -459,8 +459,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if self.state.current_token.kind != TokenKind::LParen {
       return Err(self.unexpected_after_expression(TokenKind::LParen));
     }
-    let (parameters, body) =
-      self.in_function(flags, |parser| parser.parameters_and_body(false, true))?;
+    let (parameters, body) = self.in_function(flags, |parser| {
+      parser.parameters_and_body(None, false, true)
+    })?;
     let accessor_error = match kind {
       PropertyKind::Get => parameters.len != 0,
       PropertyKind::Set => {

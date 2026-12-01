@@ -1,3 +1,4 @@
+use super::identifier::validate_strict_binding;
 use super::names::first_duplicate_identifier;
 use super::{
   BodyKind, Context, NameRole, ParseError, ParseErrorKind, Parser, SourceType, TokenKind,
@@ -5,6 +6,16 @@ use super::{
 };
 use crate::ast::{FunctionFlags, NodeData, NodeId, NodeRange};
 use crate::parser::identifier::Contextual;
+
+/// 函数体之前、函数代码中的名称：函数名与参数列表（ES2026 §11.2 Function code 把函数声明与
+/// 函数表达式的 BindingIdentifier 也算在内）。函数体以严格模式指令开头时，它们要按严格规则
+/// 追溯校验，见 [`Parser::check_strict_function_head`]。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FunctionHead {
+  /// 函数声明或函数表达式的名称；方法、箭头函数与匿名函数表达式没有。
+  pub(super) name: Option<NodeId>,
+  pub(super) parameters: NodeRange,
+}
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   pub(super) fn function_declaration(&mut self) -> Result<NodeId, ParseError> {
@@ -24,7 +35,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
     }
     let (parameters, body) = self.in_function(FunctionFlags::NONE, |parser| {
-      parser.parameters_and_body(true, false)
+      parser.parameters_and_body(Some(name), true, false)
     })?;
     Ok(self.finish(
       start,
@@ -61,7 +72,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if parser.state.current_token.kind == TokenKind::Less && parser.is_ts() {
         return Err(parser.unsupported(UnsupportedSyntax::TypeParameters));
       }
-      let (parameters, body) = parser.parameters_and_body(false, false)?;
+      let (parameters, body) = parser.parameters_and_body(name, false, false)?;
       Ok((name, parameters, body))
     })?;
     Ok(self.finish(
@@ -82,6 +93,29 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     flags: FunctionFlags,
     parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
   ) -> Result<T, ParseError> {
+    self.function_context(flags, Context::NEW_TARGET, parse)
+  }
+
+  /// 箭头函数的 `{ … }` 体：与 [`Self::in_function`] 相同，但 `new.target` 能否出现沿用外层
+  /// （ES2026 §15.3：箭头函数没有自己的 `new.target`，Contains 会进入箭头函数查找它）。
+  pub(super) fn in_arrow_function<T>(
+    &mut self,
+    flags: FunctionFlags,
+    parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+  ) -> Result<T, ParseError> {
+    let new_target = self.state.context.only(Context::NEW_TARGET);
+    self.function_context(flags, new_target, parse)
+  }
+
+  /// [`Self::in_function`] 与 [`Self::in_arrow_function`] 的共同部分，`new_target` 是函数内
+  /// [`Context::NEW_TARGET`] 的取值。
+  #[inline]
+  fn function_context<T>(
+    &mut self,
+    flags: FunctionFlags,
+    new_target: Context,
+    parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+  ) -> Result<T, ParseError> {
     // 函数边界只保留严格模式与 JavaScript Module 两位，再设置 FUNCTION：
     // - `break`、`continue` 不能跨越函数边界（ES2026 §14.8.1、§14.9.1 的
     //   ContainsUndefinedContinueTarget / ContainsUndefinedBreakTarget 不进入函数体）。
@@ -92,7 +126,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       .state
       .context
       .only(Context::STRICT.with(Context::MODULE))
-      .with(Context::FUNCTION);
+      .with(Context::FUNCTION)
+      .with(new_target);
     if flags.is_async() {
       inner = inner.with(Context::AWAIT);
     }
@@ -104,13 +139,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 解析 `(参数) { 函数体 }`，返回参数列表和函数体语句列表。
   ///
-  /// `declaration` 为真时是函数声明：TypeScript 中没有函数体的重载签名只能是声明
-  /// （parser.go 的 `parseFunctionBlockOrSemicolon`）；函数表达式必须有函数体。`unique` 为真时
-  /// 参数是 UniqueFormalParameters（方法），不论严格性都不能重名。
+  /// `declaration` 为true时是函数声明：TypeScript 中没有函数体的重载签名只能是声明
+  /// （parser.go 的 `parseFunctionBlockOrSemicolon`）；函数表达式必须有函数体。
+  ///
+  /// `unique` 为true时参数是 UniqueFormalParameters（方法），不论严格性都不能重名。`name` 是函数声明或函数表达式
+  /// 的名称，函数体以严格模式指令开头时与参数一起追溯校验。
   ///
   /// 参数列表允许尾逗号，剩余参数之后除外（ES2026 §15.1 FormalParameters）。
   pub(super) fn parameters_and_body(
     &mut self,
+    name: Option<NodeId>,
     declaration: bool,
     unique: bool,
   ) -> Result<(NodeRange, NodeRange), ParseError> {
@@ -162,7 +200,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
     }
     self.expect(TokenKind::LBrace)?;
-    let body = self.function_body(parameters)?;
+    let body = self.function_body(FunctionHead { name, parameters })?;
     Ok((parameters, body))
   }
 
@@ -182,9 +220,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `{ … }` 体共用。
   ///
   /// 参数的绑定名按 var 名进入函数作用域：函数体的词法名不能与之同名（ES2026 §15.2.1、
-  /// §15.3.1）。参数列表不是简单参数列表时，函数体的指令序言不能含 `"use strict"`，严格代码中
+  /// §15.3.1）。参数列表不是简单参数列表时，函数体的序言指令不能含 `"use strict"`，严格代码中
   /// 也要扫描序言（见 [`BodyKind::NonSimpleFunctionBody`]）。
-  pub(super) fn function_body(&mut self, parameters: NodeRange) -> Result<NodeRange, ParseError> {
+  pub(super) fn function_body(&mut self, head: FunctionHead) -> Result<NodeRange, ParseError> {
+    let parameters = head.parameters;
+    // 只在本函数的序言指令中读取。序言只含字符串字面量语句，到第一条可能含嵌套函数的语句
+    // 就已结束，嵌套函数覆盖这里时不会再有读取。
+    self.state.function_head = head;
     let scope = self.enter_scope();
     let mut simple = true;
     for i in 0..self.ast.children(parameters).len() {
@@ -214,6 +256,46 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.exit_function_scope(scope)?;
     self.expect(TokenKind::RBrace)?;
     Ok(self.flush_list(top))
+  }
+
+  /// 函数体以严格模式指令开头时，按严格规则追溯校验已在非严格规则下解析的函数名与参数
+  /// （ES2026 §11.2.2：函数代码包含函数名与参数，整体成为严格模式代码）：
+  ///
+  /// - 函数名与参数名不能是严格模式保留字（§13.1.1），不能是 `eval`、`arguments`
+  ///   （§15.2.1、§15.1.1、§13.1.1）。
+  /// - 参数不能重名：§15.2.1 对严格的 FormalParameters 应用 UniqueFormalParameters 的规则。
+  ///
+  /// 只在非严格的 JavaScript 中、参数为简单参数列表时调用（非简单参数列表遇到指令直接报错，
+  /// TypeScript 与 Module 始终严格）。参数都是 Identifier；方法与箭头函数的参数已按
+  /// UniqueFormalParameters 查过重，再查一次结果相同。
+  #[cold]
+  pub(super) fn check_strict_function_head(
+    &mut self,
+    head: FunctionHead,
+  ) -> Result<(), ParseError> {
+    let ast = &self.ast;
+    let check = |id: NodeId| {
+      validate_strict_binding(ast.identifier_name(id)).map_err(|kind| ParseError {
+        offset: ast.span(id).start as usize,
+        kind,
+      })
+    };
+    if let Some(name) = head.name {
+      check(name)?;
+    }
+    let parameters = ast.children(head.parameters);
+    for &parameter in parameters {
+      check(parameter)?;
+    }
+    match first_duplicate_identifier(ast, parameters, &mut self.scratch.names) {
+      Some(id) => Err(ParseError {
+        offset: ast.span(id).start as usize,
+        kind: ParseErrorKind::DuplicateParameter {
+          name: ast.identifier_name(id).to_owned(),
+        },
+      }),
+      None => Ok(()),
+    }
   }
 
   /// 严格模式代码中，参数列表 `scratch.list[top..]` 不能有重名（ES2026 §15.2.1 把

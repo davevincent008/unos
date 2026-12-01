@@ -41,7 +41,7 @@ pub(super) fn read_string_escape(
     // `\0 [lookahead ∉ DecimalDigit]`
     b'0' if !bytes.get(start + 2).is_some_and(u8::is_ascii_digit) => (Some('\0'), start + 2),
     // LegacyOctalEscapeSequence 与 NonOctalDecimalEscapeSequence：JS 非严格代码合法，
-    // 严格代码与 tsc（TS1487、TS1488）拒绝；等指令序言落地后再实现。
+    // 严格代码与 tsc（TS1487、TS1488）拒绝；等序言指令落地后再实现。
     b'0'..=b'9' => {
       return Err(error(ParseErrorKind::Unsupported(
         UnsupportedSyntax::LegacyOctalEscape(char::from(escape)),

@@ -195,6 +195,16 @@ pub enum ParseErrorKind {
   /// getter 带参数，或 setter 不是恰好一个非剩余参数（ES2026 §15.4 的文法；tsc 的 TS1054、
   /// TS1049、TS1053）；位置是参数列表的 `(`。
   InvalidAccessorParameters,
+  /// `new.` 之后不是未转义的 `target`，例如 `new.foo`（ES2026 §13.3 NewTarget 的文法；tsc 的
+  /// TS17012）；位置是 `.` 之后的名称。TypeScript 按解码后的名称比较，接受 `new.t\u0061rget`。
+  InvalidMetaProperty,
+  /// 普通函数之外的 `new.target`，包括顶层箭头函数中的（ES2026 §16.1.1、§16.2.1）；位置是
+  /// `new`。只有 JavaScript 报告：tsc 由 checker 的 `checkNewTargetMetaProperty` 以普通诊断
+  /// 报告 TS17013，不是语法诊断。
+  NewTargetOutsideFunction,
+  /// `new` 的 callee 之后紧跟 `?.`，例如 `new a?.b()`（ES2026 §13.3 的文法：OptionalChain 不能
+  /// 位于 `new` 的 MemberExpression 中；tsc 的 TS1209）；位置是 `?.`。
+  OptionalChainInNewCallee,
   /// 输入用到了尚未实现的语法，合法与否未知。
   Unsupported(UnsupportedSyntax),
 }
@@ -368,6 +378,13 @@ impl fmt::Display for ParseErrorKind {
       Self::InvalidAccessorParameters => f.write_str(
         "a getter cannot have parameters and a setter must have exactly one parameter",
       ),
+      Self::InvalidMetaProperty => f.write_str("the only valid meta property for new is new.target"),
+      Self::NewTargetOutsideFunction => {
+        f.write_str("new.target is only allowed in the body of a function")
+      }
+      Self::OptionalChainInNewCallee => {
+        f.write_str("an optional chain cannot follow the callee of a new expression")
+      }
       Self::Unsupported(syntax) => syntax.fmt(f),
     }
   }

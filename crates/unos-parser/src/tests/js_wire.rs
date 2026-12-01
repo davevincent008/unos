@@ -723,12 +723,13 @@ fn javascript_reads_every_wire_tag() {
   );
   // `with` is a syntax error in strict code, so it lives in a separate sloppy JavaScript Script,
   // together with function expressions and arrow functions (both bodies and both flag values),
-  // object and array literals, and assignment patterns.
+  // object and array literals, assignment patterns, `this`, `new` and `new.target`.
   let sloppy_source = concat!(
     "with (shape) area();\n",
     "var f = function named(a) { return async x => x; }, g = async function () {}, h = () => {};\n",
     "var o = { a: 1, b, [c]: 2, m() {}, get p() { return 1; }, set p(v) {}, ...o }, l = [1, , ...l];\n",
     "[o.a, ...o.b] = l; ({ a = 1, ...o.c } = o);\n",
+    "function C() { this.c = new.target; new new C(this); }\n",
   );
   let arena = Bump::new();
   let ast = parse(source, &arena).unwrap();
@@ -858,6 +859,21 @@ fn javascript_reads_every_wire_tag() {
       "              Identifier(\"o\")\n",
       "              Identifier(\"c\")\n",
       "        Identifier(\"o\")\n",
+      "  FunctionDeclaration\n",
+      "    Identifier(\"C\")\n",
+      "    parameters:\n",
+      "    body:\n",
+      "      ExpressionStatement\n",
+      "        AssignmentExpression(=)\n",
+      "          StaticMemberExpression\n",
+      "            ThisExpression\n",
+      "            Identifier(\"c\")\n",
+      "          NewTarget\n",
+      "      ExpressionStatement\n",
+      "        NewExpression\n",
+      "          NewExpression\n",
+      "            Identifier(\"C\")\n",
+      "            ThisExpression\n",
     )
   );
 

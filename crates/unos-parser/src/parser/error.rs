@@ -25,8 +25,6 @@ pub enum UnsupportedSyntax {
   TopLevelStatement,
   /// 函数体内尚未支持的语句或声明，包括嵌套的函数声明。
   Statement,
-  /// 非严格代码中的 `"use strict"` 指令（ES2026 §11.2.1）：切换到严格模式尚未实现。
-  UseStrictDirective,
   /// `function*` 与 `async function*`：generator 声明或表达式。
   Generator,
   /// catch 块中与 catch 参数同名的 `var` 声明：只有支持 Annex B.3.4 VariableStatements in
@@ -95,9 +93,6 @@ impl fmt::Display for UnsupportedSyntax {
       }
       Self::TopLevelStatement => f.write_str("this top-level statement is not supported yet"),
       Self::Statement => f.write_str("this statement is not supported inside functions yet"),
-      Self::UseStrictDirective => {
-        f.write_str("\"use strict\" directives in sloppy code are not supported yet")
-      }
       Self::Generator => f.write_str("generator functions are not supported yet"),
       Self::CatchParameterVar => {
         f.write_str("`var` declarations that redeclare a catch parameter are not supported yet")

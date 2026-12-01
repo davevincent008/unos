@@ -170,6 +170,17 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
       format!("(default {} {})", shape(ast, left), shape(ast, right))
     }
     NodeData::Elision => "<hole>".to_owned(),
+    NodeData::ThisExpression => "this".to_owned(),
+    NodeData::NewTarget => "new.target".to_owned(),
+    NodeData::NewExpression { callee, arguments } => {
+      let mut text = format!("(new {}", shape(ast, callee));
+      for &argument in ast.children(arguments) {
+        text.push(' ');
+        text.push_str(&shape(ast, argument));
+      }
+      text.push(')');
+      text
+    }
     other => panic!("unexpected expression: {other:?}"),
   }
 }
