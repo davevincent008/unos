@@ -337,6 +337,11 @@ macro_rules! for_each_node {
       /// ComputedMemberExpression 的 `object` 或 CallExpression 的 `callee`；TypeScript 中也可以是
       /// NewExpression 的 `callee`。
       Super = 63,
+      /// `static { body }`（ES2026 §15.7 ClassStaticBlock）：class 体中的 static 初始化块，`body` 是
+      /// 块体的语句列表。
+      StaticBlock = 64 {
+        body: NodeRange,
+      },
     }
   };
 }

@@ -526,6 +526,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 只在 `[+Await]` 中调用：async 函数与 async 箭头函数的参数和函数体，以及 Module 顶层
   /// （§16.2.1）。参数中的 AwaitExpression 由 [`Self::record_await`] 的记录报错。
   fn await_expression(&mut self) -> Result<NodeId, ParseError> {
+    if self.state.context.contains(Context::STATIC_BLOCK) {
+      return Err(self.error(ParseErrorKind::AwaitInStaticBlock));
+    }
     if self.state.context.contains(Context::CLASS_FIELD) {
       return Err(self.unsupported(UnsupportedSyntax::AwaitOrYieldInClassField));
     }

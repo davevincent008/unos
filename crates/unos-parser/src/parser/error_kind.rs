@@ -238,6 +238,9 @@ pub enum ParseErrorKind {
   /// JavaScript：派生类 constructor 之外的 `super(…)`（ES2026 §15.7.1、§13.2.5.1 的 HasDirectSuper，
   /// §15.2.1、§16.1.1 的 Contains SuperCall）。tsc 由 checker 报普通诊断，TypeScript 模式接受。
   SuperCallNotAllowed,
+  /// class 的 static 块中的 AwaitExpression 或 `for await`（ES2026 §15.7.1 ContainsAwait；tsc 的
+  /// TS18037、TS18038）。
+  AwaitInStaticBlock,
   /// 输入用到了尚未实现的语法，合法与否未知。
   Unsupported(UnsupportedSyntax),
 }
@@ -447,6 +450,9 @@ impl fmt::Display for ParseErrorKind {
       Self::SuperCallNotAllowed => f.write_str(
         "'super' calls are only valid in the constructor of a class with an 'extends' clause",
       ),
+      Self::AwaitInStaticBlock => {
+        f.write_str("'await' is not allowed in class static initialization blocks")
+      }
       Self::Unsupported(syntax) => syntax.fmt(f),
     }
   }

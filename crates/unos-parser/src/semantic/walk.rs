@@ -119,9 +119,11 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
     if CHECK {
       let frame = self.scopes.pop().expect("each scope has an enter event");
       match frame.kind {
-        ScopeKind::Program | ScopeKind::Function | ScopeKind::Arrow => self
-          .declarations
-          .exit_function_scope(self.ast, frame.mark)?,
+        ScopeKind::Program | ScopeKind::Function | ScopeKind::Arrow | ScopeKind::StaticBlock => {
+          self
+            .declarations
+            .exit_function_scope(self.ast, frame.mark)?
+        }
         ScopeKind::Block | ScopeKind::For | ScopeKind::Switch | ScopeKind::Catch => {
           if let Some(param) = frame.catch_name {
             self
@@ -344,6 +346,11 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         if flags.is_computed() {
           self.node(key);
         }
+      }
+      StaticBlock { body } => {
+        self.enter(id, ScopeKind::StaticBlock, None);
+        self.todo.push(Event::Exit);
+        self.list(body, Role::Use);
       }
       PropertyDefinition { key, value, flags } => {
         self.optional(value);

@@ -24,7 +24,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let start = parser.expect(TokenKind::For)?.start;
       let mut is_await = false;
       if parser.state.current_token.kind == TokenKind::Await {
-        if parser.state.context.contains(Context::AWAIT) {
+        if parser.state.context.contains(Context::STATIC_BLOCK) {
+          return Err(parser.error(ParseErrorKind::AwaitInStaticBlock));
+        } else if parser.state.context.contains(Context::AWAIT) {
           is_await = true;
           parser.advance()?;
         } else if parser.is_ts() && !parser.state.context.contains(Context::FUNCTION) {

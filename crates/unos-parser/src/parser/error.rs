@@ -71,8 +71,6 @@ pub enum UnsupportedSyntax {
   /// `Initializer[+In, ?Yield, ?Await]` 沿用外层的文法参数，§15.7.1 也没有相应的早期错误；
   /// tsc 的 `parsePropertyDeclaration` 则在 `[~Yield, ~Await]` 中解析初始值。规范意图待核对。
   AwaitOrYieldInClassField,
-  /// class 的 static 初始化块 `static { … }`（ES2026 §15.7 ClassStaticBlock）。
-  ClassStaticBlock,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -133,7 +131,6 @@ impl fmt::Display for UnsupportedSyntax {
       Self::AwaitOrYieldInClassField => f.write_str(
         "'await' and 'yield' expressions in class field initializers are not supported yet",
       ),
-      Self::ClassStaticBlock => f.write_str("class static blocks are not supported yet"),
     }
   }
 }

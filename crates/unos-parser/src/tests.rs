@@ -26,6 +26,7 @@ mod programs;
 mod relational_and_shift;
 mod semantic;
 mod statements;
+mod static_blocks;
 mod strict_directive;
 mod strings;
 mod super_expression;

@@ -225,6 +225,10 @@ impl Context {
   /// JavaScript：`super(…)` 可以出现（ES2026 §15.7.1 HasDirectSuper）：位于派生类（有 `extends`）
   /// 的 constructor 中，中间没有普通函数边界。箭头函数沿用外层的值。
   const SUPER_CALL: Self = Self(1 << 12);
+  /// 位于 class 的 static 块中，中间没有函数边界（含箭头函数）：块体在 `[+Await]` 中解析，
+  /// `await` 不能作名称，但不能有 AwaitExpression 与 `for await`（ES2026 §15.7.1 ContainsAwait）。
+  /// 嵌套 class 的字段初始值与方法清除它（Contains 不进入类体，计算属性名除外）。
+  const STATIC_BLOCK: Self = Self(1 << 13);
   /// 箭头函数从外层沿用的位：箭头函数没有自己的 `new.target`、`arguments` 与 `super`（ES2026
   /// §15.3；Contains 进入箭头函数查找 NewTarget、SuperProperty 与 SuperCall）。
   const ARROW_INHERITED: Self =

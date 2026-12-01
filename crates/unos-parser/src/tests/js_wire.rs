@@ -734,7 +734,7 @@ fn javascript_reads_every_wire_tag() {
     "function C() { this.c = new.target; new new C(this); }\n",
     "async function A(x) { for await (x of l) await x; }\n",
     "function* G() { yield; yield* G(); }\n",
-    "class K extends C { constructor(a) { super(a); } static *m() {} get [p]() { return super.p; } x = 1; static y }\n",
+    "class K extends C { constructor(a) { super(a); } static *m() {} get [p]() { return super.p; } x = 1; static y; static { this; } }\n",
     "var k = class {};\n",
   );
   let arena = Bump::new();
@@ -935,6 +935,9 @@ fn javascript_reads_every_wire_tag() {
       "        NumberLiteral(1)\n",
       "      PropertyDefinition(static)\n",
       "        Identifier(\"y\")\n",
+      "      StaticBlock\n",
+      "        ExpressionStatement\n",
+      "          ThisExpression\n",
       "  VariableDeclaration(var)\n",
       "    VariableDeclarator\n",
       "      Identifier(\"k\")\n",

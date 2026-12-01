@@ -226,6 +226,8 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
       class_key(ast, key, flags.is_computed()),
       shape(ast, value)
     ),
+    // `(static-block 语句数)`
+    NodeData::StaticBlock { body } => format!("(static-block {})", ast.children(body).len()),
     // `(field x)`、`(static field [a] 1)`
     NodeData::PropertyDefinition { key, value, flags } => {
       let mut text = format!(

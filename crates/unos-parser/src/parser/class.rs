@@ -14,7 +14,7 @@
 use super::function::MethodShape;
 use super::identifier::Contextual;
 use super::{
-  Context, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
+  BodyKind, Context, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
   is_name_token,
 };
 use crate::ast::{ClassElementFlags, FunctionFlags, MethodKind, NodeData, NodeId, NodeRange};
@@ -159,7 +159,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if self.at_unescaped_word("static") {
       let next = self.peek_token()?;
       if next.kind == TokenKind::LBrace {
-        return Err(self.unsupported(UnsupportedSyntax::ClassStaticBlock));
+        return self.class_static_block(start);
       }
       if Self::starts_property_name(next.kind) || next.kind == TokenKind::Star {
         self.advance()?;
@@ -243,6 +243,49 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       None => self.class_field(start, key, element_flags),
     }
+  }
+
+  /// ClassStaticBlock `static { ClassStaticBlockStatementList }`（ES2026 §15.7），当前 token 是
+  /// `static`，其后是 `{`。
+  ///
+  /// 块体是 `StatementList[~Yield, +Await, ~Return]`，按函数求值（§15.7.11）：有自己的 var 与
+  /// 词法作用域，标签与不带标签的 `break`、`continue` 不跨越它，`return` 不合法；`this`、
+  /// `new.target` 与 `super.x` 可以出现。§15.7.1 的早期错误：ContainsAwait（见
+  /// [`Context::STATIC_BLOCK`]）、ContainsArguments（JavaScript，见 [`Context::NO_ARGUMENTS`]）、
+  /// Contains SuperCall（[`Context::SUPER_CALL`] 清除），以及作用域查重。
+  ///
+  /// TypeScript：parser.go 的 `parseClassStaticBlockBody` 同样在 `[~Yield, +Await]` 中解析；
+  /// `await`、`for await`、`return` 由 grammarchecks.go 与 checker.go 的语法类诊断拒绝（TS18037、
+  /// TS18038、TS18041），`arguments` 与 `super()` 是 checker 的普通诊断，接受。
+  fn class_static_block(&mut self, start: u32) -> Result<NodeId, ParseError> {
+    self.advance()?;
+    self.expect(TokenKind::LBrace)?;
+    let mut context = self
+      .state
+      .context
+      .only(Context::STRICT.with(Context::MODULE))
+      .with(Context::AWAIT)
+      .with(Context::STATIC_BLOCK)
+      .with(Context::NEW_TARGET)
+      .with(Context::SUPER_PROPERTY);
+    if !self.is_ts() {
+      context = context.with(Context::NO_ARGUMENTS);
+    }
+    // 与函数边界相同：外层的标签不可见，外层箭头参数的 `await`、`yield` 记录与块体无关。
+    let label_base = std::mem::replace(&mut self.state.label_base, self.scratch.labels.len());
+    let marks = self.take_parameter_marks();
+    let body = self.with_context(context, |parser| {
+      let top = parser.scratch.list.len();
+      let scope = parser.enter_scope();
+      parser.statement_list(BodyKind::Block)?;
+      parser.exit_function_scope(scope)?;
+      parser.expect(TokenKind::RBrace)?;
+      Ok(parser.flush_list(top))
+    });
+    self.state.label_base = label_base;
+    self.restore_parameter_marks(marks);
+    let body = body?;
+    Ok(self.finish(start, NodeData::StaticBlock { body }))
   }
 
   /// MethodDefinition，当前 token 是 `(`（TypeScript 中也可能是类型参数的 `<`）。
@@ -358,7 +401,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let mut context = self
       .state
       .context
-      .without(Context::SUPER_CALL)
+      .without(Context::SUPER_CALL.with(Context::STATIC_BLOCK))
       .with(Context::CLASS_FIELD)
       .with(Context::NEW_TARGET)
       .with(Context::SUPER_PROPERTY);
