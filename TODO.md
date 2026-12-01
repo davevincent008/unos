@@ -2,7 +2,7 @@
 
 本文件只做导航与排序，不是规范清单。当前支持的语法以 README 为准，待支持的具体输入以 pending 测试为准，规则出处写在测试注释里（见 `AGENTS.md`）。每完成一项就打勾（`[ ]` 改为 `[x]`），不删除该项，并把对应 pending 用例迁为正例。
 
-现状：能解析顶层 `var`、`function`、TS `interface`，函数体内的 `var`、`return`，语句列表中的 `let`、`const`（含 JS 模式下的重复声明早期错误），任意位置的表达式语句、空语句和块语句，`if`/`else`、`while`、`do`–`while`、`for`/`for-in`/`for-of`、`switch`、`try`（标识符或省略的 catch 绑定）、非严格 Script 中的 `with`、`throw`、`debugger` 和不带标签的 `break`/`continue`，以及字面量（数字含小数、指数、进制前缀和分隔符，BigInt 除外）、标识符、括号、成员访问 `a.b`、`a[b]`、调用、除私有名称 `#x in o` 外的二元运算（TS 中可能是类型实参的 `<` 报 `Unsupported`）、前缀一元运算 `+ - ! ~ typeof void delete`（含严格模式 `delete` 标识符的早期错误）和 `++ --`，以及赋值（含复合与逻辑赋值）、条件和逗号表达式，函数表达式（普通与 `async`）和箭头函数（含 async 箭头），以及序言指令中的严格模式指令。标签语句与带标签的 `break`/`continue`（含标签集早期错误）也已支持。
+现状：能解析顶层 `var`、`function`、TS `interface`，函数体内的 `var`、`return`，语句列表中的 `let`、`const`（含 JS 模式下的重复声明早期错误），任意位置的表达式语句、空语句和块语句，`if`/`else`、`while`、`do`–`while`、`for`/`for-in`/`for-of`、`switch`、`try`（标识符或省略的 catch 绑定）、非严格 Script 中的 `with`、`throw`、`debugger` 和不带标签的 `break`/`continue`，以及字面量（数字含小数、指数、进制前缀和分隔符，BigInt 除外）、标识符、括号、成员访问 `a.b`、`a[b]`、调用、除私有名称 `#x in o` 外的二元运算（TS 中可能是类型实参的 `<` 报 `Unsupported`）、前缀一元运算 `+ - ! ~ typeof void delete`（含严格模式 `delete` 标识符的早期错误）和 `++ --`，以及赋值（含复合与逻辑赋值）、条件和逗号表达式，函数表达式（普通与 `async`）和箭头函数（含 async 箭头），以及 `this`、`new`、`new.target` 和序言指令中的严格模式指令。标签语句与带标签的 `break`/`continue`（含标签集早期错误）也已支持。
 
 ## P0 缺陷：合法输入被报成语法错误
 
@@ -32,7 +32,7 @@
 - [ ] 子节点列表支持空位（数组 elision，如 `NO_NODE` 哨兵），更多节点支持可选子节点（`Option<NodeId>` 已借 `NonZeroU32` 压缩为 4 字节）；空位已用零载荷的 `Elision` 节点表示，可选子节点待做
 - [ ] Arena：补测试验证外部 `Bump::reset()` 后的多文件批处理复用（其余纪律见 `AGENTS.md`）
 - [x] 顶层与函数体共用 `statement_list` 解析语句列表
-- [ ] 名称与语法上下文：`in`、`yield`、`await`、`return`、`default`、strict、类、`super`、`new.target`、`static {}`、ambient；严格模式、`[Await]`（Module 顶层）、`[Yield]` 已是 `Context` 位，`Context::YIELD` 目前从不设置
+- [ ] 名称与语法上下文：`in`、`yield`、`await`、`return`、`default`、strict、类、`super`、`new.target`、`static {}`、ambient；严格模式（含严格模式指令的切换）、`[Await]`（Module 顶层）、`[Yield]`、`new.target` 已是 `Context` 位，`Context::YIELD` 目前从不设置
 - [x] cover grammar：对象/数组字面量与模式、括号表达式与箭头参数、`async (...)` 调用与 async 箭头头（见 `parser/expression/arrow.rs`、`parser/expression/literal.rs` 与 `parser/pattern.rs`；字面量原地改写为模式，延迟早期错误以 `CoverError` 标量记录）
 - [ ] 回溯检查点：以纯标量水位线 O(1) 回滚 lexer、当前 token、`node_data`、`node_spans`、extras、字符串池、`Scratch` 中的各栈、上下文、深度；限定回溯范围并禁止失败路径堆分配
 - [ ] `ParseError` 体积：现为 40 字节（`ParseErrorKind` 含 `String`），每层 `Result<NodeId, ParseError>` 都经内存返回。原型把 `kind` 改为 `Box` 后解析 Ir -0.42%，但每个错误都要堆分配，与上一条“失败路径禁止堆分配”冲突；随回溯检查点一起改为不含 `String` 的小型 `Copy` 诊断（名称按 offset 惰性取回）
@@ -76,8 +76,8 @@
 - [x] 条件、逗号、赋值、复合赋值、逻辑赋值
 - [x] 成员访问 `a.b`、`a[b]` 与调用 `f(a)`
 - [ ] 可选链（`?.b`、`?.[b]`、`?.(c)`、`?.#b` 及链式组合；早期错误：禁止 `new a?.b()`、赋值/更新目标、后接标签模板）
-- [ ] `new`、展开实参 `...`（已完成）、带标签模板、`super`（`super()` / `super.prop` 上下文约束）、`import()`（含第 2 参 `options` 与尾逗号）、`import.meta`、`new.target`（`import.defer` / `import.source` 未进入 ES2026，不在 JS 验收范围）
-- [ ] `this`、数组字面量（elision 空位、spread、尾逗号）、对象字面量（简写、计算属性、方法/async/generator/getter/setter、spread、`__proto__` 重复属性早期错误）、模板字面量、正则字面量；数组与对象字面量已完成（generator 方法随 generator 待做）
+- [ ] `new`（已完成）、展开实参 `...`（已完成）、带标签模板、`super`（`super()` / `super.prop` 上下文约束）、`import()`（含第 2 参 `options` 与尾逗号）、`import.meta`、`new.target`（已完成）；`import.defer` / `import.source` 未进入 ES2026，不在 JS 验收范围
+- [ ] `this`、数组字面量（elision 空位、spread、尾逗号）、对象字面量（简写、计算属性、方法/async/generator/getter/setter、spread、`__proto__` 重复属性早期错误）、模板字面量、正则字面量；`this`、数组与对象字面量已完成（generator 方法随 generator 待做）
 - [ ] 函数表达式（普通与 async 已完成，generator 待做）、class 表达式、解构赋值（`AssignmentPattern` 与赋值目标早期错误）；解构赋值已完成
 - [ ] 箭头函数、async 箭头函数、async 函数、generator、`async function*`、`yield` / `yield*`（含 `[no LineTerminator here]` 与默认参数禁止 `yield`）；箭头函数、async 箭头与 `async function` 表达式已完成，async 函数声明、generator、`yield` 与 `await` 表达式待做
 

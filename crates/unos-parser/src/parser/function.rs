@@ -93,6 +93,29 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     flags: FunctionFlags,
     parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
   ) -> Result<T, ParseError> {
+    self.function_context(flags, Context::NEW_TARGET, parse)
+  }
+
+  /// 箭头函数的 `{ … }` 体：与 [`Self::in_function`] 相同，但 `new.target` 能否出现沿用外层
+  /// （ES2026 §15.3：箭头函数没有自己的 `new.target`，Contains 会进入箭头函数查找它）。
+  pub(super) fn in_arrow_function<T>(
+    &mut self,
+    flags: FunctionFlags,
+    parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+  ) -> Result<T, ParseError> {
+    let new_target = self.state.context.only(Context::NEW_TARGET);
+    self.function_context(flags, new_target, parse)
+  }
+
+  /// [`Self::in_function`] 与 [`Self::in_arrow_function`] 的共同部分，`new_target` 是函数内
+  /// [`Context::NEW_TARGET`] 的取值。
+  #[inline]
+  fn function_context<T>(
+    &mut self,
+    flags: FunctionFlags,
+    new_target: Context,
+    parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+  ) -> Result<T, ParseError> {
     // 函数边界只保留严格模式与 JavaScript Module 两位，再设置 FUNCTION：
     // - `break`、`continue` 不能跨越函数边界（ES2026 §14.8.1、§14.9.1 的
     //   ContainsUndefinedContinueTarget / ContainsUndefinedBreakTarget 不进入函数体）。
@@ -103,7 +126,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       .state
       .context
       .only(Context::STRICT.with(Context::MODULE))
-      .with(Context::FUNCTION);
+      .with(Context::FUNCTION)
+      .with(new_target);
     if flags.is_async() {
       inner = inner.with(Context::AWAIT);
     }

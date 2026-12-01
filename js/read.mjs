@@ -181,6 +181,9 @@ const LAYOUT = Object.freeze({
     51: ["ObjectPattern", ["properties", "list"]],
     52: ["AssignmentPattern", ["left", "node"], ["right", "node"]],
     53: ["RestElement", ["argument", "node"]],
+    54: ["ThisExpression"],
+    55: ["NewExpression", ["callee", "node"], ["arguments", "list"]],
+    56: ["NewTarget"],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

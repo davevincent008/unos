@@ -367,7 +367,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.advance()?;
     let parameters = self.flush_list(top);
     let body = if self.state.current_token.kind == TokenKind::LBrace {
-      self.in_function(function_flags, |parser| {
+      self.in_arrow_function(function_flags, |parser| {
         let start = parser.expect(TokenKind::LBrace)?.start;
         let body = parser.function_body(FunctionHead {
           name: None,

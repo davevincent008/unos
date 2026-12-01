@@ -6,7 +6,7 @@ use super::{
 use crate::ast::{
   AssignmentOp, BinaryOp, FunctionFlags, NodeData, NodeId, Span, TextRef, UnaryOp, UpdateOp,
 };
-use crate::parser::identifier::Contextual;
+use crate::parser::identifier::{Contextual, decoded_name_is};
 use arrow::Operand;
 
 /// 赋值表达式的下限，高于预留给逗号运算符的 1。
@@ -793,7 +793,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   fn call(&mut self, callee: NodeId) -> Result<NodeId, ParseError> {
     self.expect(TokenKind::LParen)?;
     let top = self.scratch.list.len();
-    self.with_in_allowed(Self::call_arguments)?;
+    self.with_in_allowed(|parser| parser.call_arguments())?;
     let arguments = self.flush_list(top);
     Ok(self.finish(
       self.ast.span(callee).start,
@@ -802,6 +802,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 把实参压入 `scratch.list`，消费 `)`。实参可以是 `...` 展开（ES2026 §13.3 ArgumentList）。
+  ///
+  /// [`Self::call`] 与 [`Self::new_expression`] 共用。有了第二个调用方后编译器不再把它内联进
+  /// `call`，解析 Ir 多出约 0.2%，因此强制内联。
+  #[inline(always)]
   fn call_arguments(&mut self) -> Result<(), ParseError> {
     while self.state.current_token.kind != TokenKind::RParen {
       let argument = if self.state.current_token.kind == TokenKind::DotDotDot {
@@ -822,6 +826,95 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     Ok(())
   }
 
+  /// ES2026 §13.3 的 `new MemberExpression Arguments` 与 `new NewExpression`，以及 NewTarget。
+  /// 当前 token 是 `new`。
+  ///
+  /// 先解析不含调用的成员链作为 callee，再取紧随其后的实参：实参属于最内层还没有实参的
+  /// `new`，所以 `new new a()()` 是 `new (new a())()`，`new a.b()` 是 `new (a.b)()`。没有实参时
+  /// 是 `new NewExpression`，`arguments` 为空。之后的成员访问和调用由调用方的
+  /// [`Self::left_hand_side_rest`] 接上：`new a().b` 是 `(new a()).b`。结构与 tsc parser.go 的
+  /// `parseNewExpressionOrNewDotTarget` 相同。
+  ///
+  /// callee 可以又是 `new`，每层加一层嵌套深度，`new new … a` 不会耗尽调用栈。
+  ///
+  /// 不内联：[`Self::primary`] 强制内联，两者互相调用。
+  #[inline(never)]
+  fn new_expression(&mut self) -> Result<NodeId, ParseError> {
+    let start = self.expect(TokenKind::New)?.start;
+    if self.state.current_token.kind == TokenKind::Dot {
+      return self.new_target(start);
+    }
+    let callee = self.with_nesting_depth(|parser| {
+      let primary = parser.primary()?;
+      parser.member_rest(primary)
+    })?;
+    // `new a?.b()`、`new a?.()`：OptionalExpression 的左侧只能是 MemberExpression 或
+    // CallExpression，不能是没有实参的 `new a`。`new a()?.b` 中 `?.` 在实参之后，合法。
+    if self.state.current_token.kind == TokenKind::QuestionDot {
+      return Err(self.error(ParseErrorKind::OptionalChainInNewCallee));
+    }
+    let top = self.scratch.list.len();
+    if self.state.current_token.kind == TokenKind::LParen {
+      self.advance()?;
+      self.with_in_allowed(|parser| parser.call_arguments())?;
+    }
+    let arguments = self.flush_list(top);
+    Ok(self.finish(start, NodeData::NewExpression { callee, arguments }))
+  }
+
+  /// `new` 的 callee：基本表达式之后的 `.name`、`[expr]`，不含调用（ES2026 §13.3
+  /// MemberExpression）。TypeScript 的类型实参与非空断言同 [`Self::left_hand_side_rest`]，
+  /// 尚未支持。
+  fn member_rest(&mut self, mut expression: NodeId) -> Result<NodeId, ParseError> {
+    loop {
+      expression = match self.state.current_token.kind {
+        TokenKind::Dot => self.static_member(expression)?,
+        TokenKind::LBracket => self.computed_member(expression)?,
+        TokenKind::Less | TokenKind::LessLess
+          if self.is_ts() && self.may_start_type_arguments_in_expression() =>
+        {
+          return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
+        }
+        TokenKind::Bang if self.is_ts() && !self.state.current_token.line_break_before => {
+          return Err(self.unsupported(UnsupportedSyntax::Operator(TokenKind::Bang)));
+        }
+        _ => return Ok(expression),
+      };
+    }
+  }
+
+  /// `new . target`（ES2026 §13.3.12）。当前 token 是 `.`，`start` 是 `new` 的起点。
+  ///
+  /// - JavaScript：`target` 是文法中的终结符，必须是未转义的拼写（ES2026 §5.1.5）；只能出现在
+  ///   普通函数或方法中，或其中的箭头函数里（[`Context::NEW_TARGET`]）。
+  /// - TypeScript：parser.go 接受任何 IdentifierName，grammarchecks.go 的
+  ///   `checkGrammarMetaProperty` 按解码后的名称要求是 `target`（TS17012）；函数之外的
+  ///   `new.target` 由 checker 的 `checkNewTargetMetaProperty` 报普通诊断 TS17013，不拒绝。
+  fn new_target(&mut self, start: u32) -> Result<NodeId, ParseError> {
+    self.advance()?;
+    let token = self.state.current_token;
+    if !is_name_token(token.kind) {
+      return Err(self.error(ParseErrorKind::ExpectedPropertyName));
+    }
+    let raw = self.ast.source_text(token.span);
+    let target = if !token.contains_escape {
+      raw == "target"
+    } else {
+      self.is_ts() && decoded_name_is(raw, "target")
+    };
+    if !target {
+      return Err(self.error(ParseErrorKind::InvalidMetaProperty));
+    }
+    if !self.is_ts() && !self.state.context.contains(Context::NEW_TARGET) {
+      return Err(ParseError {
+        offset: start as usize,
+        kind: ParseErrorKind::NewTargetOutsideFunction,
+      });
+    }
+    self.advance()?;
+    Ok(self.finish(start, NodeData::NewTarget))
+  }
+
   /// `id` 是否为未转义拼写的标识符 `async`；含转义的拼写不是 `async`（ES2026 §5.1.5）。
   pub(super) fn is_async_identifier(&self, id: NodeId) -> bool {
     matches!(
@@ -832,6 +925,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 从 `current` 开始解析一个基本表达式，返回其 AST 节点编号。
   /// 解析成功后，`current` 保存紧随该表达式的 token。
+  ///
+  /// 原本由编译器内联进 [`Self::left_hand_side`]；[`Self::new_expression`] 成为第二个调用方后
+  /// 不再内联，每个操作数多一次调用，解析 Ir 回退约 1.7%，因此强制内联。
+  #[inline(always)]
   fn primary(&mut self) -> Result<NodeId, ParseError> {
     match self.state.current_token.kind {
       // 赋值层的 `(` 由 `arrow` 模块的 `parenthesized_or_arrow` 处理，这里只剩运算符的操作数。
@@ -870,14 +967,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Await if self.state.context.contains(Context::AWAIT) => {
         Err(self.unsupported(UnsupportedSyntax::ExpressionStart(TokenKind::Await)))
       }
-      // 完整语法中可以开始表达式、但尚未支持的 token：`this`、`new`、类表达式、`super`、
+      TokenKind::This => {
+        let span = self.expect(TokenKind::This)?;
+        Ok(self.ast.add_node(NodeData::ThisExpression, span))
+      }
+      TokenKind::New => self.new_expression(),
+      // 完整语法中可以开始表达式、但尚未支持的 token：类表达式、`super`、
       // `import` 和正则字面量。必须位于名称分支之前，否则未转义的关键字会被当成
       // 保留字名称，报告确定的语法错误。
       // 表达式开头按 InputElementRegExp 扫描，`/` 和 `/=` 都开始正则字面量（ES2026 §12、§12.9.5，
       // 如 `/=/`）；tsc 的 parsePrimaryExpression 对 SlashToken 和 SlashEqualsToken 都调用 reScanSlashToken。
-      kind @ (TokenKind::This
-      | TokenKind::New
-      | TokenKind::Class
+      kind @ (TokenKind::Class
       | TokenKind::Super
       | TokenKind::Import
       | TokenKind::Slash

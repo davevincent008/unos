@@ -308,6 +308,16 @@ pub(super) fn read_unicode_escape(source: &str, cursor: &mut usize) -> Result<ch
   Ok(ch)
 }
 
+/// 含转义的标识符原文 `raw` 解码后是否等于 `word`，用于按解码值比较的少见位置
+/// （如 TypeScript 的 `new.t\u0061rget`）。解码用临时 arena，只在冷路径调用。
+#[cold]
+pub(super) fn decoded_name_is(raw: &str, word: &str) -> bool {
+  let arena = bumpalo::Bump::new();
+  let mut out = ArenaString::new_in(&arena);
+  decode_identifier_into(raw, &mut out);
+  out == word
+}
+
 /// 把含转义的 IdentifierName 原文解码后追加到 `out`。
 ///
 /// 只接收 lexer 已验证过的原文：转义在扫描 token 时已经校验，这里不会再失败。

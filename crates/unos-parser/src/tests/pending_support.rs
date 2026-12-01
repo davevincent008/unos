@@ -103,10 +103,9 @@ fn bigint_literals() {
 fn expression_starts() {
   // ES2026 §13.2 PrimaryExpression. Each keyword or punctuator below starts a
   // valid expression in a Script.
-  use TokenKind::{Import, New, Slash, SlashEqual};
+  use TokenKind::{Import, Slash, SlashEqual};
   let prefix = "var a = ";
   for (expression, kind) in [
-    ("new B", New),
     ("import('m')", Import),
     ("/x/", Slash),
     // ES2026 §12.9.5: RegularExpressionFirstChar may be `=`, so `/=/` is a regular expression.
@@ -162,18 +161,6 @@ fn generator_and_await_forms() {
   ] {
     assert_current_error(source, at(source, needle), syntax);
   }
-}
-
-#[test]
-fn this_expression() {
-  // Stage 7: raw `this` is a primary expression, not an identifier reference.
-  // Escaped `this` and binding names spelled `this` remain invalid.
-  let prefix = "function f() { return ";
-  assert_current_error(
-    &format!("{prefix}this; }}"),
-    prefix.len(),
-    UnsupportedSyntax::ExpressionStart(TokenKind::This),
-  );
 }
 
 #[test]

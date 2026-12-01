@@ -276,6 +276,16 @@ macro_rules! for_each_node {
       RestElement = 53 {
         argument: NodeId,
       },
+      /// `this`（ES2026 §13.2.1）。
+      ThisExpression = 54,
+      /// `new callee(arguments)` 或省略实参的 `new callee`（ES2026 §13.3 NewExpression 与
+      /// `new MemberExpression Arguments`）。两者的 `arguments` 都可以为空，按 Span 区分。
+      NewExpression = 55 {
+        callee: NodeId,
+        arguments: NodeRange,
+      },
+      /// `new.target`（ES2026 §13.3.12 NewTarget）。
+      NewTarget = 56,
     }
   };
 }

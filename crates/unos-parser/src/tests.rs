@@ -15,6 +15,7 @@ mod labels;
 mod lexical_declarations;
 mod literals;
 mod members_and_calls;
+mod new_and_this;
 mod nulls;
 mod numbers;
 mod pending_support;

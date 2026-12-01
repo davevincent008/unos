@@ -319,7 +319,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         self.node(object);
       }
       StaticMemberExpression { object, .. } => self.node(object),
-      CallExpression { callee, arguments } => {
+      CallExpression { callee, arguments } | NewExpression { callee, arguments } => {
         self.list(arguments, Role::Use);
         self.node(callee);
       }
@@ -379,6 +379,8 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       | NumberLiteral { .. }
       | BooleanLiteral { .. }
       | NullLiteral
+      | ThisExpression
+      | NewTarget
       | KeywordType { .. }
       | PropertySignature { .. }
       | Elision
