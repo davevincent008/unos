@@ -33,6 +33,10 @@ pub enum ScopeKind {
   Catch,
   CatchBody,
   FunctionName,
+  /// class 的作用域：类表达式的名称、`extends` 子句与类体。
+  Class,
+  /// class 的 static 块：与函数体一样是 var 作用域。
+  StaticBlock,
   Function,
   Arrow,
   FunctionBody,
@@ -142,17 +146,18 @@ impl<'tree> Builder<'tree> {
     let id = ScopeId::new(self.states.len());
     let parent = self.current.map(|id| self.states[id.index()]);
     let var_scope = match (kind, parent) {
-      (ScopeKind::Function | ScopeKind::Arrow, _) | (_, None) => id,
+      (ScopeKind::Function | ScopeKind::Arrow | ScopeKind::StaticBlock, _) | (_, None) => id,
       (ScopeKind::FunctionBody, Some(p)) if p.parameter_expressions => id,
       (_, Some(p)) => p.var_scope,
     };
     self.states.push(ScopeState {
       end: 0,
       var_scope,
-      arguments: if kind == ScopeKind::Function {
-        Some(id)
-      } else {
-        parent.and_then(|p| p.arguments)
+      // static 块中没有可用的 `arguments`（JavaScript 是早期错误）。
+      arguments: match kind {
+        ScopeKind::Function => Some(id),
+        ScopeKind::StaticBlock => None,
+        _ => parent.and_then(|p| p.arguments),
       },
       with_scope: if kind == ScopeKind::With {
         Some(id)

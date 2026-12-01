@@ -117,11 +117,6 @@ fn expression_starts() {
       UnsupportedSyntax::ExpressionStart(kind),
     );
   }
-  assert_current_error(
-    "var a = class {};",
-    prefix.len(),
-    UnsupportedSyntax::ExpressionStart(TokenKind::Class),
-  );
   // ES2026 §12: the operand after a binary `/` is read with InputElementRegExp.
   let source = "var a = b / /=/;";
   assert_current_error(
@@ -237,19 +232,15 @@ fn typescript_non_null_assertion() {
 }
 
 #[test]
-fn optional_chains_and_private_names_next_to_member_access() {
-  // ES2026 §13.3 OptionalExpression and MemberExpression `.` PrivateIdentifier. Each form
-  // must still be reported as unsupported rather than as a syntax error.
-  for (source, needle, syntax) in [
-    (
-      "var a = b?.c;",
-      "?.",
-      UnsupportedSyntax::Operator(TokenKind::QuestionDot),
-    ),
-    ("var a = b.#c;", "#", UnsupportedSyntax::Character('#')),
-  ] {
-    assert_current_error(source, at(source, needle), syntax);
-  }
+fn optional_chains_next_to_member_access() {
+  // ES2026 §13.3 OptionalExpression. It must still be reported as unsupported rather than as a
+  // syntax error. Private names are covered by the `private_names` module.
+  let source = "var a = b?.c;";
+  assert_current_error(
+    source,
+    at(source, "?."),
+    UnsupportedSyntax::Operator(TokenKind::QuestionDot),
+  );
 }
 
 #[test]
@@ -340,18 +331,14 @@ fn typescript_functions_in_statement_position() {
 
 #[test]
 fn declarations_in_case_clauses() {
-  // ES2026 §14.12：CaseClause 的 StatementList 可以包含函数和类声明，与块相同（§14.12.1、
+  // ES2026 §14.12：CaseClause 的 StatementList 可以包含函数声明，与块相同（§14.12.1、
   // Annex B.3.2 的块级函数语义）；TypeScript 的接口声明同样可以出现在子句中。尚未支持。
+  // class 声明已经支持，见 `classes` 模块。
   for (language, source, needle) in [
     (
       Language::JavaScript,
       "switch (a) { case 1: function f() {} }",
       "function",
-    ),
-    (
-      Language::JavaScript,
-      "switch (a) { default: class C {} }",
-      "class",
     ),
     (
       Language::TypeScript,

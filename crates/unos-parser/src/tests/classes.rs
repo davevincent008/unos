@@ -1,0 +1,905 @@
+//! class 声明与 class 表达式：ES2026 §15.7 Class Definitions 与 §15.7.1 早期错误。TypeScript main
+//! （核对时为 `a2287367`）`tsc/internal/parser/parser.go` 的 `parseClassDeclarationOrExpression`、
+//! `parseClassElement`、`tryParseConstructorDeclaration` 与 `parsePropertyOrMethodDeclaration`
+//! 按同样的结构解析，共享语法两种模式共用同一组用例；只由 checker 普通诊断报告的规则在
+//! TypeScript 模式下接受，各用例注明出处。
+
+use super::expressions::{assert_shapes_with_options, shape};
+use crate::ast::{ClassElementFlags, MethodKind, NodeData, Span};
+use crate::semantic::{self, AnalyzeOptions, BindingResolution, ScopeKind};
+use crate::{
+  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax,
+  parse_with_options, syntax,
+};
+use bumpalo::Bump;
+
+const BOTH: [Language; 2] = [Language::JavaScript, Language::TypeScript];
+
+fn script(language: Language) -> ParseOptions {
+  ParseOptions {
+    language,
+    ..ParseOptions::default()
+  }
+}
+
+fn module(language: Language) -> ParseOptions {
+  ParseOptions {
+    source_type: SourceType::Module,
+    ..script(language)
+  }
+}
+
+/// `source` 中第一次出现 `needle` 的字节偏移。
+fn at(source: &str, needle: &str) -> usize {
+  source
+    .find(needle)
+    .unwrap_or_else(|| panic!("{needle:?} not in {source:?}"))
+}
+
+fn assert_accepts(source: &str, options: ParseOptions) {
+  let arena = Bump::new();
+  if let Err(error) = parse_with_options(source, &arena, options) {
+    panic!("{source:?} with {options:?}: {error}");
+  }
+}
+
+/// `source` 在 `needle` 第一次出现处报 `kind`。
+fn assert_rejects(source: &str, needle: &str, kind: ParseErrorKind, options: ParseOptions) {
+  let arena = Bump::new();
+  let Err(error) = parse_with_options(source, &arena, options) else {
+    panic!("expected an error for {source:?} with {options:?}");
+  };
+  assert_eq!(
+    (error.offset, error.kind),
+    (at(source, needle), kind),
+    "{source:?} with {options:?}"
+  );
+}
+
+fn unsupported(syntax: UnsupportedSyntax) -> ParseErrorKind {
+  ParseErrorKind::Unsupported(syntax)
+}
+
+fn reserved(name: &str) -> ParseErrorKind {
+  ParseErrorKind::ReservedWordAsIdentifier {
+    name: name.to_owned(),
+  }
+}
+
+#[test]
+fn class_declarations() {
+  for language in BOTH {
+    let source = "class A extends B.c { m() {} } class D {}";
+    let arena = Bump::new();
+    let ast = parse_with_options(source, &arena, script(language)).unwrap();
+    let NodeData::Program { statements } = ast.data(ast.root()) else {
+      unreachable!();
+    };
+    let [first, second] = ast.children(statements) else {
+      panic!("expected two statements");
+    };
+    let NodeData::ClassDeclaration {
+      name,
+      super_class: Some(super_class),
+      body,
+    } = ast.data(*first)
+    else {
+      panic!("expected a derived class declaration");
+    };
+    assert_eq!(ast.identifier_name(name), "A");
+    assert_eq!(shape(&ast, super_class), "(. B c)");
+    assert_eq!(ast.children(body).len(), 1);
+    assert_eq!(
+      ast.span(*first),
+      Span::new(0, at(source, " class D")),
+      "{language:?}"
+    );
+    let NodeData::ClassDeclaration {
+      super_class: None,
+      body,
+      ..
+    } = ast.data(*second)
+    else {
+      panic!("expected a base class declaration");
+    };
+    assert!(ast.children(body).is_empty());
+    assert_eq!(
+      ast.span(*second),
+      Span::new(at(source, "class D"), source.len())
+    );
+  }
+}
+
+#[test]
+fn class_expressions_and_elements() {
+  // ES2026 §15.7 ClassExpression、ClassElement、MethodDefinition（§15.4）与 FieldDefinition。
+  for language in BOTH {
+    assert_shapes_with_options(
+      &[
+        ("class {}", "(class)"),
+        ("class C {}", "(class C)"),
+        ("class extends B {}", "(class (extends B))"),
+        ("class C extends f() {}", "(class C (extends (call f)))"),
+        ("class extends {} {}", "(class (extends {}))"),
+        ("class { ;; }", "(class)"),
+        (
+          "class { constructor(a) {} }",
+          "(class (constructor constructor (function (a) {0})))",
+        ),
+        (
+          "class { m() {} 'n'() {} 1() {} [k]() {} }",
+          "(class (method m (function () {0})) (method \"n\" (function () {0})) (method 1 (function () {0})) (method [k] (function () {0})))",
+        ),
+        (
+          "class { get a() { return 1; } set a(v) {} }",
+          "(class (get a (function () {1})) (set a (function (v) {0})))",
+        ),
+        (
+          "class { *g() {} async a() {} async *b() {} }",
+          "(class (method g (function* () {0})) (method a (async function () {0})) (method b (async function* () {0})))",
+        ),
+        (
+          "class { static m() {} static get [a]() {} static *g() {} static async *h() {} }",
+          "(class (static method m (function () {0})) (static get [a] (function () {0})) (static method g (function* () {0})) (static method h (async function* () {0})))",
+        ),
+        (
+          "class { a; b = 1; 'c' = 2; [d] = 3; static e; static [f] = 4 }",
+          "(class (field a) (field b 1) (field \"c\" 2) (field [d] 3) (static field e) (static field [f] 4))",
+        ),
+        // 键名可以是保留字与上下文关键字。
+        (
+          "class { if() {} static; get; set = 1; async; await = 2 }",
+          "(class (method if (function () {0})) (field static) (field get) (field set 1) (field async) (field await 2))",
+        ),
+      ],
+      script(language),
+    );
+  }
+}
+
+#[test]
+fn class_element_spans() {
+  let source = "(class { static x = 1; m() {} })";
+  let arena = Bump::new();
+  let ast = parse_with_options(source, &arena, script(Language::JavaScript)).unwrap();
+  let elements: Vec<_> = ast
+    .node_data()
+    .iter()
+    .enumerate()
+    .filter(|(_, data)| {
+      matches!(
+        data,
+        NodeData::PropertyDefinition { .. } | NodeData::MethodDefinition { .. }
+      )
+    })
+    .map(|(id, data)| (id, *data))
+    .collect();
+  let [
+    (field, NodeData::PropertyDefinition { flags, .. }),
+    (method, method_data),
+  ] = elements.as_slice()
+  else {
+    panic!("expected a field and a method");
+  };
+  assert_eq!(*flags, ClassElementFlags::STATIC);
+  // 字段的范围包括结尾的 `;`；方法的值从 `(` 开始。
+  let span = |id: usize| ast.node_spans()[id];
+  assert_eq!(
+    span(*field),
+    Span::new(at(source, "static"), at(source, " m("))
+  );
+  let NodeData::MethodDefinition {
+    value,
+    kind: MethodKind::Method,
+    ..
+  } = *method_data
+  else {
+    panic!("expected a method");
+  };
+  assert_eq!(
+    span(*method),
+    Span::new(at(source, "m("), at(source, " })"))
+  );
+  assert_eq!(
+    ast.span(value),
+    Span::new(at(source, "() {}"), at(source, " })"))
+  );
+}
+
+#[test]
+fn modifiers_are_names_unless_a_name_follows() {
+  // `static`、`get`、`set`、`async` 之后能开始成员名时才是修饰符（Test262 `2e58f87d` 的
+  // test/language/statements/class/elements/*-rs-*-identifier.js 系列）。`async` 与成员名之间
+  // 不能换行（ES2026 §15.8 AsyncMethod），`static`、`get`、`set` 没有这个限制。
+  for language in BOTH {
+    assert_shapes_with_options(
+      &[
+        (
+          "class { static() {} }",
+          "(class (method static (function () {0})))",
+        ),
+        (
+          "class { static static() {} }",
+          "(class (static method static (function () {0})))",
+        ),
+        ("class { static\n x }", "(class (static field x))"),
+        (
+          "class { get\n x() {} }",
+          "(class (get x (function () {0})))",
+        ),
+        (
+          "class { async\n x() {} }",
+          "(class (field async) (method x (function () {0})))",
+        ),
+        (
+          "class { get\n *x() {} }",
+          "(class (field get) (method x (function* () {0})))",
+        ),
+        (
+          "class { static async *[a]() {} }",
+          "(class (static method [a] (async function* () {0})))",
+        ),
+        (
+          "class { static get static() {} }",
+          "(class (static get static (function () {0})))",
+        ),
+      ],
+      script(language),
+    );
+  }
+  // 含转义的拼写不是修饰符（ES2026 §5.1.5）：`st\u0061tic x` 是字段 `static` 后同一行紧跟 `x`。
+  let source = r"class C { st\u0061tic x }";
+  assert_rejects(
+    source,
+    "x }",
+    ParseErrorKind::UnexpectedToken {
+      expected: TokenKind::Semi,
+      found: TokenKind::Ident,
+    },
+    script(Language::JavaScript),
+  );
+}
+
+#[test]
+fn fields_end_at_semicolons_braces_or_line_breaks() {
+  // Test262 `2e58f87d` 的 test/language/statements/class/elements/fields-asi-{1,2,5}.js：
+  // 初始值按 AssignmentExpression 延续到下一行。
+  for language in BOTH {
+    assert_shapes_with_options(
+      &[
+        (
+          "class { x = obj\n ['lol'] = 42 }",
+          "(class (field x (= ([] obj \"lol\") 42)))",
+        ),
+        (
+          "class { x = 'lol'\n [1] }",
+          "(class (field x ([] \"lol\" 1)))",
+        ),
+        (
+          "class { a = x\n in\n z\n b }",
+          "(class (field a (in x z)) (field b))",
+        ),
+        ("class { x\n y }", "(class (field x) (field y))"),
+        (
+          "class { x\n *g() {} }",
+          "(class (field x) (method g (function* () {0})))",
+        ),
+      ],
+      script(language),
+    );
+    // fields-asi-3.js、fields-asi-4.js、fields-asi-same-line-{1,2}.js 与
+    // syntax/early-errors/grammar-fields-same-line-error.js。
+    for (source, needle, found) in [
+      (
+        "class C { x = 'string'\n [0]() {} }",
+        "{} }",
+        TokenKind::LBrace,
+      ),
+      ("class C { x = 42\n *gen() {} }", "{} }", TokenKind::LBrace),
+      (
+        "class C { field /* */ method(){} }",
+        "method",
+        TokenKind::Ident,
+      ),
+      (
+        "class C { field = 1 /* */ method(){} }",
+        "method",
+        TokenKind::Ident,
+      ),
+      ("class C { x y }", "y }", TokenKind::Ident),
+    ] {
+      assert_rejects(
+        source,
+        needle,
+        ParseErrorKind::UnexpectedToken {
+          expected: TokenKind::Semi,
+          found,
+        },
+        script(language),
+      );
+    }
+  }
+}
+
+#[test]
+fn class_code_is_strict() {
+  // ES2026 §11.2.2：class 的所有部分都是严格模式代码，类名与 `extends` 子句也是。
+  let sloppy = script(Language::JavaScript);
+  for (source, needle, kind) in [
+    ("class let {}", "let", reserved("let")),
+    ("class yield {}", "yield", reserved("yield")),
+    ("(class static {})", "static", reserved("static")),
+    (
+      "class eval {}",
+      "eval",
+      ParseErrorKind::RestrictedBindingIdentifier {
+        name: "eval".to_owned(),
+      },
+    ),
+    (
+      "class C extends (function () { with (a) {} }) {}",
+      "with",
+      ParseErrorKind::WithInStrictMode,
+    ),
+    (
+      "class C { m() { with (a) {} } }",
+      "with",
+      ParseErrorKind::WithInStrictMode,
+    ),
+    (
+      "class C { m(a, a) {} }",
+      "a) {}",
+      ParseErrorKind::DuplicateParameter {
+        name: "a".to_owned(),
+      },
+    ),
+    (
+      "class C { x = implements }",
+      "implements",
+      reserved("implements"),
+    ),
+  ] {
+    assert_rejects(source, needle, kind, sloppy);
+  }
+  // 严格性不泄漏到 class 之后。
+  assert_accepts("class C {} with (a) {}", sloppy);
+  // 类名按外层的 `[Await]`、`[Yield]` 校验：Script 中的 `await` 不是保留字。
+  assert_accepts("class await {}", sloppy);
+  assert_rejects(
+    "async function f() { class await {} }",
+    "await {}",
+    reserved("await"),
+    sloppy,
+  );
+  assert_rejects(
+    "class await {}",
+    "await",
+    reserved("await"),
+    module(Language::JavaScript),
+  );
+}
+
+#[test]
+fn class_statement_positions() {
+  // ES2026 §14：class 声明是 Declaration，可以出现在任何语句列表中，不能作子句。
+  for language in BOTH {
+    for source in [
+      "{ class C {} }",
+      "function f() { class C {} }",
+      "switch (a) { default: class C {} }",
+      "if (a) { class C {} }",
+      "var f = () => { class C {} };",
+    ] {
+      assert_accepts(source, script(language));
+    }
+    // ExpressionStatement 不能以 `class` 开头（§14.5），括号中的 class 表达式可以。
+    assert_accepts("(class {});", script(language));
+    assert_rejects(
+      "class {}",
+      "{}",
+      ParseErrorKind::UnexpectedToken {
+        expected: TokenKind::Ident,
+        found: TokenKind::LBrace,
+      },
+      script(language),
+    );
+  }
+}
+
+#[test]
+fn class_names_are_lexical_declarations() {
+  // ES2026 §8.2.4 LexicallyScopedDeclarations 包含 ClassDeclaration；§16.1.1、§14.2.1 等查重。
+  // tsc 的重复声明来自 binder 的 `declareSymbol`（TS2300、TS2451），不是语法诊断。
+  let js = script(Language::JavaScript);
+  for (source, needle) in [
+    ("let C; class C {}", "C {}"),
+    ("class C {} var C;", "C;"),
+    ("class C {} class C {}", "C {}"),
+    ("{ class C {} { var C; } }", "C; }"),
+    ("function f(C) { class C {} }", "C {}"),
+  ] {
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, js).unwrap_err();
+    assert_eq!(
+      (error.offset, error.kind),
+      (
+        source.rfind(needle).unwrap(),
+        ParseErrorKind::Redeclaration {
+          name: "C".to_owned()
+        }
+      ),
+      "{source:?}"
+    );
+    assert_accepts(source, script(Language::TypeScript));
+  }
+  // class 表达式的名称只在 class 内绑定。
+  for source in [
+    "var c = class C {}; let C;",
+    "class C { m() { let C; } }",
+    "{ class C {} } let C;",
+  ] {
+    assert_accepts(source, js);
+  }
+}
+
+#[test]
+fn class_scope_binds_names() {
+  // ES2026 §15.7.14 ClassDefinitionEvaluation：类表达式的名称在 classScope 中绑定，类体中的
+  // 引用解析到它；类声明的名称是外层的词法声明。
+  let arena = Bump::new();
+  let source = "class D extends B { m() { D; } } var e = class E { m() { E; } }; E;";
+  let tree = syntax::parse(source, &arena, script(Language::JavaScript)).unwrap();
+  let model = semantic::analyze(&tree, AnalyzeOptions { check: true }).unwrap();
+  let names = |text: &str| -> Vec<_> {
+    model
+      .names()
+      .iter()
+      .filter(|name| tree.ast().identifier_name(name.node) == text)
+      .copied()
+      .collect()
+  };
+  let [d_declaration, d_reference] = names("D")[..] else {
+    panic!("expected two D names");
+  };
+  assert_eq!(
+    d_reference.resolution,
+    BindingResolution::Declaration(d_declaration.node)
+  );
+  let [e_name, e_inner, e_outer] = names("E")[..] else {
+    panic!("expected three E names");
+  };
+  assert_eq!(
+    model.scope(e_name.scope).unwrap().kind,
+    ScopeKind::Class,
+    "the class expression name binds in the class scope"
+  );
+  assert_eq!(
+    e_inner.resolution,
+    BindingResolution::Declaration(e_name.node)
+  );
+  assert_eq!(e_outer.resolution, BindingResolution::Unresolved);
+  assert_eq!(names("B")[0].resolution, BindingResolution::Unresolved);
+}
+
+#[test]
+fn constructors() {
+  // ES2026 §15.7.1：PrototypePropertyNameList 中至多一个 "constructor"；constructor 不能是
+  // SpecialMethod。名称按 PropName（StringValue）判断，计算属性名与 static 方法不是 constructor。
+  for language in BOTH {
+    assert_shapes_with_options(
+      &[
+        (
+          "class { 'constructor'() {} }",
+          "(class (constructor \"constructor\" (function () {0})))",
+        ),
+        (
+          r"class { constru\u0063tor() {} }",
+          "(class (constructor constructor (function () {0})))",
+        ),
+        (
+          "class { ['constructor']() {} ['constructor']() {} }",
+          "(class (method [\"constructor\"] (function () {0})) (method [\"constructor\"] (function () {0})))",
+        ),
+      ],
+      script(language),
+    );
+  }
+  let js = script(Language::JavaScript);
+  // static constructor 只是普通 static 方法（§15.7.1 只限制 static 方法名 `prototype`）。
+  assert_shapes_with_options(
+    &[(
+      "class { constructor() {} static constructor() {} }",
+      "(class (constructor constructor (function () {0})) (static method constructor (function () {0})))",
+    )],
+    js,
+  );
+  // Test262 `2e58f87d` 的 test/language/statements/class/elements/syntax/early-errors/
+  // grammar-class-body-ctor-duplicate.js 与 grammar-special-meth-ctor-*.js。
+  for (source, needle, kind) in [
+    (
+      "class C { constructor() {} 'constructor'() {} }",
+      "'constructor'",
+      ParseErrorKind::DuplicateConstructor,
+    ),
+    (
+      "class C { get constructor() {} }",
+      "constructor",
+      ParseErrorKind::InvalidConstructor,
+    ),
+    (
+      "class C { set constructor(v) {} }",
+      "constructor",
+      ParseErrorKind::InvalidConstructor,
+    ),
+    (
+      "class C { *constructor() {} }",
+      "constructor",
+      ParseErrorKind::InvalidConstructor,
+    ),
+    (
+      "class C { async constructor() {} }",
+      "constructor",
+      ParseErrorKind::InvalidConstructor,
+    ),
+    (
+      "class C { async *constructor() {} }",
+      "constructor",
+      ParseErrorKind::InvalidConstructor,
+    ),
+  ] {
+    assert_rejects(source, needle, kind, js);
+  }
+  // TypeScript：重复 constructor 的 TS2392，以及 getter、setter、generator 形式的 TS1341、TS1360
+  // 都来自 checker.go 的普通诊断，接受。`async`、`static` 修饰符的 constructor 由
+  // grammarchecks.go 的 `checkGrammarModifiers` 报 TS1089。
+  let ts = script(Language::TypeScript);
+  for source in [
+    "class C { constructor() {} constructor() {} }",
+    "class C { get constructor() { return 1; } }",
+    "class C { set constructor(v) {} }",
+    "class C { *constructor() {} }",
+    "class C { async *constructor() {} }",
+    "class C { static get constructor() { return 1; } }",
+  ] {
+    assert_accepts(source, ts);
+  }
+  for source in [
+    "class C { async constructor() {} }",
+    "class C { static constructor() {} }",
+    "class C { static 'constructor'() {} }",
+    "class C { static async constructor() {} }",
+  ] {
+    let needle = if source.contains("'constructor'") {
+      "'constructor'"
+    } else {
+      "constructor"
+    };
+    assert_rejects(source, needle, ParseErrorKind::InvalidConstructor, ts);
+  }
+}
+
+#[test]
+fn reserved_member_names() {
+  // ES2026 §15.7.1：字段不能叫 `constructor`，static 方法和 static 字段不能叫 `prototype`。
+  // Test262 `2e58f87d` 的 test/language/statements/class/elements/fields-*-propname-*.js 与
+  // syntax/early-errors/grammar-static-*-prototype.js。计算属性名不受限制。
+  let js = script(Language::JavaScript);
+  for (source, needle, kind) in [
+    (
+      "class C { constructor; }",
+      "constructor",
+      ParseErrorKind::ClassFieldNamedConstructor,
+    ),
+    (
+      "class C { 'constructor' = 1 }",
+      "'constructor'",
+      ParseErrorKind::ClassFieldNamedConstructor,
+    ),
+    (
+      "class C { static constructor }",
+      "constructor",
+      ParseErrorKind::ClassFieldNamedConstructor,
+    ),
+    (
+      "class C { static prototype }",
+      "prototype",
+      ParseErrorKind::StaticPrototype,
+    ),
+    (
+      "class C { static 'prototype' = 1 }",
+      "'prototype'",
+      ParseErrorKind::StaticPrototype,
+    ),
+    (
+      "class C { static prototype() {} }",
+      "prototype",
+      ParseErrorKind::StaticPrototype,
+    ),
+    (
+      "class C { static get prototype() {} }",
+      "prototype",
+      ParseErrorKind::StaticPrototype,
+    ),
+    (
+      "class C { static async *prototype() {} }",
+      "prototype",
+      ParseErrorKind::StaticPrototype,
+    ),
+  ] {
+    assert_rejects(source, needle, kind, js);
+  }
+  for source in [
+    "class C { prototype; prototype() {} static ['prototype'] = 1; ['constructor'] = 2 }",
+    "class C { static ['prototype']() {} }",
+  ] {
+    assert_accepts(source, js);
+  }
+  // TypeScript：字符串 `"constructor"` 字段由 grammarchecks.go 的 `checkGrammarProperty` 报
+  // TS18006；标识符 `constructor` 总是开始 ConstructorDeclaration，缺少 `(` 是解析错误。static
+  // `prototype` 成员的 TS2699 来自 checker，接受。
+  let ts = script(Language::TypeScript);
+  for (source, needle) in [
+    ("class C { constructor; }", "constructor"),
+    ("class C { 'constructor' = 1 }", "'constructor'"),
+    ("class C { static constructor = 1 }", "constructor"),
+  ] {
+    assert_rejects(
+      source,
+      needle,
+      ParseErrorKind::ClassFieldNamedConstructor,
+      ts,
+    );
+  }
+  for source in [
+    "class C { static prototype }",
+    "class C { static prototype() {} }",
+  ] {
+    assert_accepts(source, ts);
+  }
+}
+
+#[test]
+fn arguments_in_field_initializers() {
+  // ES2026 §15.7.1：FieldDefinition 的 Initializer 中 ContainsArguments 为假。ContainsArguments
+  // 进入箭头函数，不进入普通函数与方法。Test262 `2e58f87d` 的
+  // test/language/statements/class/elements/*-init-err-contains-arguments.js。
+  let js = script(Language::JavaScript);
+  for source in [
+    "class C { x = arguments }",
+    "class C { static x = arguments }",
+    "class C { [a] = arguments }",
+    "class C { x = () => arguments }",
+    "class C { x = () => () => typeof arguments }",
+    "class C { x = { arguments } }",
+    "class C { x = a ? arguments : b }",
+    r"class C { x = \u0061rguments }",
+  ] {
+    let needle = if source.contains(r"\u0061") {
+      r"\u0061"
+    } else {
+      "arguments"
+    };
+    assert_rejects(
+      source,
+      needle,
+      ParseErrorKind::ArgumentsInClassInitializer,
+      js,
+    );
+  }
+  for source in [
+    "class C { x = function () { arguments; } }",
+    "class C { x = { m() { arguments; } } }",
+    "class C { x = class { m() { arguments; } } }",
+    "class C { x = a.arguments }",
+    "class C { x = { arguments: 1 } }",
+    "class C { x = () => { arguments: ; } }",
+    "class C { x = () => { arguments: for (;;) { break arguments; } } }",
+    "class C { m() { arguments; } }",
+    "class C { [arguments] = 1 }",
+  ] {
+    assert_accepts(source, js);
+  }
+  // TypeScript：checker.go 的 TS2815 是普通诊断，接受。
+  assert_accepts(
+    "class C { x = arguments; y = () => arguments }",
+    script(Language::TypeScript),
+  );
+}
+
+#[test]
+fn field_initializer_context() {
+  // 初始值按方法求值（ES2026 §15.7.10），可以使用 `new.target`；
+  for language in BOTH {
+    assert_accepts(
+      "class C { x = new.target; y = () => new.target }",
+      script(language),
+    );
+  }
+  // 初始值是 `Initializer[+In, ?Yield, ?Await]`，§15.7.1 没有对应的早期错误，tsc 却在
+  // `[~Yield, ~Await]` 中解析（parser.go 的 `parsePropertyDeclaration`）。意图待核对，尚未支持。
+  for (source, needle, options) in [
+    (
+      "async function f() { class C { x = await 1 } }",
+      "await",
+      script(Language::JavaScript),
+    ),
+    (
+      "class C { x = await 1 }",
+      "await",
+      module(Language::JavaScript),
+    ),
+    (
+      "function* g() { class C { x = yield } }",
+      "yield }",
+      script(Language::JavaScript),
+    ),
+    (
+      "async function f() { class C { static x = await 1 } }",
+      "await",
+      script(Language::TypeScript),
+    ),
+  ] {
+    assert_rejects(
+      source,
+      needle,
+      unsupported(UnsupportedSyntax::AwaitOrYieldInClassField),
+      options,
+    );
+  }
+  // 函数边界清除这一限制，计算属性名沿用外层上下文。
+  for source in [
+    "async function f() { class C { x = async () => await 1; [await a] = 1 } }",
+    "function* g() { class C { x = function* () { yield; }; [yield] = 1 } }",
+  ] {
+    assert_accepts(source, script(Language::JavaScript));
+  }
+}
+
+#[test]
+fn typescript_class_members_are_unsupported() {
+  // tsc parser.go 的 `parseModifiers`、`parsePropertyOrMethodDeclaration`、`isIndexSignature`
+  // 与 `parseHeritageClauses`。这些写法在 JavaScript 中是语法错误。
+  let ts = script(Language::TypeScript);
+  for (source, needle, kind) in [
+    (
+      "class C { public x }",
+      "public",
+      unsupported(UnsupportedSyntax::ClassMember(TokenKind::Ident)),
+    ),
+    (
+      "class C { static readonly x = 1 }",
+      "readonly",
+      unsupported(UnsupportedSyntax::ClassMember(TokenKind::Ident)),
+    ),
+    (
+      "class C { private m() {} }",
+      "private",
+      unsupported(UnsupportedSyntax::ClassMember(TokenKind::Ident)),
+    ),
+    (
+      "class C { declare x }",
+      "declare",
+      unsupported(UnsupportedSyntax::ClassMember(TokenKind::Ident)),
+    ),
+    (
+      "class C { accessor x = 1 }",
+      "accessor",
+      unsupported(UnsupportedSyntax::ClassMember(TokenKind::Ident)),
+    ),
+    (
+      "class C { x?: number }",
+      "?",
+      unsupported(UnsupportedSyntax::ClassMember(TokenKind::Question)),
+    ),
+    (
+      "class C { x!: number }",
+      "!",
+      unsupported(UnsupportedSyntax::ClassMember(TokenKind::Bang)),
+    ),
+    (
+      "class C { m?() {} }",
+      "?",
+      unsupported(UnsupportedSyntax::ClassMember(TokenKind::Question)),
+    ),
+    (
+      "class C { x: number }",
+      ":",
+      unsupported(UnsupportedSyntax::TypeAnnotation),
+    ),
+    (
+      "class C { m(): void {} }",
+      ":",
+      unsupported(UnsupportedSyntax::TypeAnnotation),
+    ),
+    (
+      "class C { [key: string]: number }",
+      "[",
+      unsupported(UnsupportedSyntax::ClassMember(TokenKind::LBracket)),
+    ),
+    (
+      "class C { m<T>() {} }",
+      "<",
+      unsupported(UnsupportedSyntax::TypeParameters),
+    ),
+    (
+      "class C<T> {}",
+      "<",
+      unsupported(UnsupportedSyntax::TypeParameters),
+    ),
+    (
+      "class C { m(); m() {} }",
+      ";",
+      unsupported(UnsupportedSyntax::FunctionOverload),
+    ),
+    (
+      "class C implements I {}",
+      "implements",
+      unsupported(UnsupportedSyntax::Implements),
+    ),
+    (
+      "class C extends B implements I {}",
+      "implements",
+      unsupported(UnsupportedSyntax::Implements),
+    ),
+    (
+      "(class implements I {})",
+      "implements",
+      unsupported(UnsupportedSyntax::Implements),
+    ),
+    (
+      "class C extends B<T> {}",
+      "<",
+      unsupported(UnsupportedSyntax::TypeArguments),
+    ),
+    (
+      "class C { constructor(public a) {} }",
+      "public",
+      unsupported(UnsupportedSyntax::Parameter(TokenKind::Ident)),
+    ),
+  ] {
+    assert_rejects(source, needle, kind, ts);
+  }
+  // 修饰符之后换行时，它只是字段名（`nextTokenIsOnSameLineAndCanFollowModifier`）。
+  assert_shapes_with_options(
+    &[
+      ("class { public\n x }", "(class (field public) (field x))"),
+      ("class { readonly = 1 }", "(class (field readonly 1))"),
+      ("class { [key] = 1 }", "(class (field [key] 1))"),
+    ],
+    ts,
+  );
+  // JavaScript 中这些词只是名称：`public x` 是同一行的两个字段名。
+  assert_rejects(
+    "class C { public x }",
+    "x }",
+    ParseErrorKind::UnexpectedToken {
+      expected: TokenKind::Semi,
+      found: TokenKind::Ident,
+    },
+    script(Language::JavaScript),
+  );
+}
+
+#[test]
+fn class_nesting_counts_one_level() {
+  // 整个 class 计一层嵌套深度，深层嵌套的 class 不会耗尽调用栈。
+  let depth = 300;
+  let source = format!(
+    "{}0{}",
+    "(class extends ".repeat(depth),
+    " {})".repeat(depth)
+  );
+  let arena = Bump::new();
+  let error = parse_with_options(&source, &arena, script(Language::JavaScript)).unwrap_err();
+  assert!(
+    matches!(error.kind, ParseErrorKind::NestingTooDeep { .. }),
+    "{error}"
+  );
+  let options = ParseOptions {
+    max_nesting_depth: 3,
+    ..script(Language::JavaScript)
+  };
+  // 语句列表里的 class 声明计一层，方法体的语句列表不计层，`return` 的表达式计一层。
+  assert_accepts("class C { m() { return 1; } }", options);
+  assert!(parse_with_options("class C { m() { return ((1)); } }", &arena, options).is_err());
+}

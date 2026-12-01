@@ -19,8 +19,8 @@ mod tests;
 
 pub(crate) use self::wire_tag::WireTag;
 use crate::ast::{
-  AssignmentOp, Ast, BinaryOp, FunctionFlags, KeywordTypeKind, NodeData, NodeId, NodeRange,
-  PropertyKind, TextRef, UnaryOp, UpdateOp, VariableKind,
+  AssignmentOp, Ast, BinaryOp, ClassElementFlags, FunctionFlags, KeywordTypeKind, MethodKind,
+  NodeData, NodeId, NodeRange, PropertyKind, TextRef, UnaryOp, UpdateOp, VariableKind,
 };
 use std::collections::TryReserveError;
 use std::error::Error;
@@ -208,19 +208,27 @@ impl WireField for bool {
   }
 }
 
-/// 位标志写入一个字的位掩码。
-impl WireField for FunctionFlags {
-  const WORDS: usize = 1;
-  #[cfg(test)]
-  const KIND: schema::FieldKind = schema::FieldKind::Flags {
-    name: "FunctionFlags",
-    bits: FunctionFlags::WIRE_BITS,
+/// `ast.rs` 里用 `bit_flags!` 声明的位标志：写入一个字的位掩码。
+macro_rules! flags_wire_fields {
+  ($($name:ident),* $(,)?) => {
+    $(
+      impl WireField for $name {
+        const WORDS: usize = 1;
+        #[cfg(test)]
+        const KIND: schema::FieldKind = schema::FieldKind::Flags {
+          name: stringify!($name),
+          bits: $name::WIRE_BITS,
+        };
+        #[inline]
+        fn encode(self, payload: &mut Payload<'_>, at: usize) {
+          payload.put(at, self.wire_bits());
+        }
+      }
+    )*
   };
-  #[inline]
-  fn encode(self, payload: &mut Payload<'_>, at: usize) {
-    payload.put(at, self.wire_bits());
-  }
 }
+
+flags_wire_fields!(FunctionFlags, ClassElementFlags);
 
 /// `ast.rs` 里用 `wire_enum!` 声明的枚举：写入一个字的 `wire_code()`。
 macro_rules! enum_wire_fields {
@@ -250,6 +258,7 @@ enum_wire_fields!(
   KeywordTypeKind,
   VariableKind,
   PropertyKind,
+  MethodKind,
 );
 
 /// 编译期检查用；写成函数是为了让无字段节点的 `0 <= 6` 不触发 `unused_comparisons`。

@@ -214,6 +214,51 @@ pub enum ParseErrorKind {
   /// `new` 的 callee 之后紧跟 `?.`，例如 `new a?.b()`（ES2026 §13.3 的文法：OptionalChain 不能
   /// 位于 `new` 的 MemberExpression 中；tsc 的 TS1209）；位置是 `?.`。
   OptionalChainInNewCallee,
+  /// class 体中有多个 constructor（ES2026 §15.7.1 PrototypePropertyNameList 中的
+  /// `"constructor"` 不能多于一个）。tsc 的 TS2392 来自 checker 的普通诊断，TypeScript 模式接受。
+  DuplicateConstructor,
+  /// constructor 是 getter、setter、generator 或 async 方法（ES2026 §15.7.1 的 SpecialMethod），
+  /// 或者 TypeScript 中带 `async`、`static` 修饰符的 constructor（grammarchecks.go 的
+  /// `checkGrammarModifiers`，TS1089）。
+  InvalidConstructor,
+  /// 字段名为 `constructor`，或 static 字段名为 `constructor`（ES2026 §15.7.1；tsc 的 TS18006）。
+  ClassFieldNamedConstructor,
+  /// static 方法或字段名为 `prototype`（ES2026 §15.7.1）。tsc 的 TS2699 来自 checker 的普通诊断，
+  /// TypeScript 模式接受。
+  StaticPrototype,
+  /// class 字段初始值或 static 块中引用了 `arguments`（ES2026 §15.7.1 ContainsArguments，含其中的
+  /// 箭头函数）。tsc 的 TS2815 来自 checker 的普通诊断，TypeScript 模式接受。
+  ArgumentsInClassInitializer,
+  /// `super` 之后不是实参或成员访问，例如 `super;`、`super?.x`，以及 JavaScript 的 `new super()`
+  /// （ES2026 §13.3.7；tsc 的 TS17011）。
+  UnexpectedSuper,
+  /// JavaScript：方法、class 字段初始值与 static 块之外的 `super.x`、`super[x]`（ES2026 §15.2.1、
+  /// §16.1.1、§16.2.1 的 Contains SuperProperty）。tsc 由 checker 报普通诊断，TypeScript 模式接受。
+  SuperPropertyNotAllowed,
+  /// JavaScript：派生类 constructor 之外的 `super(…)`（ES2026 §15.7.1、§13.2.5.1 的 HasDirectSuper，
+  /// §15.2.1、§16.1.1 的 Contains SuperCall）。tsc 由 checker 报普通诊断，TypeScript 模式接受。
+  SuperCallNotAllowed,
+  /// class 的 static 块中的 AwaitExpression 或 `for await`（ES2026 §15.7.1 ContainsAwait；tsc 的
+  /// TS18037、TS18038）。
+  AwaitInStaticBlock,
+  /// 类体之外的私有名称：两种模式下的 `#x in o`（tsc grammarchecks.go 的
+  /// `checkGrammarPrivateIdentifierExpression`，TS18016），以及 JavaScript 的 `o.#x`（ES2026 §16.1.1
+  /// 等的 AllPrivateIdentifiersValid）。
+  PrivateNameOutsideClass,
+  /// JavaScript：外层 class 都没有声明的私有名称（ES2026 §15.7.1、§16.1.1 的
+  /// AllPrivateIdentifiersValid）。tsc 由 checker 报普通诊断，TypeScript 模式接受。
+  UndeclaredPrivateName { name: String },
+  /// JavaScript：同一个类体中重复的私有名称，同为 static 或同为非 static 的一对 getter、setter
+  /// 除外（ES2026 §15.7.1）。tsc 由 binder 的符号表报告，TypeScript 模式接受。
+  DuplicatePrivateName { name: String },
+  /// `#constructor`（ES2026 §15.7.1；tsc binder 的 `checkPrivateIdentifier`，TS18012）。
+  PrivateConstructorName,
+  /// JavaScript：严格代码中 `delete` 的操作数是 `object.#name`（ES2026 §13.5.1.1）。tsc 的 TS18011
+  /// 来自 checker，TypeScript 模式接受。
+  DeletePrivateName,
+  /// 私有名称只能出现在 `.` 之后、成员名位置，或直接作关系运算 `#x in o` 的左项（ES2026
+  /// §13.10）；例如 `#x;`、`(#x) in o`、`1 + #x in o`。
+  UnexpectedPrivateName,
   /// 输入用到了尚未实现的语法，合法与否未知。
   Unsupported(UnsupportedSyntax),
 }
@@ -401,6 +446,47 @@ impl fmt::Display for ParseErrorKind {
       Self::OptionalChainInNewCallee => {
         f.write_str("an optional chain cannot follow the callee of a new expression")
       }
+      Self::DuplicateConstructor => f.write_str("a class may only have one constructor"),
+      Self::InvalidConstructor => f.write_str(
+        "a class constructor cannot be a getter, setter, generator, async or static method",
+      ),
+      Self::ClassFieldNamedConstructor => {
+        f.write_str("classes may not have a field named 'constructor'")
+      }
+      Self::StaticPrototype => {
+        f.write_str("classes may not have a static member named 'prototype'")
+      }
+      Self::ArgumentsInClassInitializer => f.write_str(
+        "'arguments' is not allowed in class field initializers or static initialization blocks",
+      ),
+      Self::UnexpectedSuper => {
+        f.write_str("'super' must be followed by an argument list or member access")
+      }
+      Self::SuperPropertyNotAllowed => {
+        f.write_str("'super' property access is only valid inside methods")
+      }
+      Self::SuperCallNotAllowed => f.write_str(
+        "'super' calls are only valid in the constructor of a class with an 'extends' clause",
+      ),
+      Self::AwaitInStaticBlock => {
+        f.write_str("'await' is not allowed in class static initialization blocks")
+      }
+      Self::PrivateNameOutsideClass => {
+        f.write_str("private names are only valid inside class bodies")
+      }
+      Self::UndeclaredPrivateName { name } => {
+        write!(f, "private name '#{name}' must be declared in an enclosing class")
+      }
+      Self::DuplicatePrivateName { name } => {
+        write!(f, "private name '#{name}' has already been declared")
+      }
+      Self::PrivateConstructorName => f.write_str("'#constructor' is a reserved word"),
+      Self::DeletePrivateName => {
+        f.write_str("private fields cannot be deleted")
+      }
+      Self::UnexpectedPrivateName => f.write_str(
+        "a private name can only follow '.' or be the left operand of 'in'",
+      ),
       Self::Unsupported(syntax) => syntax.fmt(f),
     }
   }

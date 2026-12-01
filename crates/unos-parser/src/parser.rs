@@ -1,3 +1,4 @@
+mod class;
 mod error;
 mod error_kind;
 mod expression;
@@ -7,6 +8,7 @@ mod lexer;
 pub(crate) mod names;
 mod numeric_literal;
 mod pattern;
+mod private_names;
 pub(crate) mod scope;
 mod statement;
 mod string_literal;
@@ -20,7 +22,7 @@ pub use error::{ParseError, UnsupportedSyntax};
 pub use error_kind::ParseErrorKind;
 use function::FunctionHead;
 use identifier::{
-  Contextual, NameRole, decode_identifier_into, is_name_token, validate_name,
+  Contextual, NameRole, arguments_allowed, decode_identifier_into, is_name_token, validate_name,
   validate_unescaped_ident,
 };
 use lexer::{Lexer, Token};
@@ -208,6 +210,30 @@ impl Context {
   /// `new.target` 可以出现（ES2026 §16.1.1、§16.2.1 的早期错误不进入普通函数）：位于普通函数
   /// 或方法的参数与函数体内。箭头函数沿用外层的值（§15.3 箭头函数没有自己的 `new.target`）。
   const NEW_TARGET: Self = Self(1 << 8);
+  /// 位于 class 字段的初始值中（ES2026 §15.7 FieldDefinition 的 Initializer），中间没有函数边界：
+  /// AwaitExpression 与 YieldExpression 尚未支持（[`UnsupportedSyntax::AwaitOrYieldInClassField`]）。
+  /// 普通函数与箭头函数的边界都清除它。
+  const CLASS_FIELD: Self = Self(1 << 9);
+  /// JavaScript：`arguments` 不能作 IdentifierReference（ES2026 §15.7.1 的 ContainsArguments，由
+  /// `validate_name` 的严格规则检查；class 代码总是严格）：
+  /// 位于 class 字段初始值或 static 块中，中间没有普通函数边界。箭头函数沿用外层的值（ContainsArguments
+  /// 进入箭头函数）。TypeScript 不设这一位：tsc 的 TS2815 来自 checker 的普通诊断。
+  const NO_ARGUMENTS: Self = Self(1 << 10);
+  /// JavaScript：`super.x`、`super[x]` 可以出现（ES2026 §13.3.7 SuperProperty）：位于对象或 class
+  /// 的方法、class 字段初始值或 static 块中，中间没有普通函数边界（§15.2.1、§16.1.1 的 Contains
+  /// SuperProperty 不进入方法）。箭头函数沿用外层的值。
+  const SUPER_PROPERTY: Self = Self(1 << 11);
+  /// JavaScript：`super(…)` 可以出现（ES2026 §15.7.1 HasDirectSuper）：位于派生类（有 `extends`）
+  /// 的 constructor 中，中间没有普通函数边界。箭头函数沿用外层的值。
+  const SUPER_CALL: Self = Self(1 << 12);
+  /// 位于 class 的 static 块中，中间没有函数边界（含箭头函数）：块体在 `[+Await]` 中解析，
+  /// `await` 不能作名称，但不能有 AwaitExpression 与 `for await`（ES2026 §15.7.1 ContainsAwait）。
+  /// 嵌套 class 的字段初始值与方法清除它（Contains 不进入类体，计算属性名除外）。
+  const STATIC_BLOCK: Self = Self(1 << 13);
+  /// 箭头函数从外层沿用的位：箭头函数没有自己的 `new.target`、`arguments` 与 `super`（ES2026
+  /// §15.3；Contains 进入箭头函数查找 NewTarget、SuperProperty 与 SuperCall）。
+  const ARROW_INHERITED: Self =
+    Self(Self::NEW_TARGET.0 | Self::NO_ARGUMENTS.0 | Self::SUPER_PROPERTY.0 | Self::SUPER_CALL.0);
 
   /// 解析开始时顶层的上下文，由语言和目标符号决定。
   fn initial(options: ParseOptions) -> Self {
@@ -290,6 +316,8 @@ struct State {
   /// 不论 `CHECK` 与语言都记录，每处只是一次写入。新增词法声明类语法（class、import、
   /// `using`、块级函数等）时必须在此置位，debug 构建中由 `semantic` 的逐节点扫描核对。
   scope_rules: bool,
+  /// 外层类体的层数（不含 `extends` 子句），为 0 时私有名称不可能有声明，见 [`private_names`]。
+  class_depth: u32,
   /// 正在解析的函数体所属函数的名称与参数，供函数体中的严格模式指令追溯校验
   /// （见 `statement` 模块的 `directive`）。由 `function_body` 写入，只在函数体的序言指令中读取。
   function_head: FunctionHead,
@@ -308,6 +336,7 @@ impl State {
       await_offset: u32::MAX,
       yield_offset: u32::MAX,
       scope_rules: false,
+      class_depth: 0,
       function_head: FunctionHead {
         name: None,
         parameters: NodeRange { start: 0, len: 0 },
@@ -336,6 +365,8 @@ struct Scratch {
   numeric: String,
   /// 外层标签语句的标签，由外到内排列。见 [`statement::Label`]。
   labels: Vec<statement::Label>,
+  /// 私有名称的声明与未解析的引用，见 [`private_names`]。
+  private_names: private_names::PrivateNames,
 }
 
 struct Parser<'src, 'arena, const CHECK: bool> {
@@ -502,10 +533,13 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
       (text, checked)
     };
 
-    checked.map_err(|kind| ParseError {
-      offset: token.span.start as usize,
-      kind,
-    })?;
+    // `arguments` 引用的放行在出错路径上判断，见 `validate_unescaped_ident`。
+    if let Err(kind) = checked {
+      arguments_allowed(kind, self.state.context).map_err(|kind| ParseError {
+        offset: token.span.start as usize,
+        kind,
+      })?;
+    }
 
     self.advance()?;
 

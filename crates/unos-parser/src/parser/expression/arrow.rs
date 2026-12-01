@@ -419,10 +419,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         Ok(parser.finish(start, NodeData::BlockStatement { body }))
       })?
     } else {
-      let mut context = self
-        .state
-        .context
-        .without(Context::YIELD.with(Context::AWAIT));
+      // 表达式体同样是函数边界：class 字段初始值与 static 块的 `await` 限制不进入箭头函数（见
+      // `Context::CLASS_FIELD`、`Context::STATIC_BLOCK`）。
+      let mut context = self.state.context.without(
+        Context::YIELD
+          .with(Context::AWAIT)
+          .with(Context::CLASS_FIELD)
+          .with(Context::STATIC_BLOCK),
+      );
       if function_flags.is_async() {
         context = context.with(Context::AWAIT);
       }

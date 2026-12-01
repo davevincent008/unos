@@ -108,10 +108,11 @@ fn rejects_reserved_keyword_expression_fragments() {
   // A keyword is not necessarily an identifier reference. These incomplete or
   // misplaced keyword forms are syntax errors; raw null/true/false and `this` are
   // supported primary expressions. Keywords that start a valid expression in the full
-  // grammar (`class`, `super`, ...) are tracked as unsupported in pending_support and
-  // checked separately below. The unary keywords (ES2026 §13.5) need an operand.
+  // grammar (`import`, ...) are tracked as unsupported in pending_support and checked
+  // separately below. The unary keywords (ES2026 §13.5) need an operand.
   // `function` starts a function expression; `return function;` fails at the missing `(`,
-  // and `return new;` at the missing callee.
+  // `return class;` at the missing class body, `return super;` at the missing member access
+  // or arguments (ES2026 §13.3.7), and `return new;` at the missing callee.
   let expression_starts = ["class", "function", "import", "new", "super"];
   let unary_keywords = ["delete", "typeof", "void"];
   let prefix = "function f() { return ";
@@ -140,16 +141,28 @@ fn rejects_reserved_keyword_expression_fragments() {
     let source = format!("{prefix}{name}; }}");
     let arena = Bump::new();
     let error = parse(&source, &arena).unwrap_err();
-    if name == "function" {
+    if let Some(expected) = match name {
+      "function" => Some(TokenKind::LParen),
+      "class" => Some(TokenKind::LBrace),
+      _ => None,
+    } {
       assert_eq!(
         (error.offset, error.kind),
         (
           prefix.len() + name.len(),
           ParseErrorKind::UnexpectedToken {
-            expected: TokenKind::LParen,
+            expected,
             found: TokenKind::Semi,
           }
         ),
+        "{source}"
+      );
+      continue;
+    }
+    if name == "super" {
+      assert_eq!(
+        (error.offset, error.kind),
+        (prefix.len() + name.len(), ParseErrorKind::UnexpectedSuper),
         "{source}"
       );
       continue;

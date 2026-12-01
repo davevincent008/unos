@@ -35,6 +35,10 @@ fn independent_checks_match_first_scope_error_and_offset() {
     "var a; var a;",
     "try {} catch(x) { {let x;} }",
     "function f(a) {var a;}",
+    "let C; class C {}",
+    "class C {} var C;",
+    "var c = class C {}; let C;",
+    "class C { m() { var C; let x; } }",
   ];
   for language in [Language::JavaScript, Language::TypeScript] {
     for source_type in [SourceType::Script, SourceType::Module] {
@@ -209,6 +213,12 @@ fn scope_rules_covers_every_scope_diagnostic() {
     "with (o) { let a; var a; }",
     "function f(){} function f(){}",
     "function f(){} var f;",
+    "let C; class C {}",
+    "class C {} var C;",
+    "class C {} class C {}",
+    "{ class C {} { var C; } }",
+    "function f(C) { class C {} }",
+    "class C { m() { let a; let a; } }",
   ];
   let mut reported = 0;
   for source_type in [SourceType::Script, SourceType::Module] {

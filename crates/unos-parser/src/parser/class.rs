@@ -1,0 +1,491 @@
+//! class 声明与 class 表达式（ES2026 §15.7 Class Definitions）。
+//!
+//! 对应 TypeScript main（核对时为 `a2287367`）`tsc/internal/parser/parser.go` 的
+//! `parseClassDeclarationOrExpression`、`parseClassElement`、`tryParseConstructorDeclaration` 与
+//! `parsePropertyOrMethodDeclaration`。
+//!
+//! class 的所有部分都是严格模式代码（ES2026 §11.2.2），包括类名与 `extends` 子句，因此整个
+//! class 在 [`Context::STRICT`] 中解析。
+//!
+//! JavaScript 按 §15.7.1 报告全部早期错误。TypeScript 只报告 tsc 的语法类诊断：重复的
+//! constructor（TS2392）、getter/setter/generator 形式的 constructor（TS1341、TS1360）与名为
+//! `prototype` 的 static 成员（TS2699）都来自 checker 的普通诊断，TypeScript 模式接受。
+
+use super::function::MethodShape;
+use super::identifier::Contextual;
+use super::private_names::PrivateKind;
+use super::{
+  BodyKind, Context, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
+  is_name_token,
+};
+use crate::ast::{ClassElementFlags, FunctionFlags, MethodKind, NodeData, NodeId, NodeRange};
+
+/// 解析一个类体时跨元素保留的状态。
+struct ClassBody {
+  /// class 有 `extends` 子句：constructor 可以调用 `super(…)`（ES2026 §15.7.1）。
+  derived: bool,
+  /// 已经遇到 constructor（JavaScript 中至多一个）。
+  constructor_seen: bool,
+}
+
+impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+  /// ClassDeclaration（ES2026 §15.7），当前 token 是 `class`。类名是所在作用域的词法声明
+  /// （§8.2.4 LexicallyScopedDeclarations 包含 ClassDeclaration）。
+  pub(super) fn class_declaration(&mut self) -> Result<NodeId, ParseError> {
+    self.class(true)
+  }
+
+  /// ClassExpression（ES2026 §15.7），当前 token 是 `class`。类名可以省略，只在 class 内绑定。
+  pub(super) fn class_expression(&mut self) -> Result<NodeId, ParseError> {
+    self.class(false)
+  }
+
+  /// `class name? (extends LeftHandSideExpression)? { ClassBody }`。
+  ///
+  /// 类名是 `BindingIdentifier[?Yield, ?Await]`，按外层的 `[Yield]`、`[Await]` 和严格规则校验：
+  /// async 函数中的 `class await {}`、任何位置的 `class let {}` 都是语法错误。整个 class 计一层
+  /// 嵌套深度；类体在 `[+In]` 中解析。
+  fn class(&mut self, declaration: bool) -> Result<NodeId, ParseError> {
+    self.with_nesting_depth(|parser| {
+      let start = parser.expect(TokenKind::Class)?.start;
+      let context = parser
+        .state
+        .context
+        .with(Context::STRICT)
+        .without(Context::DISALLOW_IN);
+      parser.with_context(context, |parser| {
+        let name = parser.class_name(declaration)?;
+        // parser.go 的 `parseClassDeclarationOrExpression` 调用 `parseTypeParameters`。
+        if parser.state.current_token.kind == TokenKind::Less && parser.is_ts() {
+          return Err(parser.unsupported(UnsupportedSyntax::TypeParameters));
+        }
+        // ClassHeritage：`extends LeftHandSideExpression`。
+        let super_class = if parser.state.current_token.kind == TokenKind::Extends {
+          parser.advance()?;
+          let super_class = parser.with_nesting_depth(Self::left_hand_side)?;
+          // parser.go 的 `parseExpressionWithTypeArguments`：heritage 之后的 `<` 总是开始类型实参。
+          if parser.state.current_token.kind == TokenKind::Less && parser.is_ts() {
+            return Err(parser.unsupported(UnsupportedSyntax::TypeArguments));
+          }
+          Some(super_class)
+        } else {
+          None
+        };
+        if parser.is_ts() && parser.at_unescaped_word("implements") {
+          return Err(parser.unsupported(UnsupportedSyntax::Implements));
+        }
+        let body = parser.class_body(super_class.is_some())?;
+        Ok(parser.finish(
+          start,
+          match name {
+            Some(name) if declaration => NodeData::ClassDeclaration {
+              name,
+              super_class,
+              body,
+            },
+            _ => NodeData::ClassExpression {
+              name,
+              super_class,
+              body,
+            },
+          },
+        ))
+      })
+    })
+  }
+
+  /// 类名。声明必须有类名，并作为词法名声明到所在作用域；表达式在 `extends`、`{` 之前省略类名。
+  ///
+  /// TypeScript：`class implements I {}` 中的 `implements` 开始 implements 子句而不是类名
+  /// （parser.go 的 `isImplementsClause`）。
+  fn class_name(&mut self, declaration: bool) -> Result<Option<NodeId>, ParseError> {
+    let kind = self.state.current_token.kind;
+    if self.is_ts()
+      && self.at_unescaped_word("implements")
+      && is_name_token(self.peek_token()?.kind)
+    {
+      return Err(self.unsupported(UnsupportedSyntax::Implements));
+    }
+    if !declaration && (!is_name_token(kind) || kind == TokenKind::Extends) {
+      return Ok(None);
+    }
+    let name = self.identifier(NameRole::Binding)?;
+    if declaration {
+      self.state.scope_rules = true;
+      self.declare(name, true);
+    }
+    Ok(Some(name))
+  }
+
+  /// `{ ClassElement* }`，返回元素列表。`;` 元素（ES2026 §15.7 `ClassElement : ;`）不进入 AST。
+  fn class_body(&mut self, derived: bool) -> Result<NodeRange, ParseError> {
+    self.expect(TokenKind::LBrace)?;
+    let top = self.scratch.list.len();
+    let mut body = ClassBody {
+      derived,
+      constructor_seen: false,
+    };
+    let private_scope = self.enter_private_scope();
+    loop {
+      match self.state.current_token.kind {
+        TokenKind::RBrace => break,
+        TokenKind::Semi => self.advance()?,
+        TokenKind::Eof => {
+          return Err(self.error(ParseErrorKind::UnexpectedToken {
+            expected: TokenKind::RBrace,
+            found: TokenKind::Eof,
+          }));
+        }
+        _ => {
+          let element = self.class_element(&mut body)?;
+          self.scratch.list.push(element);
+        }
+      }
+    }
+    self.expect(TokenKind::RBrace)?;
+    self.exit_private_scope(private_scope)?;
+    Ok(self.flush_list(top))
+  }
+
+  /// ClassElement（ES2026 §15.7）：可选的 `static`，再是方法（含 `get`、`set`、`async`、`*` 前缀）
+  /// 或字段。
+  ///
+  /// `static`、`get`、`set`、`async` 之后能开始成员名时才是修饰符，否则就是成员名：
+  /// `static() {}`、`get = 1`、`async;` 分别是方法和字段。`async` 与成员名之间不能换行
+  /// （§15.8 AsyncMethod 的 [no LineTerminator here]），其余没有这个限制。含转义的拼写不是修饰符。
+  fn class_element(&mut self, body: &mut ClassBody) -> Result<NodeId, ParseError> {
+    let start = self.state.current_token.span.start;
+    if self.is_ts() {
+      self.reject_ts_member_modifier()?;
+    }
+    let mut element_flags = ClassElementFlags::NONE;
+    if self.at_unescaped_word("static") {
+      let next = self.peek_token()?;
+      if next.kind == TokenKind::LBrace {
+        return self.class_static_block(start);
+      }
+      if Self::starts_property_name(next.kind) || next.kind == TokenKind::Star {
+        self.advance()?;
+        element_flags = element_flags.with(ClassElementFlags::STATIC);
+        if self.is_ts() {
+          self.reject_ts_member_modifier()?;
+        }
+      }
+    }
+    let mut function_flags = FunctionFlags::NONE;
+    let mut shape = None;
+    match self.state.current_token.kind {
+      TokenKind::Star => {
+        self.advance()?;
+        function_flags = FunctionFlags::GENERATOR;
+        shape = Some(MethodShape::Method);
+      }
+      TokenKind::Ident => {
+        let word = self.state.current_token.contextual;
+        if matches!(word, Contextual::Get | Contextual::Set | Contextual::Async) {
+          let next = self.peek_token()?;
+          let modifier = match word {
+            Contextual::Async => {
+              !next.line_break_before
+                && (Self::starts_property_name(next.kind) || next.kind == TokenKind::Star)
+            }
+            _ => Self::starts_property_name(next.kind),
+          };
+          if modifier {
+            self.advance()?;
+            shape = Some(match word {
+              Contextual::Get => MethodShape::Getter,
+              Contextual::Set => MethodShape::Setter,
+              _ => {
+                function_flags = FunctionFlags::ASYNC;
+                if self.state.current_token.kind == TokenKind::Star {
+                  self.advance()?;
+                  function_flags = function_flags.with(FunctionFlags::GENERATOR);
+                }
+                MethodShape::Method
+              }
+            });
+          }
+        }
+      }
+      // TypeScript 的索引签名 `[key: T]: U`（parser.go 的 `isIndexSignature`，先于计算属性名判断）。
+      TokenKind::LBracket if self.is_ts() && self.at_ts_index_signature()? => {
+        return Err(self.unsupported(UnsupportedSyntax::ClassMember(TokenKind::LBracket)));
+      }
+      _ => {}
+    }
+    // ClassElementName：PropertyName 或 PrivateIdentifier（ES2026 §15.7）。
+    let private = self.state.current_token.kind == TokenKind::PrivateName;
+    let (key, computed) = if private {
+      (self.private_identifier()?, false)
+    } else {
+      self.property_key()?
+    };
+    if computed {
+      element_flags = element_flags.with(ClassElementFlags::COMPUTED);
+    }
+    // TypeScript：可选成员 `x?`、确定赋值断言 `x!`（parser.go 的 `parsePropertyOrMethodDeclaration`）。
+    if self.is_ts()
+      && matches!(
+        self.state.current_token.kind,
+        TokenKind::Question | TokenKind::Bang
+      )
+    {
+      return Err(self.unsupported(UnsupportedSyntax::ClassMember(
+        self.state.current_token.kind,
+      )));
+    }
+    let shape = match shape {
+      None
+        if self.state.current_token.kind == TokenKind::LParen
+          || (self.state.current_token.kind == TokenKind::Less && self.is_ts()) =>
+      {
+        Some(MethodShape::Method)
+      }
+      shape => shape,
+    };
+    if private {
+      let kind = match shape {
+        None => PrivateKind::Field,
+        Some(MethodShape::Method) => PrivateKind::Method,
+        Some(MethodShape::Getter) => PrivateKind::Getter,
+        Some(MethodShape::Setter) => PrivateKind::Setter,
+      };
+      self.declare_private(key, kind, element_flags.is_static())?;
+    }
+    match shape {
+      Some(shape) => self.class_method(start, key, element_flags, function_flags, shape, body),
+      None => self.class_field(start, key, element_flags),
+    }
+  }
+
+  /// ClassStaticBlock `static { ClassStaticBlockStatementList }`（ES2026 §15.7），当前 token 是
+  /// `static`，其后是 `{`。
+  ///
+  /// 块体是 `StatementList[~Yield, +Await, ~Return]`，按函数求值（§15.7.11）：有自己的 var 与
+  /// 词法作用域，标签与不带标签的 `break`、`continue` 不跨越它，`return` 不合法；`this`、
+  /// `new.target` 与 `super.x` 可以出现。§15.7.1 的早期错误：ContainsAwait（见
+  /// [`Context::STATIC_BLOCK`]）、ContainsArguments（JavaScript，见 [`Context::NO_ARGUMENTS`]）、
+  /// Contains SuperCall（[`Context::SUPER_CALL`] 清除），以及作用域查重。
+  ///
+  /// TypeScript：parser.go 的 `parseClassStaticBlockBody` 同样在 `[~Yield, +Await]` 中解析；
+  /// `await`、`for await`、`return` 由 grammarchecks.go 与 checker.go 的语法类诊断拒绝（TS18037、
+  /// TS18038、TS18041），`arguments` 与 `super()` 是 checker 的普通诊断，接受。
+  fn class_static_block(&mut self, start: u32) -> Result<NodeId, ParseError> {
+    self.advance()?;
+    self.expect(TokenKind::LBrace)?;
+    let mut context = self
+      .state
+      .context
+      .only(Context::STRICT.with(Context::MODULE))
+      .with(Context::AWAIT)
+      .with(Context::STATIC_BLOCK)
+      .with(Context::NEW_TARGET)
+      .with(Context::SUPER_PROPERTY);
+    if !self.is_ts() {
+      context = context.with(Context::NO_ARGUMENTS);
+    }
+    // 与函数边界相同：外层的标签不可见，外层箭头参数的 `await`、`yield` 记录与块体无关。
+    let label_base = std::mem::replace(&mut self.state.label_base, self.scratch.labels.len());
+    let marks = self.take_parameter_marks();
+    let body = self.with_context(context, |parser| {
+      let top = parser.scratch.list.len();
+      let scope = parser.enter_scope();
+      parser.statement_list(BodyKind::Block)?;
+      parser.exit_function_scope(scope)?;
+      parser.expect(TokenKind::RBrace)?;
+      Ok(parser.flush_list(top))
+    });
+    self.state.label_base = label_base;
+    self.restore_parameter_marks(marks);
+    let body = body?;
+    Ok(self.finish(start, NodeData::StaticBlock { body }))
+  }
+
+  /// MethodDefinition，当前 token 是 `(`（TypeScript 中也可能是类型参数的 `<`）。
+  ///
+  /// 名为 `constructor`（非计算属性名，Identifier 或 StringLiteral 的 StringValue）的非 static
+  /// 普通方法是 constructor（ES2026 §15.7.1 ConstructorMethod）：
+  ///
+  /// - JavaScript：getter、setter、generator 或 async 形式（SpecialMethod）是语法错误，constructor
+  ///   至多一个。static 方法名为 `prototype` 是语法错误。
+  /// - TypeScript：`constructor` 前没有 `get`、`set`、`*` 时是 ConstructorDeclaration
+  ///   （`tryParseConstructorDeclaration`），带 `static`、`async` 修饰符由 grammarchecks.go 的
+  ///   `checkGrammarModifiers` 报 TS1089；其余检查都来自 checker 的普通诊断，接受。
+  fn class_method(
+    &mut self,
+    start: u32,
+    key: NodeId,
+    element_flags: ClassElementFlags,
+    function_flags: FunctionFlags,
+    shape: MethodShape,
+    body: &mut ClassBody,
+  ) -> Result<NodeId, ParseError> {
+    let is_static = element_flags.is_static();
+    let literal_name = !element_flags.is_computed();
+    let mut kind = match shape {
+      MethodShape::Method => MethodKind::Method,
+      MethodShape::Getter => MethodKind::Get,
+      MethodShape::Setter => MethodKind::Set,
+    };
+    if literal_name && self.property_name_is(key, "constructor") {
+      if self.is_ts() {
+        if shape == MethodShape::Method && !function_flags.is_generator() {
+          if is_static || function_flags.is_async() {
+            return Err(self.error_at(key, ParseErrorKind::InvalidConstructor));
+          }
+          kind = MethodKind::Constructor;
+        }
+      } else if !is_static {
+        if shape != MethodShape::Method || function_flags != FunctionFlags::NONE {
+          return Err(self.error_at(key, ParseErrorKind::InvalidConstructor));
+        }
+        if body.constructor_seen {
+          return Err(self.error_at(key, ParseErrorKind::DuplicateConstructor));
+        }
+        body.constructor_seen = true;
+        kind = MethodKind::Constructor;
+      }
+    }
+    if is_static && literal_name && !self.is_ts() && self.property_name_is(key, "prototype") {
+      return Err(self.error_at(key, ParseErrorKind::StaticPrototype));
+    }
+    let super_call = kind == MethodKind::Constructor && body.derived;
+    let value = self.method_function(function_flags, shape, true, super_call)?;
+    Ok(self.finish(
+      start,
+      NodeData::MethodDefinition {
+        key,
+        value,
+        kind,
+        flags: element_flags,
+      },
+    ))
+  }
+
+  /// FieldDefinition `key Initializer? ;`（ES2026 §15.7）。字段以 `;`、`}` 或换行结束，同一行的
+  /// 其他 token 是语法错误（Test262 `fields-asi-same-line-*`）。
+  ///
+  /// 字段名不能是 `constructor`，static 字段名也不能是 `prototype`（§15.7.1）。TypeScript 中
+  /// 字符串 `"constructor"` 字段由 grammarchecks.go 的 `checkGrammarProperty` 报 TS18006，标识符
+  /// `constructor` 总是开始 ConstructorDeclaration、缺少 `(` 是解析错误；static `prototype` 字段的
+  /// TS2699 来自 checker，接受。
+  fn class_field(
+    &mut self,
+    start: u32,
+    key: NodeId,
+    element_flags: ClassElementFlags,
+  ) -> Result<NodeId, ParseError> {
+    if !element_flags.is_computed() {
+      if self.property_name_is(key, "constructor") {
+        return Err(self.error_at(key, ParseErrorKind::ClassFieldNamedConstructor));
+      }
+      if element_flags.is_static() && !self.is_ts() && self.property_name_is(key, "prototype") {
+        return Err(self.error_at(key, ParseErrorKind::StaticPrototype));
+      }
+    }
+    if self.is_ts() && self.state.current_token.kind == TokenKind::Colon {
+      return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
+    }
+    let value = if self.state.current_token.kind == TokenKind::Equal {
+      self.advance()?;
+      Some(self.class_field_initializer()?)
+    } else {
+      None
+    };
+    self.statement_semicolon()?;
+    Ok(self.finish(
+      start,
+      NodeData::PropertyDefinition {
+        key,
+        value,
+        flags: element_flags,
+      },
+    ))
+  }
+
+  /// 字段的初始值 `AssignmentExpression[+In, ?Yield, ?Await]`。
+  ///
+  /// 初始值按方法求值（ES2026 §15.7.10 ClassFieldDefinitionEvaluation），`new.target` 与 `super.x`
+  /// 可以出现，`super(…)` 不能（§15.7.1 Contains SuperCall）；JavaScript 中不能引用 `arguments`
+  /// （§15.7.1 ContainsArguments，见 [`Context::NO_ARGUMENTS`]）；
+  /// 其中的 AwaitExpression 与 YieldExpression 尚未支持（见 [`Context::CLASS_FIELD`]）。Contains
+  /// 不进入类体，初始值与外层箭头函数的参数无关，参数记录在此清空、结束后恢复。
+  fn class_field_initializer(&mut self) -> Result<NodeId, ParseError> {
+    let mut context = self
+      .state
+      .context
+      .without(Context::SUPER_CALL.with(Context::STATIC_BLOCK))
+      .with(Context::CLASS_FIELD)
+      .with(Context::NEW_TARGET)
+      .with(Context::SUPER_PROPERTY);
+    if !self.is_ts() {
+      context = context.with(Context::NO_ARGUMENTS);
+    }
+    let marks = self.take_parameter_marks();
+    let result = self.with_context(context, Self::assignment_expression);
+    self.restore_parameter_marks(marks);
+    result
+  }
+
+  /// 当前 token 是否为不含转义、拼写为 `word` 的标识符。`static`、`implements` 等只在类体中
+  /// 按位置识别的词不放进 lexer 的上下文关键字表：词表每多一项，`Lexer::next_into` 的分类
+  /// `match` 就要多做比较（Callgrind 实测 4 个词使解析 Ir +7.3M），而这里只在类体中比较原文。
+  fn at_unescaped_word(&self, word: &str) -> bool {
+    let token = self.state.current_token;
+    token.kind == TokenKind::Ident
+      && !token.contains_escape
+      && self.ast.source_text(token.span) == word
+  }
+
+  /// `key` 是否为 StringValue 等于 `word` 的 Identifier 或 StringLiteral（ES2026 §15.7.1 的 PropName；
+  /// PrivateIdentifier 的 PropName 为空）。
+  fn property_name_is(&self, key: NodeId, word: &str) -> bool {
+    match self.ast.data(key) {
+      NodeData::Identifier { text } | NodeData::StringLiteral { text } => {
+        self.ast.text(text) == word
+      }
+      _ => false,
+    }
+  }
+
+  /// TypeScript：当前 token 是成员修饰符（`public`、`private`、`protected`、`readonly`、
+  /// `abstract`、`override`、`declare`、`accessor`），且同一行紧跟成员名或 `*` 时报尚未支持
+  /// （parser.go 的 `parseModifiers` 与 `nextTokenIsOnSameLineAndCanFollowModifier`）。
+  fn reject_ts_member_modifier(&self) -> Result<(), ParseError> {
+    let modifier = matches!(
+      self.state.current_token.contextual,
+      Contextual::Public
+        | Contextual::Private
+        | Contextual::Protected
+        | Contextual::Readonly
+        | Contextual::Abstract
+        | Contextual::Override
+    ) || self.at_unescaped_word("declare")
+      || self.at_unescaped_word("accessor");
+    if !modifier {
+      return Ok(());
+    }
+    let next = self.peek_token()?;
+    if !next.line_break_before
+      && (Self::starts_property_name(next.kind) || next.kind == TokenKind::Star)
+    {
+      return Err(self.unsupported(UnsupportedSyntax::ClassMember(TokenKind::Ident)));
+    }
+    Ok(())
+  }
+
+  /// TypeScript：当前的 `[` 是否开始索引签名：其后是名称再接 `:`、`,` 或 `?`（parser.go 的
+  /// `isUnambiguouslyIndexSignature`）。
+  fn at_ts_index_signature(&self) -> Result<bool, ParseError> {
+    let mut lexer = self.lexer.clone();
+    let name = lexer.next()?;
+    if !is_name_token(name.kind) {
+      return Ok(name.kind == TokenKind::DotDotDot);
+    }
+    Ok(matches!(
+      lexer.next()?.kind,
+      TokenKind::Colon | TokenKind::Comma | TokenKind::Question
+    ))
+  }
+}

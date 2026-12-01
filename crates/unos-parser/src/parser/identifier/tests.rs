@@ -184,8 +184,10 @@ fn unescaped_ident_validation_matches_validate_name() {
     );
     for context in contexts {
       for role in roles {
+        // `arguments` 引用的放行由调用方在出错路径上做（见 `validate_unescaped_ident`）。
         assert_eq!(
-          validate_unescaped_ident(|| name, role, context),
+          validate_unescaped_ident(|| name, role, context)
+            .or_else(|kind| super::arguments_allowed(kind, context)),
           validate_name(name, role, context),
           "{name} {role:?} {context:?}"
         );

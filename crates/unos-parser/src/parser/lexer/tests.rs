@@ -336,9 +336,9 @@ fn lexes_dots() {
 
 #[test]
 fn reports_unsupported_token_starts() {
-  // These characters start valid tokens in the full grammar: templates and private names
-  // (ES2026 §12.7, §12.8), plus TypeScript decorators for `@`.
-  for source in ["@", "`", "#x", r"#\u0061"] {
+  // These characters start valid tokens in the full grammar: templates (ES2026 §12.8), plus
+  // TypeScript decorators for `@`.
+  for source in ["@", "`"] {
     let error = Lexer::new(source).next().unwrap_err();
     let character = source.chars().next().unwrap();
     assert_eq!(
@@ -350,6 +350,44 @@ fn reports_unsupported_token_starts() {
       "{source:?}"
     );
   }
+}
+
+#[test]
+fn scans_private_names() {
+  // ES2026 §12.7 PrivateIdentifier :: # IdentifierName。名称部分可以是保留字或含转义，`#` 本身
+  // 不能写成转义，`#` 与名称之间不能有空白。
+  for (source, end, escaped) in [
+    ("#x", 2, false),
+    ("#if", 3, false),
+    ("#$_1", 4, false),
+    (r"#\u0061b", 8, true),
+    (r"#\u{62}", 7, true),
+    ("#é", 3, false),
+  ] {
+    let token = Lexer::new(source).next().unwrap();
+    assert_eq!(
+      (token.kind, token.span, token.contains_escape),
+      (TokenKind::PrivateName, Span::new(0, end), escaped),
+      "{source:?}"
+    );
+  }
+  for (source, kind) in [
+    ("# x", ParseErrorKind::InvalidCharacter { character: '#' }),
+    ("#1", ParseErrorKind::InvalidCharacter { character: '#' }),
+    (
+      r"#\u0031",
+      ParseErrorKind::InvalidIdentifierStart { character: '1' },
+    ),
+  ] {
+    let error = Lexer::new(source).next().unwrap_err();
+    assert_eq!(error.kind, kind, "{source:?}");
+  }
+  // 转义的 `#` 不开始私有名称：`\u0023` 不是 IdentifierStart。
+  let error = Lexer::new(r"\u0023x").next().unwrap_err();
+  assert_eq!(
+    error.kind,
+    ParseErrorKind::InvalidIdentifierStart { character: '#' }
+  );
 }
 
 #[test]

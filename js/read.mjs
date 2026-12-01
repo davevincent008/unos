@@ -116,12 +116,22 @@ const ENUMS = Object.freeze({
         4: "get",
         5: "set",
     }),
+    MethodKind: Object.freeze({
+        1: "constructor",
+        2: "method",
+        3: "get",
+        4: "set",
+    }),
 });
 // Bit names by mask for each flags field kind.
 const FLAGS = Object.freeze({
     FunctionFlags: Object.freeze([
         [1, "async"],
         [2, "generator"],
+    ]),
+    ClassElementFlags: Object.freeze([
+        [1, "static"],
+        [2, "computed"],
     ]),
 });
 // LAYOUT[tag] = [name, ...fields]; each field is [name, kind] where kind is "node",
@@ -187,6 +197,13 @@ const LAYOUT = Object.freeze({
     56: ["NewTarget"],
     57: ["AwaitExpression", ["argument", "node"]],
     58: ["YieldExpression", ["argument", "node?"], ["delegate", "bool"]],
+    59: ["ClassDeclaration", ["name", "node"], ["super_class", "node?"], ["body", "list"]],
+    60: ["ClassExpression", ["name", "node?"], ["super_class", "node?"], ["body", "list"]],
+    61: ["MethodDefinition", ["key", "node"], ["value", "node"], ["kind", "MethodKind"], ["flags", "ClassElementFlags"]],
+    62: ["PropertyDefinition", ["key", "node"], ["value", "node?"], ["flags", "ClassElementFlags"]],
+    63: ["Super"],
+    64: ["StaticBlock", ["body", "list"]],
+    65: ["PrivateIdentifier", ["text", "text"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

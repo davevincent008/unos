@@ -17,7 +17,78 @@ pub(super) struct FunctionHead {
   pub(super) parameters: NodeRange,
 }
 
+/// 方法的形式，决定参数个数的限制（见 [`Parser::method_function`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MethodShape {
+  /// 普通方法，包括 async、generator 方法与 constructor。
+  Method,
+  /// getter：没有参数。
+  Getter,
+  /// setter：恰好一个非剩余参数（PropertySetParameterList）。
+  Setter,
+}
+
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+  /// 方法、getter 或 setter 的 `( 参数 ) { 函数体 }`，当前 token 应为 `(`（ES2026 §15.4
+  /// MethodDefinition、§15.8 AsyncMethod）。返回没有名称的 FunctionExpression，Span 从 `(` 开始。
+  /// 对象字面量与 class 共用。
+  ///
+  /// 方法的参数是 UniqueFormalParameters，不论严格性都不能重名。getter 没有参数，setter 恰好
+  /// 一个非剩余参数（PropertySetParameterList）；tsc 由 grammarchecks.go 的 `checkGrammarAccessor`
+  /// 报 TS1054、TS1049、TS1053。`declaration` 为真时（class 的方法），TypeScript 中没有方法体的
+  /// 重载签名报尚未支持，见 [`Self::parameters_and_body`]。`super_call` 为真时（派生类的
+  /// constructor）可以调用 `super(…)`。
+  pub(super) fn method_function(
+    &mut self,
+    flags: FunctionFlags,
+    shape: MethodShape,
+    declaration: bool,
+    super_call: bool,
+  ) -> Result<NodeId, ParseError> {
+    if self.state.current_token.kind == TokenKind::Less && self.is_ts() {
+      return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
+    }
+    let function_start = self.state.current_token.span.start;
+    if self.state.current_token.kind != TokenKind::LParen {
+      return Err(self.unexpected_after_expression(TokenKind::LParen));
+    }
+    // 方法中可以使用 `super.x`；只有派生类的 constructor 可以调用 `super(…)`（ES2026 §15.7.1
+    // HasDirectSuper、§13.2.5.1）。
+    let mut inherited = Context::NEW_TARGET.with(Context::SUPER_PROPERTY);
+    if super_call {
+      inherited = inherited.with(Context::SUPER_CALL);
+    }
+    let (parameters, body) = self.function_context(flags, inherited, |parser| {
+      parser.parameters_and_body(None, declaration, true)
+    })?;
+    let accessor_error = match shape {
+      MethodShape::Method => false,
+      MethodShape::Getter => parameters.len != 0,
+      MethodShape::Setter => {
+        parameters.len != 1
+          || matches!(
+            self.ast.data(self.ast.children(parameters)[0]),
+            NodeData::RestElement { .. }
+          )
+      }
+    };
+    if accessor_error {
+      return Err(ParseError {
+        offset: function_start as usize,
+        kind: ParseErrorKind::InvalidAccessorParameters,
+      });
+    }
+    Ok(self.finish(
+      function_start,
+      NodeData::FunctionExpression {
+        name: None,
+        parameters,
+        body,
+        flags,
+      },
+    ))
+  }
+
   /// ES2026 §15.2 FunctionDeclaration、§15.5 GeneratorDeclaration、§15.6
   /// AsyncGeneratorDeclaration 与 §15.8 AsyncFunctionDeclaration。当前 token 是 `function`，
   /// `start` 是声明的起点（`async` 或 `function`），`flags` 只含 `async`，`*` 在这里读取。
@@ -117,24 +188,25 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.function_context(flags, Context::NEW_TARGET, parse)
   }
 
-  /// 箭头函数的 `{ … }` 体：与 [`Self::in_function`] 相同，但 `new.target` 能否出现沿用外层
-  /// （ES2026 §15.3：箭头函数没有自己的 `new.target`，Contains 会进入箭头函数查找它）。
+  /// 箭头函数的 `{ … }` 体：与 [`Self::in_function`] 相同，但 `new.target` 能否出现、`arguments`
+  /// 能否引用沿用外层（ES2026 §15.3：箭头函数没有自己的 `new.target` 与 `arguments`，Contains 与
+  /// ContainsArguments 都会进入箭头函数），见 [`Context::ARROW_INHERITED`]。
   pub(super) fn in_arrow_function<T>(
     &mut self,
     flags: FunctionFlags,
     parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
   ) -> Result<T, ParseError> {
-    let new_target = self.state.context.only(Context::NEW_TARGET);
-    self.function_context(flags, new_target, parse)
+    let inherited = self.state.context.only(Context::ARROW_INHERITED);
+    self.function_context(flags, inherited, parse)
   }
 
-  /// [`Self::in_function`] 与 [`Self::in_arrow_function`] 的共同部分，`new_target` 是函数内
-  /// [`Context::NEW_TARGET`] 的取值。
+  /// [`Self::in_function`] 与 [`Self::in_arrow_function`] 的共同部分，`inherited` 是函数内另外
+  /// 设置的位（[`Context::NEW_TARGET`] 等）。
   #[inline]
   fn function_context<T>(
     &mut self,
     flags: FunctionFlags,
-    new_target: Context,
+    inherited: Context,
     parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
   ) -> Result<T, ParseError> {
     // 函数边界只保留严格模式与 JavaScript Module 两位，再设置 FUNCTION：
@@ -149,7 +221,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       .context
       .only(Context::STRICT.with(Context::MODULE))
       .with(Context::FUNCTION)
-      .with(new_target);
+      .with(inherited);
     if flags.is_async() {
       inner = inner.with(Context::AWAIT);
     }

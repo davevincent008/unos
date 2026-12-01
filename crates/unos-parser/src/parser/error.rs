@@ -61,6 +61,19 @@ pub enum UnsupportedSyntax {
   TypeArguments,
   /// TypeScript 的类型参数列表，如 `interface I<T>`、`function f<T>()`。
   TypeParameters,
+
+  /// TypeScript 的 class 成员形式：`public`、`readonly`、`declare`、`accessor` 等修饰符，名称后的
+  /// `?`、`!`，以及索引签名；字段是遇到的 token。
+  ClassMember(TokenKind),
+  /// TypeScript class 的 `implements` 子句。
+  Implements,
+  /// TypeScript：类体之外的 `object.#name`。tsc 只在 `object` 是 any 类型时报语法类诊断
+  /// （checker.go 的 `checkPropertyAccessExpressionOrQualifiedName`），取决于类型。
+  PrivateMemberOutsideClass,
+  /// class 字段初始值中的 AwaitExpression 或 YieldExpression。ES2026 §15.7 的
+  /// `Initializer[+In, ?Yield, ?Await]` 沿用外层的文法参数，§15.7.1 也没有相应的早期错误；
+  /// tsc 的 `parsePropertyDeclaration` 则在 `[~Yield, ~Await]` 中解析初始值。规范意图待核对。
+  AwaitOrYieldInClassField,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -114,6 +127,16 @@ impl fmt::Display for UnsupportedSyntax {
       Self::ConditionalType => f.write_str("conditional types are not supported yet"),
       Self::TypeArguments => f.write_str("type arguments are not supported yet"),
       Self::TypeParameters => f.write_str("type parameters are not supported yet"),
+      Self::ClassMember(found) => {
+        write!(f, "class members with {found} are not supported yet")
+      }
+      Self::Implements => f.write_str("'implements' clauses are not supported yet"),
+      Self::PrivateMemberOutsideClass => {
+        f.write_str("private member access outside class bodies is not supported yet")
+      }
+      Self::AwaitOrYieldInClassField => f.write_str(
+        "'await' and 'yield' expressions in class field initializers are not supported yet",
+      ),
     }
   }
 }

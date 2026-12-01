@@ -371,7 +371,7 @@ pub(super) fn validate_name(
   }
 
   if strict {
-    return validate_strict_name(name, role);
+    return validate_strict_name(name, role).or_else(|kind| arguments_allowed(kind, context));
   }
 
   Ok(())
@@ -385,6 +385,10 @@ pub(super) fn validate_name(
 /// 名称仍走 [`validate_name`]。
 ///
 /// `name` 只在严格模式下才取：非严格代码的热路径连原文切片都不需要。
+///
+/// 作引用的 `arguments` 总是报错，由调用方在出错路径上用 [`arguments_allowed`] 放行。这里不读
+/// [`Context::NO_ARGUMENTS`]：多读一次上下文会让编译器在 `role` 的早退判断之前合并两个条件，
+/// 每个名称多出约 3 条指令（Callgrind 实测解析 Ir +0.4%）。
 #[inline]
 pub(super) fn validate_unescaped_ident<'a>(
   name: impl FnOnce() -> &'a str,
@@ -408,6 +412,11 @@ pub(super) fn validate_strict_binding(name: &str) -> Result<(), ParseErrorKind> 
 
 /// 严格模式额外保留的词（ES2026 §13.1.1），以及绑定名不能是 `eval`、`arguments`。
 ///
+/// 作 IdentifierReference 的 `arguments` 总是先报 [`ParseErrorKind::ArgumentsInClassInitializer`]，
+/// 再由 [`arguments_allowed`] 在出错路径上按上下文放行：class 字段初始值与 static 块（ES2026
+/// §15.7.1 ContainsArguments，class 代码总是严格）之外它是合法的引用。不把 `Context` 传进来，
+/// 原因见 [`validate_unescaped_ident`]。
+///
 /// [`validate_strict_binding`] 加了一个冷调用方后，`validate_unescaped_ident` 不再内联它，
 /// 解析 Ir 多出约 1.3M，因此强制内联。
 #[inline(always)]
@@ -420,8 +429,22 @@ fn validate_strict_name(name: &str, role: NameRole) -> Result<(), ParseErrorKind
         name: name.to_owned(),
       })
     }
+    "arguments" if role == NameRole::Reference => Err(ParseErrorKind::ArgumentsInClassInitializer),
     _ => Ok(()),
   }
+}
+
+/// [`validate_strict_name`] 出错时调用：`arguments` 引用只在 [`Context::NO_ARGUMENTS`] 中是错误。
+#[cold]
+pub(super) fn arguments_allowed(
+  kind: ParseErrorKind,
+  context: Context,
+) -> Result<(), ParseErrorKind> {
+  if kind == ParseErrorKind::ArgumentsInClassInitializer && !context.contains(Context::NO_ARGUMENTS)
+  {
+    return Ok(());
+  }
+  Err(kind)
 }
 
 #[cold]

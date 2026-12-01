@@ -7,6 +7,7 @@ use crate::ast::{
   AssignmentOp, BinaryOp, FunctionFlags, NodeData, NodeId, Span, TextRef, UnaryOp, UpdateOp,
 };
 use crate::parser::identifier::{Contextual, decoded_name_is};
+use crate::parser::private_names::PrivateUse;
 use arrow::Operand;
 
 /// 赋值表达式的下限，高于预留给逗号运算符的 1。
@@ -212,7 +213,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           Operand::NotCover => {}
         }
       }
-      self.prefix()?
+      self.prefix(min_bp)?
     };
     loop {
       // 运算符位置的 `>` 与紧随的 `>`、`=` 合并（tsc parser.go `parseBinaryExpressionRest` 先调用
@@ -469,7 +470,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  fn prefix(&mut self) -> Result<NodeId, ParseError> {
+  /// 前缀运算与操作数。`min_bp` 是所在二元运算链的下限，只用于判断私有名称能否开始
+  /// `#x in o`。
+  fn prefix(&mut self, min_bp: u8) -> Result<NodeId, ParseError> {
     match self.state.current_token.kind {
       TokenKind::Plus => self.unary(UnaryOp::Plus),
       TokenKind::Minus => self.unary(UnaryOp::Minus),
@@ -481,11 +484,30 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::PlusPlus => self.prefix_update(UpdateOp::PrefixIncrement),
       TokenKind::MinusMinus => self.prefix_update(UpdateOp::PrefixDecrement),
       TokenKind::Await if self.state.context.contains(Context::AWAIT) => self.await_expression(),
+      TokenKind::PrivateName => self.private_name_in(min_bp),
       _ => {
         let argument = self.left_hand_side()?;
         self.postfix_update(argument)
       }
     }
+  }
+
+  /// `[+In] PrivateIdentifier in ShiftExpression`（ES2026 §13.10 RelationalExpression）：私有名称只能
+  /// 直接作关系运算 `in` 的左项，不能加括号，也不能作更高优先级运算的操作数（`1 + #x in o`）。
+  /// 返回 PrivateIdentifier 节点，`in` 由调用方的二元运算链接上。tsc 的 `parseBinaryExpressionOrHigher`
+  /// 同样只在 `#x` 之后紧跟 `in` 时接受。
+  #[cold]
+  fn private_name_in(&mut self, min_bp: u8) -> Result<NodeId, ParseError> {
+    const RELATIONAL_BINDING_POWER: u8 = 15;
+    if min_bp > RELATIONAL_BINDING_POWER
+      || self.state.context.contains(Context::DISALLOW_IN)
+      || self.peek_token()?.kind != TokenKind::In
+    {
+      return Err(self.error(ParseErrorKind::UnexpectedPrivateName));
+    }
+    let name = self.private_identifier()?;
+    self.reference_private(name, PrivateUse::In)?;
+    Ok(name)
   }
 
   /// 基本表达式 `primary` 之后的成员、调用和后缀 `++`、`--`：cover 没有成为箭头函数时，
@@ -526,6 +548,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 只在 `[+Await]` 中调用：async 函数与 async 箭头函数的参数和函数体，以及 Module 顶层
   /// （§16.2.1）。参数中的 AwaitExpression 由 [`Self::record_await`] 的记录报错。
   fn await_expression(&mut self) -> Result<NodeId, ParseError> {
+    if self.state.context.contains(Context::STATIC_BLOCK) {
+      return Err(self.error(ParseErrorKind::AwaitInStaticBlock));
+    }
+    if self.state.context.contains(Context::CLASS_FIELD) {
+      return Err(self.unsupported(UnsupportedSyntax::AwaitOrYieldInClassField));
+    }
     let start = self.state.current_token.span.start;
     self.record_await(start);
     self.advance()?;
@@ -545,6 +573,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 操作数沿用外层的 `[In]` 与调用方的 `COLON_FOLLOWS`：它位于表达式的右边缘。参数中的
   /// YieldExpression 由 [`Self::record_yield`] 的记录报错。
   pub(super) fn yield_expression(&mut self, flags: ExpressionFlags) -> Result<NodeId, ParseError> {
+    if self.state.context.contains(Context::CLASS_FIELD) {
+      return Err(self.unsupported(UnsupportedSyntax::AwaitOrYieldInClassField));
+    }
     let start = self.state.current_token.span.start;
     self.record_yield(start);
     self.advance()?;
@@ -622,6 +653,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           name: self.ast.text(text).to_owned(),
         },
       )),
+      // ES2026 §13.5.1.1：`delete o.#x` 同样是早期错误（括号内亦然）。tsc 的 TS18011 来自 checker，
+      // TypeScript 接受。
+      NodeData::StaticMemberExpression { property, .. }
+        if !self.is_ts()
+          && matches!(self.ast.data(property), NodeData::PrivateIdentifier { .. }) =>
+      {
+        Err(self.restricted_target(operand, ParseErrorKind::DeletePrivateName))
+      }
       _ => Ok(()),
     }
   }
@@ -796,7 +835,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 后缀在同一层循环里逐个接上，长链不累计嵌套层数；索引表达式和实参各自加一层。
   /// 这三个 token 前的换行不插入分号（ES2026 §12.10.1 只在 offending token 前插入）。
-  fn left_hand_side(&mut self) -> Result<NodeId, ParseError> {
+  pub(in crate::parser) fn left_hand_side(&mut self) -> Result<NodeId, ParseError> {
     let primary = self.primary()?;
     self.left_hand_side_rest(primary)
   }
@@ -837,6 +876,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let dot = self.expect(TokenKind::Dot)?;
     let token = self.state.current_token;
     if !is_name_token(token.kind) {
+      if token.kind == TokenKind::PrivateName {
+        return self.private_member(object);
+      }
       return Err(self.error(ParseErrorKind::ExpectedPropertyName));
     }
     // TypeScript main `parser.go` 的 `parseRightSideOfDot`：`.` 之后换行，名称与下一个名称
@@ -854,6 +896,22 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       });
     }
     let property = self.identifier(NameRole::IdentifierName)?;
+    Ok(self.finish(
+      self.ast.span(object).start,
+      NodeData::StaticMemberExpression { object, property },
+    ))
+  }
+
+  /// `object . PrivateIdentifier`（ES2026 §13.3 MemberExpression、CallExpression），当前 token 是
+  /// 私有名称。`super.#x` 不是 SuperProperty（§13.3.7 只有 `super . IdentifierName`）；tsc 的
+  /// `parseSuperExpression` 接受它，由 checker 报普通诊断，TypeScript 模式接受。
+  #[cold]
+  fn private_member(&mut self, object: NodeId) -> Result<NodeId, ParseError> {
+    if !self.is_ts() && matches!(self.ast.data(object), NodeData::Super) {
+      return Err(self.error(ParseErrorKind::ExpectedPropertyName));
+    }
+    let property = self.private_identifier()?;
+    self.reference_private(property, PrivateUse::Member)?;
     Ok(self.finish(
       self.ast.span(object).start,
       NodeData::StaticMemberExpression { object, property },
@@ -929,7 +987,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return self.new_target(start);
     }
     let callee = self.with_nesting_depth(|parser| {
-      let primary = parser.primary()?;
+      let primary = if parser.state.current_token.kind == TokenKind::Super {
+        parser.super_in_new_callee()?
+      } else {
+        parser.primary()?
+      };
       parser.member_rest(primary)
     })?;
     // `new a?.b()`、`new a?.()`：OptionalExpression 的左侧只能是 MemberExpression 或
@@ -999,6 +1061,61 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     Ok(self.finish(start, NodeData::NewTarget))
   }
 
+  /// `super` 之后必须是实参或成员访问（ES2026 §13.3.7 SuperProperty `super . IdentifierName`、
+  /// `super [ Expression ]` 与 SuperCall `super Arguments`），由调用方的
+  /// [`Self::left_hand_side_rest`] 接上。当前 token 是 `super`。
+  ///
+  /// JavaScript 按 [`Context::SUPER_PROPERTY`]、[`Context::SUPER_CALL`] 检查出现位置：Script、
+  /// Module 与普通函数中不能有 `super`（§16.1.1、§16.2.1、§15.2.1），只有派生类的 constructor
+  /// 能调用 `super(…)`（§15.7.1、§13.2.5.1 的 HasDirectSuper）。TypeScript 中这些都由 checker 的
+  /// `checkSuperExpression` 报普通诊断（TS2335、TS2337、TS2660），只有 parser.go
+  /// `parseSuperExpression` 的 TS17011（`super` 之后不是 `(`、`.`、`[`）是语法诊断；`super<T>(…)`
+  /// 的类型实参尚未支持。
+  fn super_expression(&mut self) -> Result<NodeId, ParseError> {
+    let span = self.state.current_token.span;
+    self.advance()?;
+    let allowed = match self.state.current_token.kind {
+      TokenKind::LParen => Context::SUPER_CALL,
+      TokenKind::Dot | TokenKind::LBracket => Context::SUPER_PROPERTY,
+      TokenKind::Less | TokenKind::LessLess if self.is_ts() => {
+        return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
+      }
+      _ => return Err(self.error(ParseErrorKind::UnexpectedSuper)),
+    };
+    if !self.is_ts() && !self.state.context.contains(allowed) {
+      return Err(ParseError {
+        offset: span.start as usize,
+        kind: if allowed == Context::SUPER_CALL {
+          ParseErrorKind::SuperCallNotAllowed
+        } else {
+          ParseErrorKind::SuperPropertyNotAllowed
+        },
+      });
+    }
+    Ok(self.ast.add_node(NodeData::Super, span))
+  }
+
+  /// `new` 之后的 `super`。
+  ///
+  /// - JavaScript：`new MemberExpression Arguments` 的 MemberExpression 可以是 SuperProperty，
+  ///   不能是单独的 `super`（ES2026 §13.3），`new super()`、`new super` 是语法错误。
+  /// - TypeScript：parser.go 的 `parseNewExpressionOrNewDotTarget` 经 `parsePrimaryExpression`
+  ///   把 `super` 读作关键字表达式，不要求之后是成员访问；checker 的普通诊断不拒绝。
+  #[cold]
+  fn super_in_new_callee(&mut self) -> Result<NodeId, ParseError> {
+    if self.is_ts() {
+      let span = self.expect(TokenKind::Super)?;
+      return Ok(self.ast.add_node(NodeData::Super, span));
+    }
+    if !matches!(
+      self.peek_token()?.kind,
+      TokenKind::Dot | TokenKind::LBracket
+    ) {
+      return Err(self.error(ParseErrorKind::UnexpectedSuper));
+    }
+    self.super_expression()
+  }
+
   /// `id` 是否为未转义拼写的标识符 `async`；含转义的拼写不是 `async`（ES2026 §5.1.5）。
   pub(super) fn is_async_identifier(&self, id: NodeId) -> bool {
     matches!(
@@ -1051,16 +1168,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         Ok(self.ast.add_node(NodeData::ThisExpression, span))
       }
       TokenKind::New => self.new_expression(),
-      // 完整语法中可以开始表达式、但尚未支持的 token：类表达式、`super`、
-      // `import` 和正则字面量。必须位于名称分支之前，否则未转义的关键字会被当成
-      // 保留字名称，报告确定的语法错误。
+      TokenKind::Class => self.class_expression(),
+      TokenKind::Super => self.super_expression(),
+      // 完整语法中可以开始表达式、但尚未支持的 token：`import` 和正则字面量。必须位于名称
+      // 分支之前，否则未转义的关键字会被当成保留字名称，报告确定的语法错误。
       // 表达式开头按 InputElementRegExp 扫描，`/` 和 `/=` 都开始正则字面量（ES2026 §12、§12.9.5，
       // 如 `/=/`）；tsc 的 parsePrimaryExpression 对 SlashToken 和 SlashEqualsToken 都调用 reScanSlashToken。
-      kind @ (TokenKind::Class
-      | TokenKind::Super
-      | TokenKind::Import
-      | TokenKind::Slash
-      | TokenKind::SlashEqual) => Err(self.unsupported(UnsupportedSyntax::ExpressionStart(kind))),
+      kind @ (TokenKind::Import | TokenKind::Slash | TokenKind::SlashEqual) => {
+        Err(self.unsupported(UnsupportedSyntax::ExpressionStart(kind)))
+      }
       // TypeScript 的尖括号类型断言 `<T>x` 和泛型箭头函数 `<T>(x) => x`（parser.go 的
       // `parseSimpleUnaryExpression`、`isParenthesizedArrowFunctionExpressionWorker`）。JavaScript
       // 中 `<` 不能开始表达式；JSX 还没有语言选项。
