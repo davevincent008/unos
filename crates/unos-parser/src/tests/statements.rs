@@ -1,5 +1,5 @@
 //! 表达式语句、空语句和块语句：ES2026 §14.2 Block、§14.4 EmptyStatement、§14.5
-//! ExpressionStatement，以及 §11.2.1 指令序言。TypeScript main（`502a981024b79219b447ed5f376a529df50118e3`）
+//! ExpressionStatement，以及 §11.2.1 序言指令。TypeScript main（`502a981024b79219b447ed5f376a529df50118e3`）
 //! `tsc/internal/parser/parser.go` 的 `parseStatement`、`parseBlock`、`parseEmptyStatement` 和
 //! `parseExpressionOrLabeledStatement` 解析同样的形式，共享语法两种模式共用同一组用例。
 
@@ -200,7 +200,7 @@ fn let_is_reserved_in_strict_code() {
 #[test]
 fn directive_prologues() {
   // ES2026 §11.2.1：只有恰好由字符串字面量构成的表达式语句才是指令，Use Strict Directive
-  // 的原文不能含转义或续行。块没有指令序言。这些输入都不切换严格模式，按普通语句接受。
+  // 的原文不能含转义或续行。块没有序言指令。这些输入都不切换严格模式，按普通语句接受。
   let escaped = format!("'use{}u0020strict';", '\\');
   let cases = [
     (escaped.as_str(), "expr['use\\u0020strict';]"),
@@ -339,5 +339,5 @@ fn blocks_share_the_nesting_limit_with_expressions() {
 
 #[test]
 fn unsupported_statement_variants_are_not_syntax_errors() {
-  assert!(!ParseErrorKind::Unsupported(UnsupportedSyntax::UseStrictDirective).is_syntax_error());
+  assert!(!ParseErrorKind::Unsupported(UnsupportedSyntax::Statement).is_syntax_error());
 }

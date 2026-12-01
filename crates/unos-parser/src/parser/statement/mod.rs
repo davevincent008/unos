@@ -11,21 +11,21 @@ mod labelled;
 mod switch;
 mod try_statement;
 
-/// 语句列表所在的位置，决定它以哪个 token 结束、能包含哪些声明、有没有指令序言。
+/// 语句列表所在的位置，决定它以哪个 token 结束、能包含哪些声明、有没有序言指令。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BodyKind {
-  /// Script 或 Module 的顶层，以 `Eof` 结束，有指令序言。
+  /// Script 或 Module 的顶层，以 `Eof` 结束，有序言指令。
   Program,
-  /// 函数体，以 `}` 结束，有指令序言。
+  /// 函数体，以 `}` 结束，有序言指令。
   FunctionBody,
   /// 参数列表不是简单参数列表（ES2026 §15.1.3 IsSimpleParameterList）的函数体：与
-  /// [`Self::FunctionBody`] 相同，但严格代码中也扫描指令序言，`"use strict"` 是语法错误
+  /// [`Self::FunctionBody`] 相同，但严格代码中也扫描序言指令，`"use strict"` 是语法错误
   /// （ES2026 §15.2.1、§15.3.1、§15.4.1、§15.8.1、§15.9.1；tsc grammarchecks.go 的
   /// `checkGrammarForUseStrictSimpleParameterList` 报 TS1347）。
   NonSimpleFunctionBody,
-  /// 块语句，以 `}` 结束，没有指令序言（ES2026 §11.2.1 只列出脚本、模块和函数体）。
+  /// 块语句，以 `}` 结束，没有序言指令（ES2026 §11.2.1 只列出脚本、模块和函数体）。
   Block,
-  /// `switch` 的 `case`/`default` 子句，在下一个 `case`、`default` 或 `}` 前结束，没有指令序言。
+  /// `switch` 的 `case`/`default` 子句，在下一个 `case`、`default` 或 `}` 前结束，没有序言指令。
   CaseClause,
 }
 
@@ -71,10 +71,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 调用方记录 `top` 并负责 [`Self::flush_list`]。
   pub(super) fn statement_list(&mut self, body_kind: BodyKind) -> Result<(), ParseError> {
-    // 指令序言(Directive Prologue)
-    // 只影响非严格代码：
-    // TypeScript 和 Module 本来就是严格模式
-    // `"use strict"` 在其中只是普通的表达式语句，不必逐条检查。
+    // 序言指令（Directive Prologue，ES2026 §11.2.1）只影响非严格代码：TypeScript 和 Module
+    // 本来就是严格模式，`"use strict"` 在其中只是普通的表达式语句，不必逐条检查。
+    // 非简单参数列表的函数体例外，严格代码中也要找出 `"use strict"` 报错。
     let mut prologue = (matches!(body_kind, BodyKind::Program | BodyKind::FunctionBody)
       && !self.strict())
       || body_kind == BodyKind::NonSimpleFunctionBody;
@@ -88,16 +87,21 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     Ok(())
   }
 
-  /// `statement` 是否为指令序言中的指令：恰好由一个字符串字面量构成的表达式语句
-  /// （ES2026 §11.2.1）。`("a");`、`"a" + b;` 不是指令，序言到此结束。
+  /// `statement` 是否为序言指令中的一条：恰好由一个字符串字面量构成的表达式语句
+  /// （ES2026 §11.2.1）。`("a");`、`"a" + b;` 不是指令，序言到此结束。比较的是源码原文，
+  /// 含转义或续行的拼写不是严格模式指令（Use Strict Directive）。
   ///
-  /// `"use strict"` 严格模式指令须使所在代码成为严格模式代码；
-  /// 函数体还要按严格规则追溯校验函数名和参数。
-  /// 这些尚未实现，因此报尚未支持。比较的是源码原文，含转义或续行的拼写不是
-  /// Use Strict Directive。
+  /// 遇到严格模式指令时，所在的脚本或函数代码成为严格模式代码（ES2026 §11.2.2）：
+  /// - 置上 [`Context::STRICT`]，其后的语句按严格规则解析。函数体的上下文在函数结束时由
+  ///   `in_function` 恢复，顶层则保持到源码末尾。
+  /// - 函数体还要对已按非严格规则解析的函数名和参数（`State::function_head`）追溯校验，见
+  ///   [`Self::check_strict_function_head`]。序言中只有字符串，没有其他需要重查的代码；lexer
+  ///   不区分严格性，已预读的下一个 token 不受影响。
+  /// - 参数列表不是简单参数列表时是语法错误（[`BodyKind::NonSimpleFunctionBody`]）。
   ///
+  /// 返回序言是否继续。切换为严格模式后序言里不再有需要处理的指令，直接结束。
   /// 非严格代码中每个函数体都会对首条语句调用一次，因此不标 `#[cold]`。
-  fn directive(&self, statement: NodeId, body_kind: BodyKind) -> Result<bool, ParseError> {
+  fn directive(&mut self, statement: NodeId, body_kind: BodyKind) -> Result<bool, ParseError> {
     let NodeData::ExpressionStatement { expression } = self.ast.data(statement) else {
       return Ok(false);
     };
@@ -106,18 +110,20 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     let span = self.ast.span(expression);
     let raw = self.ast.source_text(span);
-    if &raw[1..raw.len() - 1] == "use strict" {
-      let kind = if body_kind == BodyKind::NonSimpleFunctionBody {
-        ParseErrorKind::UseStrictWithNonSimpleParameters
-      } else {
-        ParseErrorKind::Unsupported(UnsupportedSyntax::UseStrictDirective)
-      };
+    if &raw[1..raw.len() - 1] != "use strict" {
+      return Ok(true);
+    }
+    if body_kind == BodyKind::NonSimpleFunctionBody {
       return Err(ParseError {
         offset: span.start as usize,
-        kind,
+        kind: ParseErrorKind::UseStrictWithNonSimpleParameters,
       });
     }
-    Ok(true)
+    if body_kind == BodyKind::FunctionBody {
+      self.check_strict_function_head(self.state.function_head)?;
+    }
+    self.state.context = self.state.context.with(Context::STRICT);
+    Ok(false)
   }
 
   /// ES2026 §14 StatementListItem：一条语句或声明，顶层、函数体与块共用。

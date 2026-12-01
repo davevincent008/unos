@@ -300,15 +300,10 @@ fn optional_chains_and_private_names_next_to_member_access() {
 #[test]
 fn statement_forms_next_to_expression_statements() {
   // Valid statements that share a prefix with an expression statement.
-  // - ES2026 §11.2.1 Use Strict Directive in sloppy Script code and function bodies.
   // - ES2026 §14.2 Block containing a function declaration (§14.2.1, Annex B.3.2).
   // - ES2026 §15.8 `async function` declarations.
-  use UnsupportedSyntax::{Statement, TopLevelStatement, UseStrictDirective};
+  use UnsupportedSyntax::{Statement, TopLevelStatement};
   for (source, offset, syntax) in [
-    ("\"use strict\";", 0, UseStrictDirective),
-    ("'use strict'", 0, UseStrictDirective),
-    ("\"a\";\n'use strict';", 5, UseStrictDirective),
-    ("function f() { \"use strict\"; }", 15, UseStrictDirective),
     ("{ function f() {} }", 2, TopLevelStatement),
     ("function f() { function g() {} }", 15, Statement),
     ("function f() { { function g() {} } }", 17, Statement),

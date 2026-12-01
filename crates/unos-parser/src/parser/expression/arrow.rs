@@ -12,6 +12,7 @@
 
 use super::{ASSIGNMENT_BINDING_POWER, ExpressionFlags, SEQUENCE_ITEM_BINDING_POWER};
 use crate::ast::{AssignmentOp, FunctionFlags, NodeData, NodeId, Span, TextRef};
+use crate::parser::function::FunctionHead;
 use crate::parser::identifier::Contextual;
 use crate::parser::{
   Context, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
@@ -368,7 +369,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let body = if self.state.current_token.kind == TokenKind::LBrace {
       self.in_function(function_flags, |parser| {
         let start = parser.expect(TokenKind::LBrace)?.start;
-        let body = parser.function_body(parameters)?;
+        let body = parser.function_body(FunctionHead {
+          name: None,
+          parameters,
+        })?;
         Ok(parser.finish(start, NodeData::BlockStatement { body }))
       })?
     } else {

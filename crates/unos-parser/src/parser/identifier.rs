@@ -387,8 +387,20 @@ pub(super) fn validate_unescaped_ident<'a>(
   validate_strict_name(name(), role)
 }
 
+/// 按严格规则重新校验已在非严格规则下通过 [`validate_name`] 的绑定名：只需补上严格模式才有的限制，
+/// 即 `yield`（§13.1.1）与 [`validate_strict_name`] 的各项。用于严格模式指令对函数名与参数的追溯校验。
+pub(super) fn validate_strict_binding(name: &str) -> Result<(), ParseErrorKind> {
+  if name == "yield" {
+    return Err(reserved_word_error(name));
+  }
+  validate_strict_name(name, NameRole::Binding)
+}
+
 /// 严格模式额外保留的词（ES2026 §13.1.1），以及绑定名不能是 `eval`、`arguments`。
-#[inline]
+///
+/// [`validate_strict_binding`] 加了一个冷调用方后，`validate_unescaped_ident` 不再内联它，
+/// 解析 Ir 多出约 1.3M，因此强制内联。
+#[inline(always)]
 fn validate_strict_name(name: &str, role: NameRole) -> Result<(), ParseErrorKind> {
   match name {
     "implements" | "interface" | "let" | "package" | "private" | "protected" | "public"

@@ -96,7 +96,7 @@ macro_rules! for_each_node {
         callee: NodeId,
         arguments: NodeRange,
       },
-      /// `expression;`，也表示指令序言中的指令（ES2026 §11.2.1、§14.5）。
+      /// `expression;`，也表示序言指令中的指令（ES2026 §11.2.1、§14.5）。
       ExpressionStatement = 21 {
         expression: NodeId,
       },

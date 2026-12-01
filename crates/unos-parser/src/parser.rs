@@ -18,6 +18,7 @@ use crate::ast::{Ast, NodeData, NodeId, NodeRange, Span, TextRef};
 use bumpalo::Bump;
 pub use error::{ParseError, UnsupportedSyntax};
 pub use error_kind::ParseErrorKind;
+use function::FunctionHead;
 use identifier::{
   Contextual, NameRole, decode_identifier_into, is_name_token, validate_name,
   validate_unescaped_ident,
@@ -280,6 +281,9 @@ struct State {
   /// 不论 `CHECK` 与语言都记录，每处只是一次写入。新增词法声明类语法（class、import、
   /// `using`、块级函数等）时必须在此置位，debug 构建中由 `semantic` 的逐节点扫描核对。
   scope_rules: bool,
+  /// 正在解析的函数体所属函数的名称与参数，供函数体中的严格模式指令追溯校验
+  /// （见 `statement` 模块的 `directive`）。由 `function_body` 写入，只在函数体的序言指令中读取。
+  function_head: FunctionHead,
 }
 
 impl State {
@@ -293,6 +297,10 @@ impl State {
       ambiguous_return_colon: u32::MAX,
       cover_error: CoverError::NONE,
       scope_rules: false,
+      function_head: FunctionHead {
+        name: None,
+        parameters: NodeRange { start: 0, len: 0 },
+      },
     }
   }
 }

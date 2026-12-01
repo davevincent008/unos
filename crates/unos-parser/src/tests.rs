@@ -22,6 +22,7 @@ mod programs;
 mod relational_and_shift;
 mod semantic;
 mod statements;
+mod strict_directive;
 mod strings;
 mod switch;
 mod try_statement;
