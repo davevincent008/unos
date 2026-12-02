@@ -584,7 +584,7 @@ impl<'src> Lexer<'src> {
   ///
   /// 字符类 `[…]` 中的 `/` 不结束正则，`]` 总是结束字符类（v 模式的嵌套字符类也不例外，与 tsc
   /// 的 `ReScanSlashToken` 相同）；反斜杠后接任意非行终止符。flags 是 IdentifierPartChar 序列，
-  /// 不含转义，其取值由 parser 校验。pattern 语法（§22.2.1）尚未校验。
+  /// 不含转义。flags 的取值与 pattern 语法（§22.2.1）由 parser 校验，见 `parser/regexp.rs`。
   #[inline(never)]
   fn scan_regexp(&mut self, start: usize) -> Result<(), ParseError> {
     let bytes = self.source.as_bytes();

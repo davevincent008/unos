@@ -28,8 +28,8 @@ pub mod syntax;
 mod wire;
 
 pub use parser::{
-  Language, ParseError, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax,
-  parse, parse_with_options,
+  Language, ParseError, ParseErrorKind, ParseOptions, RegExpError, SourceType, TokenKind,
+  UnsupportedSyntax, parse, parse_with_options,
 };
 pub use wire::WireError;
 

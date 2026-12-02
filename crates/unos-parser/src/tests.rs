@@ -26,6 +26,7 @@ mod pending_support;
 mod private_names;
 mod programs;
 mod regexp;
+mod regexp_pattern;
 mod relational_and_shift;
 mod semantic;
 mod statements;

@@ -1,4 +1,4 @@
-use super::{TokenKind, UnsupportedSyntax};
+use super::{RegExpError, TokenKind, UnsupportedSyntax};
 use std::fmt;
 
 /// 解析诊断的种类。
@@ -72,6 +72,9 @@ pub enum ParseErrorKind {
   DuplicateRegExpFlag { flag: char },
   /// 正则同时带 `u` 和 `v` flag（同上；tsc 的 TS1502）；位置是后出现的那个。
   ConflictingRegExpFlags,
+  /// 正则 pattern 违反 ES2026 §22.2.1 的文法或早期错误（非 Unicode 模式按 Annex B.1.2）；位置在
+  /// pattern 中出错的地方，种类见 [`RegExpError`]。
+  InvalidRegExp(RegExpError),
   /// 当前位置只能是 `expected`，实际遇到了 `found`。
   UnexpectedToken {
     expected: TokenKind,
@@ -347,6 +350,7 @@ impl fmt::Display for ParseErrorKind {
       Self::ConflictingRegExpFlags => {
         f.write_str("the `u` and `v` regular expression flags cannot be set together")
       }
+      Self::InvalidRegExp(error) => write!(f, "invalid regular expression: {error}"),
       Self::UnexpectedToken { expected, found } => {
         write!(f, "expected {expected}, found {found}")
       }

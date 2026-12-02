@@ -3,7 +3,7 @@
 //! 表达式开头的 `/`、`/=` 由 parser 重新扫描（ES2026 §12 InputElementRegExp），对应 TypeScript
 //! main `tsc/internal/parser/parser.go` 的 `parsePrimaryExpression` 调用 `reScanSlashToken`。flags 的
 //! 检查对应 `tsc/internal/scanner/scanner.go` 的 `ReScanSlashToken`（TS1499、TS1500、TS1502），两种
-//! 模式接受与拒绝的输入相同。pattern 语法（§22.2.1）尚未校验。
+//! 模式接受与拒绝的输入相同。pattern 语法（§22.2.1）的用例见 `regexp_pattern.rs`。
 
 use crate::ast::{Ast, NodeData, NodeId, RegExpFlags, Span};
 use crate::{Language, ParseError, ParseErrorKind, ParseOptions, parse_with_options};

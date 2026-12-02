@@ -9,6 +9,7 @@ pub(crate) mod names;
 mod numeric_literal;
 mod pattern;
 mod private_names;
+mod regexp;
 pub(crate) mod scope;
 mod statement;
 mod string_literal;
@@ -28,6 +29,7 @@ use identifier::{
 use lexer::{Lexer, Rescan, Token};
 use names::NameKey;
 use pattern::CoverError;
+pub use regexp::RegExpError;
 use scope::Declarations;
 use statement::BodyKind;
 use string_literal::decode_string_into;
@@ -367,6 +369,8 @@ struct Scratch {
   labels: Vec<statement::Label>,
   /// 私有名称的声明与未解析的引用，见 [`private_names`]。
   private_names: private_names::PrivateNames,
+  /// 正则 pattern 校验的分组、字符类栈与名称表，见 [`regexp`]。
+  regexp: regexp::RegExpScratch,
 }
 
 struct Parser<'src, 'arena, const CHECK: bool> {

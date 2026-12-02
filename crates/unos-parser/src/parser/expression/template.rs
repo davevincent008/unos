@@ -8,7 +8,7 @@
 use crate::ast::{CookedText, NodeData, NodeId, RegExpFlags, Span, TextRef};
 use crate::parser::lexer::Rescan;
 use crate::parser::string_literal::{decode_template_into, normalize_line_endings_into};
-use crate::parser::{ParseError, ParseErrorKind, Parser, TokenKind};
+use crate::parser::{ParseError, ParseErrorKind, Parser, TokenKind, regexp};
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 模板字面量，当前 token 是 NoSubstitutionTemplate 或 TemplateHead。`tagged` 表示它是带标签
@@ -153,7 +153,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// flags 按 ES2026 §13.2.7.2 IsValidRegularExpressionLiteral 校验：只能是 `dgimsuvy`、不能
   /// 重复，`u` 与 `v` 不能同时出现；诊断位置是出错的 flag，顺序与 tsc scanner.go 的
-  /// `ReScanSlashToken` 相同（TS1499、TS1500、TS1502）。pattern 语法（§22.2.1）尚未校验。
+  /// `ReScanSlashToken` 相同（TS1499、TS1500、TS1502）。之后按 flags 校验 pattern 的语法与早期错误
+  /// （§22.2.1，见 `parser/regexp.rs`）。
   #[inline(never)]
   pub(in crate::parser) fn regexp_literal(&mut self) -> Result<NodeId, ParseError> {
     self.rescan_current(Rescan::RegExp)?;
@@ -182,6 +183,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
     }
     let start = span.start as usize;
+    regexp::validate_pattern(
+      &text[1..close],
+      start + 1,
+      flags,
+      self.is_ts(),
+      &mut self.scratch.regexp,
+    )?;
     let pattern = TextRef::Source(Span::from_source_offsets(start + 1, start + close));
     self.advance()?;
     Ok(

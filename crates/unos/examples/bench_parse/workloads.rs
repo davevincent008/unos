@@ -218,14 +218,18 @@ pub fn build_workloads() -> Vec<Workload> {
       .repeat(20_000),
       options: javascript,
     },
-    // 表达式开头的 `/` 重扫为正则字面量（含字符类中的 `/` 与 flags 校验），与除号交替出现。
+    // 表达式开头的 `/` 重扫为正则字面量（含字符类中的 `/` 与 flags 校验），与除号交替出现；第二行
+    // 覆盖 pattern 校验：命名分组与引用、量词、转义、`\p{…}`、v 模式集合运算与修饰符。
     Workload {
       name: "regexp-js",
       source: concat!(
         r"var a = /ab+c/gi, b = /[/\]]+x/u, c = d / e / f, g = h(/=/y);",
+        "\n",
+        r"var i = /^(?<y>\d{4})-(?<m>\d{2})\k<m>(?:[a-z_$][\w$]*|\x41\u{1F600})+$/u, ",
+        r"j = /[\p{L}--[a-z]]\p{Script=Greek}(?i:x)|\1(.)/v;",
         "\n"
       )
-      .repeat(20_000),
+      .repeat(10_000),
       options: javascript,
     },
     Workload {
