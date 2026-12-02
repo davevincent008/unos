@@ -526,6 +526,26 @@ fn encodes_regular_expression_pattern_and_flag_bits() {
 }
 
 #[test]
+fn encodes_bigint_text_from_source_or_pool() {
+  // 不含分隔符时 text 引用源码中去掉 `n` 的部分（origin 0）；含分隔符时去掉 `_` 写入池（origin 1）。
+  let source = "var x = 0x1Fn, y = 1_000n;";
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+  let bytes = ast.to_wire_bytes().unwrap();
+  let bigint = |data: &NodeData| matches!(data, NodeData::BigIntLiteral { .. });
+
+  assert_eq!(
+    record_of(&bytes, &ast, 0, bigint),
+    [70, 8, 13, 0, 8, 4, 0, 0, 0]
+  );
+  assert_eq!(
+    record_of(&bytes, &ast, 1, bigint),
+    [70, 19, 25, 1, 0, 4, 0, 0, 0]
+  );
+  assert_eq!(read_u32(&bytes, 16), 4, "pool bytes");
+}
+
+#[test]
 fn readme_wire_tables_list_every_tag() {
   // README.md and README.zh-CN.md document the wire contract. Each row starts with the tag, the
   // node name and the payload words generated from the node list in `crate::nodes`; the prose

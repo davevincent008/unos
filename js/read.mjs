@@ -219,6 +219,7 @@ const LAYOUT = Object.freeze({
     67: ["TemplateElement", ["raw", "text"], ["cooked", "text?"]],
     68: ["TaggedTemplateExpression", ["tag", "node"], ["quasi", "node"]],
     69: ["RegExpLiteral", ["pattern", "text"], ["flags", "RegExpFlags"]],
+    70: ["BigIntLiteral", ["text", "text"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

@@ -219,7 +219,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           if is_name_token(kind)
             || matches!(
               kind,
-              TokenKind::String | TokenKind::Number | TokenKind::NoSubstitutionTemplate
+              TokenKind::String
+                | TokenKind::Number
+                | TokenKind::BigInt
+                | TokenKind::NoSubstitutionTemplate
             ) =>
         {
           if after_type {
@@ -265,6 +268,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         TokenKind::Ident
           | TokenKind::String
           | TokenKind::Number
+          | TokenKind::BigInt
           | TokenKind::NoSubstitutionTemplate
           | TokenKind::TemplateHead
           | TokenKind::LBrace
@@ -335,6 +339,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       // `isStartOfExpression` 中不需要再前瞻的 token：`b < c > d` 是两个比较。
       TokenKind::String
       | TokenKind::Number
+      | TokenKind::BigInt
       | TokenKind::LBracket
       | TokenKind::LBrace
       | TokenKind::Function
@@ -412,7 +417,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     // 字符串或数字属性名、调用签名、计算属性名或索引签名
     if matches!(
       self.state.current_token.kind,
-      TokenKind::String | TokenKind::Number | TokenKind::LParen | TokenKind::LBracket
+      TokenKind::String
+        | TokenKind::Number
+        | TokenKind::BigInt
+        | TokenKind::LParen
+        | TokenKind::LBracket
     ) {
       return Err(self.unsupported(UnsupportedSyntax::TypeMember(self.state.current_token.kind)));
     }
@@ -501,6 +510,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Ident
       | TokenKind::String
       | TokenKind::Number
+      | TokenKind::BigInt
       // 模板字面量类型
       | TokenKind::NoSubstitutionTemplate
       | TokenKind::TemplateHead
@@ -527,8 +537,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       | TokenKind::QuestionQuestion => true,
       TokenKind::Await => !self.state.context.await_reserved(),
       TokenKind::Yield => !self.state.context.contains(Context::YIELD),
-      // 负数字面量类型，如 `-1`
-      TokenKind::Minus => self.peek_token()?.kind == TokenKind::Number,
+      // 负数字面量类型，如 `-1`、`-1n`（parser.go `nextTokenIsNumericOrBigIntLiteral`）
+      TokenKind::Minus => matches!(
+        self.peek_token()?.kind,
+        TokenKind::Number | TokenKind::BigInt
+      ),
       _ => false,
     })
   }

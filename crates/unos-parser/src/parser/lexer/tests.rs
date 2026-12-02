@@ -215,25 +215,62 @@ fn rejects_identifier_or_digit_after_other_numeric_forms() {
 }
 
 #[test]
-fn reports_bigint_literals_as_unsupported() {
-  // ES2026 §12.9.3 BigIntLiteralSuffix：整数形式后的 `n`。BigInt 的值表示待定。
-  for (source, offset) in [
-    ("123n", 3),
-    ("0n", 1),
-    ("1_000n", 5),
-    ("0x1Fn", 4),
-    ("0o17n", 4),
-    ("0b10n", 4),
+fn lexes_bigint_literals() {
+  // ES2026 §12.9.3 BigIntLiteralSuffix：整数形式（十进制、`0x`/`0o`/`0b`，可含分隔符）后的 `n`。
+  // `contains_escape` 表示原文含数字分隔符。`1n.x` 中的 `.` 是成员访问。
+  for (source, end, separator) in [
+    ("123n", 4, false),
+    ("0n", 2, false),
+    ("1_000n", 6, true),
+    ("0x1Fn", 5, false),
+    ("0XfFn", 5, false),
+    ("0o17n", 5, false),
+    ("0b1_0n", 6, true),
   ] {
-    let error = Lexer::new(source).next().unwrap_err();
+    let token = Lexer::new(source).next().unwrap();
     assert_eq!(
-      (error.offset, error.kind),
-      (
-        offset,
-        ParseErrorKind::Unsupported(UnsupportedSyntax::NumericLiteral)
-      ),
+      (token.kind, token.span, token.contains_escape),
+      (TokenKind::BigInt, Span::new(0, end), separator),
       "{source:?}"
     );
+  }
+
+  let mut lexer = Lexer::new("1n.x");
+  for (kind, start, end) in [
+    (TokenKind::BigInt, 0, 2),
+    (TokenKind::Dot, 2, 3),
+    (TokenKind::Ident, 3, 4),
+  ] {
+    let token = lexer.next().unwrap();
+    assert_eq!((token.kind, token.span), (kind, Span::new(start, end)));
+  }
+}
+
+#[test]
+fn rejects_invalid_bigint_literals() {
+  // ES2026 §12.9.3：BigInt 后同样不能紧跟 IdentifierStart 或 DecimalDigit；遗留的前导零形式
+  // （LegacyOctalIntegerLiteral、NonOctalDecimalIntegerLiteral）不能带 `n`，也不能含分隔符，
+  // `01n`、`08n`、`00_0n` 在任何模式下都是语法错误。分隔符的位置限制不因 `n` 改变。
+  for (source, offset, kind) in [
+    ("1nx", 2, ParseErrorKind::IdentifierStartAfterNumericLiteral),
+    ("1n1", 2, ParseErrorKind::IdentifierStartAfterNumericLiteral),
+    ("1nn", 2, ParseErrorKind::IdentifierStartAfterNumericLiteral),
+    ("01n", 2, ParseErrorKind::IdentifierStartAfterNumericLiteral),
+    ("08n", 2, ParseErrorKind::IdentifierStartAfterNumericLiteral),
+    (
+      "0123n",
+      4,
+      ParseErrorKind::IdentifierStartAfterNumericLiteral,
+    ),
+    ("1_n", 1, ParseErrorKind::InvalidNumericSeparator),
+    ("0x_1n", 2, ParseErrorKind::InvalidNumericSeparator),
+    ("0_1n", 1, ParseErrorKind::InvalidNumericSeparator),
+    ("00_0n", 2, ParseErrorKind::InvalidNumericSeparator),
+    ("08_0n", 2, ParseErrorKind::InvalidNumericSeparator),
+    ("07_1", 2, ParseErrorKind::InvalidNumericSeparator),
+  ] {
+    let error = Lexer::new(source).next().unwrap_err();
+    assert_eq!((error.offset, error.kind), (offset, kind), "{source:?}");
   }
 }
 

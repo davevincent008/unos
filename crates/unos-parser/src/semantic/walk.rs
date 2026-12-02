@@ -490,6 +490,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       | TemplateElement { .. }
       | RegExpLiteral { .. }
       | NumberLiteral { .. }
+      | BigIntLiteral { .. }
       | BooleanLiteral { .. }
       | NullLiteral
       | ThisExpression

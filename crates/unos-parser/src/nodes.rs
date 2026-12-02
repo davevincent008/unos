@@ -370,6 +370,12 @@ macro_rules! for_each_node {
         pattern: TextRef,
         flags: RegExpFlags,
       },
+      /// `123n`、`0x1Fn`（ES2026 §12.9.3 NumericLiteral :: … BigIntLiteralSuffix）。`text` 是去掉
+      /// 后缀 `n` 与数字分隔符 `_` 的原文，保留进制前缀（`1_000n` 为 `1000`，`0x1Fn` 为 `0x1F`），
+      /// 可直接交给 JS 的 `BigInt()` 取值；含分隔符时位于字符串池，否则引用源码。Span 包括 `n`。
+      BigIntLiteral = 70 {
+        text: TextRef,
+      },
     }
   };
 }

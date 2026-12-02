@@ -143,7 +143,7 @@ Lexer 会将相邻的 `++`、`--` 识别为完整 token。加上空格后，`+ +
 
 ## 字面量和标识符
 
-- **数字：**支持十进制整数、小数（`1.5`、`1.`、`.5`）、指数（`1e3`、`1E-3`）、`0x`/`0o`/`0b` 进制前缀（大小写均可）和数字分隔符 `_`。分隔符只能夹在两位数字之间，`0` 后不能接分隔符，否则报告 `InvalidNumericSeparator`；进制前缀或指数标记后缺少数字时报告 `ExpectedDigit`。紧跟十进制整数的 `.` 属于小数，`1..x` 是 `1.` 后接 `.x`。AST 使用 `f64` 保存数值，按 IEEE 754 舍入到最近值（平局取偶），溢出为正无穷；节点 Span 保留原始拼写。BigInt 和遗留的前导零形式（如 `0123`、`08`；ES2026 §12.9.3，严格代码中为早期错误）报告未支持。
+- **数字：**支持十进制整数、小数（`1.5`、`1.`、`.5`）、指数（`1e3`、`1E-3`）、`0x`/`0o`/`0b` 进制前缀（大小写均可）和数字分隔符 `_`。分隔符只能夹在两位数字之间，`0` 后不能接分隔符，否则报告 `InvalidNumericSeparator`；进制前缀或指数标记后缺少数字时报告 `ExpectedDigit`。紧跟十进制整数的 `.` 属于小数，`1..x` 是 `1.` 后接 `.x`。AST 使用 `f64` 保存数值，按 IEEE 754 舍入到最近值（平局取偶），溢出为正无穷；节点 Span 保留原始拼写。BigInt 字面量（`10n`、`0x1Fn`、`1_000n`）是整数形式后接 `n`；`1.5n`、`1e3n`、`01n` 报告 `IdentifierStartAfterNumericLiteral`。`BigIntLiteral` 以文本保存值：去掉 `n` 与分隔符，保留进制前缀（`0x1Fn` 为 `0x1F`），JS 中 `BigInt(text)` 即得其值；只有需要去掉分隔符时文本才进入字符串池，否则引用源码。TypeScript 模式下，对象字面量 `key: value` 属性以 BigInt 作名称时报告 `BigIntPropertyName`（tsc 的 TS1539）。遗留的前导零形式（如 `0123`、`08`；ES2026 §12.9.3，严格代码中为早期错误）报告未支持。
 - **字符串：**支持单引号或双引号和原始 UTF-8 文本，包括未转义的 U+2028、U+2029。除旧式八进制转义外，ES2026 的转义都会解码：`\n` `\r` `\t` `\b` `\f` `\v`、`\\` `\"` `\'`、后面没有十进制数字的 `\0`、两位 `\xHH`、四位 `\uXXXX`、不超过 `0x10FFFF` 的 `\u{...}`、代理对（任一半都可以用花括号形式）、`\q` 这类 NonEscapeCharacter，以及不产生字符的续行（反斜杠后接 LF、CR、CRLF、LS 或 PS）。旧式八进制和非八进制十进制转义（`\1`、`\00`、`\8`）以及孤立代理项转义报告暂不支持。Lexer 在返回字符串 token 前校验全部转义，因此转义诊断指向反斜杠，并先于后续 token 的错误报告。JavaScript 和 TypeScript 接受与拒绝的转义相同。
 - **模板：**支持没有替换的模板和带 `${…}` 替换的模板，可带标签。每个 `TemplateElement` 带 raw 值（TRV，CR、CRLF 规范化为 LF）和 cooked 值（TV，按上面的字符串转义解码，同样规范化换行）。模板未闭合报告 `UnterminatedTemplate`。不带标签的模板中，NotEscapeSequence 是早期错误（ES2026 §13.2.8.1）：`\0` 后接数字和 `\1`～`\9` 报告 `DigitEscapeInTemplate`，格式错误的 `\x`、`\u` 转义沿用字符串的诊断，位置都是反斜杠；带标签的模板中改为 cooked 缺省。孤立代理项转义报告暂不支持。
 - **正则：**按 ES2026 §12.9.5 扫描 body 和 flags：字符类 `[…]` 中的 `/` 不结束正则，遇到行终止符或源码末尾报告 `UnterminatedRegExp`。flags 只能是 `dgimsuvy` 中互不相同的字符，`u` 与 `v` 不能同时出现（`InvalidRegExpFlag`、`DuplicateRegExpFlag`、`ConflictingRegExpFlags`，位置是出错的 flag）。随后按 ES2026 §22.2.1 的文法与早期错误校验 pattern（`InvalidRegExp`，位置是出错处）：`u`/`v` 模式按正文文法，含 Unicode 属性转义（名称按 Unicode 18.0.0）与 v 模式的集合运算，其余按 Annex B.1.2 的 Web 兼容文法；支持命名分组（含不同分支中的同名分组）与修饰符分组。TS 模式另按 tsc 报告非 u 模式下更严格的转义诊断，例如遗留八进制转义和不带 `u` 的 `\p{…}`。
@@ -250,6 +250,7 @@ UTF-8 字符串池字节
 | 67 | `TemplateElement` | `[origin, start, byte_length, cooked_origin, cooked_start, cooked_byte_length]`：先是 raw 值，再是 cooked 值，缺省（带标签模板中的 NotEscapeSequence）时 origin 为 `2`；范围不含 `` ` ``、`${`、`}` |
 | 68 | `TaggedTemplateExpression` | `[tag_id, quasi_id]`；`quasi_id` 是 `TemplateLiteral` |
 | 69 | `RegExpLiteral` | `[origin, start, byte_length, flags]`；两个 `/` 之间的 pattern 源码；`flags` 是位掩码，`1 = d`、`2 = g`、`4 = i`、`8 = m`、`16 = s`、`32 = u`、`64 = v`、`128 = y` |
+| 70 | `BigIntLiteral` | `[origin, start, byte_length]`；去掉后缀 `n` 与数字分隔符、保留进制前缀的数字，交给 `BigInt()` 即得其值 |
 
 tag 编号和 payload 布局以 `crates/unos-parser/src/nodes.rs` 中的节点清单为唯一来源。测试会核对本表每行开头的 payload 字名与清单生成的一致，以及 `js/read.mjs` 中的布局表和编码表与清单一致；设置 `UNOS_BLESS=1` 运行测试可重新生成读取器的表。JavaScript 读取器按这些表通过 `DataView` 遍历记录，遇到未知节点 tag 或枚举编码会报错。
 

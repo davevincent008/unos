@@ -283,13 +283,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     })
   }
 
-  /// PropertyName（ES2026 §13.2.5）：IdentifierName（可以是保留字）、字符串、数字，或
+  /// PropertyName（ES2026 §13.2.5）：IdentifierName（可以是保留字）、字符串、数字（含 BigInt），或
   /// `[ AssignmentExpression[+In] ]`。返回属性名节点和它是否为计算属性名。对象字面量与对象
   /// 绑定模式共用。
   pub(in crate::parser) fn property_key(&mut self) -> Result<(NodeId, bool), ParseError> {
     match self.state.current_token.kind {
       TokenKind::String => Ok((self.string_literal()?, false)),
       TokenKind::Number => Ok((self.number_literal()?, false)),
+      TokenKind::BigInt => Ok((self.bigint_literal()?, false)),
       TokenKind::LBracket => {
         self.advance()?;
         let key = self.with_in_allowed(Self::assignment_expression)?;
@@ -307,7 +308,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   pub(in crate::parser) fn starts_property_name(next: TokenKind) -> bool {
     matches!(
       next,
-      TokenKind::String | TokenKind::Number | TokenKind::LBracket | TokenKind::PrivateName
+      TokenKind::String
+        | TokenKind::Number
+        | TokenKind::BigInt
+        | TokenKind::LBracket
+        | TokenKind::PrivateName
     ) || is_name_token(next)
   }
 
@@ -368,6 +373,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let (key, computed) = self.property_key()?;
     match self.state.current_token.kind {
       TokenKind::Colon => {
+        // tsc `checkGrammarObjectLiteralExpression` 对 PropertyAssignment 的 BigInt 名称报 TS1539，
+        // 不论对象字面量是否成为解构模式。
+        if self.is_ts() && matches!(self.ast.data(key), NodeData::BigIntLiteral { .. }) {
+          return Err(self.error_at(key, ParseErrorKind::BigIntPropertyName));
+        }
         self.advance()?;
         let value = self.assignment_candidate()?;
         if !computed && self.is_proto_key(key) {

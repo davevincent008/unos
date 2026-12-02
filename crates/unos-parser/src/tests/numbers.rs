@@ -1,4 +1,4 @@
-use crate::ast::{Ast, BinaryOp, NodeData, NodeId, NodeRange, Span};
+use crate::ast::{Ast, BinaryOp, NodeData, NodeId, NodeRange, Span, TextRef};
 use crate::parser::{ParseError, ParseErrorKind, parse};
 use bumpalo::Bump;
 
@@ -320,6 +320,133 @@ fn reports_other_numeric_literal_errors() {
       assert_eq!(
         (error.offset, &error.kind),
         (RETURN_PREFIX.len() + relative_offset, &expected_kind),
+        "{tail:?}"
+      );
+    }
+  }
+}
+
+/// `id` 是 BigInt 字面量，其值文本为 `expected`；`pooled` 表示文本在字符串池中。
+fn assert_bigint(ast: &Ast<'_, '_>, id: NodeId, expected: &str, pooled: bool) {
+  let NodeData::BigIntLiteral { text } = ast.data(id) else {
+    panic!("bigint literal expected, found {:?}", ast.data(id));
+  };
+  assert_eq!(ast.text(text), expected);
+  assert_eq!(matches!(text, TextRef::Pool { .. }), pooled, "{expected:?}");
+}
+
+#[test]
+fn parses_bigint_literals() {
+  // ES2026 §12.9.3 NumericLiteral :: DecimalBigIntegerLiteral、NonDecimalIntegerLiteral
+  // BigIntLiteralSuffix，两种模式一致（tsc `scanner.go` 的 `scanNumber` 产出 KindBigIntLiteral）。
+  // 值文本去掉 `n` 与分隔符、保留进制前缀；只有含分隔符时才写入字符串池。
+  let cases = [
+    ("0n", "0", false),
+    ("123n", "123", false),
+    ("1_000n", "1000", true),
+    ("0x1Fn", "0x1F", false),
+    ("0XfFn", "0XfF", false),
+    ("0o17n", "0o17", false),
+    ("0b1_0_1n", "0b101", true),
+    (
+      "123456789012345678901234567890n",
+      "123456789012345678901234567890",
+      false,
+    ),
+  ];
+
+  for (literal, expected, pooled) in cases {
+    let source = format!("{RETURN_PREFIX}{literal}; }}");
+    let arena = Bump::new();
+    for ast in parse_both(&source, &arena) {
+      let ast = ast.unwrap_or_else(|error| panic!("{literal:?}: {error}"));
+      let argument = return_argument(&ast);
+      assert_bigint(&ast, argument, expected, pooled);
+      let start = RETURN_PREFIX.len();
+      assert_eq!(
+        ast.span(argument),
+        Span::new(start, start + literal.len()),
+        "{literal:?}"
+      );
+    }
+  }
+}
+
+#[test]
+fn bigint_literals_in_expressions_and_property_names() {
+  // BigInt 不能有小数部分，`1n.x` 中的 `.` 是成员访问。LiteralPropertyName 包括
+  // NumericLiteral（ES2026 §13.2.5），因而包括 BigInt：对象字面量、对象绑定模式、class 元素都接受。
+  // tsc 只对对象字面量中的属性赋值报 TS1539，方法、class 成员与绑定模式在两种模式中都接受。
+  for source in [
+    "var a = 1n.toString();",
+    "var a = -1n + 2n * 0x3n;",
+    "var a = { 1n() {}, get 2n() { return 1; }, set 3n(v) {} };",
+    "let { 1n: a } = o;",
+    "class C { 1n() {} static 2n = 1; 3n; }",
+    "var a = class { get 0x1n() { return 1; } };",
+  ] {
+    let arena = Bump::new();
+    for result in parse_both(source, &arena) {
+      result.unwrap_or_else(|error| panic!("{source:?}: {error}"));
+    }
+  }
+}
+
+#[test]
+fn bigint_property_assignment_names_in_typescript() {
+  // JS：`{ 1n: a }` 是合法的 PropertyDefinition，也可以成为解构赋值模式（ES2026 §13.2.5、
+  // §13.15.5）。TypeScript main（核对时为 `23091b54`）`tsc/internal/checker/grammarchecks.go` 的
+  // `checkGrammarObjectLiteralExpression` 对 PropertyAssignment 的 BigInt 名称报 TS1539，不论是否
+  // 处于解构中；位置是属性名。
+  for (source, key) in [
+    ("var a = { 1n: 1 };", "1n"),
+    ("var a = { b, 0x2n: 1 };", "0x2n"),
+    ("({ 1_0n: a } = o);", "1_0n"),
+  ] {
+    let arena = Bump::new();
+    let [js, ts] = parse_both(source, &arena);
+    js.unwrap_or_else(|error| panic!("{source:?}: {error}"));
+    let error = ts
+      .err()
+      .unwrap_or_else(|| panic!("{source:?} should be rejected in TS"));
+    assert!(error.kind.is_syntax_error(), "{source:?}");
+    assert_eq!(
+      (error.offset, error.kind),
+      (
+        source.find(key).unwrap(),
+        ParseErrorKind::BigIntPropertyName
+      ),
+      "{source:?}"
+    );
+  }
+}
+
+#[test]
+fn reports_invalid_bigint_literals() {
+  // ES2026 §12.9.3：BigIntLiteralSuffix 只跟在整数形式之后，后面不能紧跟 IdentifierStart 或
+  // DecimalDigit；遗留的前导零形式不能带 `n`。tsc 的 TS1352、TS1353、TS1351、TS1121 同样拒绝。
+  let cases = [
+    ("1.5n", 3),
+    (".5n", 2),
+    ("1e3n", 3),
+    ("1nx", 2),
+    ("01n", 2),
+    ("09n", 2),
+  ];
+
+  for (tail, relative_offset) in cases {
+    let source = format!("{RETURN_PREFIX}{tail}; }}");
+    let arena = Bump::new();
+    for result in parse_both(&source, &arena) {
+      let Err(error) = result else {
+        panic!("expected an error for {tail:?}");
+      };
+      assert_eq!(
+        (error.offset, &error.kind),
+        (
+          RETURN_PREFIX.len() + relative_offset,
+          &ParseErrorKind::IdentifierStartAfterNumericLiteral
+        ),
         "{tail:?}"
       );
     }
