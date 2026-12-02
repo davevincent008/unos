@@ -479,8 +479,16 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           self.node(key);
         }
       }
-      SequenceExpression { expressions } => self.list(expressions, Role::Use),
+      SequenceExpression { expressions } | TemplateLiteral { expressions, .. } => {
+        self.list(expressions, Role::Use)
+      }
+      TaggedTemplateExpression { tag, quasi } => {
+        self.node(quasi);
+        self.node(tag);
+      }
       StringLiteral { .. }
+      | TemplateElement { .. }
+      | RegExpLiteral { .. }
       | NumberLiteral { .. }
       | BooleanLiteral { .. }
       | NullLiteral

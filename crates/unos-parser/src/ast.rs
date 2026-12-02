@@ -95,6 +95,77 @@ pub enum TextRef {
   Pool { start: u32, len: u32 },
 }
 
+/// 模板元素的 cooked 值（ES2026 §12.9.6.1 TV），与同一元素的 raw 配合使用。
+///
+/// cooked 通常与 raw 相同，不同时（含转义）一定位于字符串池中，所以这里只存池中的范围，
+/// 另用两个哨兵表示“与 raw 相同”和“缺省”，不带判别字段：两个 [`TextRef`] 会让
+/// [`NodeData::TemplateElement`] 超过 24 字节。用 [`Self::resolve`] 得到文本引用。
+///
+/// wire 中写成与 [`TextRef`] 同形的三个字，`origin` 为 2 表示缺省，“与 raw 相同”在编码时
+/// 展开为 raw 的三个字。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CookedText {
+  start: u32,
+  len: u32,
+}
+
+impl CookedText {
+  /// cooked 与 raw 相同：没有转义的模板元素，包括只因 CR 规范化而使 raw 进入字符串池的元素。
+  pub(crate) const SAME_AS_RAW: Self = Self {
+    start: u32::MAX,
+    len: 0,
+  };
+  /// cooked 缺省：带标签模板中的 NotEscapeSequence，TV 为 undefined（ES2026 §12.9.6.1、§13.2.8.2）。
+  pub(crate) const ABSENT: Self = Self {
+    start: u32::MAX,
+    len: u32::MAX,
+  };
+
+  /// 字符串池中的 cooked 值。池的起点在实际输入中到不了 `u32::MAX`；即使碰上，被误读成
+  /// [`Self::SAME_AS_RAW`] 的也只能是空值。
+  pub(crate) fn pool(text: TextRef) -> Self {
+    match text {
+      TextRef::Pool { start, len } => Self { start, len },
+      TextRef::Source(_) => unreachable!("a decoded cooked value is in the string pool"),
+    }
+  }
+
+  /// cooked 的文本引用；`raw` 是同一元素的 raw。`None` 表示缺省。
+  #[inline]
+  #[must_use]
+  pub fn resolve(self, raw: TextRef) -> Option<TextRef> {
+    match self.kind() {
+      Cooked::SameAsRaw => Some(raw),
+      Cooked::Absent => None,
+      Cooked::Pool(text) => Some(text),
+    }
+  }
+
+  /// 区分两个哨兵与池中的值。
+  #[inline]
+  pub(crate) fn kind(self) -> Cooked {
+    match self {
+      Self::SAME_AS_RAW => Cooked::SameAsRaw,
+      Self::ABSENT => Cooked::Absent,
+      Self { start, len } => Cooked::Pool(TextRef::Pool { start, len }),
+    }
+  }
+}
+
+/// [`CookedText::kind`] 的结果。
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Cooked {
+  SameAsRaw,
+  Absent,
+  Pool(TextRef),
+}
+
+impl std::fmt::Debug for CookedText {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "CookedText::{:?}", self.kind())
+  }
+}
+
 /// 声明一个运算符或种类枚举，同时生成 `symbol()`（源码写法或显示名）和 wire 编码。
 ///
 /// 编码从 1 开始，0 保留给未使用的 payload 字。编码是对外契约，与 README 的 wire 表一致；
@@ -368,6 +439,46 @@ bit_flags! {
   }
 }
 
+bit_flags! {
+  /// 正则字面量的 flags（ES2026 §22.2.6.4 `get RegExp.prototype.flags` 列出的八个）。
+  pub struct RegExpFlags {
+    /// `d`：hasIndices。
+    HAS_INDICES = 1 => "d",
+    /// `g`：global。
+    GLOBAL = 2 => "g",
+    /// `i`：ignoreCase。
+    IGNORE_CASE = 4 => "i",
+    /// `m`：multiline。
+    MULTILINE = 8 => "m",
+    /// `s`：dotAll。
+    DOT_ALL = 16 => "s",
+    /// `u`：unicode。
+    UNICODE = 32 => "u",
+    /// `v`：unicodeSets。
+    UNICODE_SETS = 64 => "v",
+    /// `y`：sticky。
+    STICKY = 128 => "y",
+  }
+}
+
+impl RegExpFlags {
+  /// flag 字符对应的位；不是这八个字符时返回 `None`。
+  #[inline]
+  pub(crate) const fn from_char(flag: char) -> Option<Self> {
+    Some(match flag {
+      'd' => Self::HAS_INDICES,
+      'g' => Self::GLOBAL,
+      'i' => Self::IGNORE_CASE,
+      'm' => Self::MULTILINE,
+      's' => Self::DOT_ALL,
+      'u' => Self::UNICODE,
+      'v' => Self::UNICODE_SETS,
+      'y' => Self::STICKY,
+      _ => return None,
+    })
+  }
+}
+
 impl ClassElementFlags {
   /// 是否为 `static` 成员。
   #[inline]
@@ -583,6 +694,19 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       start: offset(start),
       len: offset(self.string_pool.len() - start),
     }
+  }
+  /// 与 [`Self::intern_with`] 相同，但 `write` 可以失败；失败时撤销已追加的文本。
+  pub(crate) fn try_intern_with<E>(
+    &mut self,
+    write: impl FnOnce(&mut ArenaString<'arena>) -> Result<(), E>,
+  ) -> Result<TextRef, E> {
+    let start = self.string_pool.len();
+    let mut result = Ok(());
+    let text = self.intern_with(|pool| result = write(pool));
+    if result.is_err() {
+      self.string_pool.truncate(start);
+    }
+    result.map(|()| text)
   }
   pub(crate) fn node_data(&self) -> &[NodeData] {
     &self.node_data

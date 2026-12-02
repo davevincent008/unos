@@ -25,7 +25,7 @@ use identifier::{
   Contextual, NameRole, arguments_allowed, decode_identifier_into, is_name_token, validate_name,
   validate_unescaped_ident,
 };
-use lexer::{Lexer, Token};
+use lexer::{Lexer, Rescan, Token};
 use names::NameKey;
 use pattern::CoverError;
 use scope::Declarations;
@@ -391,6 +391,12 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   fn advance(&mut self) -> Result<(), ParseError> {
     self.state.prev_token_end = self.state.current_token.span.end;
     self.lexer.next_into(&mut self.state.current_token)
+  }
+
+  /// 按 `goal` 重新扫描当前 token（见 [`Lexer::rescan`]），结果写回当前 token。
+  fn rescan_current(&mut self, goal: Rescan) -> Result<(), ParseError> {
+    self.state.current_token = self.lexer.rescan(self.state.current_token, goal)?;
+    Ok(())
   }
 
   /// 核对类型,返回当前Span,再向Lexer要下一枚Token

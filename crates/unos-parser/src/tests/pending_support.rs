@@ -101,28 +101,12 @@ fn bigint_literals() {
 
 #[test]
 fn expression_starts() {
-  // ES2026 §13.2 PrimaryExpression. Each keyword or punctuator below starts a
-  // valid expression in a Script.
-  use TokenKind::{Import, Slash, SlashEqual};
+  // ES2026 §13.2 PrimaryExpression: `import` starts a valid expression in a Script.
   let prefix = "var a = ";
-  for (expression, kind) in [
-    ("import('m')", Import),
-    ("/x/", Slash),
-    // ES2026 §12.9.5: RegularExpressionFirstChar may be `=`, so `/=/` is a regular expression.
-    ("/=/", SlashEqual),
-  ] {
-    assert_current_error(
-      &format!("{prefix}{expression};"),
-      prefix.len(),
-      UnsupportedSyntax::ExpressionStart(kind),
-    );
-  }
-  // ES2026 §12: the operand after a binary `/` is read with InputElementRegExp.
-  let source = "var a = b / /=/;";
   assert_current_error(
-    source,
-    source.rfind("/=").unwrap(),
-    UnsupportedSyntax::ExpressionStart(SlashEqual),
+    &format!("{prefix}import('m');"),
+    prefix.len(),
+    UnsupportedSyntax::ExpressionStart(TokenKind::Import),
   );
 }
 

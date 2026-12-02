@@ -29,6 +29,7 @@ pub(super) struct Token {
   /// “a/*\n*/b” 比如这里注释中的换行，这个换行符会记录在 b的Identifier的结构中
   pub(super) line_break_before: bool,
   /// 用于 IdentifierName 和字符串，表示原文中含有已验证的转义。对数字表示原文含数字分隔符 `_`。
+  /// 对模板 token 表示含 `\` 或 CR，cooked、raw 需要另行计算（转义尚未校验）。
   pub(super) contains_escape: bool,
   /// 不含转义的标识符是哪个上下文关键字；其余 token 为 [`Contextual::None`]。
   pub(super) contextual: Contextual,
@@ -62,12 +63,23 @@ pub(super) struct Lexer<'src> {
   html_comments: bool,
 }
 
-/// `ch` 在完整语法中可以开始 token，但当前 lexer 还不能扫描；`next` 是它后面的字符。
+/// `ch` 在完整语法中可以开始 token，但当前 lexer 还不能扫描。
 ///
 /// 其余字符不能开始任何 token，报告 [`ParseErrorKind::InvalidCharacter`]。`@` 在 ES2026 中
 /// 不是 token，但 TypeScript 用它写装饰器；lexer 不区分语言，统一按尚未支持处理。
 fn starts_unsupported_token(ch: char) -> bool {
-  matches!(ch, '@' | '`')
+  ch == '@'
+}
+
+/// parser 驱动的重新扫描：同一段源码在不同位置属于不同的词法目标（ES2026 §12 的
+/// InputElementDiv、InputElementRegExp、InputElementTemplateTail 等）。lexer 总是先按除号与
+/// 右花括号扫描，parser 在需要另一种目标的位置调用 [`Lexer::rescan`]。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Rescan {
+  /// 表达式开头的 `/`、`/=` 改为正则字面量（tsc scanner.go 的 `ReScanSlashToken`）。
+  RegExp,
+  /// 模板替换之后的 `}` 改为 TemplateMiddle 或 TemplateTail（tsc 的 `ReScanTemplateToken`）。
+  TemplateContinuation,
 }
 
 /// 数字字面量的诊断，与热循环分开
@@ -523,6 +535,101 @@ impl<'src> Lexer<'src> {
     Err(self.err(ParseErrorKind::UnterminatedString))
   }
 
+  /// 扫描模板的字符部分（ES2026 §12.9.6 TemplateCharacters），直到 `` ` `` 或 `${`。
+  ///
+  /// 游标位于起始的 `` ` `` 或 `}` 之后，`start` 是这个界定符的位置，未闭合时诊断指向它。
+  /// 返回是否以 `` ` `` 结束，以及 cooked、raw 是否与源码不同（含 `\` 或 CR，见
+  /// [`Token::contains_escape`]）。反斜杠后的字符一律跳过：模板中任何 `\` 序列在词法上都
+  /// 合法，NotEscapeSequence 是否报错取决于是否带标签，由 parser 判定。跳过一个字节就够了：
+  /// UTF-8 的后续字节都不是 ASCII，不会被当成界定符。
+  #[inline(never)]
+  fn scan_template_characters(&mut self, start: usize) -> Result<(bool, bool), ParseError> {
+    let bytes = self.source.as_bytes();
+    let mut at = self.cursor;
+    let mut needs_cooking = false;
+    while let Some(offset) = bytes[at..]
+      .iter()
+      .position(|&byte| matches!(byte, b'`' | b'$' | b'\\' | b'\r'))
+    {
+      at += offset;
+      match bytes[at] {
+        b'`' => {
+          self.cursor = at + 1;
+          return Ok((true, needs_cooking));
+        }
+        b'$' if bytes.get(at + 1) == Some(&b'{') => {
+          self.cursor = at + 2;
+          return Ok((false, needs_cooking));
+        }
+        b'$' => at += 1,
+        b'\\' => {
+          needs_cooking = true;
+          at = (at + 2).min(bytes.len());
+        }
+        // CR 与 CRLF 在 TV、TRV 中都规范化为 LF（ES2026 §12.9.6）。
+        _ => {
+          needs_cooking = true;
+          at += 1;
+        }
+      }
+    }
+    Err(ParseError {
+      offset: start,
+      kind: ParseErrorKind::UnterminatedTemplate,
+    })
+  }
+
+  /// 扫描正则字面量（ES2026 §12.9.5 RegularExpressionLiteral）。游标位于开头的 `/` 之后，
+  /// `start` 是这个 `/` 的位置。
+  ///
+  /// 字符类 `[…]` 中的 `/` 不结束正则，`]` 总是结束字符类（v 模式的嵌套字符类也不例外，与 tsc
+  /// 的 `ReScanSlashToken` 相同）；反斜杠后接任意非行终止符。flags 是 IdentifierPartChar 序列，
+  /// 不含转义，其取值由 parser 校验。pattern 语法（§22.2.1）尚未校验。
+  #[inline(never)]
+  fn scan_regexp(&mut self, start: usize) -> Result<(), ParseError> {
+    let bytes = self.source.as_bytes();
+    let unterminated = || ParseError {
+      offset: start,
+      kind: ParseErrorKind::UnterminatedRegExp,
+    };
+    let ends_line = |at: usize| match bytes.get(at) {
+      None | Some(b'\n' | b'\r') => true,
+      Some(0xE2) => is_ls_or_ps(bytes, at),
+      Some(_) => false,
+    };
+    let mut at = self.cursor;
+    let mut in_class = false;
+    loop {
+      if ends_line(at) {
+        return Err(unterminated());
+      }
+      match bytes[at] {
+        b'\\' => {
+          at += 1;
+          if ends_line(at) {
+            return Err(unterminated());
+          }
+        }
+        b'/' if !in_class => break,
+        b'[' => in_class = true,
+        b']' => in_class = false,
+        _ => {}
+      }
+      at += 1;
+    }
+    self.cursor = at + 1;
+    while let Some(byte) = self.peek_byte() {
+      if BYTE_CLASS[usize::from(byte)] & ID_PART != 0 {
+        self.cursor += 1;
+      } else if byte >= 0x80 && self.peek().is_some_and(is_identifier_part) {
+        self.bump();
+      } else {
+        break;
+      }
+    }
+    Ok(())
+  }
+
   /// 扫描非 ASCII 首字节开始的输入元素，只有这里需要解码 `char`。
   ///
   /// 不内联，让 [`Self::next_into`] 的分派循环保持紧凑：本地 `bench_ci` 中改回默认内联策略后，
@@ -762,6 +869,17 @@ impl<'src> Lexer<'src> {
           contains_escape = self.scan_string(byte)?;
           TokenKind::String
         }
+        // NoSubstitutionTemplate 或 TemplateHead（ES2026 §12.9.6）。对模板 token，
+        // `contains_escape` 表示 cooked 或 raw 与源码不同。
+        b'`' => {
+          let (tail, needs_cooking) = self.scan_template_characters(start)?;
+          contains_escape = needs_cooking;
+          if tail {
+            TokenKind::NoSubstitutionTemplate
+          } else {
+            TokenKind::TemplateHead
+          }
+        }
         // PrivateIdentifier :: # IdentifierName（ES2026 §12.7）。源码起点的 `#!` 已按 hashbang
         // 跳过；`#` 本身不能写成转义。
         b'#' => {
@@ -813,7 +931,7 @@ impl<'src> Lexer<'src> {
   /// `a > = b`、`a >/**/> b` 不是复合运算符（ES2026 §12.8 的 Punctuator 是单个 token）。
   pub(super) fn rescan_greater_than(&mut self, token: Token) -> Token {
     debug_assert_eq!(token.kind, TokenKind::Greater);
-    debug_assert_eq!(token.span.end as usize, self.cursor);
+    self.debug_assert_last_token(token);
     let kind = if self.take_ascii(b'>') {
       if self.take_ascii(b'>') {
         if self.take_ascii(b'=') {
@@ -836,5 +954,53 @@ impl<'src> Lexer<'src> {
       span: Span::from_source_offsets(token.span.start as usize, self.cursor),
       ..token
     }
+  }
+
+  /// 重新扫描刚扫描出的 1 字节 token `token`：从它之后按 `goal` 的词法目标继续，返回从同一起点
+  /// 开始的新 token，`line_break_before` 不变。
+  ///
+  /// - [`Rescan::RegExp`]：`token` 是 `/` 或 `/=`，结果是 [`TokenKind::RegExp`]；`/=/` 中的 `=`
+  ///   是正则的第一个字符（ES2026 §12.9.5 RegularExpressionFirstChar）。
+  /// - [`Rescan::TemplateContinuation`]：`token` 是 `}`，结果是 [`TokenKind::TemplateMiddle`] 或
+  ///   [`TokenKind::TemplateTail`]，`contains_escape` 的含义与模板开头相同。
+  ///
+  /// 与 [`Self::rescan_greater_than`] 一样，`token` 必须是最近一次扫描的结果。克隆出来做前瞻的
+  /// lexer 不会重新扫描，越过 `/` 或 `}` 之后的 token 可能切错，前瞻要在这里保守地停下。
+  pub(super) fn rescan(&mut self, token: Token, goal: Rescan) -> Result<Token, ParseError> {
+    self.debug_assert_last_token(token);
+    let start = token.span.start as usize;
+    self.cursor = start + 1;
+    let (kind, contains_escape) = match goal {
+      Rescan::RegExp => {
+        debug_assert!(matches!(
+          token.kind,
+          TokenKind::Slash | TokenKind::SlashEqual
+        ));
+        self.scan_regexp(start)?;
+        (TokenKind::RegExp, false)
+      }
+      Rescan::TemplateContinuation => {
+        debug_assert_eq!(token.kind, TokenKind::RBrace);
+        let (tail, needs_cooking) = self.scan_template_characters(start)?;
+        let kind = if tail {
+          TokenKind::TemplateTail
+        } else {
+          TokenKind::TemplateMiddle
+        };
+        (kind, needs_cooking)
+      }
+    };
+    Ok(Token {
+      kind,
+      span: Span::from_source_offsets(start, self.cursor),
+      contains_escape,
+      ..token
+    })
+  }
+
+  /// 重新扫描的共同前提：`token` 是最近一次扫描的结果，游标正好在它之后。
+  #[inline]
+  fn debug_assert_last_token(&self, token: Token) {
+    debug_assert_eq!(token.span.end as usize, self.cursor);
   }
 }

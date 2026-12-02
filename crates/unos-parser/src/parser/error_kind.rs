@@ -57,6 +57,21 @@ pub enum ParseErrorKind {
   NewlineInStringLiteral,
   /// 字符串没有闭合。
   UnterminatedString,
+  /// 模板没有闭合（tsc 的 TS1160）；位置是开始这一段的 `` ` `` 或 `}`。
+  UnterminatedTemplate,
+  /// 不带标签的模板中出现 `\0` 后接十进制数字或 `\1`～`\9`（ES2026 §12.9.6 NotEscapeSequence，
+  /// §13.2.8.1 早期错误；tsc 的 TS1487、TS1488）；位置是反斜杠。带标签的模板中合法，cooked 缺省。
+  /// 模板中其余格式错误的 `\x`、`\u` 转义沿用字符串的诊断种类。
+  DigitEscapeInTemplate { character: char },
+  /// 正则字面量在行终止符或源码末尾之前没有闭合（ES2026 §12.9.5；tsc 的 TS1161）；位置是开头的 `/`。
+  UnterminatedRegExp,
+  /// 正则 flags 中有 `dgimsuvy` 以外的字符（ES2026 §13.2.7.1 早期错误、§13.2.7.2 IsValidRegularExpressionLiteral；
+  /// tsc 的 TS1499）；位置是这个字符。
+  InvalidRegExpFlag { flag: char },
+  /// 正则 flags 中的字符重复（同上；tsc 的 TS1500）；位置是第二次出现的字符。
+  DuplicateRegExpFlag { flag: char },
+  /// 正则同时带 `u` 和 `v` flag（同上；tsc 的 TS1502）；位置是后出现的那个。
+  ConflictingRegExpFlags,
   /// 当前位置只能是 `expected`，实际遇到了 `found`。
   UnexpectedToken {
     expected: TokenKind,
@@ -320,6 +335,18 @@ impl fmt::Display for ParseErrorKind {
       Self::UnterminatedEscape => f.write_str("unterminated escape"),
       Self::NewlineInStringLiteral => f.write_str("newline in string literal"),
       Self::UnterminatedString => f.write_str("unterminated string"),
+      Self::UnterminatedTemplate => f.write_str("unterminated template literal"),
+      Self::DigitEscapeInTemplate { character } => {
+        write!(f, "escape sequence `\\{character}` is not allowed in a template literal")
+      }
+      Self::UnterminatedRegExp => f.write_str("unterminated regular expression literal"),
+      Self::InvalidRegExpFlag { flag } => write!(f, "unknown regular expression flag {flag:?}"),
+      Self::DuplicateRegExpFlag { flag } => {
+        write!(f, "duplicate regular expression flag {flag:?}")
+      }
+      Self::ConflictingRegExpFlags => {
+        f.write_str("the `u` and `v` regular expression flags cannot be set together")
+      }
       Self::UnexpectedToken { expected, found } => {
         write!(f, "expected {expected}, found {found}")
       }

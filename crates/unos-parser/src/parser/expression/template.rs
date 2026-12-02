@@ -1,0 +1,193 @@
+//! 模板字面量、带标签模板与正则字面量（ES2026 §13.2.7、§13.2.8、§13.3.11）。
+//!
+//! 三者都靠 parser 驱动的重新扫描（[`Rescan`]）得到 token：正则字面量在表达式开头由 `/`、`/=`
+//! 重扫，模板替换之后的 `}` 重扫成 TemplateMiddle 或 TemplateTail。对应 TypeScript main
+//! `tsc/internal/parser/parser.go` 的 `parseTemplateExpression`、`parseTemplateSpan`、
+//! `parseTaggedTemplateRest` 与 `parsePrimaryExpression` 中的 `reScanSlashToken`。
+
+use crate::ast::{CookedText, NodeData, NodeId, RegExpFlags, Span, TextRef};
+use crate::parser::lexer::Rescan;
+use crate::parser::string_literal::{decode_template_into, normalize_line_endings_into};
+use crate::parser::{ParseError, ParseErrorKind, Parser, TokenKind};
+
+impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+  /// 模板字面量，当前 token 是 NoSubstitutionTemplate 或 TemplateHead。`tagged` 表示它是带标签
+  /// 模板的 `quasi`（文法参数 `[Tagged]`）：NotEscapeSequence 此时合法，cooked 缺省。
+  ///
+  /// 替换是 `Expression[+In]`，与调用实参一样各计一层嵌套深度（由 `expression` 计入），模板本身
+  /// 不再另计：嵌套的模板总要经过替换中的表达式，递归层数因此受上限约束。
+  #[inline(never)]
+  pub(in crate::parser) fn template_literal(&mut self, tagged: bool) -> Result<NodeId, ParseError> {
+    let start = self.state.current_token.span.start;
+    if self.state.current_token.kind == TokenKind::NoSubstitutionTemplate {
+      let quasi = self.template_element(tagged)?;
+      self.advance()?;
+      let quasis = self.ast.add_children(&[quasi]);
+      let expressions = self.ast.add_children(&[]);
+      return Ok(self.finish(
+        start,
+        NodeData::TemplateLiteral {
+          quasis,
+          expressions,
+        },
+      ));
+    }
+    self.substitution_template(start, tagged)
+  }
+
+  /// ES2026 §13.2.8 SubstitutionTemplate。元素与替换交替压入 `scratch.list`，最后拆成两个列表。
+  fn substitution_template(&mut self, start: u32, tagged: bool) -> Result<NodeId, ParseError> {
+    let top = self.scratch.list.len();
+    loop {
+      let element = self.template_element(tagged)?;
+      self.scratch.list.push(element);
+      if self.state.current_token.kind == TokenKind::TemplateTail {
+        break;
+      }
+      self.advance()?;
+      let expression = self.with_in_allowed(Self::expression)?;
+      self.scratch.list.push(expression);
+      // tsc 的 `parseLiteralOfTemplateSpan`：替换之后必须是 `}`，否则报 TS1005 `'}' expected`。
+      if self.state.current_token.kind != TokenKind::RBrace {
+        return Err(self.unexpected_after_expression(TokenKind::RBrace));
+      }
+      self.rescan_current(Rescan::TemplateContinuation)?;
+    }
+    self.advance()?;
+
+    // `scratch.list[top..]` 是 `q0 e0 q1 e1 … qn`：替换先复制到末尾，元素再原地前移，
+    // 两段都连续后分别写入 extras。
+    let end = self.scratch.list.len();
+    for at in (top + 1..end).step_by(2) {
+      let expression = self.scratch.list[at];
+      self.scratch.list.push(expression);
+    }
+    for (index, at) in (top..end).step_by(2).enumerate() {
+      self.scratch.list[top + index] = self.scratch.list[at];
+    }
+    let quasi_count = (end - top) / 2 + 1;
+    let quasis = self
+      .ast
+      .add_children(&self.scratch.list[top..top + quasi_count]);
+    let expressions = self.ast.add_children(&self.scratch.list[end..]);
+    self.scratch.list.truncate(top);
+    Ok(self.finish(
+      start,
+      NodeData::TemplateLiteral {
+        quasis,
+        expressions,
+      },
+    ))
+  }
+
+  /// 当前模板 token 的 TemplateElement，不前进。span 去掉开头的 `` ` `` 或 `}`，以及结尾的
+  /// `` ` `` 或 `${`。
+  fn template_element(&mut self, tagged: bool) -> Result<NodeId, ParseError> {
+    let token = self.state.current_token;
+    let closing = match token.kind {
+      TokenKind::NoSubstitutionTemplate | TokenKind::TemplateTail => 1,
+      _ => 2,
+    };
+    let content = Span {
+      start: token.span.start + 1,
+      end: token.span.end - closing,
+    };
+    let (raw, cooked) = if token.contains_escape {
+      self.cook_template(content, tagged)?
+    } else {
+      (TextRef::Source(content), CookedText::SAME_AS_RAW)
+    };
+    Ok(
+      self
+        .ast
+        .add_node(NodeData::TemplateElement { raw, cooked }, content),
+    )
+  }
+
+  /// 含 `\` 或 CR 的模板字符：raw（TRV）只做换行规范化，cooked（TV）还要解码转义。
+  ///
+  /// 不带标签的模板中，NotEscapeSequence 是早期错误（ES2026 §13.2.8.1），位置是反斜杠；带标签时
+  /// cooked 缺省（§12.9.6.1 TV 为 undefined）。孤立代理项转义两种情况都报尚未支持。
+  #[inline(never)]
+  fn cook_template(
+    &mut self,
+    content: Span,
+    tagged: bool,
+  ) -> Result<(TextRef, CookedText), ParseError> {
+    let source = self.ast.source();
+    let (start, end) = (content.start as usize, content.end as usize);
+    let text = &source[start..end];
+    let raw = if text.contains('\r') {
+      self
+        .ast
+        .intern_with(|pool| normalize_line_endings_into(text, pool))
+    } else {
+      TextRef::Source(content)
+    };
+    if !text.contains('\\') {
+      return Ok((raw, CookedText::SAME_AS_RAW));
+    }
+    let cooked = match self
+      .ast
+      .try_intern_with(|pool| decode_template_into(source, start, end, pool))
+    {
+      Ok(text) => CookedText::pool(text),
+      Err(error) if tagged && error.kind.is_syntax_error() => CookedText::ABSENT,
+      Err(error) => return Err(error),
+    };
+    Ok((raw, cooked))
+  }
+
+  /// `` tag`…` ``，当前 token 是 NoSubstitutionTemplate 或 TemplateHead（ES2026 §13.3
+  /// MemberExpression、CallExpression 的 TemplateLiteral 后缀）。模板之前的换行不插入分号。
+  #[inline(never)]
+  pub(in crate::parser) fn tagged_template(&mut self, tag: NodeId) -> Result<NodeId, ParseError> {
+    let quasi = self.template_literal(true)?;
+    Ok(self.finish(
+      self.ast.span(tag).start,
+      NodeData::TaggedTemplateExpression { tag, quasi },
+    ))
+  }
+
+  /// 正则字面量，当前 token 是表达式开头的 `/` 或 `/=`。
+  ///
+  /// flags 按 ES2026 §13.2.7.2 IsValidRegularExpressionLiteral 校验：只能是 `dgimsuvy`、不能
+  /// 重复，`u` 与 `v` 不能同时出现；诊断位置是出错的 flag，顺序与 tsc scanner.go 的
+  /// `ReScanSlashToken` 相同（TS1499、TS1500、TS1502）。pattern 语法（§22.2.1）尚未校验。
+  #[inline(never)]
+  pub(in crate::parser) fn regexp_literal(&mut self) -> Result<NodeId, ParseError> {
+    self.rescan_current(Rescan::RegExp)?;
+    let span = self.state.current_token.span;
+    let text = self.ast.source_text(span);
+    // flags 中没有 `/`，最后一个 `/` 就是 pattern 的结尾。
+    let close = text
+      .rfind('/')
+      .expect("a regular expression ends with `/` before its flags");
+    let flags_start = span.start as usize + close + 1;
+    let mut flags = RegExpFlags::NONE;
+    for (offset, ch) in text[close + 1..].char_indices() {
+      let error = |kind| ParseError {
+        offset: flags_start + offset,
+        kind,
+      };
+      let Some(flag) = RegExpFlags::from_char(ch) else {
+        return Err(error(ParseErrorKind::InvalidRegExpFlag { flag: ch }));
+      };
+      if flags.contains(flag) {
+        return Err(error(ParseErrorKind::DuplicateRegExpFlag { flag: ch }));
+      }
+      flags = flags.with(flag);
+      if flags.contains(RegExpFlags::UNICODE.with(RegExpFlags::UNICODE_SETS)) {
+        return Err(error(ParseErrorKind::ConflictingRegExpFlags));
+      }
+    }
+    let start = span.start as usize;
+    let pattern = TextRef::Source(Span::from_source_offsets(start + 1, start + close));
+    self.advance()?;
+    Ok(
+      self
+        .ast
+        .add_node(NodeData::RegExpLiteral { pattern, flags }, span),
+    )
+  }
+}

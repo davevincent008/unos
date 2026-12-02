@@ -2,7 +2,7 @@
 
 本文件只做导航与排序，不是规范清单。当前支持的语法以 README 为准，待支持的具体输入以 pending 测试为准，规则出处写在测试注释里（见 `AGENTS.md`）。每完成一项就打勾（`[ ]` 改为 `[x]`），不删除该项，并把对应 pending 用例迁为正例。
 
-现状：能解析顶层 `var`、`function`、TS `interface`，函数体内的 `var`、`return`，语句列表中的 `let`、`const`（含 JS 模式下的重复声明早期错误），顶层 async 函数与 generator 声明、`await` 表达式（async 函数体与 Module 顶层，含 `for await`）与 `yield` 表达式，任意位置的表达式语句、空语句和块语句，`if`/`else`、`while`、`do`–`while`、`for`/`for-in`/`for-of`、`switch`、`try`（标识符或省略的 catch 绑定）、非严格 Script 中的 `with`、`throw`、`debugger` 和不带标签的 `break`/`continue`，以及字面量（数字含小数、指数、进制前缀和分隔符，BigInt 除外）、标识符、括号、成员访问 `a.b`、`a[b]`、调用、除私有名称 `#x in o` 外的二元运算（TS 中可能是类型实参的 `<` 报 `Unsupported`）、前缀一元运算 `+ - ! ~ typeof void delete`（含严格模式 `delete` 标识符的早期错误）和 `++ --`，以及赋值（含复合与逻辑赋值）、条件和逗号表达式，函数表达式（普通与 `async`）和箭头函数（含 async 箭头），以及 `this`、`new`、`new.target` 和序言指令中的严格模式指令，以及 class 声明与 class 表达式（方法、访问器、字段、`static {}` 块、私有成员、`super` 与 `#x in o`；TS 专有成员语法除外），以及任何语句列表中的嵌套与块级函数声明（`if` 子句与标签内的 Annex B 函数声明除外）。标签语句与带标签的 `break`/`continue`（含标签集早期错误）也已支持。
+现状：能解析顶层 `var`、`function`、TS `interface`，函数体内的 `var`、`return`，语句列表中的 `let`、`const`（含 JS 模式下的重复声明早期错误），顶层 async 函数与 generator 声明、`await` 表达式（async 函数体与 Module 顶层，含 `for await`）与 `yield` 表达式，任意位置的表达式语句、空语句和块语句，`if`/`else`、`while`、`do`–`while`、`for`/`for-in`/`for-of`、`switch`、`try`（标识符或省略的 catch 绑定）、非严格 Script 中的 `with`、`throw`、`debugger` 和不带标签的 `break`/`continue`，以及字面量（数字含小数、指数、进制前缀和分隔符，BigInt 除外；模板字面量含带标签模板；正则字面量不校验 pattern 语法）、标识符、括号、成员访问 `a.b`、`a[b]`、调用、除私有名称 `#x in o` 外的二元运算（TS 中可能是类型实参的 `<` 报 `Unsupported`）、前缀一元运算 `+ - ! ~ typeof void delete`（含严格模式 `delete` 标识符的早期错误）和 `++ --`，以及赋值（含复合与逻辑赋值）、条件和逗号表达式，函数表达式（普通与 `async`）和箭头函数（含 async 箭头），以及 `this`、`new`、`new.target` 和序言指令中的严格模式指令，以及 class 声明与 class 表达式（方法、访问器、字段、`static {}` 块、私有成员、`super` 与 `#x in o`；TS 专有成员语法除外），以及任何语句列表中的嵌套与块级函数声明（`if` 子句与标签内的 Annex B 函数声明除外）。标签语句与带标签的 `break`/`continue`（含标签集早期错误）也已支持。
 
 ## P0 缺陷：合法输入被报成语法错误
 
@@ -37,10 +37,11 @@
 - [ ] 回溯检查点：以纯标量水位线 O(1) 回滚 lexer、当前 token、`node_data`、`node_spans`、extras、字符串池、`Scratch` 中的各栈、上下文、深度；限定回溯范围并禁止失败路径堆分配
 - [ ] `ParseError` 体积：现为 40 字节（`ParseErrorKind` 含 `String`），每层 `Result<NodeId, ParseError>` 都经内存返回。原型把 `kind` 改为 `Box` 后解析 Ir -0.42%，但每个错误都要堆分配，与上一条“失败路径禁止堆分配”冲突；随回溯检查点一起改为不含 `String` 的小型 `Copy` 诊断（名称按 offset 惰性取回）
 - [x] parser 驱动的重扫描：运算符位置的 `>`（合并成 `>=`、`>>` 等）
-- [ ] parser 驱动的重扫描：正则（`/`、`/=`）、模板续段（`}`）、类型中 `<<` / `<<=` 与 `??`（JSDoc `?`）的拆分、JSX 文本与属性
+- [x] parser 驱动的重扫描：正则（`/`、`/=`）、模板续段（`}`），共用 `Lexer::rescan` 与 `Parser::rescan_current`
+- [ ] parser 驱动的重扫描：类型中 `<<` / `<<=` 与 `??`（JSDoc `?`）的拆分、JSX 文本与属性
 - [x] 嵌套深度覆盖块语句（与表达式共用计数）
 - [x] 嵌套深度覆盖 `if`、`while`、`do`
-- [ ] 嵌套深度覆盖其余嵌套语句（标签、`switch`、`try`、`with` 与 `for` 已计入）、复合表达式（数组、对象、函数、类、箭头、模板插值）、类型、模式和 JSX（数组、对象字面量、绑定模式与类已计入）
+- [ ] 嵌套深度覆盖其余嵌套语句（标签、`switch`、`try`、`with` 与 `for` 已计入）、复合表达式（数组、对象、函数、类、箭头、模板插值）、类型、模式和 JSX（数组、对象字面量、绑定模式、类与模板替换已计入）
 - [x] JS 声明名表（`parser/scope.rs`）：在顶层、函数体和块检查 `LexicallyDeclaredNames` 查重及与 `VarDeclaredNames` 的冲突
 - [x] 早期错误所需的标签集和私有名称表（标签集：`Parser::labels`；私有名称表：`parser/private_names.rs`）
 - [ ] 惰性诊断位置换算：非热路径按需将 UTF-8 字节偏移换算为行列号与 UTF-16 偏移
@@ -59,8 +60,9 @@
 - [ ] 数字：BigInt（含进制前缀与禁止小数/指数/十进制前导零，先定 AST 与 wire 值的表示）
 - [x] 字符串：`\b` `\f` `\v` `\0` `\xHH`、`NonEscapeCharacter`、`\u{…}`、续行（含 `\r\n`）与代理对
 - [ ] 字符串：孤立代理项（UTF-8 池不能存，先定表示）
-- [ ] 模板字面量（`${` / `}` 切分、cooked/raw，及带标签模板允许无效转义使 `cooked` 为空而不报语法错误）
-- [ ] 正则字面量（`[...]` 字符类内 `/` 不闭合、flags 去重与 `u`/`v` 互斥、pattern 语法与 Annex B 早期错误）
+- [x] 模板字面量（`${` / `}` 切分、cooked/raw，及带标签模板允许无效转义使 `cooked` 为空而不报语法错误）
+- [x] 正则字面量的词法与 flags（`[...]` 字符类内 `/` 不闭合、flags 去重与 `u`/`v` 互斥）
+- [ ] 正则 pattern 语法与早期错误（ES2026 §22.2.1，含 u/v 模式、命名分组、修饰符与 Annex B.1.2）；目前非法 pattern 一律接受，Test262 中有 358 个这类用例被误收
 - [x] PrivateIdentifier（`#IdentifierName`，含转义与保留字属性名，及 `#constructor` 限制；见“class 语法”第 D 步）
 - [ ] 遗留八进制形式（ES2026 正文，非 Annex B）：§12.9.3 `LegacyOctalIntegerLiteral`、`NonOctalDecimalIntegerLiteral`（`00`/`0123`/`08`），§12.9.4 `LegacyOctalEscapeSequence`、`NonOctalDecimalEscapeSequence`（`\1`、`\00`、`\8`/`\9`）；严格模式按 §12.9.3.1、§12.9.4.1 早期错误拒绝，模板中一律不是合法转义
 - [ ] Annex B.1.1 HTML 风格注释：Script 中的 `<!--` 与行首 `-->`（目前报 `Unsupported(HtmlLikeComment)`）
@@ -76,8 +78,8 @@
 - [x] 条件、逗号、赋值、复合赋值、逻辑赋值
 - [x] 成员访问 `a.b`、`a[b]` 与调用 `f(a)`
 - [ ] 可选链（`?.b`、`?.[b]`、`?.(c)`、`?.#b` 及链式组合；早期错误：禁止 `new a?.b()`、赋值/更新目标、后接标签模板）
-- [ ] `new`（已完成）、展开实参 `...`（已完成）、带标签模板、`super`（`super()` / `super.prop` 上下文约束已完成，见“class 语法”第 B 步）、`import()`（含第 2 参 `options` 与尾逗号）、`import.meta`、`new.target`（已完成）；`import.defer` / `import.source` 未进入 ES2026，不在 JS 验收范围
-- [ ] `this`、数组字面量（elision 空位、spread、尾逗号）、对象字面量（简写、计算属性、方法/async/generator/getter/setter、spread、`__proto__` 重复属性早期错误）、模板字面量、正则字面量；`this`、数组与对象字面量（含 generator 方法）已完成
+- [ ] `new`（已完成）、展开实参 `...`（已完成）、带标签模板（已完成）、`super`（`super()` / `super.prop` 上下文约束已完成，见“class 语法”第 B 步）、`import()`（含第 2 参 `options` 与尾逗号）、`import.meta`、`new.target`（已完成）；`import.defer` / `import.source` 未进入 ES2026，不在 JS 验收范围
+- [x] `this`、数组字面量（elision 空位、spread、尾逗号）、对象字面量（简写、计算属性、方法/async/generator/getter/setter、spread、`__proto__` 重复属性早期错误）、模板字面量、正则字面量；`this`、数组与对象字面量（含 generator 方法）、模板字面量与正则字面量（pattern 语法见 P2）已完成
 - [x] 函数表达式（普通、async 与 generator 已完成）、class 表达式（见“class 语法”第 A 步）、解构赋值（`AssignmentPattern` 与赋值目标早期错误）；解构赋值已完成
 - [x] 箭头函数、async 箭头函数、async 函数、generator、`async function*`、`yield` / `yield*`（含 `[no LineTerminator here]` 与默认参数禁止 `yield`）；箭头函数、async 箭头、`async function` 表达式、顶层 async 函数声明、`await` 表达式、generator（含 `async function*` 与 generator 方法）与 `yield` / `yield*`（含参数中的 `YieldInParameters`）已完成
 

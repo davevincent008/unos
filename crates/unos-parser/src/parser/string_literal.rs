@@ -171,6 +171,67 @@ fn hex_value(byte: u8) -> u32 {
     .expect("caller checked the hex digit")
 }
 
+/// 把模板字符 `source[start..end]`（不含界定符）的 TV 追加到 `out`（ES2026 §12.9.6.1）。
+///
+/// 与字符串的差别：CR、CRLF 规范化为 LF；`\0` 后接十进制数字与 `\1`～`\9` 是 NotEscapeSequence，
+/// 报 [`ParseErrorKind::DigitEscapeInTemplate`]。其余格式错误的转义沿用字符串的诊断，位置都是
+/// 反斜杠；它们与前者都是语法错误，带标签的模板据此让 cooked 缺省。孤立代理项仍报 `Unsupported`。
+/// 转义之间的原文按整段拷贝。
+pub(super) fn decode_template_into(
+  source: &str,
+  start: usize,
+  end: usize,
+  out: &mut ArenaString<'_>,
+) -> Result<(), ParseError> {
+  let bytes = source.as_bytes();
+  let mut cursor = start;
+  while let Some(relative) = bytes[cursor..end]
+    .iter()
+    .position(|&byte| matches!(byte, b'\\' | b'\r'))
+  {
+    let at = cursor + relative;
+    out.push_str(&source[cursor..at]);
+    if bytes[at] == b'\r' {
+      out.push('\n');
+      cursor = at + 1 + usize::from(bytes.get(at + 1) == Some(&b'\n'));
+      continue;
+    }
+    cursor = at;
+    match read_string_escape(source, &mut cursor) {
+      Ok(Some(ch)) => out.push(ch),
+      Ok(None) => {}
+      Err(ParseError {
+        offset,
+        kind: ParseErrorKind::Unsupported(UnsupportedSyntax::LegacyOctalEscape(character)),
+      }) => {
+        return Err(ParseError {
+          offset,
+          kind: ParseErrorKind::DigitEscapeInTemplate { character },
+        });
+      }
+      Err(error) => return Err(error),
+    }
+  }
+  out.push_str(&source[cursor..end]);
+  Ok(())
+}
+
+/// 把含 CR 的模板原文 `raw` 追加到 `out`，CR、CRLF 规范化为 LF（ES2026 §12.9.6.2 TRV）。
+pub(super) fn normalize_line_endings_into(raw: &str, out: &mut ArenaString<'_>) {
+  let mut rest = raw;
+  while let Some(at) = rest.find('\r') {
+    out.push_str(&rest[..at]);
+    out.push('\n');
+    let skip = if rest[at + 1..].starts_with('\n') {
+      2
+    } else {
+      1
+    };
+    rest = &rest[at + skip..];
+  }
+  out.push_str(rest);
+}
+
 /// 把含转义的字符串内容（不含两侧引号）解码后追加到 `out`。
 ///
 /// 只接收 lexer 已验证过的内容：转义在扫描 token 时已经校验，这里不会再失败。

@@ -450,7 +450,7 @@ fn pending_typescript_forms() {
   // Valid TypeScript that this parser does not yet support. These are active
   // regressions for current diagnostics, not conformance passes; promote each
   // case to a positive test when its syntax lands.
-  use TokenKind::{Comma, Ident, LParen, Less, Number, RBrace, Semi, SlashEqual, This};
+  use TokenKind::{Comma, Ident, LParen, Less, Number, RBrace, Semi, This};
   use UnsupportedSyntax::{
     ConditionalType, ExpressionStart, FunctionOverload, InterfaceHeritage, Parameter, Statement,
     TopLevelStatement, Type, TypeAnnotation, TypeAssertion, TypeMember, TypeParameters,
@@ -679,10 +679,6 @@ fn pending_typescript_forms() {
     ("while (a satisfies T) {}", 9, TypeAssertion),
     ("do {} while (a as boolean)", 15, TypeAssertion),
     ("if ((a): T => a) {}", 7, UnsupportedSyntax::TypeAnnotation),
-    // tsc/internal/scanner/scanner.go (Scan) produces one SlashEqualsToken. parser.go rescans it as a
-    // regular expression at an expression start (parsePrimaryExpression, reScanSlashToken); after an
-    // operand it is a compound assignment (assignments.rs).
-    ("var a = /=/;", 8, ExpressionStart(SlashEqual)),
   ] {
     assert_pending_ts(source, offset, syntax);
   }

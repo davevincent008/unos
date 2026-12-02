@@ -10,8 +10,9 @@ use std::fmt;
 
 use crate::DEFAULT_TREE_DEPTH;
 use crate::ast::{
-  AssignmentOp, Ast, BinaryOp, ClassElementFlags, FunctionFlags, KeywordTypeKind, MethodKind,
-  NodeData, NodeId, NodeRange, PropertyKind, Span, TextRef, UnaryOp, UpdateOp, VariableKind,
+  AssignmentOp, Ast, BinaryOp, ClassElementFlags, Cooked, CookedText, FunctionFlags,
+  KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, Span,
+  TextRef, UnaryOp, UpdateOp, VariableKind,
 };
 
 impl<'src, 'arena> Ast<'src, 'arena> {
@@ -131,6 +132,29 @@ impl TreeField for TextRef {
   }
 }
 
+/// 池中的 cooked 显示解码后的内容，两个哨兵显示为 `SameAsRaw`、`Absent`。
+impl TreeField for CookedText {
+  fn view<'a, 'src, 'arena>(
+    self,
+    ast: &'a Ast<'src, 'arena>,
+    _remaining_depth: u32,
+  ) -> impl fmt::Debug + 'a {
+    match self.kind() {
+      Cooked::SameAsRaw => CookedView::SameAsRaw,
+      Cooked::Absent => CookedView::Absent,
+      Cooked::Pool(text) => CookedView::Text(ast.text(text)),
+    }
+  }
+}
+
+#[derive(Debug)]
+enum CookedView<'a> {
+  SameAsRaw,
+  Absent,
+  #[allow(dead_code, reason = "只经 Debug 读取")]
+  Text(&'a str),
+}
+
 /// 标量和枚举原样打印。
 macro_rules! scalar_tree_fields {
   ($($ty:ty),* $(,)?) => {
@@ -152,6 +176,7 @@ scalar_tree_fields!(
   f64,
   FunctionFlags,
   ClassElementFlags,
+  RegExpFlags,
   bool,
   BinaryOp,
   AssignmentOp,

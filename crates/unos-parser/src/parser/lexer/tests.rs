@@ -3,6 +3,7 @@ use crate::ast::Span;
 use crate::parser::{ParseErrorKind, UnsupportedSyntax};
 
 mod pending_support;
+mod rescan;
 mod trivia;
 mod unicode;
 
@@ -336,20 +337,15 @@ fn lexes_dots() {
 
 #[test]
 fn reports_unsupported_token_starts() {
-  // These characters start valid tokens in the full grammar: templates (ES2026 §12.8), plus
-  // TypeScript decorators for `@`.
-  for source in ["@", "`"] {
-    let error = Lexer::new(source).next().unwrap_err();
-    let character = source.chars().next().unwrap();
-    assert_eq!(
-      (error.offset, error.kind),
-      (
-        0,
-        ParseErrorKind::Unsupported(UnsupportedSyntax::Character(character))
-      ),
-      "{source:?}"
-    );
-  }
+  // `@` starts TypeScript decorators; ES2026 has no such token.
+  let error = Lexer::new("@").next().unwrap_err();
+  assert_eq!(
+    (error.offset, error.kind),
+    (
+      0,
+      ParseErrorKind::Unsupported(UnsupportedSyntax::Character('@'))
+    ),
+  );
 }
 
 #[test]

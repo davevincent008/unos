@@ -19,8 +19,9 @@ mod tests;
 
 pub(crate) use self::wire_tag::WireTag;
 use crate::ast::{
-  AssignmentOp, Ast, BinaryOp, ClassElementFlags, FunctionFlags, KeywordTypeKind, MethodKind,
-  NodeData, NodeId, NodeRange, PropertyKind, TextRef, UnaryOp, UpdateOp, VariableKind,
+  AssignmentOp, Ast, BinaryOp, ClassElementFlags, Cooked, CookedText, FunctionFlags,
+  KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, TextRef,
+  UnaryOp, UpdateOp, VariableKind,
 };
 use std::collections::TryReserveError;
 use std::error::Error;
@@ -45,6 +46,12 @@ impl Payload<'_> {
   #[inline]
   fn put(&mut self, at: usize, value: u32) {
     self.0[at] = value.to_le_bytes();
+  }
+
+  /// 把第 `from` 个字起的 `count` 个字复制到第 `at` 个字起。
+  #[inline]
+  fn copy_within(&mut self, from: usize, count: usize, at: usize) {
+    self.0.copy_within(from..from + count, at);
   }
 
   /// 把 `value` 的 IEEE 754 位按小端写入第 `at`、`at + 1` 个字，低 32 位在前。
@@ -187,6 +194,27 @@ impl WireField for TextRef {
   }
 }
 
+/// 与 [`TextRef`] 同形的 `[origin, start, byte_length]`，`origin` 为 2 表示缺省。
+///
+/// [`CookedText::SAME_AS_RAW`] 展开为 raw 的三个字：节点清单中 cooked 紧跟在 raw 之后，
+/// raw 的三个字已写在它前面。
+impl WireField for CookedText {
+  const WORDS: usize = 3;
+  #[cfg(test)]
+  const KIND: schema::FieldKind = schema::FieldKind::OptionalText;
+  #[inline]
+  fn encode(self, payload: &mut Payload<'_>, at: usize) {
+    match self.kind() {
+      Cooked::SameAsRaw => payload.copy_within(at - TextRef::WORDS, TextRef::WORDS, at),
+      Cooked::Absent => payload.put(at, COOKED_ABSENT),
+      Cooked::Pool(text) => text.encode(payload, at),
+    }
+  }
+}
+
+/// [`CookedText`] 缺省时 `origin` 字的值；0、1 是 [`TextRef`] 的源码与字符串池。
+const COOKED_ABSENT: u32 = 2;
+
 /// `f64` 的位模式拆成两个字，低 32 位在前，高 32 位在后。
 impl WireField for f64 {
   const WORDS: usize = 2;
@@ -228,7 +256,7 @@ macro_rules! flags_wire_fields {
   };
 }
 
-flags_wire_fields!(FunctionFlags, ClassElementFlags);
+flags_wire_fields!(FunctionFlags, ClassElementFlags, RegExpFlags);
 
 /// `ast.rs` 里用 `wire_enum!` 声明的枚举：写入一个字的 `wire_code()`。
 macro_rules! enum_wire_fields {

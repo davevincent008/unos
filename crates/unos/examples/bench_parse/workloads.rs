@@ -207,6 +207,27 @@ pub fn build_workloads() -> Vec<Workload> {
       .repeat(20_000),
       options: javascript,
     },
+    // 模板走 parser 驱动的 `}` 重扫：原文借用源码，含转义的元素解码 cooked 进字符串池，带标签模板
+    // 接在成员链之后。
+    Workload {
+      name: "templates-js",
+      source: concat!(
+        "var a = `plain text ${b} and ${c + d}`, e = tag`x${f}y`, g = `esc\\n\\u{41} ${h}`;",
+        "\n"
+      )
+      .repeat(20_000),
+      options: javascript,
+    },
+    // 表达式开头的 `/` 重扫为正则字面量（含字符类中的 `/` 与 flags 校验），与除号交替出现。
+    Workload {
+      name: "regexp-js",
+      source: concat!(
+        r"var a = /ab+c/gi, b = /[/\]]+x/u, c = d / e / f, g = h(/=/y);",
+        "\n"
+      )
+      .repeat(20_000),
+      options: javascript,
+    },
     Workload {
       name: "interface-ts",
       source: "interface I { a: string; b: number; c: boolean }\n".repeat(10_000),

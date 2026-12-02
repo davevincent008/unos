@@ -145,7 +145,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
             None
           }
           // 类型中只有计算属性名含表达式；其中的正则字面量可能被 lexer 切错，不再继续判断。
-          TokenKind::Slash | TokenKind::SlashEqual => return true,
+          // 模板字面量类型的 `${` 之后，克隆的 lexer 不会重扫 `}`，同样停下。
+          TokenKind::Slash | TokenKind::SlashEqual | TokenKind::TemplateHead => return true,
           // 缺少右括号时 tsc 同样找不到 `>`。
           TokenKind::Eof => return false,
           _ => None,
@@ -214,7 +215,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         TokenKind::Extends | TokenKind::Arrow => return true,
         // 字面量类型和类型名称。完整类型之后的名称或字面量不能延续类型（`in`、`instanceof`
         // 等关键字运算符也在这里）；`keyof`、`typeof` 等前缀之后还需要一个类型。
-        kind if is_name_token(kind) || matches!(kind, TokenKind::String | TokenKind::Number) => {
+        kind
+          if is_name_token(kind)
+            || matches!(
+              kind,
+              TokenKind::String | TokenKind::Number | TokenKind::NoSubstitutionTemplate
+            ) =>
+        {
           if after_type {
             return false;
           }
@@ -258,6 +265,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         TokenKind::Ident
           | TokenKind::String
           | TokenKind::Number
+          | TokenKind::NoSubstitutionTemplate
+          | TokenKind::TemplateHead
           | TokenKind::LBrace
           | TokenKind::LBracket
           | TokenKind::Less
@@ -293,11 +302,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return false;
     }
     let Ok(next) = lexer.next() else {
-      // 模板字面量、`!`、`~` 等尚不能扫描的 token
+      // `@` 等尚不能扫描的 token
       return true;
     };
     match next.kind {
-      TokenKind::LParen => true,
+      // `f<T>(…)` 与带类型实参的标签模板 `` f<T>`…` ``。
+      TokenKind::LParen | TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead => true,
       TokenKind::Less | TokenKind::Greater | TokenKind::Plus | TokenKind::Minus => false,
       _ if next.line_break_before => true,
       // `isBinaryOperator`：`GetBinaryOperatorPrecedence` 中的运算符，含 `as`、`satisfies`。
@@ -491,6 +501,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Ident
       | TokenKind::String
       | TokenKind::Number
+      // 模板字面量类型
+      | TokenKind::NoSubstitutionTemplate
+      | TokenKind::TemplateHead
       | TokenKind::LBrace
       | TokenKind::LParen
       | TokenKind::LBracket

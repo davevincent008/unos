@@ -45,6 +45,18 @@ pub enum TokenKind {
   PrivateName,
   String,
   Number,
+  /// `/body/flags`（ES2026 §12.9.5）。lexer 只扫描出 `/` 或 `/=`，由 parser 在表达式开头调用
+  /// `Lexer::rescan` 得到，对应 tsc scanner.go 的 `ReScanSlashToken`。
+  RegExp,
+  /// `` `…` ``：没有替换的模板（ES2026 §12.9.6 NoSubstitutionTemplate）。
+  NoSubstitutionTemplate,
+  /// `` `…${ ``：模板的第一段。
+  TemplateHead,
+  /// `}…${`：模板的中间段。lexer 只扫描出 `}`，由 parser 在替换表达式之后调用 `Lexer::rescan`
+  /// 得到，对应 tsc scanner.go 的 `ReScanTemplateToken`；`TemplateTail` 同理。
+  TemplateMiddle,
+  /// `` }…` ``：模板的最后一段。
+  TemplateTail,
   LParen,
   RParen,
   LBrace,
@@ -153,6 +165,9 @@ impl fmt::Display for TokenKind {
       Self::PrivateName => "private name",
       Self::String => "string literal",
       Self::Number => "numeric literal",
+      Self::RegExp => "regular expression literal",
+      Self::NoSubstitutionTemplate | Self::TemplateHead => "template literal",
+      Self::TemplateMiddle | Self::TemplateTail => "template continuation",
       Self::LParen => "`(`",
       Self::RParen => "`)`",
       Self::LBrace => "`{`",

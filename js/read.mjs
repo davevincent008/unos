@@ -133,10 +133,21 @@ const FLAGS = Object.freeze({
         [1, "static"],
         [2, "computed"],
     ]),
+    RegExpFlags: Object.freeze([
+        [1, "d"],
+        [2, "g"],
+        [4, "i"],
+        [8, "m"],
+        [16, "s"],
+        [32, "u"],
+        [64, "v"],
+        [128, "y"],
+    ]),
 });
 // LAYOUT[tag] = [name, ...fields]; each field is [name, kind] where kind is "node",
 // "node?" (0xFFFFFFFF when absent), "list" ([start, count] in extras), "text"
-// ([origin, start, byte_length]), "f64" (two words, low first), "bool", a FLAGS key
+// ([origin, start, byte_length]), "text?" (the same, origin 2 when absent), "f64"
+// (two words, low first), "bool", a FLAGS key
 // (one bit-mask word), or an ENUMS key.
 const LAYOUT = Object.freeze({
     1: ["Program", ["statements", "list"]],
@@ -204,6 +215,10 @@ const LAYOUT = Object.freeze({
     63: ["Super"],
     64: ["StaticBlock", ["body", "list"]],
     65: ["PrivateIdentifier", ["text", "text"]],
+    66: ["TemplateLiteral", ["quasis", "list"], ["expressions", "list"]],
+    67: ["TemplateElement", ["raw", "text"], ["cooked", "text?"]],
+    68: ["TaggedTemplateExpression", ["tag", "node"], ["quasi", "node"]],
+    69: ["RegExpLiteral", ["pattern", "text"], ["flags", "RegExpFlags"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;
@@ -239,6 +254,8 @@ function walkList(id, at, depth) {
         walk(u32(extraStart + i * 4), depth);
     }
 }
+// `text?` fields use origin 2 for an absent value.
+const ABSENT_TEXT = 2;
 function text(id, at) {
     const from = field(id, at),
         start = field(id, at + 1),
@@ -276,7 +293,7 @@ function flagNames(kind, mask) {
 }
 
 // Words each field kind occupies; enum kinds take one word.
-const WORDS = { node: 1, "node?": 1, list: 2, text: 3, f64: 2, bool: 1 };
+const WORDS = { node: 1, "node?": 1, list: 2, text: 3, "text?": 3, f64: 2, bool: 1 };
 const CHILD_KINDS = new Set(["node", "node?", "list"]);
 
 const FLUSH_CHARS = 1 << 16;
@@ -322,6 +339,10 @@ function walk(id, depth = 0) {
             children.push([fieldName, kind, at]);
         } else if (kind === "text") {
             scalars.push(JSON.stringify(text(id, at)));
+        } else if (kind === "text?") {
+            scalars.push(
+                field(id, at) === ABSENT_TEXT ? "absent" : JSON.stringify(text(id, at)),
+            );
         } else if (kind === "f64") {
             scalars.push(String(v.getFloat64(rec(id) + 12 + at * 4, true)));
         } else if (kind === "bool") {

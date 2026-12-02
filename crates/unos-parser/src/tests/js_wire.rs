@@ -725,7 +725,8 @@ fn javascript_reads_every_wire_tag() {
   // together with function expressions and arrow functions (both bodies and both flag values),
   // object and array literals, assignment patterns, `this`, `new` and `new.target`, and an
   // async function declaration with `for await` and `await`, a generator with `yield`, and class
-  // declarations and expressions with methods and fields.
+  // declarations and expressions with methods and fields, plus tagged templates (cooked from the
+  // pool, the same as raw, and absent) and a regular expression literal.
   let sloppy_source = concat!(
     "with (shape) area();\n",
     "var f = function named(a) { return async x => x; }, g = async function () {}, h = () => {};\n",
@@ -736,6 +737,7 @@ fn javascript_reads_every_wire_tag() {
     "function* G() { yield; yield* G(); }\n",
     "class K extends C { constructor(a) { super(a); } static *m() {} get [p]() { return super.p; } x = 1; static y; static { this; } #p; m() { return #p in this.#p; } }\n",
     "var k = class {};\n",
+    r"tag`a${b}\u{41}`; new tag`x`; var r = /[/]x/gu, t = tag`\unicode`;",
   );
   let arena = Bump::new();
   let ast = parse(source, &arena).unwrap();
@@ -956,6 +958,35 @@ fn javascript_reads_every_wire_tag() {
       "      Identifier(\"k\")\n",
       "      ClassExpression\n",
       "        body:\n",
+      "  ExpressionStatement\n",
+      "    TaggedTemplateExpression\n",
+      "      Identifier(\"tag\")\n",
+      "      TemplateLiteral\n",
+      "        quasis:\n",
+      "          TemplateElement(\"a\", \"a\")\n",
+      "          TemplateElement(\"\\\\u{41}\", \"A\")\n",
+      "        expressions:\n",
+      "          Identifier(\"b\")\n",
+      "  ExpressionStatement\n",
+      "    NewExpression\n",
+      "      TaggedTemplateExpression\n",
+      "        Identifier(\"tag\")\n",
+      "        TemplateLiteral\n",
+      "          quasis:\n",
+      "            TemplateElement(\"x\", \"x\")\n",
+      "          expressions:\n",
+      "  VariableDeclaration(var)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"r\")\n",
+      "      RegExpLiteral(\"[/]x\", g | u)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"t\")\n",
+      "      TaggedTemplateExpression\n",
+      "        Identifier(\"tag\")\n",
+      "        TemplateLiteral\n",
+      "          quasis:\n",
+      "            TemplateElement(\"\\\\unicode\", absent)\n",
+      "          expressions:\n",
     )
   );
 

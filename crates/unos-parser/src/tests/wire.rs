@@ -460,6 +460,71 @@ fn encodes_for_statements_with_no_node_for_absent_parts() {
   assert_eq!(record(&bytes, 7), [42, 15, 29, 4, 5, 6, 0, 0, 0]);
 }
 
+/// 第 `n` 个满足 `is_kind` 的节点记录中的 tag、span 与 6 个 payload 字。
+fn record_of(
+  bytes: &[u8],
+  ast: &crate::ast::Ast<'_, '_>,
+  n: usize,
+  is_kind: fn(&NodeData) -> bool,
+) -> [u32; 9] {
+  let id = ast
+    .node_data()
+    .iter()
+    .enumerate()
+    .filter(|(_, data)| is_kind(data))
+    .nth(n)
+    .unwrap()
+    .0;
+  let record = 24 + id * 36;
+  std::array::from_fn(|word| read_u32(bytes, record + word * 4))
+}
+
+#[test]
+fn encodes_template_elements_with_raw_and_optional_cooked_text() {
+  // raw 先写 3 个字；cooked 再写 3 个字，与 raw 相同时复制 raw 的三个字，缺省时 origin 为 2。
+  let source = "var x = t`a\r\n${b}\\x41`, y = t`\\x`;";
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+  let bytes = ast.to_wire_bytes().unwrap();
+  let element = |data: &NodeData| matches!(data, NodeData::TemplateElement { .. });
+
+  // `a\r\n`：raw 含 CR，规范化后的 `a\n` 进入字符串池；cooked 与 raw 相同。
+  assert_eq!(
+    record_of(&bytes, &ast, 0, element),
+    [67, 10, 13, 1, 0, 2, 1, 0, 2]
+  );
+  // `\x41`：raw 引用源码，cooked `A` 在池中 `a\n` 之后。
+  assert_eq!(
+    record_of(&bytes, &ast, 1, element),
+    [67, 17, 21, 0, 17, 4, 1, 2, 1]
+  );
+  // 带标签模板中的 `\x`：cooked 缺省，不在池中留下内容。
+  assert_eq!(
+    record_of(&bytes, &ast, 2, element),
+    [67, 30, 32, 0, 30, 2, 2, 0, 0]
+  );
+  assert_eq!(read_u32(&bytes, 16), 3, "pool bytes");
+}
+
+#[test]
+fn encodes_regular_expression_pattern_and_flag_bits() {
+  let source = "var x = /a[/]b/dgimsy, y = /c/v;";
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+  let bytes = ast.to_wire_bytes().unwrap();
+  let regexp = |data: &NodeData| matches!(data, NodeData::RegExpLiteral { .. });
+
+  // `d g i m s y` 是 1 | 2 | 4 | 8 | 16 | 128；pattern 是两个 `/` 之间的源码。
+  assert_eq!(
+    record_of(&bytes, &ast, 0, regexp),
+    [69, 8, 21, 0, 9, 5, 159, 0, 0]
+  );
+  assert_eq!(
+    record_of(&bytes, &ast, 1, regexp),
+    [69, 27, 31, 0, 28, 1, 64, 0, 0]
+  );
+}
+
 #[test]
 fn readme_wire_tables_list_every_tag() {
   // README.md and README.zh-CN.md document the wire contract. Each row starts with the tag, the

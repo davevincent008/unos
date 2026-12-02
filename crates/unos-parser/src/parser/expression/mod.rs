@@ -23,6 +23,7 @@ const PREFIX_BINDING_POWER: u8 = 40;
 
 mod arrow;
 mod literal;
+mod template;
 
 /// 一次表达式解析从调用方得到的位置信息，随调用传递，不进入 [`Context`]：它只描述这一次
 /// 调用的结果放在哪里，不向括号、实参等内层位置传播。
@@ -603,6 +604,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Ident
       | TokenKind::String
       | TokenKind::Number
+      | TokenKind::NoSubstitutionTemplate
+      | TokenKind::TemplateHead
       | TokenKind::LParen
       | TokenKind::LBracket
       | TokenKind::LBrace
@@ -849,6 +852,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         TokenKind::Dot => self.static_member(expression)?,
         TokenKind::LBracket => self.computed_member(expression)?,
         TokenKind::LParen => self.call(expression)?,
+        TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead => {
+          self.tagged_template(expression)?
+        }
         // 可选链（ES2026 §13.3 OptionalExpression）。必须在这里报告：操作数解析完之后才校验
         // 更新和赋值目标，否则 TS 的 `++eval?.x` 会先报 TS1100。
         TokenKind::QuestionDot => {
@@ -1016,6 +1022,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       expression = match self.state.current_token.kind {
         TokenKind::Dot => self.static_member(expression)?,
         TokenKind::LBracket => self.computed_member(expression)?,
+        // `new tag`x``：MemberExpression TemplateLiteral（ES2026 §13.3）。
+        TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead => {
+          self.tagged_template(expression)?
+        }
         TokenKind::Less | TokenKind::LessLess
           if self.is_ts() && self.may_start_type_arguments_in_expression() =>
         {
@@ -1170,12 +1180,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::New => self.new_expression(),
       TokenKind::Class => self.class_expression(),
       TokenKind::Super => self.super_expression(),
-      // 完整语法中可以开始表达式、但尚未支持的 token：`import` 和正则字面量。必须位于名称
-      // 分支之前，否则未转义的关键字会被当成保留字名称，报告确定的语法错误。
-      // 表达式开头按 InputElementRegExp 扫描，`/` 和 `/=` 都开始正则字面量（ES2026 §12、§12.9.5，
-      // 如 `/=/`）；tsc 的 parsePrimaryExpression 对 SlashToken 和 SlashEqualsToken 都调用 reScanSlashToken。
-      kind @ (TokenKind::Import | TokenKind::Slash | TokenKind::SlashEqual) => {
-        Err(self.unsupported(UnsupportedSyntax::ExpressionStart(kind)))
+      // 完整语法中可以开始表达式、但尚未支持的 `import`。必须位于名称分支之前，否则未转义的
+      // 关键字会被当成保留字名称，报告确定的语法错误。
+      TokenKind::Import => {
+        Err(self.unsupported(UnsupportedSyntax::ExpressionStart(TokenKind::Import)))
       }
       // TypeScript 的尖括号类型断言 `<T>x` 和泛型箭头函数 `<T>(x) => x`（parser.go 的
       // `parseSimpleUnaryExpression`、`isParenthesizedArrowFunctionExpressionWorker`）。JavaScript
@@ -1185,6 +1193,23 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       // 这个分支必须位于 True、`False`、`Null` 字面量分支之后，否则普通字面量会被送进名称校验
       kind if is_name_token(kind) => self.identifier(NameRole::Reference),
+      _ => self.primary_rest(),
+    }
+  }
+
+  /// [`Self::primary`] 中需要重新扫描的基本表达式：正则字面量和模板字面量；其余 token 不能开始表达式。
+  ///
+  /// 单独成函数且不内联：这两个分支直接写在 `primary` 里时，内联了 `primary` 的
+  /// `left_hand_side` 变大，`Ast::add_node`、`Ast::source_text` 在其中不再内联，`bench_parse`
+  /// 共有场景的解析 Ir 多出约 0.5%（Callgrind 实测）。
+  #[inline(never)]
+  fn primary_rest(&mut self) -> Result<NodeId, ParseError> {
+    match self.state.current_token.kind {
+      // 表达式开头按 InputElementRegExp 扫描，`/` 和 `/=` 都开始正则字面量（ES2026 §12、§12.9.5，
+      // 如 `/=/`）；tsc 的 parsePrimaryExpression 对 SlashToken 和 SlashEqualsToken 都调用
+      // reScanSlashToken。
+      TokenKind::Slash | TokenKind::SlashEqual => self.regexp_literal(),
+      TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead => self.template_literal(false),
       _ => Err(self.error(ParseErrorKind::ExpectedExpression)),
     }
   }

@@ -3,8 +3,9 @@
 
 use super::{WireField, WireTag};
 use crate::ast::{
-  AssignmentOp, BinaryOp, ClassElementFlags, FunctionFlags, KeywordTypeKind, MethodKind, NodeId,
-  NodeRange, PropertyKind, TextRef, UnaryOp, UpdateOp, VariableKind,
+  AssignmentOp, BinaryOp, ClassElementFlags, CookedText, FunctionFlags, KeywordTypeKind,
+  MethodKind, NodeId, NodeRange, PropertyKind, RegExpFlags, TextRef, UnaryOp, UpdateOp,
+  VariableKind,
 };
 use std::fmt::Write;
 
@@ -19,6 +20,8 @@ pub(crate) enum FieldKind {
   List,
   /// `[origin, start, byte_length]`。
   Text,
+  /// 同 `Text`，`origin` 为 2 时缺省。
+  OptionalText,
   /// `f64` 的低、高 32 位。
   F64,
   /// `0` 或 `1`。
@@ -75,6 +78,9 @@ impl NodeLayout {
           words.push(format!("{name}_count"));
         }
         FieldKind::Text => words.extend(["origin", "start", "byte_length"].map(String::from)),
+        FieldKind::OptionalText => {
+          words.extend(["origin", "start", "byte_length"].map(|word| format!("{name}_{word}")));
+        }
         FieldKind::F64 => {
           words.push(format!("{name}_low"));
           words.push(format!("{name}_high"));
@@ -133,7 +139,8 @@ pub(crate) fn javascript_tables() -> String {
   out.push_str(concat!(
     "// LAYOUT[tag] = [name, ...fields]; each field is [name, kind] where kind is \"node\",\n",
     "// \"node?\" (0xFFFFFFFF when absent), \"list\" ([start, count] in extras), \"text\"\n",
-    "// ([origin, start, byte_length]), \"f64\" (two words, low first), \"bool\", a FLAGS key\n",
+    "// ([origin, start, byte_length]), \"text?\" (the same, origin 2 when absent), \"f64\"\n",
+    "// (two words, low first), \"bool\", a FLAGS key\n",
     "// (one bit-mask word), or an ENUMS key.\n",
   ));
   out.push_str("const LAYOUT = Object.freeze({\n");
@@ -147,6 +154,7 @@ pub(crate) fn javascript_tables() -> String {
           FieldKind::OptionalNode => "node?",
           FieldKind::List => "list",
           FieldKind::Text => "text",
+          FieldKind::OptionalText => "text?",
           FieldKind::F64 => "f64",
           FieldKind::Bool => "bool",
           FieldKind::Flags { name, .. } | FieldKind::Enum { name, .. } => name,

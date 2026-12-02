@@ -348,6 +348,28 @@ macro_rules! for_each_node {
       PrivateIdentifier = 65 {
         text: TextRef,
       },
+      /// 模板字面量（ES2026 §13.2.8 TemplateLiteral）。`quasis` 是 TemplateElement，比 `expressions`
+      /// 多一个，两者交替：`quasis[0] expressions[0] quasis[1] …`。
+      TemplateLiteral = 66 {
+        quasis: NodeRange,
+        expressions: NodeRange,
+      },
+      /// 模板中两次替换之间的字符（ES2026 §12.9.6）。span 不含 `` ` ``、`${`、`}`。`raw` 是 TRV，
+      /// CR、CRLF 已规范化为 LF；`cooked` 是 TV，见 [`CookedText`](crate::ast::CookedText)。
+      TemplateElement = 67 {
+        raw: TextRef,
+        cooked: CookedText,
+      },
+      /// `` tag`…` ``（ES2026 §13.3.11 TaggedTemplate）。`quasi` 是 TemplateLiteral。
+      TaggedTemplateExpression = 68 {
+        tag: NodeId,
+        quasi: NodeId,
+      },
+      /// `/pattern/flags`（ES2026 §13.2.7）。`pattern` 是两个 `/` 之间的源码原文。
+      RegExpLiteral = 69 {
+        pattern: TextRef,
+        flags: RegExpFlags,
+      },
     }
   };
 }
