@@ -26,6 +26,17 @@ struct Binding {
   hash: u64,
   name: NodeId,
   lexical: bool,
+  /// 非严格代码中块或 `case` 子句里的普通函数声明（总是词法名）。两项都是这种声明时同名
+  /// 不冲突（Annex B.3.2.4、B.3.2.5），与其他声明同名仍冲突。
+  annex_b: bool,
+}
+
+impl Binding {
+  /// 同名的 `self` 与 `earlier` 是否冲突。
+  #[inline]
+  fn conflicts_with(self, earlier: Self) -> bool {
+    (self.lexical || earlier.lexical) && !(self.annex_b && earlier.annex_b)
+  }
 }
 
 impl Named for Binding {
@@ -58,14 +69,16 @@ pub(crate) struct Declarations {
 }
 
 impl Declarations {
-  /// 记录当前作用域的声明名。
+  /// 记录当前作用域的声明名。`annex_b` 只用于非严格代码中块或 `case` 子句里的普通函数声明
+  /// （此时 `lexical` 也为真）：它与同样标记的声明同名不冲突，见 [`Binding::annex_b`]。
   #[inline]
-  pub(crate) fn declare(&mut self, ast: &Ast<'_, '_>, name: NodeId, lexical: bool) {
+  pub(crate) fn declare(&mut self, ast: &Ast<'_, '_>, name: NodeId, lexical: bool, annex_b: bool) {
     let hash = name_hash(ast.identifier_name(name));
     self.bindings.push(Binding {
       hash,
       name,
       lexical,
+      annex_b,
     });
     self.lexical_bindings += usize::from(lexical);
   }
@@ -167,8 +180,8 @@ impl Declarations {
     Ok(())
   }
 
-  /// `bindings[top..]` 中同名的两项至少有一项是词法名时报错；var 与 var 同名合法，
-  /// 参数之间的重名由 `check_duplicate_parameters` 负责。
+  /// `bindings[top..]` 中同名的两项至少有一项是词法名时报错（[`Binding::conflicts_with`]）；
+  /// var 与 var 同名合法，参数之间的重名由 `check_duplicate_parameters` 负责。
   ///
   /// 有多处冲突时报告源码中最早出现的冲突后项。短名表逐对比较；长名表复制到暂存栈末尾，
   /// 按（哈希值、名称、节点编号）排序后逐组检查（见 `names` 模块），`O(n log n)`，检查完截断
@@ -182,7 +195,7 @@ impl Declarations {
       list.iter().enumerate().find_map(|(i, &later)| {
         list[..i]
           .iter()
-          .any(|&earlier| (earlier.lexical || later.lexical) && same_name(earlier, later))
+          .any(|&earlier| later.conflicts_with(earlier) && same_name(earlier, later))
           .then_some(later)
       })
     } else {
@@ -196,12 +209,7 @@ impl Declarations {
       let conflict = name_groups(sorted, |a, b| {
         ast.identifier_name(a) == ast.identifier_name(b)
       })
-      .filter_map(|group| match group {
-        // 第一项是词法名时与第二项冲突，否则第一个词法名与它之前的 var 名冲突
-        [first, second, ..] if first.lexical => Some(*second),
-        [_, rest @ ..] => rest.iter().find(|binding| binding.lexical).copied(),
-        [] => None,
-      })
+      .filter_map(first_conflict)
       .min_by_key(|binding| binding.name.index());
       self.bindings.truncate(end);
       conflict
@@ -223,6 +231,29 @@ impl Declarations {
   }
 }
 
+/// 一组按出现顺序排列的同名声明中，第一个与前面某项冲突的声明（[`Binding::conflicts_with`]）。
+/// 只需记住前面出现过的种类，`O(n)`。
+fn first_conflict(group: &[Binding]) -> Option<Binding> {
+  let (mut var, mut lexical, mut annex_b) = (false, false, false);
+  group.iter().copied().find(|binding| {
+    let conflict = if binding.annex_b {
+      var || lexical
+    } else if binding.lexical {
+      var || lexical || annex_b
+    } else {
+      lexical || annex_b
+    };
+    if binding.annex_b {
+      annex_b = true;
+    } else if binding.lexical {
+      lexical = true;
+    } else {
+      var = true;
+    }
+    conflict
+  })
+}
+
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[inline]
   pub(super) fn checks_redeclaration(&self) -> bool {
@@ -232,7 +263,21 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[inline]
   pub(super) fn declare(&mut self, name: NodeId, lexical: bool) {
     if self.checks_redeclaration() {
-      self.scratch.declarations.declare(&self.ast, name, lexical);
+      self
+        .scratch
+        .declarations
+        .declare(&self.ast, name, lexical, false);
+    }
+  }
+
+  /// 函数声明的名称，`annex_b` 见 [`Declarations::declare`]。
+  #[inline]
+  pub(super) fn declare_function(&mut self, name: NodeId, lexical: bool, annex_b: bool) {
+    if self.checks_redeclaration() {
+      self
+        .scratch
+        .declarations
+        .declare(&self.ast, name, lexical, annex_b);
     }
   }
 

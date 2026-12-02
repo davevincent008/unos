@@ -291,7 +291,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let body = self.with_context(context, |parser| {
       let top = parser.scratch.list.len();
       let scope = parser.enter_scope();
-      parser.statement_list(BodyKind::Block)?;
+      parser.statement_list(BodyKind::StaticBlock)?;
       parser.exit_function_scope(scope)?;
       parser.expect(TokenKind::RBrace)?;
       Ok(parser.flush_list(top))

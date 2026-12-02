@@ -96,20 +96,34 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 名称是 `BindingIdentifier[?Yield, ?Await]`，按外层上下文校验：Script 顶层的
   /// `async function await() {}`、`function* yield() {}` 合法；参数与函数体在函数内的上下文中
   /// 解析，async 时为 `[+Await]`，generator 时为 `[+Yield]`。
+  ///
+  /// 名称按 `body_kind`（声明所在的语句列表）记入声明名表：
+  /// - Script 顶层、函数体与 `static {}` 块中是 var 名（ES2026 §16.1.1、§15.2.1、§15.7.1 的
+  ///   TopLevelVarDeclaredNames 包含 HoistableDeclaration）。
+  /// - Module 顶层是词法名（§16.2.1.1 的 LexicallyDeclaredNames 包含 HoistableDeclaration）。
+  /// - 块与 `case` 子句中是词法名（§14.2.1、§14.12.1）。非严格代码中，名称只由普通函数声明
+  ///   （不含 async 与 generator）绑定时可以重复（Annex B.3.2.4、B.3.2.5），见
+  ///   [`Self::declare_block_function`]。
   pub(super) fn function_declaration(
     &mut self,
     start: u32,
     flags: FunctionFlags,
+    body_kind: BodyKind,
   ) -> Result<NodeId, ParseError> {
     self.expect(TokenKind::Function)?;
     let flags = self.generator_star(flags)?;
     // 函数名属于外层作用域，按外层的名称规则校验；参数和函数体在函数内的规则下解析。
     let name = self.identifier(NameRole::Binding)?;
-    // 顶层函数声明在 Script 中按 var 名处理（ES2026 §16.1.1 的 TopLevelVarDeclaredNames），
-    // 在 Module 中是词法名（§16.2.1.1 的 LexicallyDeclaredNames 包含 HoistableDeclaration）。
-    let module = self.options.source_type == SourceType::Module;
-    self.state.scope_rules |= module;
-    self.declare(name, module);
+    let lexical = match body_kind {
+      BodyKind::Program => self.options.source_type == SourceType::Module,
+      BodyKind::FunctionBody | BodyKind::NonSimpleFunctionBody | BodyKind::StaticBlock => false,
+      BodyKind::Block | BodyKind::CaseClause => true,
+    };
+    self.state.scope_rules |= lexical;
+    let annex_b = matches!(body_kind, BodyKind::Block | BodyKind::CaseClause)
+      && flags == FunctionFlags::NONE
+      && !self.strict();
+    self.declare_function(name, lexical, annex_b);
     // parser.go 的 `parseFunctionDeclaration` 调用 `parseTypeParameters`。
     if self.state.current_token.kind == TokenKind::Less && self.is_ts() {
       return Err(self.unsupported(UnsupportedSyntax::TypeParameters));

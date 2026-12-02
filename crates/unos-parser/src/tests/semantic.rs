@@ -39,6 +39,11 @@ fn independent_checks_match_first_scope_error_and_offset() {
     "class C {} var C;",
     "var c = class C {}; let C;",
     "class C { m() { var C; let x; } }",
+    "{ function f(){} function f(){} }",
+    "'use strict'; { function f(){} function f(){} }",
+    "function g() { 'use strict'; { function f(){} function f(){} } }",
+    "{ function f(){} } let f;",
+    "class C { static { function f(){} var f; { function g(){} function g(){} } } }",
   ];
   for language in [Language::JavaScript, Language::TypeScript] {
     for source_type in [SourceType::Script, SourceType::Module] {
@@ -219,6 +224,13 @@ fn scope_rules_covers_every_scope_diagnostic() {
     "{ class C {} { var C; } }",
     "function f(C) { class C {} }",
     "class C { m() { let a; let a; } }",
+    "{ function f(){} let f; }",
+    "{ function f(){} var f; }",
+    "{ function f(){} async function f(){} }",
+    "switch (a) { case 1: function f(){} default: function* f(){} }",
+    "try {} catch (f) { function f(){} }",
+    "function g() { let f; function f(){} }",
+    "() => { { function f(){} { var f; } } };",
   ];
   let mut reported = 0;
   for source_type in [SourceType::Script, SourceType::Module] {
@@ -266,6 +278,8 @@ fn scope_rules_stays_clear_without_lexical_names() {
     "for (var x of xs) { var x; }",
     "try {} catch {} finally {}",
     "var g = (a) => { var a; };",
+    "function g(f) { function f(){} var f; function h(){} }",
+    "var g = () => { function f(){} var f; };",
   ];
   for src in cases {
     let arena = Bump::new();

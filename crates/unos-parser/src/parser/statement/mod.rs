@@ -12,6 +12,10 @@ mod switch;
 mod try_statement;
 
 /// 语句列表所在的位置，决定它以哪个 token 结束、能包含哪些声明、有没有序言指令。
+///
+/// 变体的顺序让常用的分组各自连续，编译为一次范围比较：以 `}` 结束的四种、函数声明是 var 名的
+/// 三种（[`Self::FunctionBody`] 到 [`Self::StaticBlock`]）、函数声明是词法名的两种（块与 `case`
+/// 子句）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BodyKind {
   /// Script 或 Module 的顶层，以 `Eof` 结束，有序言指令。
@@ -23,6 +27,10 @@ pub(super) enum BodyKind {
   /// （ES2026 §15.2.1、§15.3.1、§15.4.1、§15.8.1、§15.9.1；tsc grammarchecks.go 的
   /// `checkGrammarForUseStrictSimpleParameterList` 报 TS1347）。
   NonSimpleFunctionBody,
+  /// class 的 `static {}` 块：与块语句相同以 `}` 结束、没有序言指令，但与函数体一样是 var
+  /// 作用域，其中的函数声明是 var 名（ES2026 §15.7.1 ClassStaticBlockStatementList 取
+  /// TopLevelLexicallyDeclaredNames）。
+  StaticBlock,
   /// 块语句，以 `}` 结束，没有序言指令（ES2026 §11.2.1 只列出脚本、模块和函数体）。
   Block,
   /// `switch` 的 `case`/`default` 子句，在下一个 `case`、`default` 或 `}` 前结束，没有序言指令。
@@ -57,7 +65,9 @@ impl BodyKind {
   fn at_end(self, kind: TokenKind) -> bool {
     match self {
       Self::Program => kind == TokenKind::Eof,
-      Self::FunctionBody | Self::NonSimpleFunctionBody | Self::Block => kind == TokenKind::RBrace,
+      Self::FunctionBody | Self::NonSimpleFunctionBody | Self::Block | Self::StaticBlock => {
+        kind == TokenKind::RBrace
+      }
       Self::CaseClause => matches!(
         kind,
         TokenKind::RBrace | TokenKind::Case | TokenKind::Default
@@ -131,14 +141,18 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 先处理只能出现在这里的声明和列表的结束 token，其余交给 [`Self::statement`]。
   fn statement_list_item(&mut self, body_kind: BodyKind) -> Result<NodeId, ParseError> {
     match self.state.current_token.kind {
-      // 块内的函数声明是词法声明，涉及块级作用域的早期错误（ES2026 §14.2.1）和
-      // Annex B.3.2 的语义，与嵌套函数一起待支持。
-      TokenKind::Function if body_kind == BodyKind::Program => {
+      // 函数声明可以出现在任何语句列表中，名称按所在位置声明，见 [`Self::function_declaration`]。
+      TokenKind::Function => {
         let start = self.state.current_token.span.start;
-        self.function_declaration(start, FunctionFlags::NONE)
+        self.function_declaration(start, FunctionFlags::NONE, body_kind)
       }
       TokenKind::Ident => self.identifier_statement(Some(body_kind), StatementPosition::ListItem),
-      TokenKind::Eof if matches!(body_kind, BodyKind::Block | BodyKind::CaseClause) => {
+      TokenKind::Eof
+        if matches!(
+          body_kind,
+          BodyKind::Block | BodyKind::CaseClause | BodyKind::StaticBlock
+        ) =>
+      {
         Err(self.error(ParseErrorKind::UnexpectedToken {
           expected: TokenKind::RBrace,
           found: TokenKind::Eof,
@@ -157,8 +171,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Const => self.variable_declaration(VariableKind::Const),
       // class 声明可以出现在任何语句列表中（ES2026 §14 Declaration）。
       TokenKind::Class => self.class_declaration(),
-      // 尚未支持的声明。必须先于表达式语句：表达式会把关键字当成保留字名称，报告确定的语法错误。
-      TokenKind::Function => Err(self.unsupported_statement()),
       _ => self.statement(StatementPosition::ListItem),
     }
   }
@@ -269,20 +281,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         Err(self.unsupported_statement())
       };
     }
-    if body_kind.is_some() {
+    if let Some(body_kind) = body_kind {
       if self.at_let_declaration()? {
         return self.variable_declaration(VariableKind::Let);
       }
       // async 函数声明（ES2026 §15.8）。必须先于表达式语句：`async function` 能开始表达式，
-      // 但 ExpressionStatement 的前瞻限制排除它（§14.5）。与普通函数声明相同，块与函数体内的
-      // 声明随嵌套函数待支持。
+      // 但 ExpressionStatement 的前瞻限制排除它（§14.5）。
       if self.at_async_function()? {
-        if body_kind != Some(BodyKind::Program) {
-          return Err(self.unsupported_statement());
-        }
         let start = self.state.current_token.span.start;
         self.advance()?;
-        return self.function_declaration(start, FunctionFlags::ASYNC);
+        return self.function_declaration(start, FunctionFlags::ASYNC, body_kind);
       }
     } else if self.at_let_in_statement_position()? {
       return Err(self.error(ParseErrorKind::DeclarationInStatementPosition));

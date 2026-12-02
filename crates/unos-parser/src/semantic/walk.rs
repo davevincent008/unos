@@ -1,5 +1,5 @@
 use super::model::{Builder, ScopeKind, Semantic};
-use crate::ast::{Ast, NodeData, NodeId, NodeRange, VariableKind};
+use crate::ast::{Ast, FunctionFlags, NodeData, NodeId, NodeRange, VariableKind};
 use crate::parser::scope::{Declarations, ScopeMark};
 use crate::{ParseError, SourceType, syntax::Parsed};
 
@@ -8,6 +8,10 @@ pub(super) enum Role {
   Use,
   Var,
   Lexical,
+  /// 块、`case` 子句或 catch 块中的函数声明，见 `Walk::function_role`。
+  BlockFunction {
+    annex_b: bool,
+  },
   Parameter,
   CatchName,
   LocalName,
@@ -32,6 +36,8 @@ struct Frame {
   kind: ScopeKind,
   mark: ScopeMark,
   catch_name: Option<NodeId>,
+  /// 作用域中的代码是否为严格模式代码，只用于 Annex B.3.2.4 的块级函数重名放宽。
+  strict: bool,
 }
 
 struct Walk<'tree, 'src, 'arena, const CHECK: bool, const MODEL: bool> {
@@ -66,9 +72,9 @@ pub(super) fn run<const CHECK: bool, const MODEL: bool>(
           walk.visit(first, role);
         }
       }
-      Event::Enter(id, kind) => walk.enter(id, kind, None),
+      Event::Enter(id, kind) => walk.enter(id, kind, None, walk.strict()),
       Event::Body(id, body) => {
-        walk.enter(id, ScopeKind::FunctionBody, None);
+        walk.enter(id, ScopeKind::FunctionBody, None, walk.strict());
         walk.todo.push(Event::Exit);
         match body {
           Body::Statements(range) => walk.list(range, Role::Use),
@@ -100,14 +106,39 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
   fn list(&mut self, r: NodeRange, role: Role) {
     self.todo.push(Event::List(self.ast.children(r), role));
   }
-  fn enter(&mut self, id: NodeId, kind: ScopeKind, catch_name: Option<NodeId>) {
-    if CHECK {
-      self.scopes.push(Frame {
-        kind,
-        mark: self.declarations.enter_scope(),
-        catch_name,
-      });
-    }
+  /// 当前作用域是否为严格模式代码。
+  fn strict(&self) -> bool {
+    self.scopes.last().is_some_and(|frame| frame.strict)
+  }
+  /// `statements` 的序言指令中是否有严格模式指令（ES2026 §11.2.1）：开头连续的、只含一个
+  /// 字符串字面量的表达式语句中，有一条的原文恰好是 `"use strict"` 或 `'use strict'`。
+  /// parser 已拒绝非简单参数函数体中的这种指令，这里不再区分。
+  fn has_use_strict(&self, statements: NodeRange) -> bool {
+    self
+      .ast
+      .children(statements)
+      .iter()
+      .map_while(|&statement| match self.ast.data(statement) {
+        NodeData::ExpressionStatement { expression }
+          if matches!(self.ast.data(expression), NodeData::StringLiteral { .. }) =>
+        {
+          Some(expression)
+        }
+        _ => None,
+      })
+      .any(|literal| {
+        let raw = self.ast.source_text(self.ast.span(literal));
+        &raw[1..raw.len() - 1] == "use strict"
+      })
+  }
+  fn enter(&mut self, id: NodeId, kind: ScopeKind, catch_name: Option<NodeId>, strict: bool) {
+    // 名称角色取决于所在作用域的种类（见 `function_role`），不论是否检查都记录作用域。
+    self.scopes.push(Frame {
+      kind,
+      mark: self.declarations.enter_scope(),
+      catch_name,
+      strict,
+    });
     if MODEL {
       self.model.enter(id, kind);
     }
@@ -116,8 +147,8 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
     if MODEL {
       self.model.exit();
     }
+    let frame = self.scopes.pop().expect("each scope has an enter event");
     if CHECK {
-      let frame = self.scopes.pop().expect("each scope has an enter event");
       match frame.kind {
         ScopeKind::Program | ScopeKind::Function | ScopeKind::Arrow | ScopeKind::StaticBlock => {
           self
@@ -145,8 +176,9 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
   fn name(&mut self, id: NodeId, role: Role) {
     if CHECK {
       match role {
-        Role::Lexical => self.declarations.declare(self.ast, id, true),
-        Role::Var | Role::Parameter => self.declarations.declare(self.ast, id, false),
+        Role::Lexical => self.declarations.declare(self.ast, id, true, false),
+        Role::BlockFunction { annex_b } => self.declarations.declare(self.ast, id, true, annex_b),
+        Role::Var | Role::Parameter => self.declarations.declare(self.ast, id, false, false),
         _ => {}
       }
     }
@@ -154,8 +186,28 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       self.model.name(id, role, self.ast.identifier_name(id));
     }
   }
+  /// 函数声明的名称角色，取决于声明所在的语句列表（与 parser 的 `function_declaration` 一致）：
+  /// Script 顶层、函数体与 `static {}` 块中是 var 名，Module 顶层是词法名，块、`case` 子句与
+  /// catch 块中是词法名（非严格代码中的普通函数声明适用 Annex B.3.2.4 的重名放宽）。
+  fn function_role(&self, flags: FunctionFlags) -> Role {
+    match self.scopes.last().map(|frame| frame.kind) {
+      Some(ScopeKind::Program) if self.module => Role::Lexical,
+      Some(ScopeKind::Program | ScopeKind::FunctionBody | ScopeKind::StaticBlock) => Role::Var,
+      _ => Role::BlockFunction {
+        annex_b: flags == FunctionFlags::NONE && !self.strict(),
+      },
+    }
+  }
   fn function(&mut self, id: NodeId, kind: ScopeKind, parameters: NodeRange, body: Body) {
-    self.enter(id, kind, None);
+    let strict = self.strict()
+      || match body {
+        Body::Statements(statements) => self.has_use_strict(statements),
+        Body::Arrow(body) => match self.ast.data(body) {
+          NodeData::BlockStatement { body } => self.has_use_strict(body),
+          _ => false,
+        },
+      };
+    self.enter(id, kind, None, strict);
     self.todo.push(Event::Exit);
     self.todo.push(Event::Body(id, body));
     self.list(parameters, Role::Parameter);
@@ -169,7 +221,8 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
     super_class: Option<NodeId>,
     body: NodeRange,
   ) {
-    self.enter(id, ScopeKind::Class, None);
+    // class 的所有部分都是严格模式代码（ES2026 §11.2.2）。
+    self.enter(id, ScopeKind::Class, None, true);
     if let Some(name) = local_name {
       self.name(name, Role::LocalName);
     }
@@ -187,7 +240,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         }
       )
     }) {
-      self.enter(id, ScopeKind::For, None);
+      self.enter(id, ScopeKind::For, None, self.strict());
       self.todo.push(Event::Exit);
     }
   }
@@ -196,7 +249,8 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
     use NodeData::*;
     match self.ast.data(id) {
       Program { statements } => {
-        self.enter(id, ScopeKind::Program, None);
+        let strict = self.module || self.has_use_strict(statements);
+        self.enter(id, ScopeKind::Program, None, strict);
         self.todo.push(Event::Exit);
         self.list(statements, Role::Use);
       }
@@ -205,16 +259,9 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         name,
         parameters,
         body,
-        ..
+        flags,
       } => {
-        self.name(
-          name,
-          if self.module {
-            Role::Lexical
-          } else {
-            Role::Var
-          },
-        );
+        self.name(name, self.function_role(flags));
         self.function(id, ScopeKind::Function, parameters, Body::Statements(body));
       }
       FunctionExpression {
@@ -224,7 +271,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         ..
       } => {
         if let Some(name) = name {
-          self.enter(id, ScopeKind::FunctionName, None);
+          self.enter(id, ScopeKind::FunctionName, None, self.strict());
           self.name(name, Role::LocalName);
           self.todo.push(Event::Exit);
         }
@@ -249,7 +296,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         self.todo.push(Event::Node(binding, role));
       }
       BlockStatement { body } => {
-        self.enter(id, ScopeKind::Block, None);
+        self.enter(id, ScopeKind::Block, None, self.strict());
         self.todo.push(Event::Exit);
         self.list(body, Role::Use);
       }
@@ -301,7 +348,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         body,
       } => {
         let simple = matches!(self.ast.data(param), Identifier { .. });
-        self.enter(id, ScopeKind::Catch, simple.then_some(param));
+        self.enter(id, ScopeKind::Catch, simple.then_some(param), self.strict());
         self.todo.push(Event::Exit);
         let BlockStatement { body: statements } = self.ast.data(body) else {
           unreachable!("catch body is a block")
@@ -348,7 +395,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         }
       }
       StaticBlock { body } => {
-        self.enter(id, ScopeKind::StaticBlock, None);
+        self.enter(id, ScopeKind::StaticBlock, None, self.strict());
         self.todo.push(Event::Exit);
         self.list(body, Role::Use);
       }

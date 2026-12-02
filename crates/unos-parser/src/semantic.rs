@@ -6,7 +6,8 @@ mod walk;
 use crate::{Language, ParseError, syntax::Parsed};
 pub use model::{BindingResolution, Name, NameSpace, Scope, ScopeId, ScopeKind, Semantic};
 
-/// 没有词法声明（含 class 声明）、catch 参数或 Module 函数声明时，所有 var 名都可以重名，无需遍历语法树。
+/// 没有词法声明（含 class 声明与块级函数声明）、catch 参数或 Module 函数声明时，所有 var 名都
+/// 可以重名，无需遍历语法树。
 /// 是否出现这些语法由 parser 记录（见 `Parser::scope_rules`）。
 fn needs_scope_check(parsed: &Parsed<'_, '_>) -> bool {
   #[cfg(debug_assertions)]
@@ -25,13 +26,42 @@ fn scan_scope_rules(parsed: &Parsed<'_, '_>) -> bool {
     SourceType,
     ast::{NodeData, VariableKind},
   };
-  parsed.ast().node_data().iter().any(|node| match node {
-    NodeData::VariableDeclaration { kind, .. } => *kind != VariableKind::Var,
-    NodeData::CatchClause { param: Some(_), .. } => true,
-    NodeData::FunctionDeclaration { .. } => parsed.options.source_type == SourceType::Module,
-    NodeData::ClassDeclaration { .. } => true,
-    _ => false,
-  })
+  let ast = parsed.ast();
+  // 箭头函数的 `{ … }` 体也是块语句节点，但其中的函数声明是 var 名。
+  let mut arrow_bodies: Vec<usize> = ast
+    .node_data()
+    .iter()
+    .filter_map(|node| match *node {
+      NodeData::ArrowFunctionExpression { body, .. } => Some(body.index() as usize),
+      _ => None,
+    })
+    .collect();
+  arrow_bodies.sort_unstable();
+  // 块与 `case` 子句中的函数声明是词法声明；catch 块也是块语句节点。
+  let has_function = |list| {
+    ast
+      .children(list)
+      .iter()
+      .any(|&item| matches!(ast.data(item), NodeData::FunctionDeclaration { .. }))
+  };
+  ast
+    .node_data()
+    .iter()
+    .enumerate()
+    .any(|(index, node)| match *node {
+      NodeData::VariableDeclaration { kind, .. } => kind != VariableKind::Var,
+      NodeData::CatchClause { param: Some(_), .. } => true,
+      // Module 顶层的函数声明是词法名，函数体中的仍是 var 名。
+      NodeData::Program { statements } => {
+        parsed.options.source_type == SourceType::Module && has_function(statements)
+      }
+      NodeData::ClassDeclaration { .. } => true,
+      NodeData::BlockStatement { body } => {
+        arrow_bodies.binary_search(&index).is_err() && has_function(body)
+      }
+      NodeData::SwitchCase { consequent, .. } => has_function(consequent),
+      _ => false,
+    })
 }
 
 /// 检查 JS 声明名的作用域冲突。TS 的语法类诊断已由语法入口处理。

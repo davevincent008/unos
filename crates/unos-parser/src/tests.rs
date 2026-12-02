@@ -18,6 +18,7 @@ mod labels;
 mod lexical_declarations;
 mod literals;
 mod members_and_calls;
+mod nested_functions;
 mod new_and_this;
 mod nulls;
 mod numbers;

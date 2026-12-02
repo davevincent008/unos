@@ -153,6 +153,14 @@ pub fn build_workloads() -> Vec<Workload> {
       )
     })
     .collect();
+  // 函数体、块与 `case` 子句中的函数声明：var 名、词法名与 Annex B.3.2.4 的非严格重名。
+  let nested_functions: String = (0..10_000)
+    .map(|i| {
+      format!(
+        "function outer{i}(a) {{ function inner(b) {{ return a + b; }}          {{ function block() {{ return 1; }} function block() {{ return 2; }} let x = inner(block()); }}          switch (a) {{ case 1: function c() {{}} }} async function* g() {{ yield await a; }} return inner; }}\n"
+      )
+    })
+    .collect();
   vec![
     Workload {
       name: "arithmetic-js",
@@ -386,6 +394,16 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "classes-ts",
       source: classes,
+      options: typescript,
+    },
+    Workload {
+      name: "nested-functions-js",
+      source: nested_functions.clone(),
+      options: javascript,
+    },
+    Workload {
+      name: "nested-functions-ts",
+      source: nested_functions,
       options: typescript,
     },
     Workload {

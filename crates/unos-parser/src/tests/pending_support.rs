@@ -245,16 +245,10 @@ fn optional_chains_next_to_member_access() {
 
 #[test]
 fn statement_forms_next_to_expression_statements() {
-  // Valid statements that share a prefix with an expression statement.
-  // - ES2026 §14.2 Block containing a function declaration (§14.2.1, Annex B.3.2).
-  // - ES2026 §15.8 `async function` declarations nested in blocks and function bodies.
-  use UnsupportedSyntax::{Statement, TopLevelStatement};
+  // Valid statements that share a prefix with an expression statement. Nested and block-level
+  // function declarations are supported, see `nested_functions`.
+  use UnsupportedSyntax::TopLevelStatement;
   for (source, offset, syntax) in [
-    ("{ function f() {} }", 2, TopLevelStatement),
-    ("function f() { function g() {} }", 15, Statement),
-    ("function f() { { function g() {} } }", 17, Statement),
-    ("{ async function f() {} }", 2, TopLevelStatement),
-    ("function f() { async function g() {} }", 15, Statement),
     ("using x = a;", 0, TopLevelStatement),
     ("await using x = a;", 0, TopLevelStatement),
   ] {
@@ -331,41 +325,22 @@ fn typescript_functions_in_statement_position() {
 
 #[test]
 fn declarations_in_case_clauses() {
-  // ES2026 §14.12：CaseClause 的 StatementList 可以包含函数声明，与块相同（§14.12.1、
-  // Annex B.3.2 的块级函数语义）；TypeScript 的接口声明同样可以出现在子句中。尚未支持。
-  // class 声明已经支持，见 `classes` 模块。
-  for (language, source, needle) in [
+  // TypeScript 的接口声明可以出现在 `case` 子句中，尚未支持。函数与 class 声明已经支持，
+  // 见 `nested_functions`、`classes` 模块。
+  let source = "switch (a) { default: interface I {} }";
+  let arena = Bump::new();
+  let options = ParseOptions {
+    language: Language::TypeScript,
+    ..ParseOptions::default()
+  };
+  let error = parse_with_options(source, &arena, options).unwrap_err();
+  assert_eq!(
+    (error.offset, error.kind),
     (
-      Language::JavaScript,
-      "switch (a) { case 1: function f() {} }",
-      "function",
+      at(source, "interface"),
+      ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelStatement)
     ),
-    (
-      Language::TypeScript,
-      "switch (a) { case 1: function f() {} }",
-      "function",
-    ),
-    (
-      Language::TypeScript,
-      "switch (a) { default: interface I {} }",
-      "interface",
-    ),
-  ] {
-    let arena = Bump::new();
-    let options = ParseOptions {
-      language,
-      ..ParseOptions::default()
-    };
-    let error = parse_with_options(source, &arena, options).unwrap_err();
-    assert_eq!(
-      (error.offset, error.kind),
-      (
-        at(source, needle),
-        ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelStatement)
-      ),
-      "{language:?} {source:?}"
-    );
-  }
+  );
 }
 
 #[test]
