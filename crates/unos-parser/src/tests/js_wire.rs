@@ -737,7 +737,7 @@ fn javascript_reads_every_wire_tag() {
     "function* G() { yield; yield* G(); }\n",
     "class K extends C { constructor(a) { super(a); } static *m() {} get [p]() { return super.p; } x = 1; static y; static { this; } #p; m() { return #p in this.#p; } }\n",
     "var k = class {};\n",
-    r"tag`a${b}\u{41}`; new tag`x`; var r = /[/]x/gu, t = tag`\unicode`;",
+    r"tag`a${b}\u{41}`; new tag`x`; var r = /[/]x/gu, t = tag`\unicode`, i = 0x1_Fn;",
   );
   let arena = Bump::new();
   let ast = parse(source, &arena).unwrap();
@@ -987,6 +987,9 @@ fn javascript_reads_every_wire_tag() {
       "          quasis:\n",
       "            TemplateElement(\"\\\\unicode\", absent)\n",
       "          expressions:\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"i\")\n",
+      "      BigIntLiteral(\"0x1F\")\n",
     )
   );
 

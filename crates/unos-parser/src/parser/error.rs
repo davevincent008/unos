@@ -8,8 +8,6 @@ use std::fmt;
 pub enum UnsupportedSyntax {
   /// 以该字符开头的 token 还不能扫描，例如 `...`、`@`、私有名称的 `#`。
   Character(char),
-  /// BigInt 字面量，例如 `10n`、`0x1Fn`。
-  NumericLiteral,
   /// 以 `0` 开头的多位数字，例如 `0123`、`08`（ES2026 §12.9.3 的遗留形式，严格模式下非法）。
   LeadingZeroLiteral,
   /// 字符串中表示代理码元的 `\uD800`–`\uDFFF` 转义。
@@ -90,7 +88,6 @@ impl fmt::Display for UnsupportedSyntax {
           "tokens starting with {character:?} are not supported yet"
         )
       }
-      Self::NumericLiteral => f.write_str("BigInt literals are not supported yet"),
       Self::LeadingZeroLiteral => {
         f.write_str("leading-zero numeric literals are not supported yet")
       }

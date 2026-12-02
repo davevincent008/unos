@@ -1,6 +1,6 @@
 //! 数字字面量的取值（ES2026 §12.9.3.3 Static Semantics: MV）。
 //!
-//! Lexer 已经验证了语法，这里只把原文换算成 `f64`。BigInt 在 lexer 中报未支持，不会到达这里。
+//! Lexer 已经验证了语法，这里只把原文换算成 `f64`。BigInt 以文本保存（见 `Parser::bigint_literal`），不经过这里。
 
 /// 换算 lexer 已验证的数字字面量原文。
 ///

@@ -45,6 +45,9 @@ pub enum TokenKind {
   PrivateName,
   String,
   Number,
+  /// BigInt 字面量（ES2026 §12.9.3 NumericLiteral :: … BigIntLiteralSuffix），Span 包括 `n`；
+  /// 对应 tsc 的 `KindBigIntLiteral`。
+  BigInt,
   /// `/body/flags`（ES2026 §12.9.5）。lexer 只扫描出 `/` 或 `/=`，由 parser 在表达式开头调用
   /// `Lexer::rescan` 得到，对应 tsc scanner.go 的 `ReScanSlashToken`。
   RegExp,
@@ -165,6 +168,7 @@ impl fmt::Display for TokenKind {
       Self::PrivateName => "private name",
       Self::String => "string literal",
       Self::Number => "numeric literal",
+      Self::BigInt => "bigint literal",
       Self::RegExp => "regular expression literal",
       Self::NoSubstitutionTemplate | Self::TemplateHead => "template literal",
       Self::TemplateMiddle | Self::TemplateTail => "template continuation",

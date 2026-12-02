@@ -198,6 +198,10 @@ pub enum ParseErrorKind {
   DuplicateObjectAccessor,
   /// TypeScript：对象字面量中同名的访问器与属性或方法（同一函数的 TS1119）；位置是后一个名称。
   ObjectPropertyAndAccessor,
+  /// TypeScript：对象字面量中 `key: value` 属性的名称是 BigInt 字面量，例如 `({ 1n: a })`，
+  /// 对象字面量成为解构赋值模式时同样适用（tsc `checkGrammarObjectLiteralExpression` 的 TS1539）；
+  /// 位置是属性名。方法、访问器与 class 成员的 BigInt 名称合法。
+  BigIntPropertyName,
   /// 解构赋值模式中的目标不能被赋值，例如 `[a + b] = c`、`[f()] = c`、`({ a() {} } = b)`
   /// （ES2026 §13.15.5.1 要求 AssignmentTargetType 为 simple）；位置是该目标的起点。
   InvalidDestructuringTarget,
@@ -452,6 +456,7 @@ impl fmt::Display for ParseErrorKind {
       Self::ObjectPropertyAndAccessor => {
         f.write_str("an object literal cannot have property and accessor with the same name")
       }
+      Self::BigIntPropertyName => f.write_str("a bigint literal cannot be used as a property name"),
       Self::InvalidDestructuringTarget => f.write_str("invalid destructuring assignment target"),
       Self::RestElementNotLast => f.write_str("a rest element must be last"),
       Self::RestElementTrailingComma => {

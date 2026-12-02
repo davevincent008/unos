@@ -78,28 +78,6 @@ fn string_legacy_octal_escape() {
 }
 
 #[test]
-fn bigint_literals() {
-  // ES2026 §12.9.3 BigIntLiteralSuffix: `n` after an integer form. The BigInt value
-  // representation is not decided yet.
-  let prefix = "var x = ";
-  for (literal, suffix) in [
-    ("10n", "n"),
-    ("0n", "n"),
-    ("1_0n", "n"),
-    ("0x1Fn", "n"),
-    ("0o17n", "n"),
-    ("0b10n", "n"),
-  ] {
-    let source = format!("{prefix}{literal};");
-    assert_current_error(
-      &source,
-      prefix.len() + at(literal, suffix),
-      UnsupportedSyntax::NumericLiteral,
-    );
-  }
-}
-
-#[test]
 fn expression_starts() {
   // ES2026 §13.2 PrimaryExpression: `import` starts a valid expression in a Script.
   let prefix = "var a = ";

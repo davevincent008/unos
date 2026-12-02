@@ -604,6 +604,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Ident
       | TokenKind::String
       | TokenKind::Number
+      | TokenKind::BigInt
       | TokenKind::NoSubstitutionTemplate
       | TokenKind::TemplateHead
       | TokenKind::LParen
@@ -1171,6 +1172,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
       TokenKind::String => self.string_literal(),
       TokenKind::Number => self.number_literal(),
+      TokenKind::BigInt => self.bigint_literal(),
       TokenKind::LBracket => self.array_literal(),
       TokenKind::LBrace => self.object_literal(),
       TokenKind::This => {
@@ -1247,6 +1249,32 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       &mut self.scratch.numeric,
     );
     Ok(self.ast.add_node(NodeData::NumberLiteral { value }, span))
+  }
+
+  /// BigInt 字面量，当前 token 是它。值是去掉 `n` 的原文；含数字分隔符时去掉 `_` 写入字符串池。
+  #[inline(always)]
+  pub(in crate::parser) fn bigint_literal(&mut self) -> Result<NodeId, ParseError> {
+    let token = self.state.current_token;
+    let digits = Span {
+      start: token.span.start,
+      end: token.span.end - 1,
+    };
+    let text = if token.contains_escape {
+      let raw = self.ast.source_text(digits);
+      self.ast.intern_with(|pool| {
+        for part in raw.split('_') {
+          pool.push_str(part);
+        }
+      })
+    } else {
+      TextRef::Source(digits)
+    };
+    self.advance()?;
+    Ok(
+      self
+        .ast
+        .add_node(NodeData::BigIntLiteral { text }, token.span),
+    )
   }
 
   /// `(` 或括号内的 `,` 之后是否为带参数属性修饰符的箭头函数参数，如 `(public a) => …`、
