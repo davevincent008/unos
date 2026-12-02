@@ -3,6 +3,7 @@ mod assignments;
 mod await_expression;
 mod booleans;
 mod classes;
+mod comments;
 mod control_flow;
 mod debug_tree;
 mod destructuring;

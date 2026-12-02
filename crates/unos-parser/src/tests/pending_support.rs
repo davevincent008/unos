@@ -126,69 +126,6 @@ fn legacy_leading_zero_literals() {
 }
 
 #[test]
-fn annex_b_html_close_comments() {
-  // ES2026 Annex B.1.1 SingleLineHTMLCloseComment and MultiLineComment HTMLCloseComment.
-  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/comments/single-line-html-close.js
-  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/comments/multi-line-html-close.js
-  for source in [
-    "function f(\n--> c\n){}",
-    "var a\n-->x",
-    "var a = b\r\n  --> x",
-    "var a = 1/*\n*/--> x\n;",
-    "var a\n/* 1 */ /* 2 */-->",
-  ] {
-    assert_current_error(
-      source,
-      at(source, "-->"),
-      UnsupportedSyntax::HtmlLikeComment,
-    );
-  }
-  // Without a preceding line break, `-->` is `--` followed by `>`; relational_and_shift.rs parses it.
-}
-
-#[test]
-fn annex_b_html_open_comments() {
-  // ES2026 Annex B.1.1 SingleLineHTMLOpenComment: `<!--` anywhere in Script code.
-  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/comments/single-line-html-open.js
-  for source in ["var a = 1; <!-- x", "var a = b <!-- c\n;", "<!--\nvar a;"] {
-    assert_current_error(
-      source,
-      at(source, "<!--"),
-      UnsupportedSyntax::HtmlLikeComment,
-    );
-  }
-}
-
-#[test]
-fn html_close_comments_only_in_javascript_scripts() {
-  // ES2026 §12.4 and Annex B.1.1: not available when parsing Module code.
-  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/module-code/comment-single-line-html-close.js
-  // TypeScript main: tsc/internal/scanner/scanner.go (Scan) has no HTML-like comments.
-  let source = "function f(\n--> c\n){}";
-  for (language, source_type) in [
-    (Language::JavaScript, SourceType::Module),
-    (Language::TypeScript, SourceType::Script),
-    (Language::TypeScript, SourceType::Module),
-  ] {
-    let options = ParseOptions {
-      language,
-      source_type,
-      ..ParseOptions::default()
-    };
-    let arena = Bump::new();
-    let error = parse_with_options(source, &arena, options).unwrap_err();
-    assert_eq!(error.offset, at(source, "--"));
-    assert_eq!(
-      error.kind,
-      ParseErrorKind::UnexpectedToken {
-        expected: TokenKind::Ident,
-        found: TokenKind::MinusMinus,
-      }
-    );
-  }
-}
-
-#[test]
 fn typescript_non_null_assertion() {
   // TypeScript main tsc/internal/parser/parser.go (parseMemberExpressionRest):
   // `!` after a member expression on the same line is a NonNullExpression.

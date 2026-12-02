@@ -682,26 +682,26 @@ fn rescans_greater_than_only_across_adjacent_characters() {
 
 #[test]
 fn html_open_comment_is_only_recognized_in_scripts() {
-  use TokenKind::{Bang, Eof, Less, LessLess, MinusMinus};
+  use TokenKind::{Bang, Eof, Ident, Less, LessLess, MinusMinus};
 
   // ES2026 Annex B.1.1 SingleLineHTMLOpenComment：Script 中任意位置的 `<!--`，不要求位于行首。
   // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/comments/single-line-html-open.js
-  for (source, offset) in [("<!--", 0), ("a <!-- b", 2), ("a\n<!--", 2)] {
+  for (source, tokens) in [
+    ("<!--", &[][..]),
+    ("a <!-- b", &[(Ident, false)][..]),
+    ("a\n<!--", &[(Ident, false)][..]),
+    ("a <!-- b\nc", &[(Ident, false), (Ident, true)][..]),
+  ] {
     let mut lexer = Lexer::new(source).with_html_comments(true);
-    let error = loop {
-      match lexer.next() {
-        Ok(_) => {}
-        Err(error) => break error,
-      }
-    };
-    assert_eq!(
-      (error.offset, error.kind),
-      (
-        offset,
-        ParseErrorKind::Unsupported(UnsupportedSyntax::HtmlLikeComment)
-      ),
-      "{source:?}"
-    );
+    for &(kind, line_break_before) in tokens {
+      let token = lexer.next().unwrap();
+      assert_eq!(
+        (token.kind, token.line_break_before),
+        (kind, line_break_before),
+        "{source:?}"
+      );
+    }
+    assert_eq!(lexer.next().unwrap().kind, Eof, "{source:?}");
   }
   // 最长匹配先取 `<<`：`<<!--` 不含注释。Module 和 TypeScript 中 `<!--` 是 `<`、`!`、`--`。
   let mut lexer = Lexer::new("<<!--").with_html_comments(true);

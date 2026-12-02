@@ -12,8 +12,6 @@ pub enum UnsupportedSyntax {
   NumericLiteral,
   /// 以 `0` 开头的多位数字，例如 `0123`、`08`（ES2026 §12.9.3 的遗留形式，严格模式下非法）。
   LeadingZeroLiteral,
-  /// Annex B.1.1 的 HTML 风格注释：Script 中的 `<!--`，以及行首的 `-->`。
-  HtmlLikeComment,
   /// 字符串中表示代理码元的 `\uD800`–`\uDFFF` 转义。
   SurrogateEscape,
   /// 字符串中的 LegacyOctalEscapeSequence 与 NonOctalDecimalEscapeSequence，例如 `\1`、
@@ -96,7 +94,6 @@ impl fmt::Display for UnsupportedSyntax {
       Self::LeadingZeroLiteral => {
         f.write_str("leading-zero numeric literals are not supported yet")
       }
-      Self::HtmlLikeComment => f.write_str("HTML-like comments are not supported yet"),
       Self::SurrogateEscape => f.write_str("surrogate escapes are not supported yet"),
       Self::LegacyOctalEscape(digit) => {
         write!(f, "legacy octal escape \\{digit} is not supported yet")
