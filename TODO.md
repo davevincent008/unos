@@ -65,7 +65,7 @@
 - [x] 正则 pattern 语法与早期错误（ES2026 §22.2.1，含 u/v 模式、命名分组、修饰符与 Annex B.1.2；见 `parser/regexp.rs`、`tests/regexp_pattern.rs`）
 - [x] PrivateIdentifier（`#IdentifierName`，含转义与保留字属性名，及 `#constructor` 限制；见“class 语法”第 D 步）
 - [ ] 遗留八进制形式（ES2026 正文，非 Annex B）：§12.9.3 `LegacyOctalIntegerLiteral`、`NonOctalDecimalIntegerLiteral`（`00`/`0123`/`08`），§12.9.4 `LegacyOctalEscapeSequence`、`NonOctalDecimalEscapeSequence`（`\1`、`\00`、`\8`/`\9`）；严格模式按 §12.9.3.1、§12.9.4.1 早期错误拒绝，模板中一律不是合法转义
-- [ ] Annex B.1.1 HTML 风格注释：Script 中的 `<!--` 与行首 `-->`（目前报 `Unsupported(HtmlLikeComment)`）
+- [x] Annex B.1.1 HTML 风格注释：Script 中的 `<!--` 与行首 `-->`，含源码起点的 `-->`（见 `tests/comments.rs`）
 - [ ] JSX 词法模式：`JsxText`、含连字符的 JSX 标识符、允许换行且不解析 `\` 转义的 JSX 属性字符串、HTML/XML 实体
 
 ## P3 JavaScript 表达式
@@ -123,7 +123,7 @@
 ## P7 验收与性能基线
 
 - [x] Test262 运行器（`crates/unos/examples/test262.rs`）：解析 frontmatter（`flags`、`negative.phase: parse`、`features` 过滤），按 ES2026 与 `is_syntax_error()` 严格统计通过率，按目录、feature、模式与失败原因汇总；panic 或超时以非零状态退出
-- [ ] 修复 Test262 暴露的误判：async 箭头参数中嵌套箭头的 `await`（`language/expressions/async-arrow-function/await-as-param-*-nested-arrow-parameter-position.js`、`early-errors-arrow-await-in-formals-default.js` 被误收；已修复），首行 `-->` HTML 风格注释（`annexB/language/comments/single-line-html-close-first-line-*.js` 被误拒）
+- [x] 修复 Test262 暴露的误判：async 箭头参数中嵌套箭头的 `await`（`language/expressions/async-arrow-function/await-as-param-*-nested-arrow-parameter-position.js`、`early-errors-arrow-await-in-formals-default.js` 被误收；已修复），首行 `-->` HTML 风格注释（`annexB/language/comments/single-line-html-close-first-line-*.js` 被误拒；已修复）
 - [ ] Test262 接入 CI：缓存固定提交的检出，跑运行器守住健壮性底线并记录通过率
 - [ ] TS 官方用例运行器（用 Rust，沿用现有 Cargo 工作流）：按 `@filename` 扩展名与 `@` 选项选模式，解析 `.errors.txt` 过滤语法类诊断并统计通过率
 - [ ] JavaScript、TypeScript、JSX/TSX、声明文件四条线各自的规则覆盖率与上游通过率统计，并清空全部 pending 测试

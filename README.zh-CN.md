@@ -104,7 +104,7 @@ GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发�
 | 一元表达式 | 前缀 `+`、`-`、`!`、`~`、`typeof`、`void` 和 `delete`。async 函数、async 箭头函数、async 方法内以及 Module 顶层的 `await expression`；与其他一元运算一样，未加括号的 `await a` 不能作 `**` 的左操作数。TypeScript 的非空断言 `a!` 待支持。 |
 | 更新表达式 | 前置 `++a`、`--a` 和后置 `a++`、`a--` |
 | 赋值、条件与逗号 | `=`，复合赋值 `+=` `-=` `*=` `/=` `%=` `**=` `<<=` `>>=` `>>>=` `&=` `\|=` `^=`，逻辑赋值 `&&=` `\|\|=` `??=`，`a ? b : c`，逗号表达式 `a, b`，以及解构赋值 `[a, b] = c` 与 `({ a, b } = c)`。 |
-| 空白与注释 | ECMAScript 空白和行终止符、`//` 行注释、`/*…*/` 块注释，以及源码起点的 hashbang；token 保留前方换行信息 |
+| 空白与注释 | ECMAScript 空白和行终止符、`//` 行注释、`/*…*/` 块注释，以及源码起点的 hashbang；JavaScript Script 中还有 Annex B 的 HTML 风格注释（任意位置的 `<!--`，行首或源码起点的 `-->`）；token 保留前方换行信息 |
 
 例如，当前 parser 可以解析：
 
@@ -135,11 +135,11 @@ Lexer 会将相邻的 `++`、`--` 识别为完整 token。加上空格后，`+ +
 
 表达式和嵌套语句默认最多嵌套 `DEFAULT_MAX_NESTING_DEPTH`（256）层。最外层表达式算一层，每个括号分组、前置一元或更新运算符的操作数、`**` 的右操作数、计算成员的索引、每个调用实参、每个 `new` 的 callee 和每个模板替换再各加一层；每个块语句、`if`、`while`、`do` 语句以及每个标签也加一层，其中的表达式和语句在这一层上继续累计。后置更新表达式和成员访问、调用链沿用操作数所在的层数。更深的输入返回 `NestingTooDeep`，不会耗尽调用栈；设置 `ParseOptions::max_nesting_depth` 后传给 `parse_with_options` 可调整上限。左结合运算的长链（如 `1 + 2 + 3 + …`）不累计层数，所以 AST 深度不受这个上限约束：长链会形成同样深的左子树，因此调试打印另设 `DEFAULT_TREE_DEPTH`（256）层上限，更深的子树打印为 `…`；Rust 端用 `ast.tree().max_depth(n)`、JavaScript 端用 `node js/read.mjs --max-depth N` 调整层数。调高任何一项上限都需要相应更大的调用栈。
 
-空白与注释保留原始源码的字节位置。LF、CR、LS、PS 均作为行终止符；CRLF 一次消费，但源码范围仍占两个字节。块注释中的换行会计入下一枚 token 的换行标志，包括 EOF。块注释不嵌套。Hashbang 只允许出现在字节位置 0，前方不能有 BOM 或空白。
+空白与注释保留原始源码的字节位置。LF、CR、LS、PS 均作为行终止符；CRLF 一次消费，但源码范围仍占两个字节。块注释中的换行会计入下一枚 token 的换行标志，包括 EOF。块注释不嵌套。Hashbang 只允许出现在字节位置 0，前方不能有 BOM 或空白。JavaScript Script 中，`<!--` 在任意位置开始单行注释；`-->` 与前方换行或源码起点之间只隔着空白和不含换行的块注释时也开始单行注释（ES2026 Annex B.1.1），其他位置的 `-->` 是 `--` 后接 `>`。Module 代码与 TypeScript（同 tsc）都不识别这两种形式。
 
 `var`、`return`、`throw`、`debugger`、`break`、`continue` 和表达式语句末尾的分号可按 ES2026 §12.10 自动插入：下一个 token 位于换行之后、是 `}` 或源码末尾时，语句在最后一个 token 处结束，节点范围不含插入的分号。换行之后的 `(`、`[`、`.` 作为调用或成员访问延续上一行的表达式，后置更新表达式之后除外，它不能再被延续。换行之后已支持的二元、赋值、条件运算符和 `,` 照常接上一行。TypeScript 模式与 tsc 的 `parseRightSideOfDot` 一致：`.` 之后换行、且下一行的属性名后面在同一行紧跟另一个名称时（如 `a.\nb in c`）报错。`return` 与返回值之间不能换行，注释里的换行也算：`return` 后换行时语句不带返回值，下一行开始新的语句。`break`、`continue` 之后的标签位置同样如此。`throw` 之后换行报告 `LineBreakAfterThrow`，因为表达式不能省略。`do … while (…)` 之后的分号总可省略，同一行也是如此，所以 `do ; while (0) x` 是两条语句。TypeScript 模式与 tsc 一致，换行之后的 `as`、`satisfies` 不作为类型断言。插入分号之后，顶层多出的 `}` 报告语法错误。
 
-其他待支持语法包括其余运算符、其余控制流和 Module 语法。语句开头的 `using`、`await using`，以及 TypeScript 的 `type`、`declare`、`namespace`、`module`、`abstract`、`global` 在同一行接名称时开始声明，报告未支持。顶层 `return` 作为语法错误报告 `ReturnOutsideFunction`。Annex B 的 HTML 风格注释（Script 中任意位置的 `<!--` 和行首的 `-->`）报告未支持。当前子集不能作为完整的 JavaScript 合法性验证器使用。
+其他待支持语法包括其余运算符、其余控制流和 Module 语法。语句开头的 `using`、`await using`，以及 TypeScript 的 `type`、`declare`、`namespace`、`module`、`abstract`、`global` 在同一行接名称时开始声明，报告未支持。顶层 `return` 作为语法错误报告 `ReturnOutsideFunction`。当前子集不能作为完整的 JavaScript 合法性验证器使用。
 
 ## 字面量和标识符
 

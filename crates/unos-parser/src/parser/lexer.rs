@@ -154,7 +154,32 @@ impl<'src> Lexer<'src> {
   /// ES2026 Annex B.1.1：Module 没有 HTML 风格注释；tsc 的 scanner 也不识别
   pub(super) fn with_html_comments(mut self, enabled: bool) -> Self {
     self.html_comments = enabled;
+    if enabled {
+      self.skip_html_close_comment_at_start();
+    }
     self
+  }
+
+  /// 源码起点的词法目标是 InputElementHashbangOrRegExp，它也接受 HTMLCloseComment
+  /// （ES2026 Annex B.1.1）：第一个 token 之前只有空白和不含换行的块注释时，`-->` 开始
+  /// 单行注释。前方有换行的情形由 [`Self::next_into`] 处理。
+  ///
+  /// 构造时只做一次，不给每个 token 的分派循环加判断：放进 `next_into` 后本地 `bench_ci`
+  /// 解析 Ir 增加 0.44%。
+  #[cold]
+  fn skip_html_close_comment_at_start(&mut self) {
+    let mut probe = Lexer::new(self.source);
+    let Ok(token) = probe.next() else {
+      return;
+    };
+    let end = token.span.end as usize;
+    if token.kind == TokenKind::MinusMinus
+      && !token.line_break_before
+      && self.source.as_bytes().get(end) == Some(&b'>')
+    {
+      self.cursor = end;
+      self.skip_line_comment();
+    }
   }
 
   fn err(&self, kind: ParseErrorKind) -> ParseError {
@@ -759,12 +784,13 @@ impl<'src> Lexer<'src> {
         b'+' if self.take_ascii(b'=') => TokenKind::PlusEqual,
         b'+' => TokenKind::Plus,
         b'-' if self.take_ascii(b'-') => {
-          // 行首的 `-->` 是注释（ES2026 Annex B.1.1），不是 `--` 和 `>`
-          if line_break_before && self.html_comments && self.peek() == Some('>') {
-            return Err(ParseError {
-              offset: start,
-              kind: ParseErrorKind::Unsupported(UnsupportedSyntax::HtmlLikeComment),
-            });
+          // ES2026 Annex B.1.1 SingleLineHTMLCloseComment：行首的 `-->` 开始单行注释，不是
+          // `--` 和 `>`。前面可以有空白和不含换行的块注释；含换行的块注释也算行首
+          // （MultiLineComment 后的 HTMLCloseComment）。源码起点的情形见
+          // `skip_html_close_comment_at_start`。
+          if line_break_before && self.html_comments && self.peek_byte() == Some(b'>') {
+            self.skip_line_comment();
+            continue;
           }
           TokenKind::MinusMinus
         }
@@ -852,10 +878,8 @@ impl<'src> Lexer<'src> {
         // ES2026 Annex B.1.1 SingleLineHTMLOpenComment：Script 中任意位置的 `<!--` 开始注释。
         // 最长匹配先取 `<<`，所以 `a<<!--b` 是 `<<` 后接 `!`、`--`。
         b'<' if self.html_comments && self.source[self.cursor..].starts_with("!--") => {
-          return Err(ParseError {
-            offset: start,
-            kind: ParseErrorKind::Unsupported(UnsupportedSyntax::HtmlLikeComment),
-          });
+          self.skip_line_comment();
+          continue;
         }
         b'<' => TokenKind::Less,
         // `>=`、`>>` 等由 parser 驱动重新扫描，见 `rescan_greater_than`。
