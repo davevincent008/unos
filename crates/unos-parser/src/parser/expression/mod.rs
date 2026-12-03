@@ -650,7 +650,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         operand = expression;
       }
     }
-    match self.ast.data(operand) {
+    // 可选链按最后一环判断：`delete a?.#x`、`delete a?.b.#x` 对应 OptionalChain 的
+    // `?. PrivateIdentifier`、`OptionalChain . PrivateIdentifier`，`delete a?.#x.y` 不是。
+    // TypeScript 的可选链不含私有名称（TS18030），无需区分。
+    let mut target = self.ast.data(operand);
+    if let NodeData::ChainExpression { expression } = target {
+      target = self.ast.data(expression);
+    }
+    match target {
       NodeData::Identifier { text } => Err(self.restricted_target(
         operand,
         ParseErrorKind::DeleteOfIdentifier {
@@ -851,16 +858,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     loop {
       expression = match self.state.current_token.kind {
         TokenKind::Dot => self.static_member(expression)?,
-        TokenKind::LBracket => self.computed_member(expression)?,
-        TokenKind::LParen => self.call(expression)?,
+        TokenKind::LBracket => self.computed_member(expression, false)?,
+        TokenKind::LParen => self.call(expression, false)?,
         TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead => {
           self.tagged_template(expression)?
         }
-        // 可选链（ES2026 §13.3 OptionalExpression）。必须在这里报告：操作数解析完之后才校验
-        // 更新和赋值目标，否则 TS 的 `++eval?.x` 会先报 TS1100。
-        TokenKind::QuestionDot => {
-          return Err(self.unsupported(UnsupportedSyntax::Operator(TokenKind::QuestionDot)));
-        }
+        // 可选链（ES2026 §13.3 OptionalExpression）：链上其余后缀都由 `optional_chain` 接上，
+        // 之后的 token 不能再延续 LeftHandSideExpression。
+        TokenKind::QuestionDot => return self.optional_chain(expression),
         // TypeScript 的类型实参 `f<T>(x)`、`a<T>`：tsc 在这里试探 `tryParseTypeArgumentsInExpression`。
         // 先判断语言，JavaScript 的 `<` 不做额外工作。
         TokenKind::Less | TokenKind::LessLess
@@ -878,13 +883,91 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
+  /// `OptionalExpression`（ES2026 §13.3）：`object` 之后是 `?.`。在同一层循环里接上 OptionalChain
+  /// 的各环，最后用 ChainExpression 包住整条链。对应 TypeScript main `parser.go` 中
+  /// `parseMemberExpressionRest` 与 `parseCallExpressionRest` 的 `questionDotToken` 分支。
+  ///
+  /// 链在 `?.` 时才进入，不给普通成员链增加分支；不内联，留在 [`Self::left_hand_side_rest`] 之外。
+  #[inline(never)]
+  fn optional_chain(&mut self, mut expression: NodeId) -> Result<NodeId, ParseError> {
+    let start = self.ast.span(expression).start;
+    loop {
+      expression = match self.state.current_token.kind {
+        TokenKind::QuestionDot => self.optional_link(expression)?,
+        TokenKind::Dot => {
+          let dot = self.expect(TokenKind::Dot)?;
+          // tsc 的 TS18030：可选链中的任何一环都不能是私有名称。
+          if self.is_ts() && self.state.current_token.kind == TokenKind::PrivateName {
+            return Err(self.error(ParseErrorKind::PrivateNameInOptionalChain));
+          }
+          self.member_name(expression, dot.end, false)?
+        }
+        TokenKind::LBracket => self.computed_member(expression, false)?,
+        TokenKind::LParen => self.call(expression, false)?,
+        // ES2026 §13.3.1.1：`OptionalChain TemplateLiteral` 是早期错误；模板前有换行同样如此。
+        TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead => {
+          return Err(self.error(ParseErrorKind::OptionalChainTemplate));
+        }
+        TokenKind::Less | TokenKind::LessLess
+          if self.is_ts() && self.may_start_type_arguments_in_expression() =>
+        {
+          return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
+        }
+        TokenKind::Bang if self.is_ts() && !self.state.current_token.line_break_before => {
+          return Err(self.unsupported(UnsupportedSyntax::Operator(TokenKind::Bang)));
+        }
+        _ => break,
+      };
+    }
+    Ok(self.finish(start, NodeData::ChainExpression { expression }))
+  }
+
+  /// OptionalChain 中以 `?.` 开头的一环（ES2026 §13.3）：`?. Arguments`、`?. [ Expression ]`、
+  /// `?. IdentifierName`、`?. PrivateIdentifier`。当前 token 是 `?.`；`?.` 之后紧跟数字时 lexer
+  /// 不产生 `?.`（§12.8 的 `[lookahead ∉ DecimalDigit]`）。
+  fn optional_link(&mut self, object: NodeId) -> Result<NodeId, ParseError> {
+    let question_dot = self.expect(TokenKind::QuestionDot)?;
+    match self.state.current_token.kind {
+      TokenKind::LBracket => self.computed_member(object, true),
+      TokenKind::LParen => self.call(object, true),
+      // ES2026 §13.3.1.1：`?. TemplateLiteral` 是早期错误。
+      TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead => {
+        Err(self.error(ParseErrorKind::OptionalChainTemplate))
+      }
+      // tsc 的 `isStartOfOptionalPropertyOrElementAccessChain` 不认私有名称，`parseCallExpressionRest`
+      // 在 `?.` 之后报 TS1003 Identifier expected。
+      TokenKind::PrivateName if self.is_ts() => {
+        Err(self.error(ParseErrorKind::ExpectedPropertyName))
+      }
+      // `a?.<T>()`：tsc 在 `?.` 之后试探 `tryParseTypeArgumentsInExpression`。
+      TokenKind::Less | TokenKind::LessLess if self.is_ts() => {
+        Err(self.unsupported(UnsupportedSyntax::TypeArguments))
+      }
+      _ => self.member_name(object, question_dot.end, true),
+    }
+  }
+
   /// `object . IdentifierName`。属性名可以是保留字，按解码值比较的规则也不适用（ES2026 §13.3）。
   fn static_member(&mut self, object: NodeId) -> Result<NodeId, ParseError> {
     let dot = self.expect(TokenKind::Dot)?;
+    self.member_name(object, dot.end, false)
+  }
+
+  /// `.` 或 `?.` 之后的 IdentifierName 或 PrivateIdentifier，`dot_end` 是该 token 的终点。
+  ///
+  /// 有了 `static_member` 之外的调用方后不再内联，已有场景的解析 Ir 由 +0.21% 变为 +0.56%
+  /// （相对未支持可选链的基线），因此强制内联。
+  #[inline(always)]
+  fn member_name(
+    &mut self,
+    object: NodeId,
+    dot_end: u32,
+    optional: bool,
+  ) -> Result<NodeId, ParseError> {
     let token = self.state.current_token;
     if !is_name_token(token.kind) {
       if token.kind == TokenKind::PrivateName {
-        return self.private_member(object);
+        return self.private_member(object, optional);
       }
       return Err(self.error(ParseErrorKind::ExpectedPropertyName));
     }
@@ -898,14 +981,18 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         .is_ok_and(|next| is_name_token(next.kind) && !next.line_break_before)
     {
       return Err(ParseError {
-        offset: dot.end as usize,
+        offset: dot_end as usize,
         kind: ParseErrorKind::ExpectedPropertyName,
       });
     }
     let property = self.identifier(NameRole::IdentifierName)?;
     Ok(self.finish(
       self.ast.span(object).start,
-      NodeData::StaticMemberExpression { object, property },
+      NodeData::StaticMemberExpression {
+        object,
+        property,
+        optional,
+      },
     ))
   }
 
@@ -913,7 +1000,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 私有名称。`super.#x` 不是 SuperProperty（§13.3.7 只有 `super . IdentifierName`）；tsc 的
   /// `parseSuperExpression` 接受它，由 checker 报普通诊断，TypeScript 模式接受。
   #[cold]
-  fn private_member(&mut self, object: NodeId) -> Result<NodeId, ParseError> {
+  fn private_member(&mut self, object: NodeId, optional: bool) -> Result<NodeId, ParseError> {
     if !self.is_ts() && matches!(self.ast.data(object), NodeData::Super) {
       return Err(self.error(ParseErrorKind::ExpectedPropertyName));
     }
@@ -921,32 +1008,45 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.reference_private(property, PrivateUse::Member)?;
     Ok(self.finish(
       self.ast.span(object).start,
-      NodeData::StaticMemberExpression { object, property },
+      NodeData::StaticMemberExpression {
+        object,
+        property,
+        optional,
+      },
     ))
   }
 
-  /// `object [ Expression ]`。空的 `a[]` 是语法错误，tsc 报 TS1011
-  /// （`parseElementAccessExpressionRest`）。
-  fn computed_member(&mut self, object: NodeId) -> Result<NodeId, ParseError> {
+  /// `object [ Expression ]`，`optional` 时是 `object ?. [ Expression ]`（当前 token 已是 `[`）。
+  /// 空的 `a[]` 是语法错误，tsc 报 TS1011（`parseElementAccessExpressionRest`）。
+  fn computed_member(&mut self, object: NodeId, optional: bool) -> Result<NodeId, ParseError> {
     self.expect(TokenKind::LBracket)?;
     let property = self.with_in_allowed(Self::expression)?;
     self.expect_after_expression(TokenKind::RBracket)?;
     Ok(self.finish(
       self.ast.span(object).start,
-      NodeData::ComputedMemberExpression { object, property },
+      NodeData::ComputedMemberExpression {
+        object,
+        property,
+        optional,
+      },
     ))
   }
 
   /// `callee Arguments`（ES2026 §13.3 Arguments）：逗号分隔的 AssignmentExpression，允许尾逗号。
   /// 省略的实参（`f(,)`、`f(a,,b)`）报缺少表达式，tsc 由 `checkGrammarForOmittedArgument` 报 TS1135。
-  fn call(&mut self, callee: NodeId) -> Result<NodeId, ParseError> {
+  /// `optional` 时是 `callee ?. Arguments`（当前 token 已是 `(`）。
+  fn call(&mut self, callee: NodeId, optional: bool) -> Result<NodeId, ParseError> {
     self.expect(TokenKind::LParen)?;
     let top = self.scratch.list.len();
     self.with_in_allowed(|parser| parser.call_arguments())?;
     let arguments = self.flush_list(top);
     Ok(self.finish(
       self.ast.span(callee).start,
-      NodeData::CallExpression { callee, arguments },
+      NodeData::CallExpression {
+        callee,
+        arguments,
+        optional,
+      },
     ))
   }
 
@@ -1022,7 +1122,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     loop {
       expression = match self.state.current_token.kind {
         TokenKind::Dot => self.static_member(expression)?,
-        TokenKind::LBracket => self.computed_member(expression)?,
+        TokenKind::LBracket => self.computed_member(expression, false)?,
         // `new tag`x``：MemberExpression TemplateLiteral（ES2026 §13.3）。
         TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead => {
           self.tagged_template(expression)?

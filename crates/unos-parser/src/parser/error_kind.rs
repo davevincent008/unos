@@ -244,6 +244,13 @@ pub enum ParseErrorKind {
   /// `new` 的 callee 之后紧跟 `?.`，例如 `new a?.b()`（ES2026 §13.3 的文法：OptionalChain 不能
   /// 位于 `new` 的 MemberExpression 中；tsc 的 TS1209）；位置是 `?.`。
   OptionalChainInNewCallee,
+  /// 可选链中的带标签模板，例如 ``a?.`x` ``、``a?.b`x` ``（ES2026 §13.3.1.1 的 OptionalChain 早期
+  /// 错误，模板前有换行也不插入分号；tsc grammarchecks.go `checkGrammarTaggedTemplateChain` 的
+  /// TS1358）；位置是模板开头。
+  OptionalChainTemplate,
+  /// TypeScript：可选链中的私有名称，例如 `a?.b.#x`（parser.go `parsePropertyAccessExpressionRest`
+  /// 的 TS18030）；位置是私有名称。ES2026 §13.3 允许 `?. PrivateIdentifier`，JavaScript 模式接受。
+  PrivateNameInOptionalChain,
   /// class 体中有多个 constructor（ES2026 §15.7.1 PrototypePropertyNameList 中的
   /// `"constructor"` 不能多于一个）。tsc 的 TS2392 来自 checker 的普通诊断，TypeScript 模式接受。
   DuplicateConstructor,
@@ -304,7 +311,7 @@ impl ParseErrorKind {
   ///
   /// let arena = Bump::new();
   /// // 合法但尚未支持的语法
-  /// assert!(!parse("var a = b?.c;", &arena).unwrap_err().kind.is_syntax_error());
+  /// assert!(!parse("var a = import(\"m\");", &arena).unwrap_err().kind.is_syntax_error());
   /// // 确定非法的输入
   /// assert!(parse("var a = ;", &arena).unwrap_err().kind.is_syntax_error());
   /// ```
@@ -495,6 +502,12 @@ impl fmt::Display for ParseErrorKind {
       }
       Self::OptionalChainInNewCallee => {
         f.write_str("an optional chain cannot follow the callee of a new expression")
+      }
+      Self::OptionalChainTemplate => {
+        f.write_str("tagged template expressions are not permitted in an optional chain")
+      }
+      Self::PrivateNameInOptionalChain => {
+        f.write_str("an optional chain cannot contain private identifiers")
       }
       Self::DuplicateConstructor => f.write_str("a class may only have one constructor"),
       Self::InvalidConstructor => f.write_str(

@@ -406,9 +406,9 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         }
       }
       InterfaceDeclaration { name, .. } => self.name(name, Role::Type),
-      ExpressionStatement { expression } | ParenthesizedExpression { expression } => {
-        self.node(expression)
-      }
+      ExpressionStatement { expression }
+      | ParenthesizedExpression { expression }
+      | ChainExpression { expression } => self.node(expression),
       ReturnStatement { argument } | YieldExpression { argument, .. } => self.optional(argument),
       UnaryExpression { argument, .. }
       | UpdateExpression { argument, .. }
@@ -419,12 +419,17 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         self.node(right);
         self.node(left);
       }
-      ComputedMemberExpression { object, property } => {
+      ComputedMemberExpression {
+        object, property, ..
+      } => {
         self.node(property);
         self.node(object);
       }
       StaticMemberExpression { object, .. } => self.node(object),
-      CallExpression { callee, arguments } | NewExpression { callee, arguments } => {
+      CallExpression {
+        callee, arguments, ..
+      }
+      | NewExpression { callee, arguments } => {
         self.list(arguments, Role::Use);
         self.node(callee);
       }

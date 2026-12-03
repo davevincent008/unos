@@ -85,20 +85,25 @@ macro_rules! for_each_node {
         binding: NodeId,
         initializer: Option<NodeId>,
       },
-      /// `object.property`；`property` 是按 IdentifierName 解析的 `Identifier`，可以是保留字。
+      /// `object.property` 或 `object?.property`；`property` 是按 IdentifierName 解析的
+      /// `Identifier`（可以是保留字），或 PrivateIdentifier。`optional` 表示这一环以 `?.` 开头，
+      /// 此时节点位于 ChainExpression 之内。
       StaticMemberExpression = 18 {
         object: NodeId,
         property: NodeId,
+        optional: bool,
       },
-      /// `object[property]`
+      /// `object[property]` 或 `object?.[property]`，`optional` 同 StaticMemberExpression。
       ComputedMemberExpression = 19 {
         object: NodeId,
         property: NodeId,
+        optional: bool,
       },
-      /// `callee(arguments)`
+      /// `callee(arguments)` 或 `callee?.(arguments)`，`optional` 同 StaticMemberExpression。
       CallExpression = 20 {
         callee: NodeId,
         arguments: NodeRange,
+        optional: bool,
       },
       /// `expression;`，也表示序言指令中的指令（ES2026 §11.2.1、§14.5）。
       ExpressionStatement = 21 {
@@ -375,6 +380,12 @@ macro_rules! for_each_node {
       /// 可直接交给 JS 的 `BigInt()` 取值；含分隔符时位于字符串池，否则引用源码。Span 包括 `n`。
       BigIntLiteral = 70 {
         text: TextRef,
+      },
+      /// 一条完整的可选链（ES2026 §13.3 OptionalExpression）。`expression` 是链中最后一环：
+      /// StaticMemberExpression、ComputedMemberExpression 或 CallExpression，其中至少一环
+      /// `optional` 为真。链在括号或运算符处结束：`(a?.b).c` 中 ChainExpression 只包住 `a?.b`。
+      ChainExpression = 71 {
+        expression: NodeId,
       },
     }
   };

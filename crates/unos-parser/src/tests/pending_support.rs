@@ -95,18 +95,6 @@ fn typescript_non_null_assertion() {
 }
 
 #[test]
-fn optional_chains_next_to_member_access() {
-  // ES2026 §13.3 OptionalExpression. It must still be reported as unsupported rather than as a
-  // syntax error. Private names are covered by the `private_names` module.
-  let source = "var a = b?.c;";
-  assert_current_error(
-    source,
-    at(source, "?."),
-    UnsupportedSyntax::Operator(TokenKind::QuestionDot),
-  );
-}
-
-#[test]
 fn statement_forms_next_to_expression_statements() {
   // Valid statements that share a prefix with an expression statement. Nested and block-level
   // function declarations are supported, see `nested_functions`.

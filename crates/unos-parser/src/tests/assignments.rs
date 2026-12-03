@@ -519,28 +519,6 @@ fn arrow_and_function_expressions_in_assignment_positions() {
 }
 
 #[test]
-fn optional_chaining_is_pending() {
-  // ES2026 §13.3 OptionalExpression。`?.` 在成员访问循环中报告：TS 的 `++eval?.x` 若等到
-  // 操作数解析完再校验，会先报 TS1100。
-  for language in BOTH {
-    for source in [
-      "x = a?.b;",
-      "a?.b = 1;",
-      "x = a.b?.(c);",
-      "x = ++eval?.x;",
-      "a?.[0];",
-    ] {
-      assert_unsupported(
-        source,
-        at(source, "?."),
-        UnsupportedSyntax::Operator(TokenKind::QuestionDot),
-        options(language),
-      );
-    }
-  }
-}
-
-#[test]
 fn typescript_optional_parameters_are_pending() {
   // parser.go 的 `isParenthesizedArrowFunctionExpressionWorker`：`(a?:`、`(a?,`、`(a?=`、`(a?)`
   // 一定是箭头函数；`parseParameterEx` 读取可选参数的 `?`，`parsePropertyOrMethodSignature`

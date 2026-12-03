@@ -167,9 +167,9 @@ const LAYOUT = Object.freeze({
     15: ["KeywordType", ["kind", "KeywordTypeKind"]],
     16: ["UpdateExpression", ["argument", "node"], ["operator", "UpdateOp"]],
     17: ["VariableDeclarator", ["binding", "node"], ["initializer", "node?"]],
-    18: ["StaticMemberExpression", ["object", "node"], ["property", "node"]],
-    19: ["ComputedMemberExpression", ["object", "node"], ["property", "node"]],
-    20: ["CallExpression", ["callee", "node"], ["arguments", "list"]],
+    18: ["StaticMemberExpression", ["object", "node"], ["property", "node"], ["optional", "bool"]],
+    19: ["ComputedMemberExpression", ["object", "node"], ["property", "node"], ["optional", "bool"]],
+    20: ["CallExpression", ["callee", "node"], ["arguments", "list"], ["optional", "bool"]],
     21: ["ExpressionStatement", ["expression", "node"]],
     22: ["EmptyStatement"],
     23: ["BlockStatement", ["body", "list"]],
@@ -220,6 +220,7 @@ const LAYOUT = Object.freeze({
     68: ["TaggedTemplateExpression", ["tag", "node"], ["quasi", "node"]],
     69: ["RegExpLiteral", ["pattern", "text"], ["flags", "RegExpFlags"]],
     70: ["BigIntLiteral", ["text", "text"]],
+    71: ["ChainExpression", ["expression", "node"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

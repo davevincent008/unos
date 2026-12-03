@@ -262,6 +262,12 @@ pub fn build_workloads() -> Vec<Workload> {
       source: "var a = b.c[d](e, f.g);\n".repeat(20_000),
       options: javascript,
     },
+    // 可选链的三种开头与链内普通后缀；与 members-js 对照。
+    Workload {
+      name: "optional-chains-js",
+      source: "var a = b?.c.d?.[e]?.(f, g?.h);\n".repeat(20_000),
+      options: javascript,
+    },
     Workload {
       name: "params-mjs",
       source: many_parameters,

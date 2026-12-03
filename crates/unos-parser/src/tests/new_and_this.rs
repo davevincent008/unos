@@ -114,12 +114,10 @@ fn new_errors() {
     0,
     ParseErrorKind::InvalidAssignmentTarget,
   );
-  // 可选链在实参之后合法，尚未支持。
-  assert_error_with_options(
+  // 可选链在实参之后合法：OptionalExpression 的左侧是 MemberExpression `new a()`。
+  assert_shapes_with_options(
+    &[("new a()?.b", "(chain (?. (new a) b))")],
     ParseOptions::default(),
-    "new a()?.b;",
-    7,
-    ParseErrorKind::Unsupported(UnsupportedSyntax::Operator(crate::TokenKind::QuestionDot)),
   );
   // TypeScript 的类型实参 `new A<T>()` 尚未支持。
   assert_error_with_options(

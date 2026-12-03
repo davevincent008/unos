@@ -315,7 +315,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let arguments = self.flush_list(top);
     let call = self.finish(
       callee_span.start,
-      NodeData::CallExpression { callee, arguments },
+      NodeData::CallExpression {
+        callee,
+        arguments,
+        optional: false,
+      },
     );
     Ok(Operand::Expression(self.postfix(call)?))
   }

@@ -53,14 +53,38 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
     NodeData::ParenthesizedExpression { expression } => {
       format!("(group {})", shape(ast, expression))
     }
-    NodeData::StaticMemberExpression { object, property } => {
-      format!("(. {} {})", shape(ast, object), shape(ast, property))
-    }
-    NodeData::ComputedMemberExpression { object, property } => {
-      format!("([] {} {})", shape(ast, object), shape(ast, property))
-    }
-    NodeData::CallExpression { callee, arguments } => {
-      let mut text = format!("(call {}", shape(ast, callee));
+    // 可选的一环在运算符前加 `?`：`(?. a b)`、`(?[] a b)`、`(?call f x)`。
+    NodeData::StaticMemberExpression {
+      object,
+      property,
+      optional,
+    } => format!(
+      "({}. {} {})",
+      if optional { "?" } else { "" },
+      shape(ast, object),
+      shape(ast, property)
+    ),
+    NodeData::ComputedMemberExpression {
+      object,
+      property,
+      optional,
+    } => format!(
+      "({}[] {} {})",
+      if optional { "?" } else { "" },
+      shape(ast, object),
+      shape(ast, property)
+    ),
+    NodeData::ChainExpression { expression } => format!("(chain {})", shape(ast, expression)),
+    NodeData::CallExpression {
+      callee,
+      arguments,
+      optional,
+    } => {
+      let mut text = format!(
+        "({}call {}",
+        if optional { "?" } else { "" },
+        shape(ast, callee)
+      );
       for &argument in ast.children(arguments) {
         text.push(' ');
         text.push_str(&shape(ast, argument));

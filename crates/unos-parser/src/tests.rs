@@ -24,6 +24,7 @@ mod nested_functions;
 mod new_and_this;
 mod nulls;
 mod numbers;
+mod optional_chaining;
 mod pending_support;
 mod private_names;
 mod programs;
