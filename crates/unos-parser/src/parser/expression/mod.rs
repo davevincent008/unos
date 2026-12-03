@@ -1,3 +1,11 @@
+//! 表达式解析。
+//!
+//! 本模块的强制内联都写成 `#[cfg_attr(not(debug_assertions), inline(always))]`：debug 构建也
+//! 执行 `inline(always)`，被内联函数中各分支的临时变量会并入调用方的栈帧，而 `primary`、
+//! `left_hand_side` 等都在递归路径上。全部内联时，Linux debug 下 300 层模板替换（在默认深度
+//! 上限 256 处报错）需要约 1.9 MiB 栈，Windows 的 2 MiB 测试线程栈因此溢出；只在 release
+//! 内联后降到约 1.4 MiB，release 的代码生成不变。
+
 use super::numeric_literal::numeric_value;
 use super::{
   Context, Language, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
@@ -173,7 +181,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 在多一层嵌套的深度下运行 `parse`。表达式和嵌套语句（块、`if`、循环）共用这一个计数器，
   /// 上限是 [`ParseOptions::max_nesting_depth`](crate::ParseOptions::max_nesting_depth)。
-  #[inline(always)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   pub(super) fn with_nesting_depth(
     &mut self,
     parse: impl FnOnce(&mut Self) -> Result<NodeId, ParseError>,
@@ -519,7 +527,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// LeftHandSideExpression `argument` 之后同一行的后缀 `++`、`--`。
-  #[inline(always)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn postfix_update(&mut self, argument: NodeId) -> Result<NodeId, ParseError> {
     let token = self.state.current_token;
     let operator = match token.kind {
@@ -853,7 +861,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// [`Self::left_hand_side`] 中基本表达式之后的部分。`left_hand_side` 与 [`Self::postfix`]
   /// 共用，强制内联：`left_hand_side` 原本就内联了整个循环，拆出函数后不能多一层调用。
-  #[inline(always)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn left_hand_side_rest(&mut self, mut expression: NodeId) -> Result<NodeId, ParseError> {
     loop {
       expression = match self.state.current_token.kind {
@@ -957,7 +965,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 有了 `static_member` 之外的调用方后不再内联，已有场景的解析 Ir 由 +0.21% 变为 +0.56%
   /// （相对未支持可选链的基线），因此强制内联。
-  #[inline(always)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn member_name(
     &mut self,
     object: NodeId,
@@ -1054,7 +1062,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// [`Self::call`] 与 [`Self::new_expression`] 共用。有了第二个调用方后编译器不再把它内联进
   /// `call`，解析 Ir 多出约 0.2%，因此强制内联。
-  #[inline(always)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn call_arguments(&mut self) -> Result<(), ParseError> {
     while self.state.current_token.kind != TokenKind::RParen {
       let argument = if self.state.current_token.kind == TokenKind::DotDotDot {
@@ -1240,7 +1248,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 原本由编译器内联进 [`Self::left_hand_side`]；[`Self::new_expression`] 成为第二个调用方后
   /// 不再内联，每个操作数多一次调用，解析 Ir 回退约 1.7%，因此强制内联。
-  #[inline(always)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn primary(&mut self) -> Result<NodeId, ParseError> {
     match self.state.current_token.kind {
       // 赋值层的 `(` 由 `arrow` 模块的 `parenthesized_or_arrow` 处理，这里只剩运算符的操作数。
@@ -1317,7 +1325,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 字符串字面量，当前 token 是它。值不含引号，含转义时解码进字符串池。
-  #[inline(always)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   pub(in crate::parser) fn string_literal(&mut self) -> Result<NodeId, ParseError> {
     let token = self.state.current_token;
     let content = Span {
@@ -1354,7 +1362,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 数字字面量，当前 token 是它。
-  #[inline(always)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   pub(in crate::parser) fn number_literal(&mut self) -> Result<NodeId, ParseError> {
     let has_separator = self.state.current_token.contains_escape;
     let span = self.expect(TokenKind::Number)?;
@@ -1374,7 +1382,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// BigInt 字面量，当前 token 是它。值是去掉 `n` 的原文；含数字分隔符时去掉 `_` 写入字符串池。
-  #[inline(always)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   pub(in crate::parser) fn bigint_literal(&mut self) -> Result<NodeId, ParseError> {
     let token = self.state.current_token;
     let digits = Span {

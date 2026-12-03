@@ -930,6 +930,45 @@ fn limits_nesting_depth_instead_of_overflowing_the_stack() {
     .unwrap();
 }
 
+#[test]
+fn every_nesting_form_fits_the_debug_stack_budget() {
+  use crate::DEFAULT_MAX_NESTING_DEPTH;
+
+  // 各种递归形式都要在默认上限处报 NestingTooDeep，而不是先耗尽栈。CI 的 Windows 测试线程栈
+  // 是 2 MiB，debug 栈帧比 Linux 大约 8%：Linux 需要约 1.9 MiB 的 300 层模板替换曾让 Windows
+  // 溢出。这里固定 1.75 MiB，Linux 上先于 Windows 暴露回退。
+  std::thread::Builder::new()
+    .stack_size(7 * 256 * 1024)
+    .spawn(|| {
+      let depth = DEFAULT_MAX_NESTING_DEPTH as usize + 44;
+      let nested = |open: &str, close: &str| {
+        format!("var a = {}x{};", open.repeat(depth), close.repeat(depth))
+      };
+      for source in [
+        nested("(", ")"),
+        nested("f(", ")"),
+        nested("`${", "}`"),
+        nested("[", "]"),
+        nested("{ a: ", " }"),
+        nested("a[", "]"),
+        nested("x => ", ""),
+        format!("var a = {}x;", "!".repeat(depth)),
+        format!("{}{}", "{".repeat(depth), "}".repeat(depth)),
+        format!("{}x;", "if (a) ".repeat(depth)),
+      ] {
+        let error = parse(&source, &Bump::new()).unwrap_err();
+        assert!(
+          matches!(error.kind, ParseErrorKind::NestingTooDeep { .. }),
+          "{}: {error}",
+          &source[..20]
+        );
+      }
+    })
+    .unwrap()
+    .join()
+    .unwrap();
+}
+
 /// `depth` 层括号包住的 `1`
 fn nested_parens(depth: usize) -> String {
   format!("{}1{}", "(".repeat(depth), ")".repeat(depth))
