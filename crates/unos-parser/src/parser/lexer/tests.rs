@@ -2,7 +2,6 @@ use super::{Lexer, TokenKind};
 use crate::ast::Span;
 use crate::parser::{ParseErrorKind, UnsupportedSyntax};
 
-mod pending_support;
 mod rescan;
 mod trivia;
 mod unicode;
@@ -275,6 +274,65 @@ fn rejects_invalid_bigint_literals() {
 }
 
 #[test]
+fn lexes_legacy_leading_zero_literals() {
+  // ES2026 §12.9.3：LegacyOctalIntegerLiteral 到最后一位八进制数字为止，不接小数与指数；含 `8`、`9`
+  // 的 NonOctalDecimalIntegerLiteral 属于 DecimalIntegerLiteral，可以接小数与指数（其中可以有分隔
+  // 符，`contains_escape` 为真）。严格性由 parser 判定，lexer 一律切分（tsc `scanNumber` 相同）。
+  for (source, end, separator) in [
+    ("00", 2, false),
+    ("0123", 4, false),
+    (" 0123", 5, false),
+    ("08", 2, false),
+    ("0189", 4, false),
+    ("08.5", 4, false),
+    ("09e+1", 5, false),
+    ("08.", 3, false),
+    ("08.1_2", 6, true),
+  ] {
+    let mut lexer = Lexer::new(source);
+    let token = lexer.next().unwrap();
+    assert_eq!(
+      (token.kind, token.span.end, token.contains_escape),
+      (TokenKind::Number, end, separator),
+      "{source:?}"
+    );
+    assert_eq!(lexer.next().unwrap().kind, TokenKind::Eof, "{source:?}");
+  }
+
+  for (source, tokens) in [
+    (
+      "07.5",
+      &[(TokenKind::Number, 0, 2), (TokenKind::Number, 2, 4)][..],
+    ),
+    (
+      "07.x",
+      &[
+        (TokenKind::Number, 0, 2),
+        (TokenKind::Dot, 2, 3),
+        (TokenKind::Ident, 3, 4),
+      ][..],
+    ),
+  ] {
+    let mut lexer = Lexer::new(source);
+    for &(kind, start, end) in tokens {
+      let token = lexer.next().unwrap();
+      assert_eq!(
+        (token.kind, token.span),
+        (kind, Span::new(start, end)),
+        "{source:?}"
+      );
+    }
+  }
+
+  // 八进制形式后的 `8`、`e` 不会让它变成十进制：`07e1` 的 `e` 紧跟数字字面量。
+  for (source, offset) in [("07e1", 2), ("00b0", 2), ("08e", 3)] {
+    let error = Lexer::new(source).next().unwrap_err();
+    assert_eq!(error.offset, offset, "{source:?}");
+    assert!(error.kind.is_syntax_error(), "{source:?}");
+  }
+}
+
+#[test]
 fn lexes_null_tokens() {
   use TokenKind::{Null, Number, Plus};
 
@@ -471,7 +529,7 @@ fn validates_string_escapes_before_returning_the_token() {
     InvalidHexEscape, InvalidUnicodeEscape, ShortUnicodeEscape, UnicodeEscapeOutOfRange,
     Unsupported, UnterminatedEscape,
   };
-  use UnsupportedSyntax::{LegacyOctalEscape, SurrogateEscape};
+  use UnsupportedSyntax::SurrogateEscape;
 
   // Escape errors point at the backslash, except a backslash at EOF, which
   // reports the missing escape character after it.
@@ -495,7 +553,6 @@ fn validates_string_escapes_before_returning_the_token() {
     (r"'\uD800'", 1, Unsupported(SurrogateEscape)),
     // 高代理项后的 `\u` 自身格式错误时，诊断指向第二个反斜杠。
     (r"'\uD83D\u12'", 7, ShortUnicodeEscape),
-    (r"'ab\7'", 3, Unsupported(LegacyOctalEscape('7'))),
     ("'abc\\", 5, UnterminatedEscape),
   ] {
     let error = Lexer::new(source).next().unwrap_err();
@@ -512,6 +569,10 @@ fn validates_string_escapes_before_returning_the_token() {
     ("'a\u{2028}b\u{2029}'", false),
     ("'a\\\r\nb'", true),
     (r"'\u{1F600}'", true),
+    // ES2026 §12.9.4 LegacyOctalEscapeSequence、NonOctalDecimalEscapeSequence 在词法上总是合法，
+    // 严格代码中由 parser 拒绝（见 `tests/legacy_octal.rs`）。
+    (r"'ab\7'", true),
+    (r"'\08\8\9\377'", true),
   ] {
     let mut lexer = Lexer::new(source);
     let token = lexer.next().unwrap();

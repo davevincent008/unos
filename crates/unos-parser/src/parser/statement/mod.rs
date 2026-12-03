@@ -3,7 +3,9 @@ use super::{
   is_name_token,
 };
 use crate::ast::{FunctionFlags, NodeData, NodeId, TextRef, VariableKind};
+use crate::parser::expression::legacy_escape_error;
 use crate::parser::identifier::{Contextual, decoded_name_is};
+use crate::parser::string_literal::first_legacy_escape;
 
 mod declaration;
 mod for_statement;
@@ -87,10 +89,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let mut prologue = (matches!(body_kind, BodyKind::Program | BodyKind::FunctionBody)
       && !self.strict())
       || body_kind == BodyKind::NonSimpleFunctionBody;
+    // 序言中已解析的指令里首个遗留转义（反斜杠位置与数字），见 [`Self::directive`]。
+    let mut legacy_escape = None;
     while !body_kind.at_end(self.state.current_token.kind) {
       let statement = self.statement_list_item(body_kind)?;
       if prologue {
-        prologue = self.directive(statement, body_kind)?;
+        prologue = self.directive(statement, body_kind, &mut legacy_escape)?;
       }
       self.scratch.list.push(statement);
     }
@@ -108,10 +112,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///   [`Self::check_strict_function_head`]。序言中只有字符串，没有其他需要重查的代码；lexer
   ///   不区分严格性，已预读的下一个 token 不受影响。
   /// - 参数列表不是简单参数列表时是语法错误（[`BodyKind::NonSimpleFunctionBody`]）。
+  /// - 序言中在它之前的指令也是严格模式代码（ES2026 §11.2.2），其中的遗留八进制或 `\8`、`\9`
+  ///   转义在当时按非严格规则接受，这里追溯报错（§12.9.4.1；Test262
+  ///   `language/literals/string/legacy-octal-escape-sequence-prologue-strict.js`）。
+  ///   `legacy_escape` 记录序言中已解析指令里的首个这类转义；只有含 `\` 的指令才扫描。
   ///
   /// 返回序言是否继续。切换为严格模式后序言里不再有需要处理的指令，直接结束。
   /// 非严格代码中每个函数体都会对首条语句调用一次，因此不标 `#[cold]`。
-  fn directive(&mut self, statement: NodeId, body_kind: BodyKind) -> Result<bool, ParseError> {
+  fn directive(
+    &mut self,
+    statement: NodeId,
+    body_kind: BodyKind,
+    legacy_escape: &mut Option<(usize, u8)>,
+  ) -> Result<bool, ParseError> {
     let NodeData::ExpressionStatement { expression } = self.ast.data(statement) else {
       return Ok(false);
     };
@@ -120,8 +133,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     let span = self.ast.span(expression);
     let raw = self.ast.source_text(span);
-    if &raw[1..raw.len() - 1] != "use strict" {
+    let content = &raw[1..raw.len() - 1];
+    if content != "use strict" {
+      if legacy_escape.is_none() && content.contains('\\') {
+        *legacy_escape = first_legacy_escape(content)
+          .map(|(backslash, digit)| (span.start as usize + 1 + backslash, digit));
+      }
       return Ok(true);
+    }
+    if let Some((offset, digit)) = *legacy_escape {
+      return Err(legacy_escape_error(offset, digit));
     }
     if body_kind == BodyKind::NonSimpleFunctionBody {
       return Err(ParseError {

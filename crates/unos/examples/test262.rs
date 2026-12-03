@@ -40,8 +40,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 use unos_parser::{
-  Language, ParseError, ParseOptions, SourceType, UnsupportedSyntax, parse_with_options, semantic,
-  syntax,
+  Language, ParseError, ParseOptions, SourceType, parse_with_options, semantic, syntax,
 };
 
 #[path = "test262/meta.rs"]
@@ -415,11 +414,7 @@ fn run_mode(source: &str, mode: Mode, negative: bool, pipeline: Pipeline, arena:
       }
     }
     Ok(Err(error)) => match error.kind {
-      unos_parser::ParseErrorKind::Unsupported(kind) => Outcome::Unsupported(match kind {
-        // 不同的转义数字属于同一项待支持语法，合并计数
-        UnsupportedSyntax::LegacyOctalEscape(_) => "LegacyOctalEscape(..)".to_owned(),
-        kind => format!("{kind:?}"),
-      }),
+      unos_parser::ParseErrorKind::Unsupported(kind) => Outcome::Unsupported(format!("{kind:?}")),
       kind => Outcome::Limit(format!("{kind:?}")),
     },
   }

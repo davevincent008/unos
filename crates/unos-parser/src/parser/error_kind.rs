@@ -63,6 +63,14 @@ pub enum ParseErrorKind {
   /// §13.2.8.1 早期错误；tsc 的 TS1487、TS1488）；位置是反斜杠。带标签的模板中合法，cooked 缺省。
   /// 模板中其余格式错误的 `\x`、`\u` 转义沿用字符串的诊断种类。
   DigitEscapeInTemplate { character: char },
+  /// 严格模式代码中的 LegacyOctalIntegerLiteral 或 NonOctalDecimalIntegerLiteral，例如 `0123`、
+  /// `08`（ES2026 §12.9.3.1；tsc `scanNumber` 的 TS1121、TS1489，TypeScript 恒为严格）；
+  /// 位置是字面量起点。
+  LegacyNumericLiteral,
+  /// 严格模式代码中的 LegacyOctalEscapeSequence 或 NonOctalDecimalEscapeSequence，例如 `\1`、
+  /// `\00`、`\8`（ES2026 §12.9.4.1；tsc `scanEscapeSequence` 的 TS1487、TS1488）；位置是反斜杠，
+  /// `character` 是反斜杠后的数字。也包括后接 `"use strict"` 的序言指令中的这类转义。
+  LegacyEscapeInStrictMode { character: char },
   /// 正则字面量在行终止符或源码末尾之前没有闭合（ES2026 §12.9.5；tsc 的 TS1161）；位置是开头的 `/`。
   UnterminatedRegExp,
   /// 正则 flags 中有 `dgimsuvy` 以外的字符（ES2026 §13.2.7.1 早期错误、§13.2.7.2 IsValidRegularExpressionLiteral；
@@ -345,6 +353,12 @@ impl fmt::Display for ParseErrorKind {
       Self::UnterminatedTemplate => f.write_str("unterminated template literal"),
       Self::DigitEscapeInTemplate { character } => {
         write!(f, "escape sequence `\\{character}` is not allowed in a template literal")
+      }
+      Self::LegacyNumericLiteral => {
+        f.write_str("legacy octal and leading-zero decimal literals are not allowed in strict mode code")
+      }
+      Self::LegacyEscapeInStrictMode { character } => {
+        write!(f, "legacy escape sequence `\\{character}` is not allowed in strict mode code")
       }
       Self::UnterminatedRegExp => f.write_str("unterminated regular expression literal"),
       Self::InvalidRegExpFlag { flag } => write!(f, "unknown regular expression flag {flag:?}"),

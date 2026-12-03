@@ -16,6 +16,7 @@ mod generators;
 mod identifiers;
 mod js_wire;
 mod labels;
+mod legacy_octal;
 mod lexical_declarations;
 mod literals;
 mod members_and_calls;

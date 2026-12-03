@@ -8,13 +8,8 @@ use std::fmt;
 pub enum UnsupportedSyntax {
   /// 以该字符开头的 token 还不能扫描，例如 `...`、`@`、私有名称的 `#`。
   Character(char),
-  /// 以 `0` 开头的多位数字，例如 `0123`、`08`（ES2026 §12.9.3 的遗留形式，严格模式下非法）。
-  LeadingZeroLiteral,
   /// 字符串中表示代理码元的 `\uD800`–`\uDFFF` 转义。
   SurrogateEscape,
-  /// 字符串中的 LegacyOctalEscapeSequence 与 NonOctalDecimalEscapeSequence，例如 `\1`、
-  /// `\00`、`\8`；载荷是反斜杠后的数字。JS 严格代码和 tsc 拒绝，非严格代码合法。
-  LegacyOctalEscape(char),
 
   /// 函数之外尚未支持的语句或声明，例如 `if`、`for`、`class`，以及 TypeScript 的 `type`、
   /// `declare`。块内的语句按所在位置归类。
@@ -88,13 +83,7 @@ impl fmt::Display for UnsupportedSyntax {
           "tokens starting with {character:?} are not supported yet"
         )
       }
-      Self::LeadingZeroLiteral => {
-        f.write_str("leading-zero numeric literals are not supported yet")
-      }
       Self::SurrogateEscape => f.write_str("surrogate escapes are not supported yet"),
-      Self::LegacyOctalEscape(digit) => {
-        write!(f, "legacy octal escape \\{digit} is not supported yet")
-      }
       Self::TopLevelStatement => f.write_str("this top-level statement is not supported yet"),
       Self::Statement => f.write_str("this statement is not supported inside functions yet"),
       Self::CatchParameterVar => {
@@ -179,8 +168,8 @@ mod tests {
         "at byte 7: reserved word 'null' cannot be used as an identifier",
       ),
       (
-        ParseErrorKind::Unsupported(UnsupportedSyntax::LegacyOctalEscape('1')),
-        r"at byte 7: legacy octal escape \1 is not supported yet",
+        ParseErrorKind::LegacyEscapeInStrictMode { character: '1' },
+        r"at byte 7: legacy escape sequence `\1` is not allowed in strict mode code",
       ),
       (
         ParseErrorKind::Unsupported(UnsupportedSyntax::Character('@')),

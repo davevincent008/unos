@@ -406,14 +406,14 @@ impl<'src> Lexer<'src> {
   ///
   /// 调用时游标已越过首字节 `first`：一位十进制数字，或后接十进制数字的 `.`。只在 ASCII
   /// 字节上循环；字面量之后的字符才可能落入 UTF-8 解码（检查是否紧跟 IdentifierStart）。
-  fn scan_number(&mut self, start: usize, first: u8) -> Result<(TokenKind, bool), ParseError> {
+  fn scan_number(&mut self, first: u8) -> Result<(TokenKind, bool), ParseError> {
     let mut has_separator = false;
-    // BigInt 只能是整数形式：`1.5n`、`1e3n` 是语法错误
-    let mut is_integer = true;
+    // 能否接 BigIntLiteralSuffix：只有非遗留形式的整数可以，`1.5n`、`1e3n`、`01n` 是语法错误
+    let mut allows_bigint = true;
 
     match (first, self.peek_byte()) {
       (b'.', _) => {
-        is_integer = false;
+        allows_bigint = false;
         // 调用方保证 `.` 后至少有一位数字
         has_separator |= self.scan_digits(u8::is_ascii_digit, false)?;
         has_separator |= self.scan_exponent()?;
@@ -434,34 +434,37 @@ impl<'src> Lexer<'src> {
         }
         has_separator = self.scan_digits(is_digit, false)?;
       }
-      // LegacyOctalIntegerLiteral、NonOctalDecimalIntegerLiteral（ES2026 §12.9.3，严格模式下按 §12.9.3.1 拒绝）尚未支持。
-      // 两者都不能含数字分隔符或带 BigIntLiteralSuffix：`00_0`、`08_0n`（分隔符处）与 `01n`、`08n`
-      // （`n` 处）无论严格与否都是语法错误；tsc `scanner.go` 的 `scanNumber` 对一切前导零形式报 TS1121
-      // 或 TS1489。
+      // LegacyOctalIntegerLiteral 与 NonOctalDecimalIntegerLiteral（ES2026 §12.9.3）：`0` 后接
+      // 十进制数字。严格代码中的拒绝（§12.9.3.1）由 parser 判定，lexer 不区分严格性。两者都不能含
+      // 数字分隔符或带 BigIntLiteralSuffix：`00_0`、`08_0n`（分隔符处）与 `01n`、`08n`（`n` 处）
+      // 无论严格与否都是语法错误。
+      // - 全是八进制数字时是 LegacyOctalIntegerLiteral，到此结束：`07.5` 是 `07` 后接 `.5`，
+      //   `07.x` 是成员访问。
+      // - 含 `8`、`9` 时是 NonOctalDecimalIntegerLiteral，它属于 DecimalIntegerLiteral，可以接
+      //   小数与指数（`08.5`、`09e1`，其中可以有分隔符），但仍不能带 `n`。
+      // tsc `scanner.go` 的 `scanNumber`（`scanDigits` 的 `isOctal`）切分方式相同。
       (b'0', Some(b'0'..=b'9')) => {
-        let digits_end = self.source.as_bytes()[start + 1..]
-          .iter()
-          .position(|byte| !byte.is_ascii_digit())
-          .map_or(self.source.len(), |len| start + 1 + len);
-        match self.source.as_bytes().get(digits_end) {
-          Some(b'_') => {
-            return Err(number_error(
-              digits_end,
-              ParseErrorKind::InvalidNumericSeparator,
-            ));
-          }
-          Some(b'n') => {
-            return Err(number_error(
-              digits_end,
-              ParseErrorKind::IdentifierStartAfterNumericLiteral,
-            ));
-          }
-          _ => {}
+        let bytes = self.source.as_bytes();
+        let mut octal = true;
+        while let Some(&digit) = bytes.get(self.cursor)
+          && digit.is_ascii_digit()
+        {
+          octal &= digit <= b'7';
+          self.cursor += 1;
         }
-        return Err(number_error(
-          start + 1,
-          ParseErrorKind::Unsupported(UnsupportedSyntax::LeadingZeroLiteral),
-        ));
+        if self.peek_byte() == Some(b'_') {
+          return Err(number_error(
+            self.cursor,
+            ParseErrorKind::InvalidNumericSeparator,
+          ));
+        }
+        allows_bigint = false;
+        if !octal {
+          if self.take_ascii(b'.') {
+            has_separator |= self.scan_digits(u8::is_ascii_digit, false)?;
+          }
+          has_separator |= self.scan_exponent()?;
+        }
       }
       // DecimalIntegerLiteral :: `0` 后不能接分隔符，`0_1` 是语法错误
       (b'0', Some(b'_')) => {
@@ -477,11 +480,11 @@ impl<'src> Lexer<'src> {
         // 数字后的 `.` 属于小数（`1.5`、`1.`、`1.e3`），不是成员访问；`1..x` 是 `1.` 后接 `.x`，
         // 成员访问要写成 `1 .x`。
         if self.take_ascii(b'.') {
-          is_integer = false;
+          allows_bigint = false;
           has_separator |= self.scan_digits(u8::is_ascii_digit, false)?;
         }
         if matches!(self.peek_byte(), Some(b'e' | b'E')) {
-          is_integer = false;
+          allows_bigint = false;
         }
         has_separator |= self.scan_exponent()?;
       }
@@ -489,7 +492,7 @@ impl<'src> Lexer<'src> {
 
     // BigIntLiteralSuffix 只能跟在整数形式之后（ES2026 §12.9.3）；`1.5n`、`1e3n` 中的 `n` 落入
     // 下面的 IdentifierStart 检查。
-    let kind = if is_integer && self.take_ascii(b'n') {
+    let kind = if allows_bigint && self.take_ascii(b'n') {
       TokenKind::BigInt
     } else {
       TokenKind::Number
@@ -789,7 +792,7 @@ impl<'src> Lexer<'src> {
         // `.5` 是小数（ES2026 §12.9.3 DecimalLiteral）；`...` 是展开与剩余元素的标点（§12.8）
         b'.' if self.peek_byte().is_some_and(|byte| byte.is_ascii_digit()) => {
           // 对数字 token，`contains_escape` 表示原文含数字分隔符
-          let (kind, has_separator) = self.scan_number(start, b'.')?;
+          let (kind, has_separator) = self.scan_number(b'.')?;
           contains_escape = has_separator;
           kind
         }
@@ -914,7 +917,7 @@ impl<'src> Lexer<'src> {
         b'>' => TokenKind::Greater,
         b'0'..=b'9' => {
           // 对数字与 BigInt token，`contains_escape` 表示原文含数字分隔符
-          let (kind, has_separator) = self.scan_number(start, byte)?;
+          let (kind, has_separator) = self.scan_number(byte)?;
           contains_escape = has_separator;
           kind
         }

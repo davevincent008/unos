@@ -57,27 +57,6 @@ fn string_lone_surrogate_escape() {
 }
 
 #[test]
-fn string_legacy_octal_escape() {
-  // ES2026 §12.9.4 LegacyOctalEscapeSequence and NonOctalDecimalEscapeSequence are valid
-  // in non-strict code; strict code (§12.9.4.1) and tsc (TS1487, TS1488) reject them.
-  // They wait for the directive prologue.
-  let prefix = "var a = ";
-  for (literal, digit) in [
-    (r"'\1'", '1'),
-    (r"'\00'", '0'),
-    (r"'\08'", '0'),
-    (r"'\8'", '8'),
-  ] {
-    let source = format!("{prefix}{literal};");
-    assert_current_error(
-      &source,
-      prefix.len() + 1,
-      UnsupportedSyntax::LegacyOctalEscape(digit),
-    );
-  }
-}
-
-#[test]
 fn expression_starts() {
   // ES2026 §13.2 PrimaryExpression: `import` starts a valid expression in a Script.
   let prefix = "var a = ";
@@ -86,21 +65,6 @@ fn expression_starts() {
     prefix.len(),
     UnsupportedSyntax::ExpressionStart(TokenKind::Import),
   );
-}
-
-#[test]
-fn legacy_leading_zero_literals() {
-  // ES2026 §12.9.3 LegacyOctalIntegerLiteral / NonOctalDecimalIntegerLiteral: valid only in
-  // non-strict code (§12.9.3.1).
-  // The current JavaScript subset rejects these forms.
-  let prefix = "function f() { return ";
-  for literal in ["00", "0123", "08"] {
-    assert_current_error(
-      &format!("{prefix}{literal}; }}"),
-      prefix.len() + 1,
-      UnsupportedSyntax::LeadingZeroLiteral,
-    );
-  }
 }
 
 #[test]

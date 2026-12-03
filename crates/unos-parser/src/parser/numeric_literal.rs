@@ -18,6 +18,11 @@ pub(super) fn numeric_value(text: &str, has_separator: bool, scratch: &mut Strin
     if let Some(bits) = bits {
       return power_of_two_radix_value(digits, bits);
     }
+    // LegacyOctalIntegerLiteral（ES2026 §12.9.3.3）：`0` 后全是八进制数字，按八进制取值。含 `8`、`9`
+    // 的 NonOctalDecimalIntegerLiteral 按十进制取值，交给下面的 `f64::from_str`（接受前导零）。
+    if prefix.is_ascii_digit() && bytes[1..].iter().all(|byte| matches!(byte, b'0'..=b'7')) {
+      return power_of_two_radix_value(&bytes[1..], 3);
+    }
   }
 
   // Rust 的 `f64::from_str` 接受 `1.`、`.5`、`1e3`、`1E+3`，并按 IEEE 754 正确舍入，
@@ -125,6 +130,25 @@ mod tests {
     assert_eq!(value(&below_tie), f64::MAX);
     let tie = format!("0x{}C{}", "F".repeat(13), "0".repeat(242));
     assert_eq!(value(&tie), f64::INFINITY);
+  }
+
+  #[test]
+  fn legacy_leading_zero_literals() {
+    // ES2026 §12.9.3.3：LegacyOctalIntegerLiteral 按八进制取值，NonOctalDecimalIntegerLiteral 及其
+    // 小数、指数形式按十进制取值。
+    for (text, expected) in [
+      ("00", 0.0),
+      ("07", 7.0),
+      ("0123", 83.0),
+      ("0777", 511.0),
+      ("08", 8.0),
+      ("0129", 129.0),
+      ("08.5", 8.5),
+      ("09e1", 90.0),
+      ("08.1_2", 8.12),
+    ] {
+      assert_eq!(value(text), expected, "{text}");
+    }
   }
 
   #[test]

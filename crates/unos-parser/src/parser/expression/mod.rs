@@ -1226,7 +1226,22 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     };
     let text = if token.contains_escape {
       let raw = self.ast.source_text(content);
-      self.ast.intern_with(|pool| decode_string_into(raw, pool))
+      let mut legacy = None;
+      let text = self
+        .ast
+        .intern_with(|pool| legacy = decode_string_into(raw, pool));
+      // ES2026 §12.9.4.1：严格代码中的 LegacyOctalEscapeSequence 与
+      // NonOctalDecimalEscapeSequence 是语法错误（tsc 的 TS1487、TS1488）。序言指令中出现在
+      // `"use strict"` 之前的由 `Parser::statement_list` 追溯检查。
+      if let Some((backslash, digit)) = legacy
+        && self.strict()
+      {
+        return Err(legacy_escape_error(
+          content.start as usize + backslash,
+          digit,
+        ));
+      }
+      text
     } else {
       TextRef::Source(content)
     };
@@ -1243,6 +1258,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   pub(in crate::parser) fn number_literal(&mut self) -> Result<NodeId, ParseError> {
     let has_separator = self.state.current_token.contains_escape;
     let span = self.expect(TokenKind::Number)?;
+    // ES2026 §12.9.3.1：严格代码中的 LegacyOctalIntegerLiteral 与 NonOctalDecimalIntegerLiteral
+    // 是语法错误（tsc `scanNumber` 的 TS1121、TS1489）。两者都是 `0` 后接十进制数字。
+    if let [b'0', b'0'..=b'9', ..] = self.ast.source_text(span).as_bytes()
+      && self.strict()
+    {
+      return Err(legacy_numeric_error(span.start as usize));
+    }
     let value = numeric_value(
       self.ast.source_text(span),
       has_separator,
@@ -1315,5 +1337,25 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       expected,
       found: self.state.current_token.kind,
     })
+  }
+}
+
+/// 严格代码中的遗留数字字面量，见 [`ParseErrorKind::LegacyNumericLiteral`]。
+#[cold]
+fn legacy_numeric_error(offset: usize) -> ParseError {
+  ParseError {
+    offset,
+    kind: ParseErrorKind::LegacyNumericLiteral,
+  }
+}
+
+/// 严格代码中的遗留转义，见 [`ParseErrorKind::LegacyEscapeInStrictMode`]。
+#[cold]
+pub(in crate::parser) fn legacy_escape_error(offset: usize, digit: u8) -> ParseError {
+  ParseError {
+    offset,
+    kind: ParseErrorKind::LegacyEscapeInStrictMode {
+      character: char::from(digit),
+    },
   }
 }
