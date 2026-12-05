@@ -234,6 +234,10 @@ fn scope_rules_covers_every_scope_diagnostic() {
     "import a from 'm'; let a;",
     "import { a, a } from 'm';",
     "import * as a from 'm'; { var a; }",
+    "export var a; export { a };",
+    "export default 1; export default class {}",
+    "export { a };",
+    "{ let a; } export { a as b };",
   ];
   let mut reported = 0;
   for source_type in [SourceType::Script, SourceType::Module] {
@@ -249,6 +253,8 @@ fn scope_rules_covers_every_scope_diagnostic() {
       if !matches!(
         error.kind,
         crate::ParseErrorKind::Redeclaration { .. }
+          | crate::ParseErrorKind::DuplicateExport { .. }
+          | crate::ParseErrorKind::UndeclaredExport { .. }
           | crate::ParseErrorKind::Unsupported(crate::UnsupportedSyntax::CatchParameterVar)
       ) {
         continue;

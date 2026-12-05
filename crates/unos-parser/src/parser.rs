@@ -1,6 +1,7 @@
 mod class;
 mod error;
 mod error_kind;
+mod exports;
 mod expression;
 mod function;
 mod identifier;
@@ -489,7 +490,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     let top = self.scratch.list.len();
     let scope = self.enter_scope();
     self.statement_list(BodyKind::Program)?;
-    self.exit_function_scope(scope)?;
+    self.exit_module_scope(scope, top)?;
     let range = self.flush_list(top);
     let root = self.ast.add_node(
       NodeData::Program { statements: range },

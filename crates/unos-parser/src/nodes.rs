@@ -26,9 +26,10 @@ macro_rules! for_each_node {
         statements: NodeRange,
       },
       /// `function name (parameters) { body }`（ES2026 §15.2 FunctionDeclaration，§15.5、§15.6
-      /// generator 声明，§15.8 AsyncFunctionDeclaration）。`body` 是函数体的语句列表。
+      /// generator 声明，§15.8 AsyncFunctionDeclaration）。`body` 是函数体的语句列表。`name` 只在
+      /// `export default function () {}` 中省略（§16.2.3 `HoistableDeclaration[+Default]`）。
       FunctionDeclaration = 2 {
-        name: NodeId,
+        name: Option<NodeId>,
         parameters: NodeRange,
         body: NodeRange,
         flags: FunctionFlags,
@@ -309,9 +310,10 @@ macro_rules! for_each_node {
         delegate: bool,
       },
       /// `class name extends super_class { body }`（ES2026 §15.7 ClassDeclaration）。`body` 是按
-      /// 源码顺序排列的 MethodDefinition 与 PropertyDefinition 节点，`;` 元素不进入 AST。
+      /// 源码顺序排列的 MethodDefinition 与 PropertyDefinition 节点，`;` 元素不进入 AST。`name` 只在
+      /// `export default class {}` 中省略（§16.2.3 `ClassDeclaration[+Default]`）。
       ClassDeclaration = 59 {
-        name: NodeId,
+        name: Option<NodeId>,
         super_class: Option<NodeId>,
         body: NodeRange,
       },
@@ -430,6 +432,37 @@ macro_rules! for_each_node {
       ImportAttribute = 79 {
         key: NodeId,
         value: NodeId,
+      },
+      /// `export declaration`、`export { specifiers };` 或 `export { specifiers } from source with
+      /// attributes;`（ES2026 §16.2.3 ExportDeclaration）。有 `declaration`（VariableDeclaration、
+      /// FunctionDeclaration、ClassDeclaration，TypeScript 中还有 InterfaceDeclaration）时
+      /// `specifiers` 为空、没有 `source`；否则 `specifiers` 是 ExportSpecifier 节点，`source` 是
+      /// StringLiteral，`attributes` 是 WithClause，只在有 `source` 时出现。
+      ExportNamedDeclaration = 80 {
+        declaration: Option<NodeId>,
+        specifiers: NodeRange,
+        source: Option<NodeId>,
+        attributes: Option<NodeId>,
+      },
+      /// `export default declaration`（ES2026 §16.2.3）：`declaration` 是 FunctionDeclaration、
+      /// ClassDeclaration（两者的名称可以省略），或 AssignmentExpression。
+      ExportDefaultDeclaration = 81 {
+        declaration: NodeId,
+      },
+      /// `export * from source` 或 `export * as exported from source`，后接可选的 WithClause
+      /// （ES2026 §16.2.3 ExportFromClause）。`exported` 是按 IdentifierName 解析的 Identifier 或
+      /// StringLiteral。
+      ExportAllDeclaration = 82 {
+        exported: Option<NodeId>,
+        source: NodeId,
+        attributes: Option<NodeId>,
+      },
+      /// `{ local as exported }` 中的一项（ES2026 §16.2.3 ExportSpecifier）。两者都是按
+      /// IdentifierName 解析的 Identifier 或 StringLiteral（ModuleExportName）；省略 `as` 时是同一个
+      /// 节点。没有 `from` 时 `local` 引用模块中的绑定，只能是 Identifier。
+      ExportSpecifier = 83 {
+        local: NodeId,
+        exported: NodeId,
       },
     }
   };

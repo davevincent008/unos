@@ -150,11 +150,20 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
     let frame = self.scopes.pop().expect("each scope has an enter event");
     if CHECK {
       match frame.kind {
-        ScopeKind::Program | ScopeKind::Function | ScopeKind::Arrow | ScopeKind::StaticBlock => {
-          self
-            .declarations
-            .exit_function_scope(self.ast, frame.mark)?
+        // 顶层的导出检查与 parser 共用同一函数，见 `Declarations::exit_module_scope`。
+        ScopeKind::Program => {
+          let NodeData::Program { statements } = self.ast.data(self.ast.root()) else {
+            unreachable!("the root is a Program")
+          };
+          self.declarations.exit_module_scope(
+            self.ast,
+            frame.mark,
+            self.ast.children(statements),
+          )?
         }
+        ScopeKind::Function | ScopeKind::Arrow | ScopeKind::StaticBlock => self
+          .declarations
+          .exit_function_scope(self.ast, frame.mark)?,
         ScopeKind::Block | ScopeKind::For | ScopeKind::Switch | ScopeKind::Catch => {
           if let Some(param) = frame.catch_name {
             self
@@ -261,7 +270,9 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         body,
         flags,
       } => {
-        self.name(name, self.function_role(flags));
+        if let Some(name) = name {
+          self.name(name, self.function_role(flags));
+        }
         self.function(id, ScopeKind::Function, parameters, Body::Statements(body));
       }
       FunctionExpression {
@@ -377,7 +388,9 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         super_class,
         body,
       } => {
-        self.name(name, Role::Lexical);
+        if let Some(name) = name {
+          self.name(name, Role::Lexical);
+        }
         self.class(id, None, super_class, body);
       }
       ClassExpression {
@@ -411,6 +424,36 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       ImportSpecifier { local, .. }
       | ImportDefaultSpecifier { local }
       | ImportNamespaceSpecifier { local } => self.name(local, Role::Lexical),
+      // 导出名不是引用；没有 `from` 时 ExportSpecifier 的本地名引用模块中的绑定。
+      ExportNamedDeclaration {
+        declaration,
+        specifiers,
+        source,
+        ..
+      } => {
+        if CHECK {
+          self.declarations.note_export();
+        }
+        self.optional(declaration);
+        if source.is_none() {
+          for &specifier in self.ast.children(specifiers).iter().rev() {
+            if let ExportSpecifier { local, .. } = self.ast.data(specifier) {
+              self.node(local);
+            }
+          }
+        }
+      }
+      ExportDefaultDeclaration { declaration } => {
+        if CHECK {
+          self.declarations.note_export();
+        }
+        self.node(declaration);
+      }
+      ExportAllDeclaration { .. } => {
+        if CHECK {
+          self.declarations.note_export();
+        }
+      }
       ExpressionStatement { expression }
       | ParenthesizedExpression { expression }
       | ChainExpression { expression } => self.node(expression),
@@ -514,6 +557,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       | ImportMeta
       | WithClause { .. }
       | ImportAttribute { .. }
+      | ExportSpecifier { .. }
       | KeywordType { .. }
       | PropertySignature { .. }
       | Elision

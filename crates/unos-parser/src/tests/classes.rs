@@ -79,7 +79,7 @@ fn class_declarations() {
       panic!("expected two statements");
     };
     let NodeData::ClassDeclaration {
-      name,
+      name: Some(name),
       super_class: Some(super_class),
       body,
     } = ast.data(*first)

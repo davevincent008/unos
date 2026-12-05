@@ -203,14 +203,31 @@ macro_rules! define_tree_fmt {
       span: std::ops::Range<u32>,
       remaining_depth: u32,
     ) -> fmt::Result {
-      // 不写 `_ =>`：清单里的每种节点都由这里生成一个分支
+      // 不写 `_ =>`：清单里的每种节点都由这里生成一个分支。每个分支的临时值放在各自函数的栈帧
+      // 里：debug 构建不复用各分支的栈槽，全部写在 `fmt_node` 中时它的栈帧随节点种数增长，深层
+      // 递归（见 `max_depth` 的测试）会溢出测试线程的栈。
       match data {
         $(
-          NodeData::$name $({ $($field),* })? => f
-            .debug_struct(stringify!($name))
-            .field("span", &span)
-            $($(.field(stringify!($field), &TreeField::view($field, ast, remaining_depth)))*)?
-            .finish(),
+          NodeData::$name { .. } => {
+            #[inline(never)]
+            fn fmt_fields(
+              f: &mut fmt::Formatter<'_>,
+              ast: &Ast<'_, '_>,
+              data: NodeData,
+              span: std::ops::Range<u32>,
+              remaining_depth: u32,
+            ) -> fmt::Result {
+              let NodeData::$name $({ $($field),* })? = data else {
+                unreachable!("dispatched on the node kind")
+              };
+              let _ = (ast, remaining_depth);
+              f.debug_struct(stringify!($name))
+                .field("span", &span)
+                $($(.field(stringify!($field), &TreeField::view($field, ast, remaining_depth)))*)?
+                .finish()
+            }
+            fmt_fields(f, ast, data, span, remaining_depth)
+          }
         )*
       }
     }

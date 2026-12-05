@@ -8,6 +8,7 @@ use crate::parser::identifier::{Contextual, decoded_name_is};
 use crate::parser::string_literal::first_legacy_escape;
 
 mod declaration;
+mod export;
 mod for_statement;
 mod labelled;
 mod module;
@@ -166,7 +167,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       // 函数声明可以出现在任何语句列表中，名称按所在位置声明，见 [`Self::function_declaration`]。
       TokenKind::Function => {
         let start = self.state.current_token.span.start;
-        self.function_declaration(start, FunctionFlags::NONE, body_kind)
+        self.function_declaration(start, FunctionFlags::NONE, body_kind, false)
       }
       TokenKind::Ident => self.identifier_statement(Some(body_kind), StatementPosition::ListItem),
       TokenKind::Eof
@@ -196,6 +197,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       // 顶层的 import 声明（ES2026 §16.2 ModuleItem）；`import(…)`、`import.meta` 开始表达式语句，
       // 其他位置的 import 声明由 [`Self::statement`] 报错。
       TokenKind::Import if body_kind == BodyKind::Program => self.top_level_import(),
+      TokenKind::Export if body_kind == BodyKind::Program => self.export_declaration(),
       _ => self.statement(StatementPosition::ListItem),
     }
   }
@@ -247,7 +249,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       // 其余是顶层之外的 import 声明。
       TokenKind::Import if self.at_import_expression()? => self.expression_statement(position),
       TokenKind::Import => Err(self.module_declaration_not_at_top_level()),
-      TokenKind::Export => Err(self.unsupported_statement()),
+      TokenKind::Export => Err(self.module_declaration_not_at_top_level()),
       TokenKind::Enum if self.is_ts() => Err(self.unsupported_statement()),
       _ => self.expression_statement(position),
     }
@@ -319,7 +321,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if self.at_async_function()? {
         let start = self.state.current_token.span.start;
         self.advance()?;
-        return self.function_declaration(start, FunctionFlags::ASYNC, body_kind);
+        return self.function_declaration(start, FunctionFlags::ASYNC, body_kind, false);
       }
     } else if self.at_let_in_statement_position()? {
       return Err(self.error(ParseErrorKind::DeclarationInStatementPosition));

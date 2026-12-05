@@ -16,7 +16,7 @@ fn parses_example() {
   assert_eq!(functions.len(), 1);
 
   let NodeData::FunctionDeclaration {
-    name,
+    name: Some(name),
     parameters,
     body,
     flags: FunctionFlags::NONE,

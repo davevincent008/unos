@@ -11,7 +11,10 @@ fn decoded_identifier() {
   let NodeData::Program { statements } = ast.data(ast.root()) else {
     panic!("program expected");
   };
-  let NodeData::FunctionDeclaration { name, .. } = ast.data(ast.children(statements)[0]) else {
+  let NodeData::FunctionDeclaration {
+    name: Some(name), ..
+  } = ast.data(ast.children(statements)[0])
+  else {
     panic!("function expected");
   };
   let NodeData::Identifier { text } = ast.data(name) else {

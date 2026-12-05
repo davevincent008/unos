@@ -54,7 +54,7 @@ fn compact_tree_covers_every_node_kind() {
   let expected = concat!(
     "Program { span: 0..95, statements: [",
     "FunctionDeclaration { span: 0..34, ",
-    "name: Identifier { span: 9..10, text: \"f\" }, ",
+    "name: Some(Identifier { span: 9..10, text: \"f\" }), ",
     "parameters: [Identifier { span: 11..12, text: \"a\" }], ",
     "body: [ReturnStatement { span: 16..32, ",
     "argument: Some(UnaryExpression { span: 23..31, ",
@@ -64,7 +64,7 @@ fn compact_tree_covers_every_node_kind() {
     "right: NumberLiteral { span: 29..30, value: 1.0 }, operator: Add } }, ",
     "operator: Minus }) }], flags: FunctionFlags[] }, ",
     "FunctionDeclaration { span: 35..50, ",
-    "name: Identifier { span: 44..45, text: \"g\" }, parameters: [], body: [], ",
+    "name: Some(Identifier { span: 44..45, text: \"g\" }), parameters: [], body: [], ",
     "flags: FunctionFlags[] }, ",
     "VariableDeclaration { span: 51..64, kind: Var, declarations: [",
     "VariableDeclarator { span: 55..63, binding: Identifier { span: 55..56, text: \"s\" }, ",

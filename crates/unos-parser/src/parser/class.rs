@@ -20,6 +20,17 @@ use super::{
 };
 use crate::ast::{ClassElementFlags, FunctionFlags, MethodKind, NodeData, NodeId, NodeRange};
 
+/// [`Parser::class`] 解析的形式：类名是否可以省略、是否声明到所在作用域、生成哪种节点。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClassForm {
+  /// 语句列表中的 ClassDeclaration：必须有类名，类名是所在作用域的词法名。
+  Declaration,
+  /// `export default` 之后的 `ClassDeclaration[+Default]`：类名可以省略，有类名时同样是词法名。
+  DefaultExport,
+  /// ClassExpression：类名可以省略，只在 class 内绑定。
+  Expression,
+}
+
 /// 解析一个类体时跨元素保留的状态。
 struct ClassBody {
   /// class 有 `extends` 子句：constructor 可以调用 `super(…)`（ES2026 §15.7.1）。
@@ -32,12 +43,18 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ClassDeclaration（ES2026 §15.7），当前 token 是 `class`。类名是所在作用域的词法声明
   /// （§8.2.4 LexicallyScopedDeclarations 包含 ClassDeclaration）。
   pub(super) fn class_declaration(&mut self) -> Result<NodeId, ParseError> {
-    self.class(true)
+    self.class(ClassForm::Declaration)
+  }
+
+  /// `export default` 之后的 ClassDeclaration（ES2026 §16.2.3 `ClassDeclaration[+Default]`），
+  /// 类名可以省略。
+  pub(super) fn default_export_class(&mut self) -> Result<NodeId, ParseError> {
+    self.class(ClassForm::DefaultExport)
   }
 
   /// ClassExpression（ES2026 §15.7），当前 token 是 `class`。类名可以省略，只在 class 内绑定。
   pub(super) fn class_expression(&mut self) -> Result<NodeId, ParseError> {
-    self.class(false)
+    self.class(ClassForm::Expression)
   }
 
   /// `class name? (extends LeftHandSideExpression)? { ClassBody }`。
@@ -45,7 +62,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 类名是 `BindingIdentifier[?Yield, ?Await]`，按外层的 `[Yield]`、`[Await]` 和严格规则校验：
   /// async 函数中的 `class await {}`、任何位置的 `class let {}` 都是语法错误。整个 class 计一层
   /// 嵌套深度；类体在 `[+In]` 中解析。
-  fn class(&mut self, declaration: bool) -> Result<NodeId, ParseError> {
+  fn class(&mut self, form: ClassForm) -> Result<NodeId, ParseError> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::Class)?.start;
       let context = parser
@@ -54,7 +71,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         .with(Context::STRICT)
         .without(Context::DISALLOW_IN);
       parser.with_context(context, |parser| {
-        let name = parser.class_name(declaration)?;
+        let name = parser.class_name(form)?;
         // parser.go 的 `parseClassDeclarationOrExpression` 调用 `parseTypeParameters`。
         if parser.state.current_token.kind == TokenKind::Less && parser.is_ts() {
           return Err(parser.unsupported(UnsupportedSyntax::TypeParameters));
@@ -77,13 +94,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         let body = parser.class_body(super_class.is_some())?;
         Ok(parser.finish(
           start,
-          match name {
-            Some(name) if declaration => NodeData::ClassDeclaration {
+          match form {
+            ClassForm::Declaration | ClassForm::DefaultExport => NodeData::ClassDeclaration {
               name,
               super_class,
               body,
             },
-            _ => NodeData::ClassExpression {
+            ClassForm::Expression => NodeData::ClassExpression {
               name,
               super_class,
               body,
@@ -94,11 +111,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     })
   }
 
-  /// 类名。声明必须有类名，并作为词法名声明到所在作用域；表达式在 `extends`、`{` 之前省略类名。
+  /// 类名，作为声明时声明为所在作用域的词法名。普通声明必须有类名；表达式与 `export default` 之后
+  /// 的声明在 `extends`、`{` 之前省略类名。
   ///
   /// TypeScript：`class implements I {}` 中的 `implements` 开始 implements 子句而不是类名
   /// （parser.go 的 `isImplementsClause`）。
-  fn class_name(&mut self, declaration: bool) -> Result<Option<NodeId>, ParseError> {
+  fn class_name(&mut self, form: ClassForm) -> Result<Option<NodeId>, ParseError> {
     let kind = self.state.current_token.kind;
     if self.is_ts()
       && self.at_unescaped_word("implements")
@@ -106,11 +124,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     {
       return Err(self.unsupported(UnsupportedSyntax::Implements));
     }
-    if !declaration && (!is_name_token(kind) || kind == TokenKind::Extends) {
+    if form != ClassForm::Declaration && (!is_name_token(kind) || kind == TokenKind::Extends) {
       return Ok(None);
     }
     let name = self.identifier(NameRole::Binding)?;
-    if declaration {
+    if form != ClassForm::Expression {
       self.state.scope_rules = true;
       self.declare(name, true);
     }

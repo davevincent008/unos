@@ -104,32 +104,42 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - 块与 `case` 子句中是词法名（§14.2.1、§14.12.1）。非严格代码中，名称只由普通函数声明
   ///   （不含 async 与 generator）绑定时可以重复（Annex B.3.2.4、B.3.2.5），见
   ///   [`Self::declare_block_function`]。
+  ///
+  /// `default_export` 为真时位于 `export default` 之后（ES2026 §16.2.3
+  /// `HoistableDeclaration[+Default]`），名称可以省略：`function` 或 `*` 之后不是名称时没有名称，
+  /// 也不声明任何名称。
   pub(super) fn function_declaration(
     &mut self,
     start: u32,
     flags: FunctionFlags,
     body_kind: BodyKind,
+    default_export: bool,
   ) -> Result<NodeId, ParseError> {
     self.expect(TokenKind::Function)?;
     let flags = self.generator_star(flags)?;
-    // 函数名属于外层作用域，按外层的名称规则校验；参数和函数体在函数内的规则下解析。
-    let name = self.identifier(NameRole::Binding)?;
-    let lexical = match body_kind {
-      BodyKind::Program => self.options.source_type == SourceType::Module,
-      BodyKind::FunctionBody | BodyKind::NonSimpleFunctionBody | BodyKind::StaticBlock => false,
-      BodyKind::Block | BodyKind::CaseClause => true,
+    let name = if default_export && !is_name_token(self.state.current_token.kind) {
+      None
+    } else {
+      // 函数名属于外层作用域，按外层的名称规则校验；参数和函数体在函数内的规则下解析。
+      let name = self.identifier(NameRole::Binding)?;
+      let lexical = match body_kind {
+        BodyKind::Program => self.options.source_type == SourceType::Module,
+        BodyKind::FunctionBody | BodyKind::NonSimpleFunctionBody | BodyKind::StaticBlock => false,
+        BodyKind::Block | BodyKind::CaseClause => true,
+      };
+      self.state.scope_rules |= lexical;
+      let annex_b = matches!(body_kind, BodyKind::Block | BodyKind::CaseClause)
+        && flags == FunctionFlags::NONE
+        && !self.strict();
+      self.declare_function(name, lexical, annex_b);
+      Some(name)
     };
-    self.state.scope_rules |= lexical;
-    let annex_b = matches!(body_kind, BodyKind::Block | BodyKind::CaseClause)
-      && flags == FunctionFlags::NONE
-      && !self.strict();
-    self.declare_function(name, lexical, annex_b);
     // parser.go 的 `parseFunctionDeclaration` 调用 `parseTypeParameters`。
     if self.state.current_token.kind == TokenKind::Less && self.is_ts() {
       return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
     }
     let (parameters, body) = self.in_function(flags, |parser| {
-      parser.parameters_and_body(Some(name), true, false)
+      parser.parameters_and_body(name, true, false)
     })?;
     Ok(self.finish(
       start,

@@ -151,7 +151,7 @@ const FLAGS = Object.freeze({
 // (one bit-mask word), or an ENUMS key.
 const LAYOUT = Object.freeze({
     1: ["Program", ["statements", "list"]],
-    2: ["FunctionDeclaration", ["name", "node"], ["parameters", "list"], ["body", "list"], ["flags", "FunctionFlags"]],
+    2: ["FunctionDeclaration", ["name", "node?"], ["parameters", "list"], ["body", "list"], ["flags", "FunctionFlags"]],
     3: ["Identifier", ["text", "text"]],
     4: ["StringLiteral", ["text", "text"]],
     5: ["VariableDeclaration", ["kind", "VariableKind"], ["declarations", "list"]],
@@ -208,7 +208,7 @@ const LAYOUT = Object.freeze({
     56: ["NewTarget"],
     57: ["AwaitExpression", ["argument", "node"]],
     58: ["YieldExpression", ["argument", "node?"], ["delegate", "bool"]],
-    59: ["ClassDeclaration", ["name", "node"], ["super_class", "node?"], ["body", "list"]],
+    59: ["ClassDeclaration", ["name", "node?"], ["super_class", "node?"], ["body", "list"]],
     60: ["ClassExpression", ["name", "node?"], ["super_class", "node?"], ["body", "list"]],
     61: ["MethodDefinition", ["key", "node"], ["value", "node"], ["kind", "MethodKind"], ["flags", "ClassElementFlags"]],
     62: ["PropertyDefinition", ["key", "node"], ["value", "node?"], ["flags", "ClassElementFlags"]],
@@ -229,6 +229,10 @@ const LAYOUT = Object.freeze({
     77: ["ImportNamespaceSpecifier", ["local", "node"]],
     78: ["WithClause", ["attributes", "list"]],
     79: ["ImportAttribute", ["key", "node"], ["value", "node"]],
+    80: ["ExportNamedDeclaration", ["declaration", "node?"], ["specifiers", "list"], ["source", "node?"], ["attributes", "node?"]],
+    81: ["ExportDefaultDeclaration", ["declaration", "node"]],
+    82: ["ExportAllDeclaration", ["exported", "node?"], ["source", "node"], ["attributes", "node?"]],
+    83: ["ExportSpecifier", ["local", "node"], ["exported", "node"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

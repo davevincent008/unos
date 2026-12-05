@@ -130,6 +130,21 @@ pub fn build_workloads() -> Vec<Workload> {
       )
     })
     .collect();
+  // export 声明的各种形状：带声明的导出、`export { … }`（含 `as` 与字符串导出名）、re-export、
+  // `export *`、`export * as` 与 import attributes。导出名与本地名都很多：退出顶层时 ExportedNames
+  // 与 ExportedBindings 走散列排序的长名单。最后一条是匿名的 `export default`。TypeScript 的 Module
+  // 用同一输入对照（不查导出名与本地名）。
+  let mut exports: String = (0..10_000)
+    .map(|i| {
+      format!(
+        "export const a{i} = {i}, {{ b{i}, c: [c{i}] }} = o;\nexport function f{i}() {{}}\n\
+         export class C{i} {{}}\nlet d{i};\nexport {{ d{i}, d{i} as 'e{i}', f{i} as g{i} }};\n\
+         export {{ x as h{i}, default as i{i} }} from './m{i}.js' with {{ type: 'json' }};\n\
+         export * from './n{i}.js';\nexport * as ns{i} from './n{i}.js';\n"
+      )
+    })
+    .collect();
+  exports.push_str("export default async function () {}\n");
   // async 函数声明、AwaitExpression 与 `for await`：参数默认值中的 async 箭头经过 cover 括号的
   // `await` 记录段，`await` 记录在函数边界清空；Module 顶层也是 `[+Await]`。函数名各不相同：
   // Module 顶层的函数声明是词法声明。TypeScript 的 Module 用同一输入对照。
@@ -469,6 +484,19 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "imports-ts",
       source: imports,
+      options: ParseOptions {
+        source_type: SourceType::Module,
+        ..typescript
+      },
+    },
+    Workload {
+      name: "exports-mjs",
+      source: exports.clone(),
+      options: module,
+    },
+    Workload {
+      name: "exports-ts",
+      source: exports,
       options: ParseOptions {
         source_type: SourceType::Module,
         ..typescript

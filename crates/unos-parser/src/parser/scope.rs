@@ -13,7 +13,11 @@
 //! 继续参与外层的检查。因此一个 var 名会在每层含词法声明的外层块里各被检查一次，层数受
 //! `max_nesting_depth` 约束。
 
-use super::names::{NameKey, Named, SHORT_NAME_LIST, name_groups, name_hash, sort_by_name};
+use super::exports;
+use super::names::{
+  NameKey, Named, SHORT_NAME_LIST, contains_name, first_duplicate_name, name_groups, name_hash,
+  sort_by_name,
+};
 use super::{ParseError, ParseErrorKind, Parser, UnsupportedSyntax};
 use crate::ast::{Ast, NodeId};
 
@@ -66,6 +70,14 @@ pub(crate) struct Declarations {
   ///
   /// 只统计 `let` 和 `const` 声明的变量. `var` 不计入统计
   lexical_bindings: usize,
+
+  /// Module 中出现过 export 声明：退出顶层时检查 ExportedNames 与 ExportedBindings，见
+  /// [`Self::exit_module_scope`]。
+  exports: bool,
+  /// 导出检查暂存的节点：导出名，或待解析的本地名。
+  export_nodes: Vec<NodeId>,
+  /// 导出检查中长名单的查重键，见 `names` 模块。
+  export_keys: Vec<NameKey>,
 }
 
 impl Declarations {
@@ -178,6 +190,96 @@ impl Declarations {
     self.bindings.truncate(mark.bindings);
     self.lexical_bindings = mark.lexical;
     Ok(())
+  }
+
+  /// 记下 Module 中出现过 export 声明。
+  #[inline]
+  pub(crate) fn note_export(&mut self) {
+    self.exports = true;
+  }
+
+  /// 结束 Module 的顶层（ES2026 §16.2.1.1）：先与 [`Self::exit_function_scope`] 一样检查声明
+  /// 冲突，出现过 export 声明时再检查 ExportedNames 不重复、ExportedBindings 都在模块顶层声明过。
+  ///
+  /// `statements` 是 Module 的顶层语句。退出前 `bindings[mark..]` 恰好是模块的 VarDeclaredNames
+  /// （含块中提升上来的 var 名）与 LexicallyDeclaredNames（块中的词法名已在退出块时丢弃）。
+  pub(crate) fn exit_module_scope(
+    &mut self,
+    ast: &Ast<'_, '_>,
+    mark: ScopeMark,
+    statements: &[NodeId],
+  ) -> Result<(), ParseError> {
+    if self.lexical_bindings != mark.lexical {
+      self.check_redeclarations(ast, mark.bindings)?;
+    }
+    if std::mem::take(&mut self.exports) {
+      self.check_exported_names(ast, statements)?;
+      self.check_exported_bindings(ast, mark.bindings, statements)?;
+    }
+    self.bindings.truncate(mark.bindings);
+    self.lexical_bindings = mark.lexical;
+    Ok(())
+  }
+
+  /// ExportedNames 不能重复，按 StringValue 比较；有多处重复时报告源码中最早出现的后项。
+  fn check_exported_names(
+    &mut self,
+    ast: &Ast<'_, '_>,
+    statements: &[NodeId],
+  ) -> Result<(), ParseError> {
+    let names = &mut self.export_nodes;
+    names.clear();
+    exports::exported_names(ast, statements, names);
+    // 节点按源码顺序编号，排序后短名单的逐对比较也按源码顺序报告。
+    names.sort_unstable_by_key(|id| id.index());
+    let duplicate = first_duplicate_name(names, &mut self.export_keys, |id| {
+      exports::exported_name(ast, id)
+    });
+    match duplicate {
+      Some(id) => Err(exports::duplicate_export(ast, id)),
+      None => Ok(()),
+    }
+  }
+
+  /// ExportedBindings（没有 `from` 的 `export { a }` 中的本地名）都必须是模块顶层的 var 名或词法名。
+  /// export 声明自己声明的名称总是满足这一条，不必检查。
+  ///
+  /// 短名表逐个比较；长名表把查重键复制到暂存栈，排序后对每个本地名二分查找，`O((m + n) log n)`。
+  fn check_exported_bindings(
+    &mut self,
+    ast: &Ast<'_, '_>,
+    top: usize,
+    statements: &[NodeId],
+  ) -> Result<(), ParseError> {
+    let locals = &mut self.export_nodes;
+    locals.clear();
+    exports::export_references(ast, statements, locals);
+    if locals.is_empty() {
+      return Ok(());
+    }
+    let declared = &self.bindings[top..];
+    let name = |id: NodeId| ast.identifier_name(id);
+    let undeclared = if declared.len() <= SHORT_NAME_LIST {
+      locals.iter().copied().find(|&local| {
+        !declared
+          .iter()
+          .any(|binding| name(binding.name) == name(local))
+      })
+    } else {
+      let keys = &mut self.export_keys;
+      keys.clear();
+      keys.extend(declared.iter().map(Named::key));
+      sort_by_name(keys, |a, b| name(a).cmp(name(b)));
+      locals.iter().copied().find(|&local| {
+        !contains_name(keys, NameKey::identifier(ast, local), |a, b| {
+          name(a).cmp(name(b))
+        })
+      })
+    };
+    match undeclared {
+      Some(local) => Err(exports::undeclared_export(ast, local)),
+      None => Ok(()),
+    }
   }
 
   /// `bindings[top..]` 中同名的两项至少有一项是词法名时报错（[`Binding::conflicts_with`]）；
@@ -303,6 +405,31 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         .exit_function_scope(&self.ast, mark)?;
     }
     Ok(())
+  }
+
+  /// 结束 Script 或 Module 的顶层，`top` 是顶层语句在 `scratch.list` 中的起点。没有出现 export
+  /// 声明时与 [`Self::exit_function_scope`] 相同，见 [`Declarations::exit_module_scope`]。
+  pub(super) fn exit_module_scope(
+    &mut self,
+    mark: ScopeMark,
+    top: usize,
+  ) -> Result<(), ParseError> {
+    if CHECK {
+      self
+        .scratch
+        .declarations
+        .exit_module_scope(&self.ast, mark, &self.scratch.list[top..])?;
+    }
+    Ok(())
+  }
+
+  /// 记下 Module 中出现过 export 声明，顶层结束时检查导出的早期错误。只在 JavaScript 中检查：
+  /// tsc 由 binder 与 checker 报告重复与未声明的导出，不是语法诊断。
+  #[inline]
+  pub(super) fn note_export(&mut self) {
+    if self.checks_redeclaration() {
+      self.scratch.declarations.note_export();
+    }
   }
 
   pub(super) fn exit_catch_scope(

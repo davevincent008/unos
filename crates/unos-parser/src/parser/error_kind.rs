@@ -287,6 +287,19 @@ pub enum ParseErrorKind {
   /// StringValue 比较，`type` 与 `"type"` 相同）；位置是后出现的键。tsc 没有相应的语法诊断
   /// （checker.go `checkImportAttributesExpression` 只建立对象类型），TypeScript 模式接受。
   DuplicateImportAttribute { key: String },
+  /// 没有 `from` 的 `export { … }` 中，本地名是 StringLiteral，例如 `export { 'a' };`（ES2026
+  /// §16.2.3.1：ReferencedBindings 不能含 StringLiteral；tsc checker.go `checkExportSpecifier` 经
+  /// `checkModuleExportName` 以语法类诊断报 TS1003）；位置是该字符串。
+  StringLocalExport,
+  /// JavaScript：Module 的 ExportedNames 有重复，例如两个 `export default`，或
+  /// `export { a, b as a }`（ES2026 §16.2.1.1，按 StringValue 比较）；位置是后出现的导出名，
+  /// `export default` 的位置是 `export`。tsc 由 binder 的 `declareSymbol` 报 TS2300、TS2528，
+  /// TypeScript 模式接受。
+  DuplicateExport { name: String },
+  /// JavaScript：没有 `from` 的 `export { name }` 导出了模块顶层没有声明的名称（ES2026 §16.2.1.1
+  /// ExportedBindings）；位置是该名称。tsc 由 checker 报普通诊断（TS2304、TS2661），TypeScript
+  /// 模式接受。
+  UndeclaredExport { name: String },
   /// `new` 的 callee 之后紧跟 `?.`，例如 `new a?.b()`（ES2026 §13.3 的文法：OptionalChain 不能
   /// 位于 `new` 的 MemberExpression 中；tsc 的 TS1209）；位置是 `?.`。
   OptionalChainInNewCallee,
@@ -557,6 +570,13 @@ impl fmt::Display for ParseErrorKind {
       }
       Self::DuplicateImportAttribute { key } => {
         write!(f, "import attribute '{key}' is specified more than once")
+      }
+      Self::StringLocalExport => f.write_str(
+        "a string literal cannot be used as an exported binding without 'from'",
+      ),
+      Self::DuplicateExport { name } => write!(f, "duplicate export of '{name}'"),
+      Self::UndeclaredExport { name } => {
+        write!(f, "export '{name}' is not defined in module")
       }
       Self::OptionalChainInNewCallee => {
         f.write_str("an optional chain cannot follow the callee of a new expression")
