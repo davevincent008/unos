@@ -241,6 +241,13 @@ pub enum ParseErrorKind {
   /// `new`。只有 JavaScript 报告：tsc 由 checker 的 `checkNewTargetMetaProperty` 以普通诊断
   /// 报告 TS17013，不是语法诊断。
   NewTargetOutsideFunction,
+  /// `import.` 之后不是未转义的 `meta`，例如 `import.foo`（ES2026 §13.3 ImportMeta 的文法；tsc 的
+  /// TS17012）；位置是 `.` 之后的名称。TypeScript 按解码后的名称比较，接受 `import.m\u0065ta`。
+  InvalidImportMeta,
+  /// JavaScript Script 中的 `import.meta`（ES2026 §13.3.1：语法目标不是 Module）；位置是 `import`。
+  /// TypeScript 不报告：tsc 的模块检测把含 `import.meta` 的文件当作模块，checker 的
+  /// `checkImportMetaProperty` 按 `module` 选项报普通诊断。
+  ImportMetaOutsideModule,
   /// `new` 的 callee 之后紧跟 `?.`，例如 `new a?.b()`（ES2026 §13.3 的文法：OptionalChain 不能
   /// 位于 `new` 的 MemberExpression 中；tsc 的 TS1209）；位置是 `?.`。
   OptionalChainInNewCallee,
@@ -311,7 +318,7 @@ impl ParseErrorKind {
   ///
   /// let arena = Bump::new();
   /// // 合法但尚未支持的语法
-  /// assert!(!parse("var a = import(\"m\");", &arena).unwrap_err().kind.is_syntax_error());
+  /// assert!(!parse("import a from \"m\";", &arena).unwrap_err().kind.is_syntax_error());
   /// // 确定非法的输入
   /// assert!(parse("var a = ;", &arena).unwrap_err().kind.is_syntax_error());
   /// ```
@@ -500,6 +507,8 @@ impl fmt::Display for ParseErrorKind {
       Self::NewTargetOutsideFunction => {
         f.write_str("new.target is only allowed in the body of a function")
       }
+      Self::InvalidImportMeta => f.write_str("the only valid meta property for import is import.meta"),
+      Self::ImportMetaOutsideModule => f.write_str("import.meta is only allowed in a module"),
       Self::OptionalChainInNewCallee => {
         f.write_str("an optional chain cannot follow the callee of a new expression")
       }

@@ -57,17 +57,6 @@ fn string_lone_surrogate_escape() {
 }
 
 #[test]
-fn expression_starts() {
-  // ES2026 §13.2 PrimaryExpression: `import` starts a valid expression in a Script.
-  let prefix = "var a = ";
-  assert_current_error(
-    &format!("{prefix}import('m');"),
-    prefix.len(),
-    UnsupportedSyntax::ExpressionStart(TokenKind::Import),
-  );
-}
-
-#[test]
 fn typescript_non_null_assertion() {
   // TypeScript main tsc/internal/parser/parser.go (parseMemberExpressionRest):
   // `!` after a member expression on the same line is a NonNullExpression.

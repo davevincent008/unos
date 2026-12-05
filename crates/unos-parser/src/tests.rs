@@ -14,6 +14,7 @@ mod for_statement;
 mod functions;
 mod generators;
 mod identifiers;
+mod import_expression;
 mod js_wire;
 mod labels;
 mod legacy_octal;

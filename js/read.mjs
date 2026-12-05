@@ -221,6 +221,8 @@ const LAYOUT = Object.freeze({
     69: ["RegExpLiteral", ["pattern", "text"], ["flags", "RegExpFlags"]],
     70: ["BigIntLiteral", ["text", "text"]],
     71: ["ChainExpression", ["expression", "node"]],
+    72: ["ImportExpression", ["source", "node"], ["options", "node?"]],
+    73: ["ImportMeta"],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

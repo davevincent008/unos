@@ -720,13 +720,16 @@ fn javascript_reads_every_wire_tag() {
     "  for (;;) for (var i = 0; i; i++) for (width in height) for (height of width) break;\n",
     "  return ++width + width++ + --height + height--;\n",
     "}\n",
+    "import.meta;\n",
   );
   // `with` is a syntax error in strict code, so it lives in a separate sloppy JavaScript Script,
   // together with function expressions and arrow functions (both bodies and both flag values),
   // object and array literals, assignment patterns, `this`, `new` and `new.target`, and an
   // async function declaration with `for await` and `await`, a generator with `yield`, and class
   // declarations and expressions with methods and fields, plus tagged templates (cooked from the
-  // pool, the same as raw, and absent), a regular expression literal, and an optional chain.
+  // pool, the same as raw, and absent), a regular expression literal, an optional chain, and
+  // `import()` with and without options. `import.meta` is in the TypeScript fixture, which
+  // accepts it in a Script.
   let sloppy_source = concat!(
     "with (shape) area();\n",
     "var f = function named(a) { return async x => x; }, g = async function () {}, h = () => {};\n",
@@ -738,6 +741,7 @@ fn javascript_reads_every_wire_tag() {
     "class K extends C { constructor(a) { super(a); } static *m() {} get [p]() { return super.p; } x = 1; static y; static { this; } #p; m() { return #p in this.#p; } }\n",
     "var k = class {};\nvar oc = o?.a.b?.[0]?.(1);\n",
     r"tag`a${b}\u{41}`; new tag`x`; var r = /[/]x/gu, t = tag`\unicode`, i = 0x1_Fn;",
+    "\nimport('m', o); import('n');",
   );
   let arena = Bump::new();
   let ast = parse(source, &arena).unwrap();
@@ -1003,6 +1007,13 @@ fn javascript_reads_every_wire_tag() {
       "    VariableDeclarator\n",
       "      Identifier(\"i\")\n",
       "      BigIntLiteral(\"0x1F\")\n",
+      "  ExpressionStatement\n",
+      "    ImportExpression\n",
+      "      StringLiteral(\"m\")\n",
+      "      Identifier(\"o\")\n",
+      "  ExpressionStatement\n",
+      "    ImportExpression\n",
+      "      StringLiteral(\"n\")\n",
     )
   );
 
@@ -1176,6 +1187,8 @@ fn javascript_reads_every_wire_tag() {
       "              Identifier(\"height\")\n",
       "          UpdateExpression(postfix --)\n",
       "            Identifier(\"height\")\n",
+      "  ExpressionStatement\n",
+      "    ImportMeta\n",
     )
   );
 }

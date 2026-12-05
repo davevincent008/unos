@@ -387,6 +387,14 @@ macro_rules! for_each_node {
       ChainExpression = 71 {
         expression: NodeId,
       },
+      /// `import(source)` 或 `import(source, options)`（ES2026 §13.3.10 ImportCall），允许尾逗号。
+      /// 它是 CallExpression，不能作 `new` 的 callee。
+      ImportExpression = 72 {
+        source: NodeId,
+        options: Option<NodeId>,
+      },
+      /// `import.meta`（ES2026 §13.3.12 ImportMeta），JavaScript 中只出现在 Module 里。
+      ImportMeta = 73,
     }
   };
 }

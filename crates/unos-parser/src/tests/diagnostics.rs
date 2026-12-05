@@ -1,6 +1,5 @@
 use crate::parser::{
-  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax, parse,
-  parse_with_options,
+  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, parse, parse_with_options,
 };
 use bumpalo::Bump;
 
@@ -107,10 +106,10 @@ fn rejects_malformed_var_lists_at_the_offending_token() {
 fn rejects_reserved_keyword_expression_fragments() {
   // A keyword is not necessarily an identifier reference. These incomplete or
   // misplaced keyword forms are syntax errors; raw null/true/false and `this` are
-  // supported primary expressions. Keywords that start a valid expression in the full
-  // grammar (`import`, ...) are tracked as unsupported in pending_support and checked
+  // supported primary expressions. Keywords that start an expression are checked
   // separately below. The unary keywords (ES2026 §13.5) need an operand.
   // `function` starts a function expression; `return function;` fails at the missing `(`,
+  // `return import;` at the missing `(` of an ImportCall (ES2026 §13.3),
   // `return class;` at the missing class body, `return super;` at the missing member access
   // or arguments (ES2026 §13.3.7), and `return new;` at the missing callee.
   let expression_starts = ["class", "function", "import", "new", "super"];
@@ -142,7 +141,8 @@ fn rejects_reserved_keyword_expression_fragments() {
     let arena = Bump::new();
     let error = parse(&source, &arena).unwrap_err();
     if let Some(expected) = match name {
-      "function" => Some(TokenKind::LParen),
+      // `import` 只能开始 ImportCall 或 ImportMeta（ES2026 §13.3）。
+      "function" | "import" => Some(TokenKind::LParen),
       "class" => Some(TokenKind::LBrace),
       _ => None,
     } {
@@ -167,24 +167,14 @@ fn rejects_reserved_keyword_expression_fragments() {
       );
       continue;
     }
-    if name == "new" {
-      assert_eq!(
-        (error.offset, error.kind),
-        (
-          prefix.len() + name.len(),
-          ParseErrorKind::ExpectedExpression
-        ),
-        "{source}"
-      );
-      continue;
-    }
-    assert_eq!(error.offset, prefix.len(), "{source}");
-    assert!(
-      matches!(
-        error.kind,
-        ParseErrorKind::Unsupported(UnsupportedSyntax::ExpressionStart(_))
+    assert_eq!(name, "new");
+    assert_eq!(
+      (error.offset, error.kind),
+      (
+        prefix.len() + name.len(),
+        ParseErrorKind::ExpectedExpression
       ),
-      "{source}: {error}"
+      "{source}"
     );
   }
   for name in unary_keywords {

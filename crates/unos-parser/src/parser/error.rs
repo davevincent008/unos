@@ -65,6 +65,10 @@ pub enum UnsupportedSyntax {
   /// `Initializer[+In, ?Yield, ?Await]` 沿用外层的文法参数，§15.7.1 也没有相应的早期错误；
   /// tsc 的 `parsePropertyDeclaration` 则在 `[~Yield, ~Await]` 中解析初始值。规范意图待核对。
   AwaitOrYieldInClassField,
+  /// TypeScript 的 phase import `import.defer(…)`、`import.source(…)`：tsc 在 `module` 为
+  /// esnext 或 preserve 时接受（grammarchecks.go 的 `checkGrammarImportCallExpression`），未进入
+  /// ES2026，JavaScript 模式报语法错误。
+  ImportPhase,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -120,6 +124,7 @@ impl fmt::Display for UnsupportedSyntax {
       Self::AwaitOrYieldInClassField => f.write_str(
         "'await' and 'yield' expressions in class field initializers are not supported yet",
       ),
+      Self::ImportPhase => f.write_str("'import.defer' and 'import.source' are not supported yet"),
     }
   }
 }

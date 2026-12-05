@@ -1102,10 +1102,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return self.new_target(start);
     }
     let callee = self.with_nesting_depth(|parser| {
-      let primary = if parser.state.current_token.kind == TokenKind::Super {
-        parser.super_in_new_callee()?
-      } else {
-        parser.primary()?
+      let primary = match parser.state.current_token.kind {
+        TokenKind::Super => parser.super_in_new_callee()?,
+        TokenKind::Import => parser.import_expression(true)?,
+        _ => parser.primary()?,
       };
       parser.member_rest(primary)
     })?;
@@ -1178,6 +1178,100 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     self.advance()?;
     Ok(self.finish(start, NodeData::NewTarget))
+  }
+
+  /// `import` 开始的表达式：ImportCall `import ( … )` 与 ImportMeta `import . meta`（ES2026 §13.3、
+  /// §13.3.10、§13.3.12），之后的成员访问与调用由调用方的 [`Self::left_hand_side_rest`] 接上。
+  /// 当前 token 是 `import`。
+  ///
+  /// `in_new_callee` 时是 `new` 的 callee：MemberExpression 含 MetaProperty 而不含 ImportCall，
+  /// 所以 JavaScript 只接受 `new import.meta…`，`new import(…)` 在 `(` 处报错。TypeScript 的
+  /// parser.go `parseNewExpressionOrNewDotTarget` 经 `parsePrimaryExpression` 把 `import` 读作
+  /// 标识符，两种写法都在 `import` 处报保留字错误。
+  ///
+  /// `import` 之后不是 `(` 或 `.` 时报语法错误；TypeScript 的 `import<T>(…)` 也是语法错误
+  /// （grammarchecks.go `checkGrammarImportCallExpression` 的 TS1326）。
+  #[inline(never)]
+  fn import_expression(&mut self, in_new_callee: bool) -> Result<NodeId, ParseError> {
+    let span = self.state.current_token.span;
+    if in_new_callee && self.is_ts() {
+      return Err(self.error(ParseErrorKind::ReservedWordAsIdentifier {
+        name: "import".to_owned(),
+      }));
+    }
+    self.advance()?;
+    match self.state.current_token.kind {
+      TokenKind::Dot => self.import_meta(span),
+      TokenKind::LParen if !in_new_callee => self.import_call(span.start),
+      _ => Err(self.unexpected_after_expression(if in_new_callee {
+        TokenKind::Dot
+      } else {
+        TokenKind::LParen
+      })),
+    }
+  }
+
+  /// `import ( AssignmentExpression , AssignmentExpression? ,opt )`（ES2026 §13.3 ImportCall）。
+  /// 当前 token 是 `(`，`start` 是 `import` 的起点。
+  ///
+  /// 实参在 `[+In]` 中解析，不能为空、不能展开、至多两个，这些都由文法直接拒绝。tsc 由
+  /// grammarchecks.go 的 `checkGrammarImportCallExpression` 报告 TS1450（实参个数）与 TS1325
+  /// （展开）；第二个实参与尾逗号的 TS1324、TS1009 只在 `module` 选项早于 esnext 时报告，按
+  /// tsc 7 的默认选项接受。
+  fn import_call(&mut self, start: u32) -> Result<NodeId, ParseError> {
+    self.advance()?;
+    let (source, options) = self.with_in_allowed(|parser| {
+      let source = parser.assignment_expression()?;
+      let mut options = None;
+      if parser.state.current_token.kind == TokenKind::Comma {
+        parser.advance()?;
+        if parser.state.current_token.kind != TokenKind::RParen {
+          options = Some(parser.assignment_expression()?);
+          if parser.state.current_token.kind == TokenKind::Comma {
+            parser.advance()?;
+          }
+        }
+      }
+      parser.expect_after_expression(TokenKind::RParen)?;
+      Ok((source, options))
+    })?;
+    Ok(self.finish(start, NodeData::ImportExpression { source, options }))
+  }
+
+  /// `import . meta`（ES2026 §13.3.12）。当前 token 是 `.`，`span` 是 `import`。
+  ///
+  /// - JavaScript：`meta` 必须是未转义的拼写（§5.1.5），只能出现在 Module 中（§13.3.1）。
+  ///   `import.defer`、`import.source` 未进入 ES2026，同样报 [`ParseErrorKind::InvalidImportMeta`]。
+  /// - TypeScript：grammarchecks.go 的 `checkGrammarMetaProperty` 按解码后的名称要求是 `meta`
+  ///   （TS17012）；Script 中也接受，tsc 的模块检测把这样的文件当作模块。phase import
+  ///   `import.defer(…)`、`import.source(…)` 尚未支持。
+  fn import_meta(&mut self, span: Span) -> Result<NodeId, ParseError> {
+    self.advance()?;
+    let token = self.state.current_token;
+    if !is_name_token(token.kind) {
+      return Err(self.error(ParseErrorKind::ExpectedPropertyName));
+    }
+    let raw = self.ast.source_text(token.span);
+    if self.is_ts() {
+      if !decoded_name_is(raw, "meta") {
+        if matches!(raw, "defer" | "source") {
+          return Err(self.unsupported(UnsupportedSyntax::ImportPhase));
+        }
+        return Err(self.error(ParseErrorKind::InvalidImportMeta));
+      }
+    } else {
+      if token.contains_escape || raw != "meta" {
+        return Err(self.error(ParseErrorKind::InvalidImportMeta));
+      }
+      if !self.state.context.contains(Context::MODULE) {
+        return Err(ParseError {
+          offset: span.start as usize,
+          kind: ParseErrorKind::ImportMetaOutsideModule,
+        });
+      }
+    }
+    self.advance()?;
+    Ok(self.finish(span.start, NodeData::ImportMeta))
   }
 
   /// `super` 之后必须是实参或成员访问（ES2026 §13.3.7 SuperProperty `super . IdentifierName`、
@@ -1290,11 +1384,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::New => self.new_expression(),
       TokenKind::Class => self.class_expression(),
       TokenKind::Super => self.super_expression(),
-      // 完整语法中可以开始表达式、但尚未支持的 `import`。必须位于名称分支之前，否则未转义的
-      // 关键字会被当成保留字名称，报告确定的语法错误。
-      TokenKind::Import => {
-        Err(self.unsupported(UnsupportedSyntax::ExpressionStart(TokenKind::Import)))
-      }
+      // `import(…)` 与 `import.meta`。必须位于名称分支之前，否则未转义的关键字会被当成保留字名称。
+      TokenKind::Import => self.import_expression(false),
       // TypeScript 的尖括号类型断言 `<T>x` 和泛型箭头函数 `<T>(x) => x`（parser.go 的
       // `parseSimpleUnaryExpression`、`isParenthesizedArrowFunctionExpressionWorker`）。JavaScript
       // 中 `<` 不能开始表达式；JSX 还没有语言选项。

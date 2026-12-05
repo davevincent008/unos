@@ -426,6 +426,10 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         self.node(object);
       }
       StaticMemberExpression { object, .. } => self.node(object),
+      ImportExpression { source, options } => {
+        self.optional(options);
+        self.node(source);
+      }
       CallExpression {
         callee, arguments, ..
       }
@@ -502,6 +506,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       | Super
       | PrivateIdentifier { .. }
       | NewTarget
+      | ImportMeta
       | KeywordType { .. }
       | PropertySignature { .. }
       | Elision

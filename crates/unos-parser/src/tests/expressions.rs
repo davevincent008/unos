@@ -198,6 +198,11 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
     NodeData::Elision => "<hole>".to_owned(),
     NodeData::ThisExpression => "this".to_owned(),
     NodeData::NewTarget => "new.target".to_owned(),
+    NodeData::ImportMeta => "import.meta".to_owned(),
+    NodeData::ImportExpression { source, options } => match options {
+      Some(options) => format!("(import {} {})", shape(ast, source), shape(ast, options)),
+      None => format!("(import {})", shape(ast, source)),
+    },
     NodeData::AwaitExpression { argument } => format!("(await {})", shape(ast, argument)),
     // `(yield)`、`(yield a)`、`(yield* a)`
     NodeData::YieldExpression { argument, delegate } => match argument {

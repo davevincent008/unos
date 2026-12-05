@@ -239,6 +239,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       // 尚未支持的语句和声明关键字。必须先于表达式语句：表达式会把关键字当成保留字名称，
       // 报告确定的语法错误。JavaScript 中 `enum` 总是保留字，按表达式解析时报保留字错误。
       TokenKind::For => self.for_statement(),
+      // `import(…)`、`import.meta` 开始的表达式语句（ES2026 §14.5 的前瞻限制不含 `import`）；
+      // 其余是尚未支持的 import 声明。
+      TokenKind::Import
+        if matches!(self.peek_token()?.kind, TokenKind::LParen | TokenKind::Dot) =>
+      {
+        self.expression_statement(position)
+      }
       TokenKind::Export | TokenKind::Import => Err(self.unsupported_statement()),
       TokenKind::Enum if self.is_ts() => Err(self.unsupported_statement()),
       _ => self.expression_statement(position),
