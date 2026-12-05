@@ -643,6 +643,15 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       other => unreachable!("expected an identifier, got {other:?}"),
     }
   }
+
+  /// ModuleExportName 或 AttributeKey 的 StringValue（ES2026 §16.2.2、§16.2.3）：Identifier 或
+  /// StringLiteral 节点的解码文本。
+  pub(crate) fn module_export_name(&self, id: NodeId) -> &str {
+    match self.data(id) {
+      NodeData::Identifier { text } | NodeData::StringLiteral { text } => self.text(text),
+      other => unreachable!("expected a module export name, got {other:?}"),
+    }
+  }
   /// 一段子节点列表，例如 `Program` 的语句或函数的参数。
   ///
   /// # Panics

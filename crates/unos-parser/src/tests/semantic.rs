@@ -231,6 +231,9 @@ fn scope_rules_covers_every_scope_diagnostic() {
     "try {} catch (f) { function f(){} }",
     "function g() { let f; function f(){} }",
     "() => { { function f(){} { var f; } } };",
+    "import a from 'm'; let a;",
+    "import { a, a } from 'm';",
+    "import * as a from 'm'; { var a; }",
   ];
   let mut reported = 0;
   for source_type in [SourceType::Script, SourceType::Module] {

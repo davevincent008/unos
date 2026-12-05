@@ -119,6 +119,17 @@ pub fn build_workloads() -> Vec<Workload> {
     "var o = { m() { return new this.G(...a, this[b]); } }, n = new H;\n",
   )
   .repeat(10_000);
+  // import 声明的各种形状：默认、命名（含 `as` 与字符串导入名）、命名空间、只有模块说明符，以及
+  // import attributes。绑定名各不相同：它们都是 Module 顶层的词法名，在退出顶层时排序查重。
+  // TypeScript 的 Module 用同一输入对照（不记录声明名，也不查 attribute 键）。
+  let imports: String = (0..10_000)
+    .map(|i| {
+      format!(
+        "import d{i}, {{ a{i}, b as c{i}, 'e' as e{i} }} from './m{i}.js' with {{ type: 'json' }};\n\
+         import * as ns{i} from \"./n{i}.js\";\nimport './side{i}.js';\n"
+      )
+    })
+    .collect();
   // async 函数声明、AwaitExpression 与 `for await`：参数默认值中的 async 箭头经过 cover 括号的
   // `await` 记录段，`await` 记录在函数边界清空；Module 顶层也是 `[+Await]`。函数名各不相同：
   // Module 顶层的函数声明是词法声明。TypeScript 的 Module 用同一输入对照。
@@ -445,6 +456,19 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "await-ts",
       source: awaits,
+      options: ParseOptions {
+        source_type: SourceType::Module,
+        ..typescript
+      },
+    },
+    Workload {
+      name: "imports-mjs",
+      source: imports.clone(),
+      options: module,
+    },
+    Workload {
+      name: "imports-ts",
+      source: imports,
       options: ParseOptions {
         source_type: SourceType::Module,
         ..typescript

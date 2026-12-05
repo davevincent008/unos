@@ -20,7 +20,7 @@ use crate::DEFAULT_MAX_NESTING_DEPTH;
 use crate::ast::{Ast, NodeData, NodeId, NodeRange, Span, TextRef};
 use bumpalo::Bump;
 pub use error::{ParseError, UnsupportedSyntax};
-pub use error_kind::ParseErrorKind;
+pub use error_kind::{ContextualKeyword, ParseErrorKind};
 use function::FunctionHead;
 use identifier::{
   Contextual, NameRole, arguments_allowed, decode_identifier_into, is_name_token, validate_name,

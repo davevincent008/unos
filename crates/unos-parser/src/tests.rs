@@ -21,6 +21,7 @@ mod legacy_octal;
 mod lexical_declarations;
 mod literals;
 mod members_and_calls;
+mod module_declarations;
 mod nested_functions;
 mod new_and_this;
 mod nulls;

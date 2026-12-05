@@ -10,6 +10,7 @@ use crate::parser::string_literal::first_legacy_escape;
 mod declaration;
 mod for_statement;
 mod labelled;
+mod module;
 mod switch;
 mod try_statement;
 
@@ -192,6 +193,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Const => self.variable_declaration(VariableKind::Const),
       // class 声明可以出现在任何语句列表中（ES2026 §14 Declaration）。
       TokenKind::Class => self.class_declaration(),
+      // 顶层的 import 声明（ES2026 §16.2 ModuleItem）；`import(…)`、`import.meta` 开始表达式语句，
+      // 其他位置的 import 声明由 [`Self::statement`] 报错。
+      TokenKind::Import if body_kind == BodyKind::Program => self.top_level_import(),
       _ => self.statement(StatementPosition::ListItem),
     }
   }
@@ -240,13 +244,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       // 报告确定的语法错误。JavaScript 中 `enum` 总是保留字，按表达式解析时报保留字错误。
       TokenKind::For => self.for_statement(),
       // `import(…)`、`import.meta` 开始的表达式语句（ES2026 §14.5 的前瞻限制不含 `import`）；
-      // 其余是尚未支持的 import 声明。
-      TokenKind::Import
-        if matches!(self.peek_token()?.kind, TokenKind::LParen | TokenKind::Dot) =>
-      {
-        self.expression_statement(position)
-      }
-      TokenKind::Export | TokenKind::Import => Err(self.unsupported_statement()),
+      // 其余是顶层之外的 import 声明。
+      TokenKind::Import if self.at_import_expression()? => self.expression_statement(position),
+      TokenKind::Import => Err(self.module_declaration_not_at_top_level()),
+      TokenKind::Export => Err(self.unsupported_statement()),
       TokenKind::Enum if self.is_ts() => Err(self.unsupported_statement()),
       _ => self.expression_statement(position),
     }

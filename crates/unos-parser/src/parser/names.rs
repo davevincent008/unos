@@ -113,12 +113,24 @@ pub(crate) fn contains_name<T: Named>(
 /// `ids`（Identifier 节点，按源码顺序）中源码最早出现的第二个同名项。
 ///
 /// 长列表把查重键压在 `scratch` 末尾，查完截断回原长度。
+#[inline]
 pub(crate) fn first_duplicate_identifier(
   ast: &Ast<'_, '_>,
   ids: &[NodeId],
   scratch: &mut Vec<NameKey>,
 ) -> Option<NodeId> {
-  let name = |id: NodeId| ast.identifier_name(id);
+  first_duplicate_name(ids, scratch, |id| ast.identifier_name(id))
+}
+
+/// `ids`（按源码顺序）中源码最早出现的第二个同名项，名称由 `name` 取得，例如 ModuleExportName 的
+/// [`Ast::module_export_name`]。
+///
+/// 短列表逐对比较；长列表把查重键压在 `scratch` 末尾，按散列排序后逐组检查，查完截断回原长度。
+pub(crate) fn first_duplicate_name<'a>(
+  ids: &[NodeId],
+  scratch: &mut Vec<NameKey>,
+  name: impl Fn(NodeId) -> &'a str,
+) -> Option<NodeId> {
   if ids.len() <= SHORT_NAME_LIST {
     // 按源码顺序找第一个与前面某项同名的名称
     return ids.iter().enumerate().find_map(|(i, &id)| {
@@ -129,7 +141,10 @@ pub(crate) fn first_duplicate_identifier(
     });
   }
   let top = scratch.len();
-  scratch.extend(ids.iter().map(|&id| NameKey::identifier(ast, id)));
+  scratch.extend(ids.iter().map(|&id| NameKey {
+    hash: name_hash(name(id)),
+    id,
+  }));
   let keys = &mut scratch[top..];
   sort_by_name(keys, |a, b| name(a).cmp(name(b)));
   let duplicate = name_groups(keys, |a, b| name(a) == name(b))

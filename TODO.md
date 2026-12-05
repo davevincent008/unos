@@ -2,7 +2,7 @@
 
 本文件只做导航与排序，不是规范清单。当前支持的语法以 README 为准，待支持的具体输入以 pending 测试为准，规则出处写在测试注释里（见 `AGENTS.md`）。每完成一项就打勾（`[ ]` 改为 `[x]`），不删除该项，并把对应 pending 用例迁为正例。
 
-现状：能解析顶层 `var`、`function`、TS `interface`，函数体内的 `var`、`return`，语句列表中的 `let`、`const`（含 JS 模式下的重复声明早期错误），顶层 async 函数与 generator 声明、`await` 表达式（async 函数体与 Module 顶层，含 `for await`）与 `yield` 表达式，任意位置的表达式语句、空语句和块语句，`if`/`else`、`while`、`do`–`while`、`for`/`for-in`/`for-of`、`switch`、`try`（标识符或省略的 catch 绑定）、非严格 Script 中的 `with`、`throw`、`debugger` 和不带标签的 `break`/`continue`，以及字面量（数字含小数、指数、进制前缀、分隔符、BigInt 与遗留前导零形式；字符串含遗留八进制转义，严格代码中拒绝；模板字面量含带标签模板；正则字面量含 pattern 语法与早期错误）、标识符、括号、成员访问 `a.b`、`a[b]`、调用、可选链 `a?.b`、除私有名称 `#x in o` 外的二元运算（TS 中可能是类型实参的 `<` 报 `Unsupported`）、前缀一元运算 `+ - ! ~ typeof void delete`（含严格模式 `delete` 标识符的早期错误）和 `++ --`，以及赋值（含复合与逻辑赋值）、条件和逗号表达式，函数表达式（普通与 `async`）和箭头函数（含 async 箭头），以及 `this`、`new`、`new.target`、`import()`、`import.meta` 和序言指令中的严格模式指令，以及 class 声明与 class 表达式（方法、访问器、字段、`static {}` 块、私有成员、`super` 与 `#x in o`；TS 专有成员语法除外），以及任何语句列表中的嵌套与块级函数声明（`if` 子句与标签内的 Annex B 函数声明除外）。标签语句与带标签的 `break`/`continue`（含标签集早期错误）也已支持。
+现状：能解析顶层 `var`、`function`、TS `interface`，函数体内的 `var`、`return`，语句列表中的 `let`、`const`（含 JS 模式下的重复声明早期错误），顶层 async 函数与 generator 声明、`await` 表达式（async 函数体与 Module 顶层，含 `for await`）与 `yield` 表达式，任意位置的表达式语句、空语句和块语句，`if`/`else`、`while`、`do`–`while`、`for`/`for-in`/`for-of`、`switch`、`try`（标识符或省略的 catch 绑定）、非严格 Script 中的 `with`、`throw`、`debugger` 和不带标签的 `break`/`continue`，以及字面量（数字含小数、指数、进制前缀、分隔符、BigInt 与遗留前导零形式；字符串含遗留八进制转义，严格代码中拒绝；模板字面量含带标签模板；正则字面量含 pattern 语法与早期错误）、标识符、括号、成员访问 `a.b`、`a[b]`、调用、可选链 `a?.b`、除私有名称 `#x in o` 外的二元运算（TS 中可能是类型实参的 `<` 报 `Unsupported`）、前缀一元运算 `+ - ! ~ typeof void delete`（含严格模式 `delete` 标识符的早期错误）和 `++ --`，以及赋值（含复合与逻辑赋值）、条件和逗号表达式，函数表达式（普通与 `async`）和箭头函数（含 async 箭头），以及 `this`、`new`、`new.target`、`import()`、`import.meta` 和序言指令中的严格模式指令，以及 class 声明与 class 表达式（方法、访问器、字段、`static {}` 块、私有成员、`super` 与 `#x in o`；TS 专有成员语法除外），以及任何语句列表中的嵌套与块级函数声明（`if` 子句与标签内的 Annex B 函数声明除外），以及 Module 顶层的 import 声明（含 import attributes）。标签语句与带标签的 `break`/`continue`（含标签集早期错误）也已支持。
 
 ## P0 缺陷：合法输入被报成语法错误
 
@@ -97,7 +97,7 @@
 - [x] 标签语句与带标签的 `break`/`continue`（函数边界清空标签集、禁止嵌套同名标签、`continue label` 目标限制、严格/非严格 `LabelledItem`）
 - [x] 嵌套与块级函数声明、async 与 generator 函数声明：任何语句列表中都可以出现，Script 顶层、函数体与 `static {}` 块中是 var 名，Module 顶层、块与 `case` 子句中是词法名，非严格块内普通函数声明重名按 Annex B.3.2.4、B.3.2.5 放宽
 - [x] `class`：继承（`extends LeftHandSideExpression`）、方法、访问器、字段、私有成员、`static {}` 静态块，及 `constructor` / `static prototype` / 私有名称 / `delete this.#x` 等早期错误；分步计划见下文“class 语法”
-- [ ] `import` / `export`（default、命名、命名空间、字符串导出名、re-export）、import attributes（`with { ... }`）、top-level await，及 `ExportedNames` / `ExportedBindings` 早期错误
+- [ ] `import` / `export`（default、命名、命名空间、字符串导出名、re-export）、import attributes（`with { ... }`）、top-level await，及 `ExportedNames` / `ExportedBindings` 早期错误；import 声明（含字符串导入名与 import attributes）、top-level await 已完成，见 `tests/module_declarations.rs`
 - [x] JS 重复声明早期错误：覆盖 `let`、`const` 与同一作用域中的词法声明、`var`、函数参数及 Module 顶层函数的名称冲突
 - [ ] 其余早期错误：随 `class` 和块级函数补齐声明查重，并覆盖 `super`、解构与赋值目标；`class`、块级函数的声明查重与 `super` 已完成
 - [ ] Annex B.3（仅 JS；除 B.3.4 外只用于非严格代码）：B.3.1 标签内的函数声明、B.3.2 块级函数声明（B.3.2.4、B.3.2.5 的重名放宽已完成，B.3.2.1–B.3.2.3 的 var 提升属运行时语义，模型尚未建立）、B.3.3 `if` 子句中的函数声明、B.3.4 catch 块中与参数同名的 `var`（不限严格性，目前报 `Unsupported(CatchParameterVar)`）、B.3.5 `for (var x = … in …)` 初始值
@@ -157,7 +157,7 @@
 - [ ] `var arguments`（无同名形参）的初值仍是 arguments 对象，当前模型解析为 `Declaration`，需对照 ES2026 §10.2.11 FunctionDeclarationInstantiation 再定。
 - [ ] 从 `parse_with_options` 取得 `Ast` 的调用方无法建立模型，考虑提供返回 `syntax::Parsed` 的一遍检查入口。
 - [ ] `ParseOptions` 字段公开且未标 `#[non_exhaustive]`，增加选项会破坏 crate 外的结构体字面量；与 `semantic::AnalyzeOptions` 一样改为 `Default` 加 `with_*`。
-- [ ] 声明类语法（class、import、`using`、块级函数）落地时，在 `Parser::scope_rules` 置位并同步 `semantic::scan_scope_rules`；debug 构建中两者不一致会断言失败。class 声明与 static 块已处理（“class 语法”第 A、C 步），块级函数已处理。
+- [ ] 声明类语法（class、import、`using`、块级函数）落地时，在 `Parser::scope_rules` 置位并同步 `semantic::scan_scope_rules`；debug 构建中两者不一致会断言失败。class 声明与 static 块已处理（“class 语法”第 A、C 步），块级函数与 import 声明已处理。
 
 ### class 语法
 

@@ -406,6 +406,11 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         }
       }
       InterfaceDeclaration { name, .. } => self.name(name, Role::Type),
+      // 导入的绑定是 Module 顶层的词法名；导入名、模块说明符与 import attributes 都不是引用。
+      ImportDeclaration { specifiers, .. } => self.list(specifiers, Role::Use),
+      ImportSpecifier { local, .. }
+      | ImportDefaultSpecifier { local }
+      | ImportNamespaceSpecifier { local } => self.name(local, Role::Lexical),
       ExpressionStatement { expression }
       | ParenthesizedExpression { expression }
       | ChainExpression { expression } => self.node(expression),
@@ -507,6 +512,8 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       | PrivateIdentifier { .. }
       | NewTarget
       | ImportMeta
+      | WithClause { .. }
+      | ImportAttribute { .. }
       | KeywordType { .. }
       | PropertySignature { .. }
       | Elision

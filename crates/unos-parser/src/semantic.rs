@@ -56,6 +56,7 @@ fn scan_scope_rules(parsed: &Parsed<'_, '_>) -> bool {
         parsed.options.source_type == SourceType::Module && has_function(statements)
       }
       NodeData::ClassDeclaration { .. } => true,
+      NodeData::ImportDeclaration { .. } => true,
       NodeData::BlockStatement { body } => {
         arrow_bodies.binary_search(&index).is_err() && has_function(body)
       }

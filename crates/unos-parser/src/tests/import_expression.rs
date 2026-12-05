@@ -165,27 +165,6 @@ fn import_call_argument_errors() {
 }
 
 #[test]
-fn import_statements_are_still_pending() {
-  // `import` 之后不是 `(` 或 `.` 时是 import 声明（ES2026 §16.2.2），尚未支持。
-  for language in BOTH {
-    for source in [
-      "import a from 'm';",
-      "import 'm';",
-      "import * as a from 'm';",
-    ] {
-      for options in [script(language), module(language)] {
-        let arena = Bump::new();
-        let error = parse_with_options(source, &arena, options).unwrap_err();
-        assert!(
-          matches!(error.kind, ParseErrorKind::Unsupported(_)),
-          "{source:?}: {error:?}"
-        );
-      }
-    }
-  }
-}
-
-#[test]
 fn import_meta_in_modules() {
   // ES2026 §13.3 MetaProperty：ImportMeta 是 MemberExpression，可以作 `new` 的 callee。
   assert_shapes_with_options(

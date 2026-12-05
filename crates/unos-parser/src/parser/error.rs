@@ -69,6 +69,11 @@ pub enum UnsupportedSyntax {
   /// esnext 或 preserve 时接受（grammarchecks.go 的 `checkGrammarImportCallExpression`），未进入
   /// ES2026，JavaScript 模式报语法错误。
   ImportPhase,
+  /// TypeScript 专有的模块语法：`import type`、内联 `type` 修饰符、`import x = …`、phase import
+  /// 声明 `import defer`、`import source`，以及 `export type`、`export =`、`export as namespace`、
+  /// `export import`、`export declare` 等（tsc parser.go 的
+  /// `parseImportDeclarationOrImportEqualsDeclaration`、`parseImportOrExportSpecifier`）。
+  TypeScriptModuleSyntax,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -125,6 +130,9 @@ impl fmt::Display for UnsupportedSyntax {
         "'await' and 'yield' expressions in class field initializers are not supported yet",
       ),
       Self::ImportPhase => f.write_str("'import.defer' and 'import.source' are not supported yet"),
+      Self::TypeScriptModuleSyntax => {
+        f.write_str("TypeScript-specific import and export syntax is not supported yet")
+      }
     }
   }
 }

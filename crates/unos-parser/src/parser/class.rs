@@ -431,7 +431,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 当前 token 是否为不含转义、拼写为 `word` 的标识符。`static`、`implements` 等只在类体中
   /// 按位置识别的词不放进 lexer 的上下文关键字表：词表每多一项，`Lexer::next_into` 的分类
   /// `match` 就要多做比较（Callgrind 实测 4 个词使解析 Ir +7.3M），而这里只在类体中比较原文。
-  fn at_unescaped_word(&self, word: &str) -> bool {
+  pub(super) fn at_unescaped_word(&self, word: &str) -> bool {
     let token = self.state.current_token;
     token.kind == TokenKind::Ident
       && !token.contains_escape

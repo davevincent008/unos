@@ -223,6 +223,12 @@ const LAYOUT = Object.freeze({
     71: ["ChainExpression", ["expression", "node"]],
     72: ["ImportExpression", ["source", "node"], ["options", "node?"]],
     73: ["ImportMeta"],
+    74: ["ImportDeclaration", ["specifiers", "list"], ["source", "node"], ["attributes", "node?"]],
+    75: ["ImportSpecifier", ["imported", "node"], ["local", "node"]],
+    76: ["ImportDefaultSpecifier", ["local", "node"]],
+    77: ["ImportNamespaceSpecifier", ["local", "node"]],
+    78: ["WithClause", ["attributes", "list"]],
+    79: ["ImportAttribute", ["key", "node"], ["value", "node"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

@@ -253,17 +253,15 @@ pub(super) fn read_unicode_escape(source: &str, cursor: &mut usize) -> Result<ch
           // b'F' -> 15u32
           let digit = char::from(byte).to_digit(16).unwrap();
 
-          value = value
-            // 乘以 16，成功返回 Some(v)，整数溢出返回 None
-            .checked_mul(16)
-            // 前一步为 Some(v) 才继续加法
-            .and_then(|v| v.checked_add(digit))
-            // 数值不超过 0x10FFFF(Unicode 码点的最大值) 才保留，否则变成 None
-            .filter(|&v| v <= 0x10FFFF)
-            .ok_or(ParseError {
+          // 数值超过 0x10FFFF（Unicode 码点的最大值）就报错。错误只在失败分支构造：成功路径上
+          // 构造再丢弃的 `ParseError` 要调用 `ParseErrorKind` 的析构（变体含 `String`）。
+          value = value * 16 + digit;
+          if value > 0x10FFFF {
+            return Err(ParseError {
               offset: start,
               kind: ParseErrorKind::InvalidIdentifierCodePoint,
-            })?;
+            });
+          }
 
           i += 1;
         }
@@ -281,15 +279,16 @@ pub(super) fn read_unicode_escape(source: &str, cursor: &mut usize) -> Result<ch
     }
   } else {
     // 规则变成固定读取四位
-    let digits = bytes
-      // 取从 i 开始的四个字节，范围不包含右端点；不足四个就得到 None
+    // 取从 i 开始的四个字节（不足四个就得到 None），要求全部是十六进制数字
+    let Some(digits) = bytes
       .get(i..i + 4)
-      // 这四个字节全部是十六进制数字
       .filter(|digits| digits.iter().all(u8::is_ascii_hexdigit))
-      .ok_or(ParseError {
+    else {
+      return Err(ParseError {
         offset: i,
         kind: ParseErrorKind::InvalidFourDigitUnicodeEscape,
-      })?;
+      });
+    };
 
     for &byte in digits {
       value = value * 16 + char::from(byte).to_digit(16).unwrap();
@@ -299,10 +298,12 @@ pub(super) fn read_unicode_escape(source: &str, cursor: &mut usize) -> Result<ch
   }
 
   // 把数值转换成 Rust 的 char，这里会拒绝 0xD800..=0xDFFF 这样的代理码点
-  let ch = char::from_u32(value).ok_or(ParseError {
-    offset: start,
-    kind: ParseErrorKind::InvalidIdentifierCodePoint,
-  })?;
+  let Some(ch) = char::from_u32(value) else {
+    return Err(ParseError {
+      offset: start,
+      kind: ParseErrorKind::InvalidIdentifierCodePoint,
+    });
+  };
 
   *cursor = i;
   Ok(ch)

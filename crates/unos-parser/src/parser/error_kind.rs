@@ -1,6 +1,26 @@
 use super::{RegExpError, TokenKind, UnsupportedSyntax};
 use std::fmt;
 
+/// [`ParseErrorKind::ExpectedKeyword`] 中缺少的上下文关键字。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextualKeyword {
+  /// `from`
+  From,
+  /// `as`
+  As,
+}
+
+impl ContextualKeyword {
+  /// 关键字的拼写。
+  #[must_use]
+  pub const fn as_str(self) -> &'static str {
+    match self {
+      Self::From => "from",
+      Self::As => "as",
+    }
+  }
+}
+
 /// 解析诊断的种类。
 ///
 /// 变体分三类：
@@ -86,6 +106,12 @@ pub enum ParseErrorKind {
   /// 当前位置只能是 `expected`，实际遇到了 `found`。
   UnexpectedToken {
     expected: TokenKind,
+    found: TokenKind,
+  },
+  /// 当前位置只能是不含转义的上下文关键字 `keyword`（`from`、`as`），实际遇到了 `found`。这些词在
+  /// lexer 中是 `Ident`，没有自己的 [`TokenKind`]。
+  ExpectedKeyword {
+    keyword: ContextualKeyword,
     found: TokenKind,
   },
   /// 当前位置缺少表达式。
@@ -248,6 +274,19 @@ pub enum ParseErrorKind {
   /// TypeScript 不报告：tsc 的模块检测把含 `import.meta` 的文件当作模块，checker 的
   /// `checkImportMetaProperty` 按 `module` 选项报普通诊断。
   ImportMetaOutsideModule,
+  /// JavaScript Script 中的 import 或 export 声明（ES2026 §16.1 ScriptBody 只含 StatementList，
+  /// ImportDeclaration 与 ExportDeclaration 只出现在 §16.2 的 ModuleItem 中）；位置是 `import` 或
+  /// `export`。TypeScript 不报告：tsc 的模块检测把含 import、export 声明的文件当作模块。
+  ModuleDeclarationOutsideModule,
+  /// 顶层之外的 import 或 export 声明：函数体、块、子句或标签语句中（ES2026 §16.2 ModuleItem 只在
+  /// ModuleItemList 中；tsc checker.go `checkImportDeclaration`、`checkExportDeclaration` 等经
+  /// grammarchecks.go `checkGrammarModuleElementContext` 报 TS1232、TS1233，`export` 修饰的
+  /// 声明由 `checkGrammarModifiers` 报 TS1184）；位置是 `import` 或 `export`。
+  ModuleDeclarationNotAtTopLevel,
+  /// JavaScript：同一个 `with { … }` 中重复的键（ES2026 §16.2.2.1 WithClauseToAttributes，按
+  /// StringValue 比较，`type` 与 `"type"` 相同）；位置是后出现的键。tsc 没有相应的语法诊断
+  /// （checker.go `checkImportAttributesExpression` 只建立对象类型），TypeScript 模式接受。
+  DuplicateImportAttribute { key: String },
   /// `new` 的 callee 之后紧跟 `?.`，例如 `new a?.b()`（ES2026 §13.3 的文法：OptionalChain 不能
   /// 位于 `new` 的 MemberExpression 中；tsc 的 TS1209）；位置是 `?.`。
   OptionalChainInNewCallee,
@@ -318,7 +357,7 @@ impl ParseErrorKind {
   ///
   /// let arena = Bump::new();
   /// // 合法但尚未支持的语法
-  /// assert!(!parse("import a from \"m\";", &arena).unwrap_err().kind.is_syntax_error());
+  /// assert!(!parse("if (a) function f() {}", &arena).unwrap_err().kind.is_syntax_error());
   /// // 确定非法的输入
   /// assert!(parse("var a = ;", &arena).unwrap_err().kind.is_syntax_error());
   /// ```
@@ -386,6 +425,7 @@ impl fmt::Display for ParseErrorKind {
       Self::UnexpectedToken { expected, found } => {
         write!(f, "expected {expected}, found {found}")
       }
+      Self::ExpectedKeyword { keyword, found } => write!(f, "expected '{}', found {found}", keyword.as_str()),
       Self::ExpectedExpression => f.write_str("expected expression"),
       Self::ExpectedPropertyName => f.write_str("expected a property name after `.`"),
       Self::ExpectedType => f.write_str("expected a type"),
@@ -509,6 +549,15 @@ impl fmt::Display for ParseErrorKind {
       }
       Self::InvalidImportMeta => f.write_str("the only valid meta property for import is import.meta"),
       Self::ImportMetaOutsideModule => f.write_str("import.meta is only allowed in a module"),
+      Self::ModuleDeclarationOutsideModule => {
+        f.write_str("import and export declarations are only allowed in a module")
+      }
+      Self::ModuleDeclarationNotAtTopLevel => {
+        f.write_str("import and export declarations can only be used at the top level of a module")
+      }
+      Self::DuplicateImportAttribute { key } => {
+        write!(f, "import attribute '{key}' is specified more than once")
+      }
       Self::OptionalChainInNewCallee => {
         f.write_str("an optional chain cannot follow the callee of a new expression")
       }

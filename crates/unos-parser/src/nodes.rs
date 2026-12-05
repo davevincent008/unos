@@ -395,6 +395,42 @@ macro_rules! for_each_node {
       },
       /// `import.meta`（ES2026 §13.3.12 ImportMeta），JavaScript 中只出现在 Module 里。
       ImportMeta = 73,
+      /// `import specifiers from source with attributes;` 或 `import source with attributes;`
+      /// （ES2026 §16.2.2 ImportDeclaration）。`specifiers` 是按源码顺序排列的
+      /// ImportDefaultSpecifier、ImportNamespaceSpecifier 与 ImportSpecifier，`import 'm'` 与
+      /// `import {} from 'm'` 的都为空，按 Span 区分。`source` 是 StringLiteral，`attributes` 是
+      /// WithClause。
+      ImportDeclaration = 74 {
+        specifiers: NodeRange,
+        source: NodeId,
+        attributes: Option<NodeId>,
+      },
+      /// `{ imported as local }` 中的一项（ES2026 §16.2.2 ImportSpecifier）。`imported` 是按
+      /// IdentifierName 解析的 Identifier 或 StringLiteral（ModuleExportName）；省略 `as` 时
+      /// `local` 与 `imported` 是同一个 Identifier 节点。
+      ImportSpecifier = 75 {
+        imported: NodeId,
+        local: NodeId,
+      },
+      /// `import local from …` 中的默认导入（ES2026 §16.2.2 ImportedDefaultBinding）。
+      ImportDefaultSpecifier = 76 {
+        local: NodeId,
+      },
+      /// `import * as local from …`（ES2026 §16.2.2 NameSpaceImport），Span 从 `*` 开始。
+      ImportNamespaceSpecifier = 77 {
+        local: NodeId,
+      },
+      /// `with { attributes }`（ES2026 §16.2.2 WithClause），`attributes` 是 ImportAttribute 节点。
+      /// `with {}` 也生成这个节点，没有 `with` 时所在声明的 `attributes` 为空。
+      WithClause = 78 {
+        attributes: NodeRange,
+      },
+      /// `key: value`（ES2026 §16.2.2 WithEntries 中的一项）。`key` 是按 IdentifierName 解析的
+      /// Identifier 或 StringLiteral（AttributeKey），`value` 是 StringLiteral。
+      ImportAttribute = 79 {
+        key: NodeId,
+        value: NodeId,
+      },
     }
   };
 }
