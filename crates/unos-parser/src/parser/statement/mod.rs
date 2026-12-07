@@ -255,24 +255,35 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  /// 子句位置的 `function`，总是返回错误。
+  /// 子句位置的 `function`。
   ///
   /// - JavaScript：ES2026 §14 的 Statement 不含函数声明，ExpressionStatement 的前瞻限制也排除
-  ///   `function`，所以是语法错误。例外是 Annex B.3.3：非严格代码中 `if` 的子句可以是普通函数
-  ///   声明（不含 generator），它的语义尚未实现，报尚未支持。
+  ///   `function`，所以是语法错误。例外是 Annex B.3.3 FunctionDeclarations in IfStatement
+  ///   Statement Clauses：非严格代码中 `if` 的子句可以是普通函数声明（不含 generator 与
+  ///   async），见 [`Self::if_clause_function`]。
   /// - TypeScript：`tsc/internal/parser/parser.go` 的 `parseStatement` 在任何语句位置都解析
   ///   函数声明，binder 中针对块内函数的 `getStrictModeBlockScopeFunctionDeclarationMessage`
-  ///   没有调用方，没有语法诊断；嵌套函数尚未支持，报尚未支持。
+  ///   没有调用方，没有语法诊断；语句位置的函数尚未支持，报尚未支持。
   #[cold]
-  fn function_in_statement_position(&self, if_clause: bool) -> Result<NodeId, ParseError> {
-    // 合法但尚未支持：TypeScript 的任意子句，或 JavaScript 中 Annex B.3.3 放宽的 `if` 子句。
-    let valid =
-      self.is_ts() || (if_clause && !self.strict() && self.peek_token()?.kind != TokenKind::Star);
-    Err(if valid {
-      self.unsupported_statement()
-    } else {
-      self.error(ParseErrorKind::DeclarationInStatementPosition)
-    })
+  fn function_in_statement_position(&mut self, if_clause: bool) -> Result<NodeId, ParseError> {
+    if self.is_ts() {
+      return Err(self.unsupported_statement());
+    }
+    if if_clause && !self.strict() && self.peek_token()?.kind != TokenKind::Star {
+      return self.if_clause_function();
+    }
+    Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
+  }
+
+  /// Annex B.3.3：`if` 子句中的函数声明如同独占一个块语句的唯一语句项。它有自己的块作用域，
+  /// 名称是其中的词法名，因此不会与任何声明冲突；AST 中子句直接是 `FunctionDeclaration`，
+  /// 不生成块节点（semantic 遍历同样为它建立块作用域）。B.3.2.1 的 var 提升属运行时语义。
+  fn if_clause_function(&mut self) -> Result<NodeId, ParseError> {
+    let start = self.state.current_token.span.start;
+    let scope = self.enter_scope();
+    let function = self.function_declaration(start, FunctionFlags::NONE, BodyKind::Block, false)?;
+    self.exit_block_scope(scope)?;
+    Ok(function)
   }
 
   /// 子句位置的 `const`，总是返回错误：JavaScript 中 `const` 是保留字，不能开始表达式语句；

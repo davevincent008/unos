@@ -64,6 +64,15 @@ fn scan_scope_rules(parsed: &Parsed<'_, '_>) -> bool {
         arrow_bodies.binary_search(&index).is_err() && has_function(body)
       }
       NodeData::SwitchCase { consequent, .. } => has_function(consequent),
+      // Annex B.3.3：`if` 子句中的函数声明是它自己的块中的词法名。
+      NodeData::IfStatement {
+        consequent,
+        alternate,
+        ..
+      } => [Some(consequent), alternate]
+        .into_iter()
+        .flatten()
+        .any(|clause| matches!(ast.data(clause), NodeData::FunctionDeclaration { .. })),
       _ => false,
     })
 }

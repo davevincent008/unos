@@ -44,6 +44,8 @@ fn independent_checks_match_first_scope_error_and_offset() {
     "function g() { 'use strict'; { function f(){} function f(){} } }",
     "{ function f(){} } let f;",
     "class C { static { function f(){} var f; { function g(){} function g(){} } } }",
+    "let f; if (a) function f(){} else function f(){}",
+    "if (a) function f(){ let x; var x; } var f;",
   ];
   for language in [Language::JavaScript, Language::TypeScript] {
     for source_type in [SourceType::Script, SourceType::Module] {
@@ -151,6 +153,28 @@ fn separates_parameter_initializers_catch_names_and_dynamic_with() {
     BindingResolution::ImplicitArguments(_)
   ));
   assert_eq!(target("obj")[0].1, BindingResolution::Unresolved);
+}
+
+#[test]
+fn annex_b_if_clause_functions_bind_in_their_own_block() {
+  // Annex B.3.3：`if` 子句中的函数声明如同独占一个块，名称绑定在这个块作用域中。B.3.2.1 的
+  // var 提升属运行时语义，模型尚未表示，所以 `if` 之后的 `f` 仍解析到外层的 `let f`。
+  let arena = Bump::new();
+  let src = "let f; if (a) function f() { f; } f;";
+  let tree = syntax::parse(src, &arena, js()).unwrap();
+  let model = semantic::analyze(&tree, AnalyzeOptions { check: true }).unwrap();
+  let mut f: Vec<_> = model
+    .names()
+    .iter()
+    .filter(|n| tree.ast().identifier_name(n.node) == "f")
+    .collect();
+  f.sort_by_key(|n| tree.ast().span(n.node).start);
+  assert_eq!(f.len(), 4);
+  let block = model.scope(f[1].scope).unwrap();
+  assert_eq!(block.kind, semantic::ScopeKind::Block);
+  assert_ne!(f[0].scope, f[1].scope);
+  assert_eq!(f[2].resolution, BindingResolution::Declaration(f[1].node));
+  assert_eq!(f[3].resolution, BindingResolution::Declaration(f[0].node));
 }
 
 #[test]

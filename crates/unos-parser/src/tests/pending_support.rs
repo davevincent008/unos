@@ -96,25 +96,6 @@ fn statement_forms_next_to_expression_statements() {
 }
 
 #[test]
-fn annex_b_function_declarations_in_if_clauses() {
-  // ES2026 Annex B.3.3 FunctionDeclarations in IfStatement Statement Clauses：非严格代码中
-  // `if` 的子句可以是普通函数声明（不含 generator 和 async）。严格代码中的拒绝见 control_flow.rs。
-  // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/statements/if
-  for source in [
-    "if (a) function f() {}",
-    "if (a) function f() {} else b;",
-    "if (a) ; else function f() {}",
-    "while (a) if (b) function f() {}",
-  ] {
-    assert_current_error(
-      source,
-      at(source, "function"),
-      UnsupportedSyntax::TopLevelStatement,
-    );
-  }
-}
-
-#[test]
 fn annex_b_labelled_function_declarations() {
   // ES2026 Annex B.3.1 Labelled Function Declarations：非严格代码中，语句列表里的标签可以标记
   // 普通函数声明。它需要嵌套函数的语义。严格代码、循环体和 `if` 子句中的拒绝见 labels.rs。

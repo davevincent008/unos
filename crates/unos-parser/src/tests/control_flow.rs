@@ -351,7 +351,7 @@ fn declarations_are_not_statements() {
     }
   }
 
-  // JavaScript：函数声明只在非严格代码的 `if` 子句中由 Annex B.3.3 放宽（见 pending_support.rs），
+  // JavaScript：函数声明只在非严格代码的 `if` 子句中由 Annex B.3.3 放宽（见下面的用例），
   // 循环体、严格代码、generator 和 async 函数都不行。
   let script = options(Language::JavaScript);
   for source in [
@@ -373,6 +373,66 @@ fn declarations_are_not_statements() {
     let offset = source.find("function").unwrap();
     assert_error(source, module(Language::JavaScript), offset, &kind);
   }
+}
+
+#[test]
+fn annex_b_function_declarations_in_if_clauses() {
+  // ES2026 Annex B.3.3 FunctionDeclarations in IfStatement Statement Clauses：非严格代码中
+  // `if` 的子句可以是普通函数声明（不含 generator 和 async），如同它是一个块语句中唯一的
+  // 语句项。名称因此是这个块的词法名，不与外层任何声明冲突；AST 中子句直接是函数声明。
+  // 严格代码、循环体、generator 与 async 的拒绝见上面的用例。
+  // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/function-code
+  // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/global-code
+  let script = options(Language::JavaScript);
+  assert_outlines(
+    &[
+      ("if (a) function f() {}", "if(a) function{  }"),
+      (
+        "if (a) function f() { return; } else b;",
+        "if(a) function{ return[return;] } else expr[b;]",
+      ),
+      (
+        "if (a) ; else function f() {}",
+        "if(a) empty else function{  }",
+      ),
+      (
+        "if (a) function f() {} else function f() {}",
+        "if(a) function{  } else function{  }",
+      ),
+      (
+        "while (a) if (b) function f() {}",
+        "while(a) if(b) function{  }",
+      ),
+      // 与外层的 `let`、`var`、函数声明同名都不冲突。
+      (
+        "let f; if (a) function f() {}",
+        "var[let f;] if(a) function{  }",
+      ),
+      (
+        "if (a) function f() {} let f;",
+        "if(a) function{  } var[let f;]",
+      ),
+      (
+        "{ let f; if (a) function f() {} }",
+        "{ var[let f;] if(a) function{  } }",
+      ),
+      (
+        "function g(f) { if (a) function f() {} }",
+        "function{ if(a) function{  } }",
+      ),
+    ],
+    script,
+  );
+  // 子句中的函数本身照常检查：函数体内的重复声明、严格模式函数体中的名称。
+  let source = "if (a) function f() { let x; var x; }";
+  assert_error(
+    source,
+    script,
+    source.rfind('x').unwrap(),
+    &ParseErrorKind::Redeclaration {
+      name: "x".to_owned(),
+    },
+  );
 }
 
 #[test]

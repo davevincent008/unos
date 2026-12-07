@@ -239,6 +239,17 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
     self.list(body, Role::Use);
     self.optional(super_class);
   }
+  /// `if` 的子句。Annex B.3.3 的函数声明如同独占一个块语句（与 parser 的
+  /// `if_clause_function` 一致），为它建立以函数节点为 owner 的块作用域。
+  fn if_clause(&mut self, clause: NodeId) {
+    if matches!(self.ast.data(clause), NodeData::FunctionDeclaration { .. }) {
+      self.todo.push(Event::Exit);
+      self.node(clause);
+      self.todo.push(Event::Enter(clause, ScopeKind::Block));
+    } else {
+      self.node(clause);
+    }
+  }
   fn for_scope(&mut self, id: NodeId, init: Option<NodeId>) {
     if init.is_some_and(|n| {
       matches!(
@@ -499,8 +510,10 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         consequent,
         alternate,
       } => {
-        self.optional(alternate);
-        self.node(consequent);
+        if let Some(alternate) = alternate {
+          self.if_clause(alternate);
+        }
+        self.if_clause(consequent);
         self.node(test);
       }
       WhileStatement { test, body } => {
