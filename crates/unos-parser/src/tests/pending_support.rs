@@ -228,20 +228,6 @@ fn catch_parameter_type_annotations() {
 
 #[test]
 fn for_statement_forms_waiting_for_other_features() {
-  // ES2026 Annex B.3.5 Initializers in ForIn Statement Heads：非严格代码中
-  // `for (var BindingIdentifier Initializer in Expression)` 合法，严格代码与 TS 拒绝（见
-  // for_statement.rs）。
-  // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/statements/for-in
-  for source in [
-    "for (var a = 0 in o) ;",
-    "function f() { for (var a = b in c) ; }",
-  ] {
-    assert_current_error(
-      source,
-      at(source, "a ="),
-      UnsupportedSyntax::ForInInitializer,
-    );
-  }
   let arena = Bump::new();
   // TypeScript Script 顶层的 `for await`：tsc 的 TS1431/TS1432 取决于文件是否为模块与
   // `module`/`target` 选项，尚未区分。

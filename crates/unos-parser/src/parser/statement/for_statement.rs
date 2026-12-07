@@ -180,7 +180,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 初始化。tsc checker `checkGrammarForInOrForOfStatement` 报 TS1091/TS1188（多个声明符，位置
   /// 是第二个声明符）与 TS1189/TS1190（初始化，位置是绑定名）。
   ///
-  /// 例外是 Annex B.3.5：非严格 JavaScript 中 `for (var x = a in b)` 合法，报尚未支持。
+  /// 例外是 Annex B.3.5 Initializers in ForIn Statement Heads：非严格 JavaScript 中
+  /// `for (var BindingIdentifier Initializer in Expression)` 合法，初始值已按 `[~In]` 解析；
+  /// 绑定模式、严格代码与 TypeScript 仍报错（tsc 的 TS1189）。
   fn check_for_in_of_declaration(
     &self,
     declaration: NodeId,
@@ -204,15 +206,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     else {
       return Ok(());
     };
-    let annex_b = !of && kind == VariableKind::Var && !self.is_ts() && !self.strict();
-    Err(if annex_b {
-      ParseError {
-        offset: self.ast.span(binding).start as usize,
-        kind: ParseErrorKind::Unsupported(UnsupportedSyntax::ForInInitializer),
-      }
-    } else {
-      self.lexical_binding_error(binding, ParseErrorKind::ForInOfInitializer)
-    })
+    if !of
+      && kind == VariableKind::Var
+      && !self.is_ts()
+      && !self.strict()
+      && matches!(self.ast.data(binding), NodeData::Identifier { .. })
+    {
+      return Ok(());
+    }
+    Err(self.lexical_binding_error(binding, ParseErrorKind::ForInOfInitializer))
   }
 
   /// for-of 左侧表达式的 `[lookahead ∉ { let, async of }]`（§14.7.5）。tsc checker 的

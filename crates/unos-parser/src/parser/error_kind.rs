@@ -193,7 +193,7 @@ pub enum ParseErrorKind {
   /// TS1188）；位置是第二个声明符。
   ForInOfMultipleDeclarations,
   /// for-in/of 的头部声明带初始化（ES2026 §14.7.5；tsc 的 TS1189、TS1190）；位置是绑定名。
-  /// 非严格 JavaScript 中 `for (var x = a in b)` 属于 Annex B.3.5，报尚未支持。
+  /// 非严格 JavaScript 中的 `for (var x = a in b)` 按 Annex B.3.5 接受。
   ForInOfInitializer,
   /// for-of 的左侧表达式以 `let` 开头（ES2026 §14.7.5 `[lookahead ∉ { let, async of }]`）；
   /// 位置是左侧的起点。

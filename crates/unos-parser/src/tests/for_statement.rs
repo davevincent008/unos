@@ -407,14 +407,78 @@ fn for_in_and_for_of_declarations_bind_one_name_without_initializer() {
       );
     }
   }
-  // Annex B.3.5 只放宽非严格代码中的 `var`；严格代码和 TypeScript 报错（pending_support.rs 有
-  // 非严格的情形）。
+  // Annex B.3.5 只放宽非严格代码中的 `var`；严格代码和 TypeScript 报错（tsc 的 TS1189）。
   for options in [module(), typescript()] {
     assert_error(
       "for (var a = 1 in c) ;",
       options,
       9,
       ParseErrorKind::ForInOfInitializer,
+    );
+  }
+  let source = "'use strict'; for (var a = 1 in c) ;";
+  assert_error(
+    source,
+    script(),
+    at(source, "a ="),
+    ParseErrorKind::ForInOfInitializer,
+  );
+}
+
+#[test]
+fn annex_b_initializers_in_for_in_heads() {
+  // ES2026 Annex B.3.5 Initializers in ForIn Statement Heads：非严格代码中
+  // `for (var BindingIdentifier Initializer[~In] in Expression) Statement` 合法；
+  // 初始值按 `[~In]` 解析，所以第一个 `in` 结束初始值。绑定模式总是被拒绝。
+  // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/statements/for-in
+  for (source, expected) in [
+    ("for (var a = 0 in o) ;", "for(var a = 0 in o) empty"),
+    (
+      "for (var a = b ? c : d in e) ;",
+      "for(var a = b ? c : d in e) empty",
+    ),
+    (
+      "function f() { for (var a = (b in c) in d) ; }",
+      "function{ for(var a = (b in c) in d) empty }",
+    ),
+    (
+      "for (var a = 0 in o) { var a; }",
+      "for(var a = 0 in o) { decl[var a;] }",
+    ),
+  ] {
+    assert_outline(source, script(), expected);
+  }
+  let arena = Bump::new();
+  let ast = parse_with_options("for (var a = 0 in o) ;", &arena, script()).unwrap();
+  let NodeData::Program { statements } = ast.data(ast.root()) else {
+    unreachable!()
+  };
+  let NodeData::ForInStatement { left, .. } = ast.data(ast.children(statements)[0]) else {
+    panic!("expected for-in");
+  };
+  let NodeData::VariableDeclaration { declarations, .. } = ast.data(left) else {
+    panic!("expected declaration");
+  };
+  assert!(matches!(
+    ast.data(ast.children(declarations)[0]),
+    NodeData::VariableDeclarator {
+      initializer: Some(_),
+      ..
+    }
+  ));
+  // 只放宽 BindingIdentifier 与 for-in：模式、for-of 和 `let`、`const` 仍报错。
+  for source in [
+    "for (var [a] = 0 in o) ;",
+    "for (var {a} = 0 in o) ;",
+    "for (var a = 0 of o) ;",
+    "for (let a = 0 in o) ;",
+  ] {
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, script()).unwrap_err();
+    assert_eq!(
+      (error.offset, error.kind),
+      (9, ParseErrorKind::ForInOfInitializer),
+      "{source:?}"
     );
   }
 }

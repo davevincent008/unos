@@ -19,8 +19,6 @@ pub enum UnsupportedSyntax {
   /// TypeScript Script 顶层的 `for await`：tsc 是否接受取决于文件是否为模块（TS1431、TS1432），
   /// 尚未区分。async 函数体与 Module 顶层的 `for await` 已经支持。
   ForAwait,
-  /// Annex B.3.5 Initializers in ForIn Statement Heads：非严格代码中的 `for (var x = a in b)`。
-  ForInInitializer,
   /// 参数列表中的其他形式，例如尾逗号、默认值、TypeScript 的 `this` 参数；字段是遇到的 token。
   Parameter(TokenKind),
 
@@ -93,9 +91,6 @@ impl fmt::Display for UnsupportedSyntax {
       Self::TopLevelStatement => f.write_str("this top-level statement is not supported yet"),
       Self::Statement => f.write_str("this statement is not supported inside functions yet"),
       Self::ForAwait => f.write_str("'for await' loops are not supported yet"),
-      Self::ForInInitializer => {
-        f.write_str("initializers in 'for...in' heads (Annex B) are not supported yet")
-      }
       Self::Parameter(found) => write!(f, "parameters with {found} are not supported yet"),
       Self::Operator(operator) => write!(f, "operator {operator} is not supported yet"),
       Self::ExpressionStart(found) => {
