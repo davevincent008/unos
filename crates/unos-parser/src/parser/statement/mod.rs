@@ -44,8 +44,9 @@ pub(super) enum BodyKind {
 /// [`Parser::statement`] 所在的位置。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StatementPosition {
-  /// 语句列表中的一项。标签语句的体沿用标签语句所在的位置。
-  ListItem,
+  /// 语句列表中的一项，带所在列表的种类。标签语句的体沿用标签语句所在的位置：Annex B.3.1
+  /// 的带标签函数声明按这个列表声明名称。
+  ListItem(BodyKind),
   /// `if` 的子句：Annex B.3.3 在非严格代码中允许那里出现普通函数声明。
   IfClause,
   /// 循环体或 `with` 的体：与 `if` 子句不同，没有 Annex B 的函数声明放宽，带标签的函数
@@ -169,7 +170,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         let start = self.state.current_token.span.start;
         self.function_declaration(start, FunctionFlags::NONE, body_kind, false)
       }
-      TokenKind::Ident => self.identifier_statement(Some(body_kind), StatementPosition::ListItem),
+      TokenKind::Ident => {
+        self.identifier_statement(Some(body_kind), StatementPosition::ListItem(body_kind))
+      }
       TokenKind::Eof
         if matches!(
           body_kind,
@@ -198,7 +201,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       // 其他位置的 import 声明由 [`Self::statement`] 报错。
       TokenKind::Import if body_kind == BodyKind::Program => self.top_level_import(),
       TokenKind::Export if body_kind == BodyKind::Program => self.export_declaration(),
-      _ => self.statement(StatementPosition::ListItem),
+      _ => self.statement(StatementPosition::ListItem(body_kind)),
     }
   }
 

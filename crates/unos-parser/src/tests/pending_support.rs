@@ -96,24 +96,6 @@ fn statement_forms_next_to_expression_statements() {
 }
 
 #[test]
-fn annex_b_labelled_function_declarations() {
-  // ES2026 Annex B.3.1 Labelled Function Declarations：非严格代码中，语句列表里的标签可以标记
-  // 普通函数声明。它需要嵌套函数的语义。严格代码、循环体和 `if` 子句中的拒绝见 labels.rs。
-  // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/statements/labeled
-  for source in [
-    "a: function f() {}",
-    "a: b: function f() {}",
-    "{ a: function f() {} }",
-  ] {
-    assert_current_error(
-      source,
-      at(source, "function"),
-      UnsupportedSyntax::TopLevelStatement,
-    );
-  }
-}
-
-#[test]
 fn typescript_functions_in_statement_position() {
   // TypeScript main（`6327ae16673fe527482c24c37814a5b55162395d`）`tsc/internal/parser/parser.go`
   // 的 `parseStatement` 在任何语句位置都解析函数声明和 async 函数声明；binder 的

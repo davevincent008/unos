@@ -353,7 +353,7 @@ fn javascript_declarations_after_labels() {
 fn javascript_labelled_functions() {
   // ES2026 §14.13.1：LabelledItem 中的函数声明是早期错误，Annex B.3.1 只在非严格代码中放宽；
   // 循环体和 `if` 子句中的带标签函数仍是语法错误（§14.7.1.1、§14.6.1 的 IsLabelledFunction）。
-  // 放宽后合法的形式见 `pending_support.rs` 的 `annex_b_labelled_function_declarations`。
+  // 放宽后合法的形式见 `annex_b_labelled_function_declarations`。
   // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/statements/labeled/decl-fun-strict.js
   let kind = ParseErrorKind::DeclarationInStatementPosition;
   for (source, options) in [
@@ -375,6 +375,64 @@ fn javascript_labelled_functions() {
   ] {
     assert_error(source, options, last(source, "function"), &kind);
   }
+}
+
+#[test]
+fn annex_b_labelled_function_declarations() {
+  // ES2026 Annex B.3.1 Labelled Function Declarations：非严格代码中，语句列表里的标签（含标签
+  // 链）可以标记普通函数声明。名称按标签链所在的列表声明（§14.13 的 LexicallyDeclaredNames、
+  // TopLevelVarDeclaredNames 穿过标签取 LabelledItem）：块中是词法名并适用 Annex B.3.2.4 的
+  // 重名放宽，Script 顶层与函数体中是 var 名。函数边界清空标签集。
+  // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/statements/labeled
+  let js = options(Language::JavaScript);
+  for (source, expected) in [
+    ("a: function f() {}", "a: function{  }"),
+    ("a: b: function f() {}", "a: b: function{  }"),
+    ("{ a: function f() {} }", "{ a: function{  } }"),
+    (
+      "function g() { a: function f() { a: ; } }",
+      "function{ a: function{ a: empty } }",
+    ),
+    // var 名之间可以重名，块中只由普通函数声明绑定的名称也可以（B.3.2.4）。
+    (
+      "var f; a: function f() {} function f() {}",
+      "var[var f;] a: function{  } function{  }",
+    ),
+    (
+      "{ a: function f() {} function f() {} }",
+      "{ a: function{  } function{  } }",
+    ),
+  ] {
+    assert_outline(source, js, expected);
+  }
+  let arena = Bump::new();
+  let source = "x; a: b: function f() {}";
+  let ast = parse_with_options(source, &arena, js).unwrap();
+  let NodeData::Program { statements } = ast.data(ast.root()) else {
+    unreachable!()
+  };
+  let labelled = ast.children(statements)[1];
+  assert_eq!(ast.source_text(ast.span(labelled)), "a: b: function f() {}");
+
+  let redeclaration = ParseErrorKind::Redeclaration {
+    name: "f".to_owned(),
+  };
+  for source in [
+    "{ a: function f() {} let f; }",
+    "{ let f; a: function f() {} }",
+    "let f; a: function f() {}",
+    "a: function f() {} let f;",
+  ] {
+    assert_error(source, js, last(source, "f"), &redeclaration);
+  }
+  // 标签不跨越函数边界。
+  let source = "a: function f() { break a; }";
+  assert_error(
+    source,
+    js,
+    last(source, "break"),
+    &ParseErrorKind::UndefinedBreakTarget,
+  );
 }
 
 #[test]

@@ -1,4 +1,5 @@
 use super::{Label, StatementPosition};
+use crate::ast::FunctionFlags;
 use crate::ast::{NodeData, NodeId, Span};
 use crate::parser::{ParseError, ParseErrorKind, Parser, TokenKind};
 
@@ -58,18 +59,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         kind: ParseErrorKind::LabelNotAllowedHere,
       });
     }
-    match self.state.current_token.kind {
-      TokenKind::Function => return Err(self.labelled_function(position)?),
-      // 循环的 label set 包含直接标记它的整串标签（§14.7.1.2 LoopEvaluation、§14.13.4
-      // LabelledEvaluation）。
-      TokenKind::While | TokenKind::Do | TokenKind::For => {
-        for label in &mut self.scratch.labels[chain..] {
-          label.iteration = true;
+    let mut body = match self.state.current_token.kind {
+      TokenKind::Function => self.labelled_function(position)?,
+      kind => {
+        // 循环的 label set 包含直接标记它的整串标签（§14.7.1.2 LoopEvaluation、§14.13.4
+        // LabelledEvaluation）。
+        if matches!(kind, TokenKind::While | TokenKind::Do | TokenKind::For) {
+          for label in &mut self.scratch.labels[chain..] {
+            label.iteration = true;
+          }
         }
+        self.statement(position)?
       }
-      _ => {}
-    }
-    let mut body = self.statement(position)?;
+    };
     let end = self.ast.span(body).end;
     for label in self.scratch.labels[chain..].iter().rev() {
       let start = self.ast.span(label.label).start;
@@ -141,21 +143,23 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     })
   }
 
-  /// JavaScript 中标签之后的 `function`，总是返回错误。
+  /// JavaScript 中标签之后的 `function`（TypeScript 已由 [`Self::at_labelled_declaration`]
+  /// 报告）。
   ///
   /// LabelledItem 只含 FunctionDeclaration，不含 generator 与 async 函数（ES2026 §14.13）。
-  /// 函数声明本身也是早期错误（§14.13.1），只有 Annex B.3.1 在非严格代码中放宽；循环体和 `if`
-  /// 子句中的带标签函数仍是语法错误（§14.7.1.1、§14.6.1 的 IsLabelledFunction）。放宽后合法的
-  /// 形式需要嵌套函数，尚未支持。
-  #[cold]
-  fn labelled_function(&self, position: StatementPosition) -> Result<ParseError, ParseError> {
-    let valid = !self.strict()
-      && position == StatementPosition::ListItem
-      && self.peek_token()?.kind != TokenKind::Star;
-    Ok(if valid {
-      self.unsupported_statement()
-    } else {
-      self.error(ParseErrorKind::DeclarationInStatementPosition)
-    })
+  /// 函数声明本身也是早期错误（§14.13.1），只有 Annex B.3.1 Labelled Function Declarations
+  /// 在非严格代码中放宽；循环体和 `if` 子句中的带标签函数仍是语法错误（§14.7.1.1、§14.6.1 的
+  /// IsLabelledFunction）。放宽后它按标签链所在的语句列表声明名称（§14.13 的
+  /// LexicallyDeclaredNames、TopLevelVarDeclaredNames 都穿过标签取 LabelledItem），与列表中
+  /// 直接出现的函数声明相同，块中适用 Annex B.3.2.4 的重名放宽。
+  fn labelled_function(&mut self, position: StatementPosition) -> Result<NodeId, ParseError> {
+    if let StatementPosition::ListItem(body_kind) = position
+      && !self.strict()
+      && self.peek_token()?.kind != TokenKind::Star
+    {
+      let start = self.state.current_token.span.start;
+      return self.function_declaration(start, FunctionFlags::NONE, body_kind, false);
+    }
+    Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
   }
 }

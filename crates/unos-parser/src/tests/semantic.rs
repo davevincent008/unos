@@ -46,6 +46,9 @@ fn independent_checks_match_first_scope_error_and_offset() {
     "class C { static { function f(){} var f; { function g(){} function g(){} } } }",
     "let f; if (a) function f(){} else function f(){}",
     "if (a) function f(){ let x; var x; } var f;",
+    "{ a: function f(){} let f; }",
+    "let f; a: b: function f(){}",
+    "{ a: function f(){} function f(){} }",
   ];
   for language in [Language::JavaScript, Language::TypeScript] {
     for source_type in [SourceType::Script, SourceType::Module] {

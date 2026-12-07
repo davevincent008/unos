@@ -37,12 +37,16 @@ fn scan_scope_rules(parsed: &Parsed<'_, '_>) -> bool {
     })
     .collect();
   arrow_bodies.sort_unstable();
-  // 块与 `case` 子句中的函数声明是词法声明；catch 块也是块语句节点。
+  // 块与 `case` 子句中的函数声明是词法声明；catch 块也是块语句节点。Annex B.3.1 的带标签
+  // 函数声明按标签链所在的列表声明。
   let has_function = |list| {
-    ast
-      .children(list)
-      .iter()
-      .any(|&item| matches!(ast.data(item), NodeData::FunctionDeclaration { .. }))
+    ast.children(list).iter().any(|&item| {
+      let mut item = item;
+      while let NodeData::LabeledStatement { body, .. } = ast.data(item) {
+        item = body;
+      }
+      matches!(ast.data(item), NodeData::FunctionDeclaration { .. })
+    })
   };
   ast
     .node_data()

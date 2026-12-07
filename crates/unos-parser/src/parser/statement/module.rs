@@ -303,7 +303,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[inline(never)]
   pub(super) fn top_level_import(&mut self) -> Result<NodeId, ParseError> {
     if self.at_import_expression()? {
-      self.statement(super::StatementPosition::ListItem)
+      self.statement(super::StatementPosition::ListItem(super::BodyKind::Program))
     } else {
       self.import_declaration()
     }
