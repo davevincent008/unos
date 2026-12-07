@@ -2,18 +2,119 @@
 //!
 //! TypeScript 对应 `tsc/internal/scanner/scanner.go` 的 `scanEscapeSequence`。遗留八进制与
 //! `\8`、`\9` 转义在词法上总是接受，严格代码（含恒为严格的 TypeScript）中由 parser 拒绝。
+//!
+//! SV 是 UTF-16 码元序列，可以含孤立代理项（`'\uD800'`）。这样的值存不进 UTF-8 字符串池：
+//! 解码先按 UTF-8 写入，遇到孤立代理项就中止（[`LoneSurrogate`]），由调用方改用冷路径
+//! [`Wtf8Sink`] 重新解码，写入 AST 的 WTF-8 池。
 
-use super::{ParseError, ParseErrorKind, UnsupportedSyntax};
-use bumpalo::collections::String as ArenaString;
+use super::{ParseError, ParseErrorKind};
+use bumpalo::collections::{String as ArenaString, Vec as ArenaVec};
+
+/// 一个转义的 SV。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Escape {
+  /// 续行（LineContinuation），不贡献任何码元。
+  Empty,
+  Char(char),
+  /// 没有与紧随的 `\u` 转义配对的代理码元（`0xD800..=0xDFFF`）。
+  Surrogate(u16),
+}
+
+/// 解码遇到了 UTF-8 输出存不下的孤立代理项。
+#[derive(Debug)]
+pub(super) struct LoneSurrogate;
+
+/// 解码的输出：UTF-8 字符串池，或冷路径上的 WTF-8 池。
+pub(super) trait CodeUnitSink {
+  fn push_str(&mut self, text: &str);
+  fn push_char(&mut self, ch: char);
+  /// 写入孤立代理项；输出不能表示它时返回 [`LoneSurrogate`]，解码就此中止。
+  fn push_surrogate(&mut self, unit: u16) -> Result<(), LoneSurrogate>;
+}
+
+impl CodeUnitSink for ArenaString<'_> {
+  #[inline]
+  fn push_str(&mut self, text: &str) {
+    ArenaString::push_str(self, text);
+  }
+  #[inline]
+  fn push_char(&mut self, ch: char) {
+    self.push(ch);
+  }
+  #[inline]
+  fn push_surrogate(&mut self, _unit: u16) -> Result<(), LoneSurrogate> {
+    Err(LoneSurrogate)
+  }
+}
+
+/// 把一个值以 WTF-8 追加到 AST 的 WTF-8 池：代理码元写成三字节的 `ED A0..BF 80..BF`。
+///
+/// 高代理项与随后的低代理项之间若没有其他码元（例如只隔着续行：`'\uD83D\<LF>\uDCA9'`），
+/// 它们在 SV 中相邻，合成一个码点写成四字节 UTF-8，与直接写成代理对的转义得到相同的字节。
+pub(super) struct Wtf8Sink<'a, 'arena> {
+  out: &'a mut ArenaVec<'arena, u8>,
+  /// 本值在 `out` 中的起点，合并代理对时不越过它。
+  start: usize,
+  /// 尚未配对的代理项个数。
+  lone: usize,
+}
+
+impl<'a, 'arena> Wtf8Sink<'a, 'arena> {
+  pub(super) fn new(out: &'a mut ArenaVec<'arena, u8>) -> Self {
+    let start = out.len();
+    Self {
+      out,
+      start,
+      lone: 0,
+    }
+  }
+
+  /// 值中是否还有孤立代理项；没有时写入的字节是合法 UTF-8。
+  pub(super) fn has_lone_surrogates(&self) -> bool {
+    self.lone > 0
+  }
+}
+
+impl CodeUnitSink for Wtf8Sink<'_, '_> {
+  fn push_str(&mut self, text: &str) {
+    self.out.extend_from_slice(text.as_bytes());
+  }
+  fn push_char(&mut self, ch: char) {
+    self
+      .out
+      .extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+  }
+  fn push_surrogate(&mut self, unit: u16) -> Result<(), LoneSurrogate> {
+    let len = self.out.len();
+    if (0xDC00..=0xDFFF).contains(&unit)
+      && len >= self.start + 3
+      && let [0xED, second @ 0xA0..=0xAF, third] = self.out[len - 3..]
+    {
+      let high = 0xD000 | (u32::from(second & 0x3F) << 6) | u32::from(third & 0x3F);
+      let combined = 0x10000 + ((high - 0xD800) << 10) + (u32::from(unit) - 0xDC00);
+      self.out.truncate(len - 3);
+      self.lone -= 1;
+      self.push_char(char::from_u32(combined).expect("valid surrogate pair"));
+      return Ok(());
+    }
+    let unit = u32::from(unit);
+    // 代理码元都在 0xD800..=0xDFFF，按三字节 UTF-8 的位型编码，截断都在 u8 范围内。
+    let bytes = [
+      0xE0 | (unit >> 12),
+      0x80 | ((unit >> 6) & 0x3F),
+      0x80 | (unit & 0x3F),
+    ]
+    .map(|byte| u8::try_from(byte).expect("three-byte sequence"));
+    self.out.extend_from_slice(&bytes);
+    self.lone += 1;
+    Ok(())
+  }
+}
 
 /// 读取一个字符串转义。cursor 指向反斜杠；成功后指向整个转义之后。
 ///
-/// 返回 `None` 表示续行（LineContinuation），它不贡献任何字符。错误位置指向反斜杠，
-/// 只有源码末尾的反斜杠报告其后缺失的转义字符。
-pub(super) fn read_string_escape(
-  source: &str,
-  cursor: &mut usize,
-) -> Result<Option<char>, ParseError> {
+/// 错误位置指向反斜杠，只有源码末尾的反斜杠报告其后缺失的转义字符。
+pub(super) fn read_string_escape(source: &str, cursor: &mut usize) -> Result<Escape, ParseError> {
   let start = *cursor;
   let bytes = source.as_bytes();
   debug_assert_eq!(bytes.get(start), Some(&b'\\'));
@@ -65,8 +166,9 @@ pub(super) fn read_string_escape(
       (char::from_u32(value), start + 4)
     }
     b'u' => {
-      let (scalar, end) = read_unicode_escape_sequence(bytes, start)?;
-      (Some(scalar), end)
+      let (value, end) = read_unicode_escape_sequence(bytes, start)?;
+      *cursor = end;
+      return Ok(value);
     }
     // LineContinuation：`\` 后接 LF、CR 或 CRLF，CRLF 整体算一个行终止符。
     b'\n' => (None, start + 2),
@@ -90,7 +192,7 @@ pub(super) fn read_string_escape(
   };
 
   *cursor = end;
-  Ok(value)
+  Ok(value.map_or(Escape::Empty, Escape::Char))
 }
 
 /// `at` 处反斜杠开始的转义若是 LegacyOctalEscapeSequence 或 NonOctalDecimalEscapeSequence
@@ -123,35 +225,31 @@ pub(super) fn first_legacy_escape(raw: &str) -> Option<(usize, u8)> {
   None
 }
 
-/// 读取从 `start` 处反斜杠开始的 `\u` 转义，返回标量值和转义之后的位置。
+/// 读取从 `start` 处反斜杠开始的 `\u` 转义，返回 SV 和转义之后的位置。
 ///
-/// 高代理项后紧跟低代理项转义时合成一个码点；孤立代理项仍报 `Unsupported`，
-/// 因为 UTF-8 字符串池还不能表示它。
-fn read_unicode_escape_sequence(bytes: &[u8], start: usize) -> Result<(char, usize), ParseError> {
-  let at = |offset| move |kind| ParseError { offset, kind };
-  let (code, end) = read_code_unit_escape(bytes, start).map_err(at(start))?;
-  let surrogate = || ParseError {
+/// 高代理项后紧跟低代理项转义时合成一个码点；其余代理码元是孤立代理项
+/// （[`Escape::Surrogate`]）。高代理项后的 `\u` 转义格式错误时不在这里报告，留给读取它的下一次调用，
+/// 诊断同样指向它的反斜杠。
+fn read_unicode_escape_sequence(bytes: &[u8], start: usize) -> Result<(Escape, usize), ParseError> {
+  let (code, end) = read_code_unit_escape(bytes, start).map_err(|kind| ParseError {
     offset: start,
-    kind: ParseErrorKind::Unsupported(UnsupportedSyntax::SurrogateEscape),
-  };
-
-  let code = match code {
-    0xD800..=0xDBFF if bytes.get(end..end + 2) == Some(b"\\u") => {
-      // 第二个转义自身格式错误时，诊断指向它的反斜杠。
-      let (low, low_end) = read_code_unit_escape(bytes, end).map_err(at(end))?;
-      if !(0xDC00..=0xDFFF).contains(&low) {
-        return Err(surrogate());
+    kind,
+  })?;
+  let value = match code {
+    0xD800..=0xDBFF => {
+      if bytes.get(end..end + 2) == Some(b"\\u")
+        && let Ok((low @ 0xDC00..=0xDFFF, low_end)) = read_code_unit_escape(bytes, end)
+      {
+        let combined = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+        let ch = char::from_u32(combined).expect("valid surrogate pair");
+        return Ok((Escape::Char(ch), low_end));
       }
-      let combined = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
-      return Ok((
-        char::from_u32(combined).expect("valid surrogate pair"),
-        low_end,
-      ));
+      Escape::Surrogate(u16::try_from(code).expect("surrogate code unit"))
     }
-    0xD800..=0xDFFF => return Err(surrogate()),
-    code => code,
+    0xDC00..=0xDFFF => Escape::Surrogate(u16::try_from(code).expect("surrogate code unit")),
+    code => Escape::Char(char::from_u32(code).expect("non-surrogate code point")),
   };
-  Ok((char::from_u32(code).expect("non-surrogate code point"), end))
+  Ok((value, end))
 }
 
 /// 读取 `\uXXXX` 或 `\u{X...}` 的数值（可能是代理码元），返回数值和转义之后的位置。
@@ -212,18 +310,33 @@ fn hex_value(byte: u8) -> u32 {
     .expect("caller checked the hex digit")
 }
 
+/// [`decode_template_into`] 中止的原因。
+#[derive(Debug)]
+pub(super) enum TemplateDecodeError {
+  /// 转义不合法，见 [`decode_template_into`]。
+  Invalid(ParseError),
+  /// 输出不能表示孤立代理项。
+  LoneSurrogate,
+}
+
+impl From<ParseError> for TemplateDecodeError {
+  fn from(error: ParseError) -> Self {
+    Self::Invalid(error)
+  }
+}
+
 /// 把模板字符 `source[start..end]`（不含界定符）的 TV 追加到 `out`（ES2026 §12.9.6.1）。
 ///
 /// 与字符串的差别：CR、CRLF 规范化为 LF；`\0` 后接十进制数字与 `\1`～`\9` 是 NotEscapeSequence，
 /// 报 [`ParseErrorKind::DigitEscapeInTemplate`]。其余格式错误的转义沿用字符串的诊断，位置都是
-/// 反斜杠；它们与前者都是语法错误，带标签的模板据此让 cooked 缺省。孤立代理项仍报 `Unsupported`。
-/// 转义之间的原文按整段拷贝。
+/// 反斜杠；它们与前者都是语法错误，带标签的模板据此让 cooked 缺省。孤立代理项是合法的 TV，
+/// `out` 不能表示时中止，见 [`CodeUnitSink::push_surrogate`]。转义之间的原文按整段拷贝。
 pub(super) fn decode_template_into(
   source: &str,
   start: usize,
   end: usize,
-  out: &mut ArenaString<'_>,
-) -> Result<(), ParseError> {
+  out: &mut impl CodeUnitSink,
+) -> Result<(), TemplateDecodeError> {
   let bytes = source.as_bytes();
   let mut cursor = start;
   while let Some(relative) = bytes[cursor..end]
@@ -233,21 +346,25 @@ pub(super) fn decode_template_into(
     let at = cursor + relative;
     out.push_str(&source[cursor..at]);
     if bytes[at] == b'\r' {
-      out.push('\n');
+      out.push_char('\n');
       cursor = at + 1 + usize::from(bytes.get(at + 1) == Some(&b'\n'));
       continue;
     }
     if let Some(digit) = legacy_escape_digit(bytes, at) {
-      return Err(ParseError {
+      return Err(TemplateDecodeError::Invalid(ParseError {
         offset: at,
         kind: ParseErrorKind::DigitEscapeInTemplate {
           character: char::from(digit),
         },
-      });
+      }));
     }
     cursor = at;
-    if let Some(ch) = read_string_escape(source, &mut cursor)? {
-      out.push(ch);
+    match read_string_escape(source, &mut cursor)? {
+      Escape::Empty => {}
+      Escape::Char(ch) => out.push_char(ch),
+      Escape::Surrogate(unit) => out
+        .push_surrogate(unit)
+        .map_err(|LoneSurrogate| TemplateDecodeError::LoneSurrogate)?,
     }
   }
   out.push_str(&source[cursor..end]);
@@ -272,10 +389,14 @@ pub(super) fn normalize_line_endings_into(raw: &str, out: &mut ArenaString<'_>) 
 
 /// 把含转义的字符串内容（不含两侧引号）解码后追加到 `out`。
 ///
-/// 只接收 lexer 已验证过的内容：转义在扫描 token 时已经校验，这里不会再失败。
-/// 两个转义之间的原文按整段拷贝。返回首个遗留转义（[`legacy_escape_digit`]）在 `raw` 中的
-/// 反斜杠偏移与数字，供 parser 在严格代码中报错；解码本来就要逐个经过转义，不另行扫描。
-pub(super) fn decode_string_into(raw: &str, out: &mut ArenaString<'_>) -> Option<(usize, u8)> {
+/// 只接收 lexer 已验证过的内容：转义在扫描 token 时已经校验，这里不会因转义失败；`out` 不能
+/// 表示孤立代理项时返回 [`LoneSurrogate`]。两个转义之间的原文按整段拷贝。返回首个遗留转义
+/// （[`legacy_escape_digit`]）在 `raw` 中的反斜杠偏移与数字，供 parser 在严格代码中报错；
+/// 解码本来就要逐个经过转义，不另行扫描。
+pub(super) fn decode_string_into(
+  raw: &str,
+  out: &mut impl CodeUnitSink,
+) -> Result<Option<(usize, u8)>, LoneSurrogate> {
   let bytes = raw.as_bytes();
   let mut cursor = 0;
   let mut legacy = None;
@@ -286,12 +407,12 @@ pub(super) fn decode_string_into(raw: &str, out: &mut ArenaString<'_>) -> Option
       legacy = legacy_escape_digit(bytes, backslash).map(|digit| (backslash, digit));
     }
     cursor = backslash;
-    if let Some(ch) =
-      read_string_escape(raw, &mut cursor).expect("the lexer validated string escapes")
-    {
-      out.push(ch);
+    match read_string_escape(raw, &mut cursor).expect("the lexer validated string escapes") {
+      Escape::Empty => {}
+      Escape::Char(ch) => out.push_char(ch),
+      Escape::Surrogate(unit) => out.push_surrogate(unit)?,
     }
   }
   out.push_str(&raw[cursor..]);
-  legacy
+  Ok(legacy)
 }

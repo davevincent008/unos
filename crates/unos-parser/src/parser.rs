@@ -33,7 +33,7 @@ use pattern::CoverError;
 pub use regexp::RegExpError;
 use scope::Declarations;
 use statement::BodyKind;
-use string_literal::decode_string_into;
+use string_literal::{LoneSurrogate, Wtf8Sink, decode_string_into};
 pub use token_kind::TokenKind;
 
 /// 源码语言，由 [`ParseOptions::language`] 选择；默认 TypeScript。

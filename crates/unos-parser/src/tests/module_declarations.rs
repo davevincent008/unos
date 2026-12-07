@@ -351,6 +351,65 @@ fn import_attribute_errors() {
 }
 
 #[test]
+fn ill_formed_string_module_export_names() {
+  // ES2026 §16.2.1.1：ModuleExportName 是 StringLiteral 时，IsStringWellFormedUnicode(SV) 为假是
+  // 语法错误，位置是该字符串。tsc 没有相应的诊断（checker.go `checkModuleExportName`），TypeScript
+  // 接受。Test262：
+  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/module-code/early-export-ill-formed-string.js
+  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/module-code/export-expname-import-unpaired-surrogate.js
+  for (source, name) in [
+    (r"import { '\uD800' as a } from 'm';", r"'\uD800'"),
+    (r"var a; export { a as '\uDC00' };", r"'\uDC00'"),
+    (r"export { '\uD83D' } from 'm';", r"'\uD83D'"),
+    (r"export { a as '\uD83D' } from 'm';", r"'\uD83D'"),
+    (r"export { Moon as '\uD83C', } from 'm';", r"'\uD83C'"),
+    (r"export * as 'a\uDE00\uD83D' from 'm';", r"'a\uDE00"),
+  ] {
+    assert_source_error(
+      source,
+      module(Language::JavaScript),
+      at(source, name),
+      ParseErrorKind::IllFormedModuleExportName,
+    );
+    assert_accepts(source, module(Language::TypeScript));
+    assert_accepts(source, script(Language::TypeScript));
+  }
+  // 能配对的代理项（含被续行隔开的一对）是良构的；孤立代理项在其余字符串中合法。
+  for source in [
+    r"import { '😀' as a } from 'm';",
+    r"export { a as '\uD83D\u{DE00}' } from 'm';",
+    "export { a as '\\uD83D\\\n\\uDE00' } from 'm';",
+    r"import a from '\uD800';",
+    r"import 'm' with { type: '\uD800' };",
+  ] {
+    for options in module_contexts() {
+      assert_accepts(source, options);
+    }
+  }
+}
+
+#[test]
+fn import_attribute_keys_with_lone_surrogates() {
+  // AttributeKey 没有良构要求；查重按 StringValue（码元序列）比较（ES2026 §16.2.2.1）。
+  for options in module_contexts() {
+    assert_accepts(
+      r"import 'm' with { '\uD800': 'v', '\uDC00': 'w' };",
+      options,
+    );
+  }
+  let source = r"import 'm' with { '\uD800': 'v', 'a': 'w', '\u{D800}': 'x' };";
+  assert_source_error(
+    source,
+    module(Language::JavaScript),
+    at(source, r"'\u{D800}'"),
+    ParseErrorKind::DuplicateImportAttribute {
+      key: r"\u{d800}".to_owned(),
+    },
+  );
+  assert_accepts(source, module(Language::TypeScript));
+}
+
+#[test]
 fn spans_and_asi() {
   let source = "import a, { b as c } from 'm' with { type: 'json' }\nimport 'n'";
   for options in module_contexts() {

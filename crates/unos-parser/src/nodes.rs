@@ -12,7 +12,7 @@
 //! - `wire/schema.rs`（仅测试）：README wire 表与 `js/read.mjs` 生成段的布局表
 //!
 //! 字段类型按 trait 分派编码和调试视图（`wire::WireField`、`ast_tree::TreeField`），
-//! 可用的类型有 `NodeId`、`Option<NodeId>`、`NodeRange`、`TextRef`、`f64`、`bool`、位标志 `FunctionFlags`、
+//! 可用的类型有 `NodeId`、`Option<NodeId>`、`NodeRange`、`TextRef`、`StringRef`、`CookedText`、`f64`、`bool`、位标志 `FunctionFlags`、
 //! `ClassElementFlags` 和
 //! `ast.rs` 里用 `wire_enum!` 声明的运算符与种类枚举。
 //!
@@ -39,7 +39,7 @@ macro_rules! for_each_node {
       },
       /// 不含引号的字符串内容。
       StringLiteral = 4 {
-        text: TextRef,
+        text: StringRef,
       },
       VariableDeclaration = 5 {
         kind: VariableKind,

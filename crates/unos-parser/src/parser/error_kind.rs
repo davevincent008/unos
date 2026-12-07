@@ -287,6 +287,11 @@ pub enum ParseErrorKind {
   /// StringValue 比较，`type` 与 `"type"` 相同）；位置是后出现的键。tsc 没有相应的语法诊断
   /// （checker.go `checkImportAttributesExpression` 只建立对象类型），TypeScript 模式接受。
   DuplicateImportAttribute { key: String },
+  /// JavaScript：ModuleExportName 是含孤立代理项的 StringLiteral，例如 `export { a as '\uD800' }`
+  /// （ES2026 §16.2.1.1：IsStringWellFormedUnicode(SV) 为假是语法错误）；位置是该字符串。tsc 没有
+  /// 相应的诊断（checker.go `checkModuleExportName` 只检查是否允许 StringLiteral 与 `--module`
+  /// 设置），TypeScript 模式接受。
+  IllFormedModuleExportName,
   /// 没有 `from` 的 `export { … }` 中，本地名是 StringLiteral，例如 `export { 'a' };`（ES2026
   /// §16.2.3.1：ReferencedBindings 不能含 StringLiteral；tsc checker.go `checkExportSpecifier` 经
   /// `checkModuleExportName` 以语法类诊断报 TS1003）；位置是该字符串。
@@ -570,6 +575,9 @@ impl fmt::Display for ParseErrorKind {
       }
       Self::DuplicateImportAttribute { key } => {
         write!(f, "import attribute '{key}' is specified more than once")
+      }
+      Self::IllFormedModuleExportName => {
+        f.write_str("a module export name cannot contain a lone surrogate")
       }
       Self::StringLocalExport => f.write_str(
         "a string literal cannot be used as an exported binding without 'from'",

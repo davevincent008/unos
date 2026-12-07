@@ -9,12 +9,14 @@
 use super::{ParseError, ParseErrorKind};
 use crate::ast::{Ast, NodeData, NodeId};
 
-/// 导出名节点的 StringValue：Identifier 或 StringLiteral 的文本；`export default` 记为
-/// ExportDefaultDeclaration 节点，名称是 `default`。
-pub(super) fn exported_name<'a>(ast: &'a Ast<'_, '_>, id: NodeId) -> &'a str {
+/// 导出名节点 StringValue 的 WTF-8 字节：Identifier 或 StringLiteral 的值；`export default` 记为
+/// ExportDefaultDeclaration 节点，名称是 `default`。TypeScript 中的 StringLiteral 可能含孤立代理项
+/// （JavaScript 中是早期错误，见 `Parser::module_export_name`）。
+#[inline]
+pub(super) fn exported_name<'a>(ast: &'a Ast<'_, '_>, id: NodeId) -> &'a [u8] {
   match ast.data(id) {
-    NodeData::ExportDefaultDeclaration { .. } => "default",
-    _ => ast.module_export_name(id),
+    NodeData::ExportDefaultDeclaration { .. } => b"default",
+    _ => ast.name_or_string_bytes(id),
   }
 }
 
@@ -115,7 +117,10 @@ pub(super) fn duplicate_export(ast: &Ast<'_, '_>, id: NodeId) -> ParseError {
   ParseError {
     offset: ast.span(id).start as usize,
     kind: ParseErrorKind::DuplicateExport {
-      name: exported_name(ast, id).to_owned(),
+      name: match ast.data(id) {
+        NodeData::ExportDefaultDeclaration { .. } => "default".to_owned(),
+        _ => ast.name_or_string_value(id).to_string(),
+      },
     },
   }
 }

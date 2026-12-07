@@ -5,7 +5,7 @@
 //! `parseImportDeclarationOrImportEqualsDeclaration` 解析同样的形状，TS 专有的 `import type`、
 //! `import x = …` 与 phase import 报尚未支持。
 
-use crate::ast::{NodeData, NodeId};
+use crate::ast::{NodeData, NodeId, StringRef};
 use crate::parser::identifier::Contextual;
 use crate::parser::names::first_duplicate_name;
 use crate::parser::{
@@ -196,7 +196,27 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// ModuleExportName（ES2026 §16.2.3）：按 IdentifierName 解析的名称，或 StringLiteral。
+  ///
+  /// JavaScript 中 StringLiteral 的值必须是良构的 Unicode（§16.2.1.1），见
+  /// [`ParseErrorKind::IllFormedModuleExportName`]。
   pub(super) fn module_export_name(&mut self) -> Result<NodeId, ParseError> {
+    let name = self.name_or_string()?;
+    if let NodeData::StringLiteral {
+      text: StringRef::Wtf8 { .. },
+    } = self.ast.data(name)
+      && !self.is_ts()
+    {
+      return Err(ParseError {
+        offset: self.ast.span(name).start as usize,
+        kind: ParseErrorKind::IllFormedModuleExportName,
+      });
+    }
+    Ok(name)
+  }
+
+  /// 按 IdentifierName 解析的名称或 StringLiteral：AttributeKey（ES2026 §16.2.2），以及
+  /// [`Self::module_export_name`] 的语法部分。
+  fn name_or_string(&mut self) -> Result<NodeId, ParseError> {
     match self.state.current_token.kind {
       TokenKind::String => self.string_literal(),
       _ => self.identifier(NameRole::IdentifierName),
@@ -236,7 +256,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let top = self.scratch.list.len();
     while self.state.current_token.kind != TokenKind::RBrace {
       let start = self.state.current_token.span.start;
-      let key = self.module_export_name()?;
+      let key = self.name_or_string()?;
       self.expect(TokenKind::Colon)?;
       let value = self.module_specifier()?;
       let attribute = self.finish(start, NodeData::ImportAttribute { key, value });
@@ -266,7 +286,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     };
     let duplicate =
       first_duplicate_name(&self.scratch.list[top..], &mut self.scratch.names, |id| {
-        ast.module_export_name(key(id))
+        ast.name_or_string_bytes(key(id))
       });
     match duplicate {
       Some(attribute) => Err(self.duplicate_import_attribute(key(attribute))),
@@ -279,7 +299,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ParseError {
       offset: self.ast.span(key).start as usize,
       kind: ParseErrorKind::DuplicateImportAttribute {
-        key: self.ast.module_export_name(key).to_owned(),
+        key: self.ast.name_or_string_value(key).to_string(),
       },
     }
   }

@@ -59,7 +59,7 @@
 - [x] 数字：小数、指数、`0x`/`0o`/`0b`、数字分隔符 `_` 的位置限制
 - [x] 数字：BigInt（含进制前缀与禁止小数/指数/十进制前导零；值为去掉 `n` 与分隔符、保留进制前缀的文本，见 `BigIntLiteral`）
 - [x] 字符串：`\b` `\f` `\v` `\0` `\xHH`、`NonEscapeCharacter`、`\u{…}`、续行（含 `\r\n`）与代理对
-- [ ] 字符串：孤立代理项（UTF-8 池不能存，先定表示）
+- [x] 字符串：孤立代理项（以 WTF-8 存入单独的池，wire origin 3；见 `StringRef`）
 - [x] 模板字面量（`${` / `}` 切分、cooked/raw，及带标签模板允许无效转义使 `cooked` 为空而不报语法错误）
 - [x] 正则字面量的词法与 flags（`[...]` 字符类内 `/` 不闭合、flags 去重与 `u`/`v` 互斥）
 - [x] 正则 pattern 语法与早期错误（ES2026 §22.2.1，含 u/v 模式、命名分组、修饰符与 Annex B.1.2；见 `parser/regexp.rs`、`tests/regexp_pattern.rs`）
@@ -177,7 +177,7 @@
 
 0. **（已完成）箭头函数与 async 的 cover grammar**：在赋值层直接解析 CoverParenthesizedExpressionAndArrowParameterList 与 CoverCallExpressionAndAsyncArrowHead（ES2026 §15.3、§15.9），一并支持箭头函数、async 箭头和函数表达式（普通与 `async function`），并已删除 `parser/expression/unsupported.rs`：以后不再用事后读 AST 猜语法的冷路径诊断，新语法在自己的语法位置报 `Unsupported`。async 函数声明、`await` 表达式、`for await`、generator 与 `yield` 已随后完成；默认/解构/rest 参数已随对象/数组字面量与解构完成。
 1. **P0 与基础设施收尾**：修复 P0 误报；推进 Lexer ASCII 字节快路径与批量解码，完善 `NodeData` 位标志/可选子节点与列表空位布局。
-2. **补齐 JS 基础语法与词法**：BigInt、孤立代理项、遗留八进制、模板、正则、PrivateIdentifier；推进其余控制流（`for`）。
+2. **（已完成）补齐 JS 基础语法与词法**：BigInt、孤立代理项、遗留八进制、模板、正则、PrivateIdentifier；推进其余控制流（`for`）。
 3. **完成完整 JS 与早期错误**：（cover grammar、数组/对象、箭头函数、解构已完成）`class`（已按“class 语法”A–D 四步完成）、Module，以及 class 与块级函数的声明查重、私有成员与 Annex B（严格模式指令已完成）。
 4. **推进 TypeScript**：类型注解与基础/复合类型、类型实参/断言/泛型箭头（含回溯检查点），再到 TS 声明、模块扩展与语法类诊断。
 5. **完成 JSX/TSX 与声明文件**：JSX 词法/语法、TSX 歧义消解、`.d.ts` ambient 规则。

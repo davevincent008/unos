@@ -527,9 +527,8 @@ fn reports_identifier_escape_errors() {
 fn validates_string_escapes_before_returning_the_token() {
   use ParseErrorKind::{
     InvalidHexEscape, InvalidUnicodeEscape, ShortUnicodeEscape, UnicodeEscapeOutOfRange,
-    Unsupported, UnterminatedEscape,
+    UnterminatedEscape,
   };
-  use UnsupportedSyntax::SurrogateEscape;
 
   // Escape errors point at the backslash, except a backslash at EOF, which
   // reports the missing escape character after it.
@@ -550,7 +549,6 @@ fn validates_string_escapes_before_returning_the_token() {
     (r"'ab\x4'", 3, InvalidHexEscape),
     (r"'\xG0'", 1, InvalidHexEscape),
     (r"'\x", 1, InvalidHexEscape),
-    (r"'\uD800'", 1, Unsupported(SurrogateEscape)),
     // 高代理项后的 `\u` 自身格式错误时，诊断指向第二个反斜杠。
     (r"'\uD83D\u12'", 7, ShortUnicodeEscape),
     ("'abc\\", 5, UnterminatedEscape),
@@ -569,6 +567,9 @@ fn validates_string_escapes_before_returning_the_token() {
     ("'a\u{2028}b\u{2029}'", false),
     ("'a\\\r\nb'", true),
     (r"'\u{1F600}'", true),
+    // ES2026 §12.9.4.2 SV：孤立代理项（含反序的一对）是合法的 SV，词法上接受。
+    (r"'\uD800'", true),
+    (r"'\uDC00\uD800'", true),
     // ES2026 §12.9.4 LegacyOctalEscapeSequence、NonOctalDecimalEscapeSequence 在词法上总是合法，
     // 严格代码中由 parser 拒绝（见 `tests/legacy_octal.rs`）。
     (r"'ab\7'", true),

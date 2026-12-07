@@ -2,7 +2,8 @@
 //!
 //! Header: `MAGIC`, version(u32 = `VERSION`), nodes(u32), extras(u32), pool_bytes(u32), root(u32).
 //! Then fixed 36-byte records: tag(u32), start(u32), end(u32), payload[6](u32).
-//! Then extras as u32 IDs, followed by UTF-8 string pool bytes.
+//! Then extras as u32 IDs, followed by the string pool: UTF-8 text, then WTF-8 text (strings with
+//! lone surrogates). `pool_bytes` counts both.
 //! The original source is supplied separately to the decoder; source references use byte offsets.
 //! Unused payload words are zero.
 //!
@@ -20,8 +21,8 @@ mod tests;
 pub(crate) use self::wire_tag::WireTag;
 use crate::ast::{
   AssignmentOp, Ast, BinaryOp, ClassElementFlags, Cooked, CookedText, FunctionFlags,
-  KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, TextRef,
-  UnaryOp, UpdateOp, VariableKind,
+  KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, StringRef,
+  TextRef, UnaryOp, UpdateOp, VariableKind,
 };
 use std::collections::TryReserveError;
 use std::error::Error;
@@ -177,12 +178,12 @@ impl WireField for NodeRange {
   }
 }
 
-/// `[origin, start, byte_length]`：origin 为 0 时引用源码，为 1 时引用字符串池。
+/// `[origin, start, byte_length]`：origin 为 0 时引用源码，为 1 时引用池段中的 UTF-8 文本。
 impl WireField for TextRef {
   const WORDS: usize = 3;
   #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::Text;
-  #[inline]
+  #[inline(always)]
   fn encode(self, payload: &mut Payload<'_>, at: usize) {
     let (origin, start, len) = match self {
       Self::Source(span) => (0, span.start, span.end - span.start),
@@ -194,7 +195,31 @@ impl WireField for TextRef {
   }
 }
 
-/// 与 [`TextRef`] 同形的 `[origin, start, byte_length]`，`origin` 为 2 表示缺省。
+/// 同 [`TextRef`]，另有 origin 3：池段中的 WTF-8 文本（含孤立代理项），`start` 从池段起点算起。
+///
+/// 这里先写 WTF-8 池内的偏移，`write_wtf8_pool` 再加上 UTF-8 池的长度：WTF-8 池只在含孤立代理项的
+/// 输入中非空，每个节点的编码因此不必多带一个参数。
+impl WireField for StringRef {
+  const WORDS: usize = 3;
+  #[cfg(test)]
+  const KIND: schema::FieldKind = schema::FieldKind::Text;
+  #[inline(always)]
+  fn encode(self, payload: &mut Payload<'_>, at: usize) {
+    let (origin, start, len) = match self {
+      Self::Source(span) => (0, span.start, span.end - span.start),
+      Self::Pool { start, len } => (1, start, len),
+      Self::Wtf8 { start, len } => (WTF8_ORIGIN, start, len),
+    };
+    payload.put(at, origin);
+    payload.put(at + 1, start);
+    payload.put(at + 2, len);
+  }
+}
+
+/// [`StringRef::Wtf8`] 的 `origin` 字。
+const WTF8_ORIGIN: u32 = 3;
+
+/// 与 [`StringRef`] 同形的 `[origin, start, byte_length]`，`origin` 为 2 表示缺省。
 ///
 /// [`CookedText::SAME_AS_RAW`] 展开为 raw 的三个字：节点清单中 cooked 紧跟在 raw 之后，
 /// raw 的三个字已写在它前面。
@@ -212,7 +237,7 @@ impl WireField for CookedText {
   }
 }
 
-/// [`CookedText`] 缺省时 `origin` 字的值；0、1 是 [`TextRef`] 的源码与字符串池。
+/// [`CookedText`] 缺省时 `origin` 字的值；0、1、3 见 [`StringRef`]。
 const COOKED_ABSENT: u32 = 2;
 
 /// `f64` 的位模式拆成两个字，低 32 位在前，高 32 位在后。
@@ -347,12 +372,13 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   /// AST invariants established by [`crate::parse`]; it is not a general AST
   /// validator.
   pub fn to_wire_bytes(&self) -> Result<Vec<u8>, WireError> {
-    let layout = WireLayout::new(self.node_count(), self.extras().len(), self.pool().len())?;
+    let pool_bytes = self.pool().len() + self.wtf8_pool().len();
+    let layout = WireLayout::new(self.node_count(), self.extras().len(), pool_bytes)?;
     let mut out = allocate_output(layout.byte_len)?;
     // 一次补零到最终长度，随后各段原地写入：节点未使用的 payload 字因此保持为零。
     out.resize(layout.byte_len, 0);
     let (header, body) = out.split_at_mut(HEADER_SIZE);
-    let (body, pool) = body.split_at_mut(body.len() - self.pool().len());
+    let (body, pool) = body.split_at_mut(body.len() - pool_bytes);
     let header_words = [
       u32::from_le_bytes(MAGIC),
       VERSION,
@@ -377,8 +403,47 @@ impl<'src, 'arena> Ast<'src, 'arena> {
     for (dst, node) in extras.iter_mut().zip(self.extras()) {
       *dst = node.index().to_le_bytes();
     }
-    pool.copy_from_slice(self.pool());
+    pool[..self.pool().len()].copy_from_slice(self.pool());
+    if !self.wtf8_pool().is_empty() {
+      self.write_wtf8_pool(&mut out);
+    }
     debug_assert_eq!(out.len(), layout.byte_len);
     Ok(out)
+  }
+
+  /// 写入 WTF-8 池，并给 origin 3 的 `start` 加上 UTF-8 池的长度，使它从池段起点算起（见
+  /// [`StringRef`] 的 [`WireField`] 实现）。`out` 是其余部分已写好的完整输出。
+  ///
+  /// 只在含孤立代理项的输入中调用，在节点记录写完之后另行遍历，编码循环因此与不含孤立代理项时
+  /// 相同：把这一步并进循环、或让它用到循环之外的值，`bench_parse` 的编码 Ir 都会多出约 2500 万
+  /// （445.2M 对 420.9M）。
+  #[cold]
+  #[inline(never)]
+  fn write_wtf8_pool(&self, out: &mut [u8]) {
+    let wtf8_start = out.len() - self.wtf8_pool().len();
+    out[wtf8_start..].copy_from_slice(self.wtf8_pool());
+    // 池段的字节数已由 WireLayout 检查放得进 u32，UTF-8 部分同样放得下。
+    let base = u32::try_from(self.pool().len()).unwrap_or(u32::MAX);
+    let records = &mut out[HEADER_SIZE..HEADER_SIZE + self.node_count() * RECORD_SIZE];
+    let (words, _) = records.as_chunks_mut::<4>();
+    let (records, _) = words.as_chunks_mut::<RECORD_WORDS>();
+    // StringLiteral 的 text 占 payload 第 0–2 字；TemplateElement 的 cooked 跟在 raw 之后。
+    const STRING_START: usize = 3 + 1;
+    const COOKED_START: usize = 3 + TextRef::WORDS + 1;
+    for (data, record) in self.node_data().iter().zip(records) {
+      let at = match *data {
+        NodeData::StringLiteral {
+          text: StringRef::Wtf8 { .. },
+        } => STRING_START,
+        NodeData::TemplateElement { cooked, .. }
+          if matches!(cooked.kind(), Cooked::Pool(StringRef::Wtf8 { .. })) =>
+        {
+          COOKED_START
+        }
+        _ => continue,
+      };
+      debug_assert_eq!(u32::from_le_bytes(record[at - 1]), WTF8_ORIGIN);
+      record[at] = (u32::from_le_bytes(record[at]) + base).to_le_bytes();
+    }
   }
 }

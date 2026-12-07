@@ -1,4 +1,4 @@
-use crate::ast::{NodeData, TextRef};
+use crate::ast::{NodeData, StringRef};
 use crate::parser::{parse, parse_with_options};
 use crate::wire::WireTag;
 use crate::{Language, ParseOptions};
@@ -432,7 +432,7 @@ fn javascript_keeps_leading_bom_in_source_and_pool_strings() {
   let ast = parse(source, &arena).unwrap();
 
   // 先确认两个字面量分别走源码引用和字符串池两条路径。
-  let texts: Vec<TextRef> = ast
+  let texts: Vec<StringRef> = ast
     .node_data()
     .iter()
     .filter_map(|data| match *data {
@@ -441,11 +441,14 @@ fn javascript_keeps_leading_bom_in_source_and_pool_strings() {
     })
     .collect();
   assert!(
-    matches!(texts.as_slice(), [TextRef::Source(_), TextRef::Pool { .. }]),
+    matches!(
+      texts.as_slice(),
+      [StringRef::Source(_), StringRef::Pool { .. }]
+    ),
     "{texts:?}"
   );
   for text in texts {
-    assert_eq!(ast.text(text), "\u{FEFF}");
+    assert_eq!(ast.string_value(text), "\u{FEFF}");
   }
 
   let directory = TempDir::new();
@@ -707,7 +710,8 @@ fn javascript_reads_every_wire_tag() {
   // WireTag cannot be added without extending this fixture and the JavaScript reader.
   let source = concat!(
     "interface Shape { name: string; sides: number; filled: boolean }\n",
-    r"var empty, nothing = null, yes = true, no = false, text = 'plain', escaped = '\u0041';",
+    r"var empty, nothing = null, yes = true, no = false, text = 'plain', escaped = '\u0041',",
+    r" lone = 'a\uD800b\uDE00\uD83D', cooked = `\uDC00`;",
     "\nfunction area(width, height) {\n",
     "  var scaled = +width * -height / 2 ** 3 + (width);\n",
     "  var call = width.max(height[0], 1);\n",
@@ -1069,6 +1073,15 @@ fn javascript_reads_every_wire_tag() {
       "    VariableDeclarator\n",
       "      Identifier(\"escaped\")\n",
       "      StringLiteral(\"A\")\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"lone\")\n",
+      "      StringLiteral(\"a\\ud800b\\ude00\\ud83d\")\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"cooked\")\n",
+      "      TemplateLiteral\n",
+      "        quasis:\n",
+      "          TemplateElement(\"\\\\uDC00\", \"\\udc00\")\n",
+      "        expressions:\n",
       "  FunctionDeclaration(none)\n",
       "    name:\n",
       "      Identifier(\"area\")\n",

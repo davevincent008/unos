@@ -95,13 +95,165 @@ pub enum TextRef {
   Pool { start: u32, len: u32 },
 }
 
+/// 字符串值（ES2026 §12.9.4.2 SV、§12.9.6.1 TV）的位置。
+///
+/// SV、TV 是 UTF-16 码元序列，可以含孤立代理项（`'\uD800'`）。这样的值不是合法 UTF-8，
+/// 以 WTF-8 存在单独的池里（[`Self::Wtf8`]）：代理码元写成三字节的 `ED A0..BF 80..BF`，
+/// 能配对的代理项已合成码点。其余值与 [`TextRef`] 相同。用 [`Ast::string_value`] 取值。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StringRef {
+  /// 源码范围，同 [`TextRef::Source`]。
+  Source(Span),
+  /// UTF-8 字符串池中的范围，同 [`TextRef::Pool`]。
+  Pool { start: u32, len: u32 },
+  /// WTF-8 池中的范围：值至少含一个孤立代理项。
+  Wtf8 { start: u32, len: u32 },
+}
+
+impl From<TextRef> for StringRef {
+  #[inline]
+  fn from(text: TextRef) -> Self {
+    match text {
+      TextRef::Source(span) => Self::Source(span),
+      TextRef::Pool { start, len } => Self::Pool { start, len },
+    }
+  }
+}
+
+/// [`Ast::string_value`] 取得的字符串值。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StringValue<'a> {
+  /// 不含孤立代理项的值。
+  Utf8(&'a str),
+  /// 含孤立代理项的值，WTF-8 编码，见 [`StringRef`]。
+  Wtf8(&'a [u8]),
+}
+
+impl<'a> StringValue<'a> {
+  /// 不含孤立代理项时的 UTF-8 文本。
+  #[must_use]
+  pub fn as_str(self) -> Option<&'a str> {
+    match self {
+      Self::Utf8(text) => Some(text),
+      Self::Wtf8(_) => None,
+    }
+  }
+
+  /// WTF-8 字节。合法 UTF-8 也是 WTF-8，两个值相等当且仅当字节相等。
+  #[must_use]
+  pub fn as_wtf8_bytes(self) -> &'a [u8] {
+    match self {
+      Self::Utf8(text) => text.as_bytes(),
+      Self::Wtf8(bytes) => bytes,
+    }
+  }
+
+  /// 值是否为良构的 Unicode（ES2026 §7.2.7 IsStringWellFormedUnicode）。
+  #[must_use]
+  pub fn is_well_formed(self) -> bool {
+    matches!(self, Self::Utf8(_))
+  }
+
+  /// 依次产生值的码点，孤立代理项产生代理码元本身（`0xD800..=0xDFFF`）。
+  pub fn code_points(self) -> impl Iterator<Item = u32> + 'a {
+    let bytes = self.as_wtf8_bytes();
+    let mut at = 0;
+    std::iter::from_fn(move || {
+      let lead = *bytes.get(at)?;
+      let (len, initial) = match lead {
+        0x00..=0x7F => (1, u32::from(lead)),
+        0xC0..=0xDF => (2, u32::from(lead & 0x1F)),
+        0xE0..=0xEF => (3, u32::from(lead & 0x0F)),
+        _ => (4, u32::from(lead & 0x07)),
+      };
+      // AST 中的 WTF-8 总是完整的；自行构造的截断序列只取到末尾，不 panic。
+      let value = bytes[at + 1..(at + len).min(bytes.len())]
+        .iter()
+        .fold(initial, |value, &byte| {
+          (value << 6) | u32::from(byte & 0x3F)
+        });
+      at += len;
+      Some(value)
+    })
+  }
+
+  /// 值的 UTF-16 码元，即 ECMAScript 中的字符串。
+  pub fn encode_utf16(self) -> impl Iterator<Item = u16> + 'a {
+    self.code_points().flat_map(|code| {
+      let mut units = [0; 2];
+      let len = match char::from_u32(code) {
+        Some(ch) => ch.encode_utf16(&mut units).len(),
+        None => {
+          #[expect(
+            clippy::cast_possible_truncation,
+            reason = "code_points 只在代理码元 0xD800..=0xDFFF 处产生非标量值"
+          )]
+          let unit = code as u16;
+          units[0] = unit;
+          1
+        }
+      };
+      units.into_iter().take(len)
+    })
+  }
+}
+
+/// 与 UTF-8 文本比较；含孤立代理项的值不等于任何 `str`。
+impl PartialEq<str> for StringValue<'_> {
+  fn eq(&self, other: &str) -> bool {
+    self.as_str() == Some(other)
+  }
+}
+
+impl PartialEq<&str> for StringValue<'_> {
+  fn eq(&self, other: &&str) -> bool {
+    self.as_str() == Some(*other)
+  }
+}
+
+/// 按 Rust 字符串的写法显示，孤立代理项写成 `\u{d800}`。
+impl std::fmt::Debug for StringValue<'_> {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::Utf8(text) => std::fmt::Debug::fmt(text, f),
+      Self::Wtf8(_) => {
+        f.write_str("\"")?;
+        for code in self.code_points() {
+          match char::from_u32(code) {
+            Some(ch) => write!(f, "{}", ch.escape_debug())?,
+            None => write!(f, "\\u{{{code:x}}}")?,
+          }
+        }
+        f.write_str("\"")
+      }
+    }
+  }
+}
+
+/// 同 [`Debug`](std::fmt::Debug)，不带引号。
+impl std::fmt::Display for StringValue<'_> {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::Utf8(text) => f.write_str(text),
+      Self::Wtf8(_) => self
+        .code_points()
+        .try_for_each(|code| match char::from_u32(code) {
+          Some(ch) => write!(f, "{ch}"),
+          None => write!(f, "\\u{{{code:x}}}"),
+        }),
+    }
+  }
+}
+
 /// 模板元素的 cooked 值（ES2026 §12.9.6.1 TV），与同一元素的 raw 配合使用。
 ///
-/// cooked 通常与 raw 相同，不同时（含转义）一定位于字符串池中，所以这里只存池中的范围，
-/// 另用两个哨兵表示“与 raw 相同”和“缺省”，不带判别字段：两个 [`TextRef`] 会让
-/// [`NodeData::TemplateElement`] 超过 24 字节。用 [`Self::resolve`] 得到文本引用。
+/// cooked 通常与 raw 相同，不同时（含转义）一定位于字符串池或 WTF-8 池中，所以这里只存池中的
+/// 范围，另用两个哨兵表示“与 raw 相同”和“缺省”，不带判别字段：两个 [`TextRef`] 会让
+/// [`NodeData::TemplateElement`] 超过 24 字节。WTF-8 池中的值（含孤立代理项，见 [`StringRef`]）
+/// 在 `len` 的最高位标记，因此这样的值不能达到 2 GiB。用
+/// [`Self::resolve`] 得到字符串引用。
 ///
-/// wire 中写成与 [`TextRef`] 同形的三个字，`origin` 为 2 表示缺省，“与 raw 相同”在编码时
+/// wire 中写成与 [`StringRef`] 同形的三个字，`origin` 为 2 表示缺省，“与 raw 相同”在编码时
 /// 展开为 raw 的三个字。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct CookedText {
@@ -120,24 +272,32 @@ impl CookedText {
     start: u32::MAX,
     len: u32::MAX,
   };
+  /// `len` 中标记 WTF-8 池的位。
+  const WTF8: u32 = 1 << 31;
+  /// WTF-8 池中 cooked 值的长度上限（不含）。
+  pub(crate) const MAX_WTF8_LEN: u32 = Self::WTF8;
 
-  /// 字符串池中的 cooked 值。池的起点在实际输入中到不了 `u32::MAX`；即使碰上，被误读成
-  /// [`Self::SAME_AS_RAW`] 的也只能是空值。
-  pub(crate) fn pool(text: TextRef) -> Self {
-    match text {
-      TextRef::Pool { start, len } => Self { start, len },
-      TextRef::Source(_) => unreachable!("a decoded cooked value is in the string pool"),
+  /// 池中的 cooked 值，`None` 表示它在 WTF-8 池中且长度达到 [`Self::MAX_WTF8_LEN`]。池的起点在
+  /// 实际输入中到不了 `u32::MAX`；即使碰上，被误读成哨兵的也只能是空值或超长值。
+  pub(crate) fn pool(value: StringRef) -> Option<Self> {
+    match value {
+      StringRef::Pool { start, len } => Some(Self { start, len }),
+      StringRef::Wtf8 { start, len } => (len < Self::MAX_WTF8_LEN).then_some(Self {
+        start,
+        len: len | Self::WTF8,
+      }),
+      StringRef::Source(_) => unreachable!("a decoded cooked value is in a string pool"),
     }
   }
 
-  /// cooked 的文本引用；`raw` 是同一元素的 raw。`None` 表示缺省。
+  /// cooked 的字符串引用；`raw` 是同一元素的 raw。`None` 表示缺省。
   #[inline]
   #[must_use]
-  pub fn resolve(self, raw: TextRef) -> Option<TextRef> {
+  pub fn resolve(self, raw: TextRef) -> Option<StringRef> {
     match self.kind() {
-      Cooked::SameAsRaw => Some(raw),
+      Cooked::SameAsRaw => Some(raw.into()),
       Cooked::Absent => None,
-      Cooked::Pool(text) => Some(text),
+      Cooked::Pool(value) => Some(value),
     }
   }
 
@@ -147,7 +307,11 @@ impl CookedText {
     match self {
       Self::SAME_AS_RAW => Cooked::SameAsRaw,
       Self::ABSENT => Cooked::Absent,
-      Self { start, len } => Cooked::Pool(TextRef::Pool { start, len }),
+      Self { start, len } if len & Self::WTF8 != 0 => Cooked::Pool(StringRef::Wtf8 {
+        start,
+        len: len & !Self::WTF8,
+      }),
+      Self { start, len } => Cooked::Pool(StringRef::Pool { start, len }),
     }
   }
 }
@@ -157,7 +321,7 @@ impl CookedText {
 pub(crate) enum Cooked {
   SameAsRaw,
   Absent,
-  Pool(TextRef),
+  Pool(StringRef),
 }
 
 impl std::fmt::Debug for CookedText {
@@ -541,6 +705,8 @@ pub struct Ast<'src, 'arena> {
   extras: ArenaVec<'arena, NodeId>,
   /// 存放需要额外保存的 UTF-8 文本，比如经过转义解码的字符串
   string_pool: ArenaString<'arena>,
+  /// 含孤立代理项的字符串值，WTF-8 编码（见 [`StringRef`]）。没有这样的值时不分配。
+  wtf8_pool: ArenaVec<'arena, u8>,
   /// 记录整棵树的根节点。解析完成前可以是 None；完成后设为根节点的 ID
   root: Option<NodeId>,
 }
@@ -564,6 +730,7 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       node_spans: ArenaVec::with_capacity_in(nodes, arena),
       extras: ArenaVec::with_capacity_in(source.len() / 16, arena),
       string_pool: ArenaString::new_in(arena),
+      wtf8_pool: ArenaVec::new_in(arena),
       root: None,
     }
   }
@@ -644,14 +811,51 @@ impl<'src, 'arena> Ast<'src, 'arena> {
     }
   }
 
-  /// ModuleExportName 或 AttributeKey 的 StringValue（ES2026 §16.2.2、§16.2.3）：Identifier 或
-  /// StringLiteral 节点的解码文本。
-  pub(crate) fn module_export_name(&self, id: NodeId) -> &str {
-    match self.data(id) {
-      NodeData::Identifier { text } | NodeData::StringLiteral { text } => self.text(text),
-      other => unreachable!("expected a module export name, got {other:?}"),
+  /// 字符串值（SV、TV），见 [`StringRef`]。
+  ///
+  /// # Panics
+  ///
+  /// `reference` 不属于这棵 AST 时可能 panic。
+  #[inline]
+  pub fn string_value(&self, reference: StringRef) -> StringValue<'_> {
+    match reference {
+      StringRef::Source(span) => StringValue::Utf8(self.source_text(span)),
+      StringRef::Pool { start, len } => StringValue::Utf8(self.text(TextRef::Pool { start, len })),
+      StringRef::Wtf8 { start, len } => {
+        let start = start as usize;
+        StringValue::Wtf8(&self.wtf8_pool[start..start + len as usize])
+      }
     }
   }
+
+  /// Identifier 或 StringLiteral 节点 StringValue 的 WTF-8 字节，供查重比较与散列。
+  ///
+  /// 导出名查重在排序的比较闭包里反复取名称，常见的 UTF-8 值复用 [`Self::text`]，不构造
+  /// [`StringValue`]。强制内联：只标 `#[inline]` 时它不被内联，`bench_parse` 的解析 Ir 比
+  /// `inline(always)` 多约 1280 万（6744.1M 对 6731.3M）。不在递归下降路径上。
+  #[inline(always)]
+  pub(crate) fn name_or_string_bytes(&self, id: NodeId) -> &[u8] {
+    let text = match self.data(id) {
+      NodeData::Identifier { text } => text,
+      NodeData::StringLiteral { text } => match text {
+        StringRef::Source(span) => TextRef::Source(span),
+        StringRef::Pool { start, len } => TextRef::Pool { start, len },
+        StringRef::Wtf8 { .. } => return self.string_value(text).as_wtf8_bytes(),
+      },
+      other => unreachable!("expected an identifier or a string literal, got {other:?}"),
+    };
+    self.text(text).as_bytes()
+  }
+
+  /// Identifier 或 StringLiteral 节点的 StringValue，例如属性名与 AttributeKey。
+  pub(crate) fn name_or_string_value(&self, id: NodeId) -> StringValue<'_> {
+    match self.data(id) {
+      NodeData::Identifier { text } => StringValue::Utf8(self.text(text)),
+      NodeData::StringLiteral { text } => self.string_value(text),
+      other => unreachable!("expected an identifier or a string literal, got {other:?}"),
+    }
+  }
+
   /// 一段子节点列表，例如 `Program` 的语句或函数的参数。
   ///
   /// # Panics
@@ -717,6 +921,38 @@ impl<'src, 'arena> Ast<'src, 'arena> {
     }
     result.map(|()| text)
   }
+  /// 把一个可能含孤立代理项的值以 WTF-8 追加到 WTF-8 池。`write` 返回值中是否还有孤立代理项；没有时字节是合法 UTF-8，改存进字符串池，
+  /// 返回 [`StringRef::Pool`]。`write` 失败时撤销已追加的字节。只在冷路径上使用。
+  #[cold]
+  pub(crate) fn intern_wtf8_with<E>(
+    &mut self,
+    write: impl FnOnce(&mut ArenaVec<'arena, u8>) -> Result<bool, E>,
+  ) -> Result<StringRef, E> {
+    let offset = |value: usize| u32::try_from(value).expect("string pool must fit u32");
+    let start = self.wtf8_pool.len();
+    let lone = match write(&mut self.wtf8_pool) {
+      Ok(lone) => lone,
+      Err(error) => {
+        self.wtf8_pool.truncate(start);
+        return Err(error);
+      }
+    };
+    if lone {
+      return Ok(StringRef::Wtf8 {
+        start: offset(start),
+        len: offset(self.wtf8_pool.len() - start),
+      });
+    }
+    let text =
+      std::str::from_utf8(&self.wtf8_pool[start..]).expect("WTF-8 without surrogates is UTF-8");
+    let pool_start = self.string_pool.len();
+    self.string_pool.push_str(text);
+    self.wtf8_pool.truncate(start);
+    Ok(StringRef::Pool {
+      start: offset(pool_start),
+      len: offset(self.string_pool.len() - pool_start),
+    })
+  }
   pub(crate) fn node_data(&self) -> &[NodeData] {
     &self.node_data
   }
@@ -728,5 +964,8 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   }
   pub(crate) fn pool(&self) -> &[u8] {
     self.string_pool.as_bytes()
+  }
+  pub(crate) fn wtf8_pool(&self) -> &[u8] {
+    &self.wtf8_pool
   }
 }

@@ -25,6 +25,12 @@ pub(crate) const SHORT_NAME_LIST: usize = 8;
 /// 整个过程遵守同一套固定规则，因此相同名称一定算出相同数字，解析器就可以缓存这个数字，在查重时先用它快速排除不同名
 #[inline]
 pub(crate) fn name_hash(name: &str) -> u64 {
+  name_hash_bytes(name.as_bytes())
+}
+
+/// 同 [`name_hash`]，名称以字节给出：含孤立代理项的字符串值（WTF-8）也用它。
+#[inline]
+pub(crate) fn name_hash_bytes(name: &[u8]) -> u64 {
   /// 无袖里乾坤数 Nothing-up-my-sleeve number
   ///
   /// 取值约等于 2^{64} / pi（即 64 位无符号整数最大值除以圆周率 pi 取整）
@@ -32,7 +38,7 @@ pub(crate) fn name_hash(name: &str) -> u64 {
   /// 在乘法哈希中用于将输入数据的比特位尽量均匀地打散
   const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
   let mut hash = name.len() as u64;
-  for &byte in name.as_bytes() {
+  for &byte in name {
     // rotate_left(5) 把当前的 64 个二进制位循环左移 5 位, 左端移出去的位会绕回右端
     // ^ 是按位异或 对齐两个数的二进制位，每一位上，相同得 0，不同得 1
     // wrapping_mul(SEED) 做乘法，只保留结果的低 64 位
@@ -119,17 +125,17 @@ pub(crate) fn first_duplicate_identifier(
   ids: &[NodeId],
   scratch: &mut Vec<NameKey>,
 ) -> Option<NodeId> {
-  first_duplicate_name(ids, scratch, |id| ast.identifier_name(id))
+  first_duplicate_name(ids, scratch, |id| ast.identifier_name(id).as_bytes())
 }
 
-/// `ids`（按源码顺序）中源码最早出现的第二个同名项，名称由 `name` 取得，例如 ModuleExportName 的
-/// [`Ast::module_export_name`]。
+/// `ids`（按源码顺序）中源码最早出现的第二个同名项，名称的字节由 `name` 取得，例如 Identifier、
+/// ModuleExportName 或 AttributeKey 的 WTF-8 字节（字符串值可能含孤立代理项）。
 ///
 /// 短列表逐对比较；长列表把查重键压在 `scratch` 末尾，按散列排序后逐组检查，查完截断回原长度。
 pub(crate) fn first_duplicate_name<'a>(
   ids: &[NodeId],
   scratch: &mut Vec<NameKey>,
-  name: impl Fn(NodeId) -> &'a str,
+  name: impl Fn(NodeId) -> &'a [u8],
 ) -> Option<NodeId> {
   if ids.len() <= SHORT_NAME_LIST {
     // 按源码顺序找第一个与前面某项同名的名称
@@ -142,7 +148,7 @@ pub(crate) fn first_duplicate_name<'a>(
   }
   let top = scratch.len();
   scratch.extend(ids.iter().map(|&id| NameKey {
-    hash: name_hash(name(id)),
+    hash: name_hash_bytes(name(id)),
     id,
   }));
   let keys = &mut scratch[top..];

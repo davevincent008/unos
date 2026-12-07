@@ -124,7 +124,7 @@ fn keeps_null_strings_as_strings() {
       panic!("string literal expected");
     };
 
-    assert_eq!(ast.text(text), "null");
+    assert_eq!(ast.string_value(text), "null");
     assert_eq!(
       ast.span(argument),
       Span::new(RETURN_PREFIX.len(), RETURN_PREFIX.len() + literal.len(),)

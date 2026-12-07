@@ -12,7 +12,7 @@ use crate::DEFAULT_TREE_DEPTH;
 use crate::ast::{
   AssignmentOp, Ast, BinaryOp, ClassElementFlags, Cooked, CookedText, FunctionFlags,
   KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, Span,
-  TextRef, UnaryOp, UpdateOp, VariableKind,
+  StringRef, StringValue, TextRef, UnaryOp, UpdateOp, VariableKind,
 };
 
 impl<'src, 'arena> Ast<'src, 'arena> {
@@ -132,6 +132,17 @@ impl TreeField for TextRef {
   }
 }
 
+/// 字符串值按 Rust 字符串的写法显示，孤立代理项写成 `\u{d800}`。
+impl TreeField for StringRef {
+  fn view<'a, 'src, 'arena>(
+    self,
+    ast: &'a Ast<'src, 'arena>,
+    _remaining_depth: u32,
+  ) -> impl fmt::Debug + 'a {
+    ast.string_value(self)
+  }
+}
+
 /// 池中的 cooked 显示解码后的内容，两个哨兵显示为 `SameAsRaw`、`Absent`。
 impl TreeField for CookedText {
   fn view<'a, 'src, 'arena>(
@@ -142,7 +153,7 @@ impl TreeField for CookedText {
     match self.kind() {
       Cooked::SameAsRaw => CookedView::SameAsRaw,
       Cooked::Absent => CookedView::Absent,
-      Cooked::Pool(text) => CookedView::Text(ast.text(text)),
+      Cooked::Pool(text) => CookedView::Text(ast.string_value(text)),
     }
   }
 }
@@ -152,7 +163,7 @@ enum CookedView<'a> {
   SameAsRaw,
   Absent,
   #[allow(dead_code, reason = "只经 Debug 读取")]
-  Text(&'a str),
+  Text(StringValue<'a>),
 }
 
 /// 标量和枚举原样打印。

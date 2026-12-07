@@ -106,7 +106,7 @@ fn sloppy_string_escape_values() {
     let NodeData::StringLiteral { text } = ast.data(initializer(&ast)) else {
       panic!("string literal expected for {literal}");
     };
-    assert_eq!(ast.text(text), expected, "{literal}");
+    assert_eq!(ast.string_value(text), expected, "{literal}");
   }
 }
 

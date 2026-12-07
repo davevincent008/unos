@@ -507,6 +507,35 @@ fn encodes_template_elements_with_raw_and_optional_cooked_text() {
 }
 
 #[test]
+fn encodes_lone_surrogates_as_wtf8_after_the_utf8_pool() {
+  // 含孤立代理项的字符串值（见 `StringRef`）origin 为 3：池段先是 UTF-8 字符串池，再是 WTF-8 池，
+  // `start` 从池段起点算起。代理码元是三字节的 `ED A0..BF 80..BF`。
+  let source = r"var x = '\uD800', y = '\n', z = t`\uDC00`;";
+  let arena = Bump::new();
+  let ast = parse(source, &arena).unwrap();
+  let bytes = ast.to_wire_bytes().unwrap();
+  let string = |data: &NodeData| matches!(data, NodeData::StringLiteral { .. });
+  let element = |data: &NodeData| matches!(data, NodeData::TemplateElement { .. });
+
+  // UTF-8 池只有 `\n` 一个字节，WTF-8 池中的 `\uD800` 从池段的第 1 字节开始。
+  assert_eq!(
+    record_of(&bytes, &ast, 0, string),
+    [4, 8, 16, 3, 1, 3, 0, 0, 0]
+  );
+  assert_eq!(
+    record_of(&bytes, &ast, 1, string),
+    [4, 22, 26, 1, 0, 1, 0, 0, 0]
+  );
+  // 模板的 cooked 同样用 origin 3；raw 引用源码。
+  assert_eq!(
+    record_of(&bytes, &ast, 0, element),
+    [67, 34, 40, 0, 34, 6, 3, 4, 3]
+  );
+  assert_eq!(read_u32(&bytes, 16), 7, "pool bytes");
+  assert_eq!(bytes[bytes.len() - 7..], *b"\n\xED\xA0\x80\xED\xB0\x80");
+}
+
+#[test]
 fn encodes_regular_expression_pattern_and_flag_bits() {
   let source = "var x = /a[/]b/dgimsy, y = /c/v;";
   let arena = Bump::new();

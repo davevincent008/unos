@@ -5,9 +5,11 @@
 //! `tsc/internal/parser/parser.go` 的 `parseTemplateExpression`、`parseTemplateSpan`、
 //! `parseTaggedTemplateRest` 与 `parsePrimaryExpression` 中的 `reScanSlashToken`。
 
-use crate::ast::{CookedText, NodeData, NodeId, RegExpFlags, Span, TextRef};
+use crate::ast::{CookedText, NodeData, NodeId, RegExpFlags, Span, StringRef, TextRef};
 use crate::parser::lexer::Rescan;
-use crate::parser::string_literal::{decode_template_into, normalize_line_endings_into};
+use crate::parser::string_literal::{
+  TemplateDecodeError, Wtf8Sink, decode_template_into, normalize_line_endings_into,
+};
 use crate::parser::{ParseError, ParseErrorKind, Parser, TokenKind, regexp};
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
@@ -107,7 +109,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 含 `\` 或 CR 的模板字符：raw（TRV）只做换行规范化，cooked（TV）还要解码转义。
   ///
   /// 不带标签的模板中，NotEscapeSequence 是早期错误（ES2026 §13.2.8.1），位置是反斜杠；带标签时
-  /// cooked 缺省（§12.9.6.1 TV 为 undefined）。孤立代理项转义两种情况都报尚未支持。
+  /// cooked 缺省（§12.9.6.1 TV 为 undefined）。含孤立代理项的 TV 存进 WTF-8 池；这样的 cooked 值
+  /// 达到 2 GiB 时报实现上限 [`ParseErrorKind::SourceTooLarge`]（见 [`CookedText`]）。
   #[inline(never)]
   fn cook_template(
     &mut self,
@@ -127,11 +130,28 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if !text.contains('\\') {
       return Ok((raw, CookedText::SAME_AS_RAW));
     }
-    let cooked = match self
+    let decoded = match self
       .ast
       .try_intern_with(|pool| decode_template_into(source, start, end, pool))
     {
-      Ok(text) => CookedText::pool(text),
+      Ok(text) => Ok(StringRef::from(text)),
+      Err(TemplateDecodeError::Invalid(error)) => Err(error),
+      Err(TemplateDecodeError::LoneSurrogate) => self.ast.intern_wtf8_with(|pool| {
+        let mut sink = Wtf8Sink::new(pool);
+        match decode_template_into(source, start, end, &mut sink) {
+          Ok(()) => Ok(sink.has_lone_surrogates()),
+          Err(TemplateDecodeError::Invalid(error)) => Err(error),
+          Err(TemplateDecodeError::LoneSurrogate) => {
+            unreachable!("the WTF-8 pool holds lone surrogates")
+          }
+        }
+      }),
+    };
+    let cooked = match decoded {
+      Ok(value) => CookedText::pool(value).ok_or(ParseError {
+        offset: start,
+        kind: ParseErrorKind::SourceTooLarge,
+      })?,
       Err(error) if tagged && error.kind.is_syntax_error() => CookedText::ABSENT,
       Err(error) => return Err(error),
     };

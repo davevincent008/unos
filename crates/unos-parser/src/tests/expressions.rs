@@ -25,7 +25,7 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
     NodeData::PrivateIdentifier { text } => format!("#{}", ast.text(text)),
     NodeData::BooleanLiteral { value } => value.to_string(),
     NodeData::NullLiteral => "null".to_owned(),
-    NodeData::StringLiteral { text } => format!("{:?}", ast.text(text)),
+    NodeData::StringLiteral { text } => format!("{:?}", ast.string_value(text)),
     NodeData::BinaryExpression {
       operator,
       left,

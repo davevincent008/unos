@@ -1,4 +1,4 @@
-use crate::ast::{Ast, NodeData, Span, TextRef};
+use crate::ast::{Ast, NodeData, Span, StringRef, StringValue};
 use crate::parser::{ParseErrorKind, parse};
 use crate::{Language, ParseError, ParseOptions, parse_with_options};
 use bumpalo::Bump;
@@ -21,8 +21,8 @@ fn source_refs_and_decoded_string_pool() {
     panic!("string literal expected");
   };
 
-  assert!(matches!(text, TextRef::Source(_)));
-  assert_eq!(ast.text(text), "hello");
+  assert!(matches!(text, StringRef::Source(_)));
+  assert_eq!(ast.string_value(text), "hello");
 
   let ast = parse("function f() { var x = 'hi\\nthere'; return x; }", &arena).unwrap();
 
@@ -39,8 +39,8 @@ fn source_refs_and_decoded_string_pool() {
     panic!("string literal expected");
   };
 
-  assert!(matches!(text, TextRef::Pool { .. }));
-  assert_eq!(ast.text(text), "hi\nthere");
+  assert!(matches!(text, StringRef::Pool { .. }));
+  assert_eq!(ast.string_value(text), "hi\nthere");
 }
 
 const RETURN_PREFIX: &str = "function f() { return ";
@@ -129,7 +129,11 @@ fn parses_string_literals() {
       let span = ast.span(argument);
       assert_eq!(span, Span::new(start, start + literal.len()), "{literal:?}");
       assert_eq!(ast.source_text(span), literal);
-      assert_eq!(ast.text(text), expected_value, "{language:?} {literal:?}");
+      assert_eq!(
+        ast.string_value(text),
+        expected_value,
+        "{language:?} {literal:?}"
+      );
     });
   }
 }
@@ -187,4 +191,119 @@ fn rejects_malformed_string_literals() {
       );
     });
   }
+}
+
+/// `return` 语句中的字符串字面量。
+fn returned_string(ast: &Ast<'_, '_>) -> StringRef {
+  let NodeData::Program { statements } = ast.data(ast.root()) else {
+    panic!("program expected");
+  };
+  let NodeData::FunctionDeclaration { body, .. } = ast.data(ast.children(statements)[0]) else {
+    panic!("function expected");
+  };
+  let NodeData::ReturnStatement {
+    argument: Some(argument),
+  } = ast.data(ast.children(body)[0])
+  else {
+    panic!("return expected");
+  };
+  let NodeData::StringLiteral { text } = ast.data(argument) else {
+    panic!("string literal expected");
+  };
+  text
+}
+
+#[test]
+fn lone_surrogate_escapes_are_kept_as_wtf8() {
+  // ES2026 §12.9.4.2 SV：字符串值是 UTF-16 码元序列，孤立代理项合法，存为 WTF-8（见
+  // `StringRef`）。tsc `scanEscapeSequence` 同样接受。Test262：
+  // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/built-ins/String/prototype/isWellFormed/returns-boolean.js
+  for (literal, expected) in [
+    (r"'\uD800'", &[0xD800][..]),
+    (r"'\u{DC00}'", &[0xDC00]),
+    // 反序的一对不能合成码点。
+    (r"'\uDE00\uD83D'", &[0xDE00, 0xD83D]),
+    (r"'a\uD83Dx'", &[0x61, 0xD83D, 0x78]),
+    (r"'\uD83DA'", &[0xD83D, 0x41]),
+    (r"'\uD83DA'", &[0xD83D, 0x41]),
+    (r"'é\uD800中'", &[0xE9, 0xD800, 0x4E2D]),
+    // 高代理项之后的一对照常合成。
+    (r"'\uD83D😀'", &[0xD83D, 0xD83D, 0xDE00]),
+    // 两个代理项之间隔着其他码元，不相邻。
+    (r"'\uD83D\n\uDE00'", &[0xD83D, 0x0A, 0xDE00]),
+  ] {
+    let source = format!("{RETURN_PREFIX}{literal}; }}");
+    parse_both(&source, |language, result| {
+      let ast = result.unwrap_or_else(|error| panic!("{language:?} {literal:?}: {error}"));
+      let text = returned_string(&ast);
+      assert!(matches!(text, StringRef::Wtf8 { .. }), "{literal:?}");
+      let value = ast.string_value(text);
+      assert!(!value.is_well_formed(), "{literal:?}");
+      assert_eq!(
+        value.encode_utf16().collect::<Vec<_>>(),
+        expected,
+        "{literal:?}"
+      );
+    });
+  }
+}
+
+#[test]
+fn surrogates_split_by_a_line_continuation_still_pair() {
+  // ES2026 §12.9.4.2：LineContinuation 的 SV 为空，两侧的高、低代理项在 SV 中相邻，组成合法的
+  // 代理对，值是良构的 Unicode，与 `'😀'` 相同，存进 UTF-8 字符串池。
+  for literal in ["'\\uD83D\\\n\\uDE00'", "'\\uD83D\\\r\n\\u{DE00}'"] {
+    let source = format!("{RETURN_PREFIX}{literal}; }}");
+    parse_both(&source, |language, result| {
+      let ast = result.unwrap_or_else(|error| panic!("{language:?} {literal:?}: {error}"));
+      let text = returned_string(&ast);
+      assert!(matches!(text, StringRef::Pool { .. }), "{literal:?}");
+      assert_eq!(ast.string_value(text), "😀", "{literal:?}");
+    });
+  }
+}
+
+#[test]
+fn lone_surrogates_and_legacy_escapes_in_strict_code() {
+  // ES2026 §12.9.4.1：孤立代理项不影响严格代码中遗留转义的早期错误，位置仍是该反斜杠。
+  let source = format!("{RETURN_PREFIX}'\\uD800\\1'; }}");
+  let arena = Bump::new();
+  let options = ParseOptions {
+    language: Language::TypeScript,
+    ..ParseOptions::default()
+  };
+  let error = parse_with_options(&source, &arena, options).unwrap_err();
+  assert_eq!(
+    (error.offset, error.kind),
+    (
+      RETURN_PREFIX.len() + 7,
+      ParseErrorKind::LegacyEscapeInStrictMode { character: '1' }
+    )
+  );
+}
+
+#[test]
+fn string_values_hold_lone_surrogates_side_by_side() {
+  // 多个字符串交错进入两个池：UTF-8 池与 WTF-8 池各自连续，引用互不干扰。
+  let arena = Bump::new();
+  let source = r"var a = '\n', b = '\uD800', c = '\t', d = 'x\uDFFF';";
+  let ast = parse(source, &arena).unwrap();
+  let values: Vec<_> = ast
+    .node_data()
+    .iter()
+    .filter_map(|data| match *data {
+      NodeData::StringLiteral { text } => Some(ast.string_value(text)),
+      _ => None,
+    })
+    .collect();
+  assert_eq!(
+    values,
+    [
+      StringValue::Utf8("\n"),
+      StringValue::Wtf8(b"\xED\xA0\x80"),
+      StringValue::Utf8("\t"),
+      StringValue::Wtf8(b"x\xED\xBF\xBF"),
+    ]
+  );
+  assert_eq!(format!("{:?}", values[3]), r#""x\u{dfff}""#);
 }

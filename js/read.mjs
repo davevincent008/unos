@@ -146,8 +146,8 @@ const FLAGS = Object.freeze({
 });
 // LAYOUT[tag] = [name, ...fields]; each field is [name, kind] where kind is "node",
 // "node?" (0xFFFFFFFF when absent), "list" ([start, count] in extras), "text"
-// ([origin, start, byte_length]), "text?" (the same, origin 2 when absent), "f64"
-// (two words, low first), "bool", a FLAGS key
+// ([origin, start, byte_length]; origin 3 is WTF-8 pool text), "text?" (the same,
+// origin 2 when absent), "f64" (two words, low first), "bool", a FLAGS key
 // (one bit-mask word), or an ENUMS key.
 const LAYOUT = Object.freeze({
     1: ["Program", ["statements", "list"]],
@@ -270,6 +270,24 @@ function walkList(id, at, depth) {
 }
 // `text?` fields use origin 2 for an absent value.
 const ABSENT_TEXT = 2;
+// Origin 3: a string value with lone surrogates, as WTF-8 in the pool. A surrogate code unit is
+// the three bytes `ED A0..BF 80..BF`; everything between them is UTF-8.
+const WTF8_TEXT = 3;
+function wtf8(at, end) {
+    let out = "",
+        run = at;
+    for (let i = at; i < end; i++) {
+        if (bytes[i] !== 0xed || i + 2 >= end || bytes[i + 1] < 0xa0) continue;
+        const [second, third] = [bytes[i + 1], bytes[i + 2]];
+        if (second > 0xbf || third < 0x80 || third > 0xbf)
+            throw new Error("invalid WTF-8 text");
+        out += utf8.decode(bytes.subarray(run, i));
+        out += String.fromCharCode(0xd000 | ((second & 0x3f) << 6) | (third & 0x3f));
+        i += 2;
+        run = i + 1;
+    }
+    return out + utf8.decode(bytes.subarray(run, end));
+}
 function text(id, at) {
     const from = field(id, at),
         start = field(id, at + 1),
@@ -285,6 +303,11 @@ function text(id, at) {
         return utf8.decode(
             bytes.subarray(poolStart + start, poolStart + start + len),
         );
+    }
+    if (from === WTF8_TEXT) {
+        if (start + len > poolBytes)
+            throw new RangeError("pool reference out of bounds");
+        return wtf8(poolStart + start, poolStart + start + len);
     }
     throw new Error("unknown string origin");
 }

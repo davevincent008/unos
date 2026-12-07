@@ -233,6 +233,17 @@ pub fn build_workloads() -> Vec<Workload> {
       .repeat(20_000),
       options: javascript,
     },
+    // 含孤立代理项的字符串与模板：先按 UTF-8 解码，遇到孤立代理项后撤销并改走冷路径写入 WTF-8 池；
+    // wire 编码在节点记录写完后另行补上 origin 3 的偏移。
+    Workload {
+      name: "surrogates-js",
+      source: concat!(
+        r"var a = 'x\uD800y', b = '\uDC00\uD83D', c = `\uDE00${a}`, d = 'ok\n';",
+        "\n"
+      )
+      .repeat(20_000),
+      options: javascript,
+    },
     // 模板走 parser 驱动的 `}` 重扫：原文借用源码，含转义的元素解码 cooked 进字符串池，带标签模板
     // 接在成员链之后。
     Workload {

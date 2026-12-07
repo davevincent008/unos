@@ -4,7 +4,7 @@
 use super::{WireField, WireTag};
 use crate::ast::{
   AssignmentOp, BinaryOp, ClassElementFlags, CookedText, FunctionFlags, KeywordTypeKind,
-  MethodKind, NodeId, NodeRange, PropertyKind, RegExpFlags, TextRef, UnaryOp, UpdateOp,
+  MethodKind, NodeId, NodeRange, PropertyKind, RegExpFlags, StringRef, TextRef, UnaryOp, UpdateOp,
   VariableKind,
 };
 use std::fmt::Write;
@@ -18,7 +18,8 @@ pub(crate) enum FieldKind {
   OptionalNode,
   /// `[start, count]`，extras 中的一段子节点。
   List,
-  /// `[origin, start, byte_length]`。
+  /// `[origin, start, byte_length]`：origin 0 引用源码，1 引用池段中的 UTF-8 文本，3 引用池段中的
+  /// WTF-8 文本（含孤立代理项，只出现在字符串值中）。
   Text,
   /// 同 `Text`，`origin` 为 2 时缺省。
   OptionalText,
@@ -139,8 +140,8 @@ pub(crate) fn javascript_tables() -> String {
   out.push_str(concat!(
     "// LAYOUT[tag] = [name, ...fields]; each field is [name, kind] where kind is \"node\",\n",
     "// \"node?\" (0xFFFFFFFF when absent), \"list\" ([start, count] in extras), \"text\"\n",
-    "// ([origin, start, byte_length]), \"text?\" (the same, origin 2 when absent), \"f64\"\n",
-    "// (two words, low first), \"bool\", a FLAGS key\n",
+    "// ([origin, start, byte_length]; origin 3 is WTF-8 pool text), \"text?\" (the same,\n",
+    "// origin 2 when absent), \"f64\" (two words, low first), \"bool\", a FLAGS key\n",
     "// (one bit-mask word), or an ENUMS key.\n",
   ));
   out.push_str("const LAYOUT = Object.freeze({\n");

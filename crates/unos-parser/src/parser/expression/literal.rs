@@ -11,7 +11,7 @@ use super::{ASSIGNMENT_BINDING_POWER, ExpressionFlags};
 use crate::ast::{AssignmentOp, FunctionFlags, NodeData, NodeId, PropertyKind, Span};
 use crate::parser::function::MethodShape;
 use crate::parser::identifier::Contextual;
-use crate::parser::names::{NameKey, name_groups, name_hash, sort_by_name};
+use crate::parser::names::{NameKey, name_groups, name_hash_bytes, sort_by_name};
 use crate::parser::pattern::CoverErrorKind;
 use crate::parser::{
   NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
@@ -48,8 +48,12 @@ impl Meaning {
 /// 或按 Number::toString 规范化的数字（计算属性名中可带负号）。
 #[derive(Clone, Copy)]
 enum StaticName<'a> {
-  Text(&'a str),
-  Number { value: f64, negative: bool },
+  /// 名称或字符串值的字节（字符串值可能含孤立代理项，WTF-8）。
+  Text(&'a [u8]),
+  Number {
+    value: f64,
+    negative: bool,
+  },
 }
 
 /// 放得下任何 Number::toString 结果的栈上缓冲（最长如 `-1.7976931348623157e+308`）。
@@ -145,7 +149,7 @@ fn write_js_number(value: f64, out: &mut NumberText) {
 }
 
 impl StaticName<'_> {
-  fn with_text<T>(self, f: impl FnOnce(&str) -> T) -> T {
+  fn with_text<T>(self, f: impl FnOnce(&[u8]) -> T) -> T {
     match self {
       Self::Text(text) => f(text),
       Self::Number { value, negative } => {
@@ -154,14 +158,14 @@ impl StaticName<'_> {
           let _ = buffer.write_str("-");
         }
         write_js_number(value, &mut buffer);
-        f(buffer.as_str())
+        f(buffer.as_str().as_bytes())
       }
     }
   }
 
-  /// 规范化名称的散列，见 [`name_hash`]。
+  /// 规范化名称的散列，见 [`name_hash_bytes`]。
   fn hash(self) -> u64 {
-    self.with_text(name_hash)
+    self.with_text(name_hash_bytes)
   }
 
   fn same(self, other: Self) -> bool {
@@ -417,8 +421,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `key` 是否为 `__proto__`：标识符或字符串，按 StringValue（解码后的值）比较。
   fn is_proto_key(&self, key: NodeId) -> bool {
     match self.ast.data(key) {
-      NodeData::Identifier { text } | NodeData::StringLiteral { text } => {
-        self.ast.text(text) == "__proto__"
+      NodeData::Identifier { .. } | NodeData::StringLiteral { .. } => {
+        // 含孤立代理项的 WTF-8 字节不会等于任何 UTF-8 文本。
+        self.ast.name_or_string_bytes(key) == b"__proto__"
       }
       _ => false,
     }
@@ -582,8 +587,10 @@ fn static_property_name<'a>(
     }
   }
   match ast.data(key) {
-    NodeData::Identifier { text } if !computed => Some(StaticName::Text(ast.text(text))),
-    NodeData::StringLiteral { text } => Some(StaticName::Text(ast.text(text))),
+    NodeData::Identifier { text } if !computed => Some(StaticName::Text(ast.text(text).as_bytes())),
+    NodeData::StringLiteral { text } => {
+      Some(StaticName::Text(ast.string_value(text).as_wtf8_bytes()))
+    }
     NodeData::NumberLiteral { value } => Some(StaticName::Number {
       value,
       negative: false,

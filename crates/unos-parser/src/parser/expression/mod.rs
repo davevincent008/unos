@@ -8,11 +8,12 @@
 
 use super::numeric_literal::numeric_value;
 use super::{
-  Context, Language, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
-  decode_string_into, is_name_token,
+  Context, Language, LoneSurrogate, NameRole, ParseError, ParseErrorKind, Parser, TokenKind,
+  UnsupportedSyntax, Wtf8Sink, decode_string_into, is_name_token,
 };
 use crate::ast::{
-  AssignmentOp, BinaryOp, FunctionFlags, NodeData, NodeId, Span, TextRef, UnaryOp, UpdateOp,
+  AssignmentOp, BinaryOp, FunctionFlags, NodeData, NodeId, Span, StringRef, TextRef, UnaryOp,
+  UpdateOp,
 };
 use crate::parser::identifier::{Contextual, decoded_name_is};
 use crate::parser::private_names::PrivateUse;
@@ -1415,7 +1416,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  /// 字符串字面量，当前 token 是它。值不含引号，含转义时解码进字符串池。
+  /// 字符串字面量，当前 token 是它。值不含引号，含转义时解码进字符串池；含孤立代理项的值
+  /// 解码进 WTF-8 池（见 [`StringRef`]）。
   #[cfg_attr(not(debug_assertions), inline(always))]
   pub(in crate::parser) fn string_literal(&mut self) -> Result<NodeId, ParseError> {
     let token = self.state.current_token;
@@ -1426,9 +1428,21 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let text = if token.contains_escape {
       let raw = self.ast.source_text(content);
       let mut legacy = None;
-      let text = self
-        .ast
-        .intern_with(|pool| legacy = decode_string_into(raw, pool));
+      let decoded = self.ast.try_intern_with(|pool| {
+        legacy = decode_string_into(raw, pool)?;
+        Ok(())
+      });
+      let text = match decoded {
+        Ok(text) => StringRef::from(text),
+        Err(LoneSurrogate) => self
+          .ast
+          .intern_wtf8_with(|pool| {
+            let mut sink = Wtf8Sink::new(pool);
+            legacy = decode_string_into(raw, &mut sink)?;
+            Ok::<_, LoneSurrogate>(sink.has_lone_surrogates())
+          })
+          .expect("the WTF-8 pool holds lone surrogates"),
+      };
       // ES2026 §12.9.4.1：严格代码中的 LegacyOctalEscapeSequence 与
       // NonOctalDecimalEscapeSequence 是语法错误（tsc 的 TS1487、TS1488）。序言指令中出现在
       // `"use strict"` 之前的由 `Parser::statement_list` 追溯检查。
@@ -1442,7 +1456,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       text
     } else {
-      TextRef::Source(content)
+      StringRef::Source(content)
     };
     self.advance()?;
     Ok(

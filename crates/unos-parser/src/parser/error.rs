@@ -8,8 +8,6 @@ use std::fmt;
 pub enum UnsupportedSyntax {
   /// 以该字符开头的 token 还不能扫描，例如 `...`、`@`、私有名称的 `#`。
   Character(char),
-  /// 字符串中表示代理码元的 `\uD800`–`\uDFFF` 转义。
-  SurrogateEscape,
 
   /// 函数之外尚未支持的语句或声明，例如 `if`、`for`、`class`，以及 TypeScript 的 `type`、
   /// `declare`。块内的语句按所在位置归类。
@@ -87,7 +85,6 @@ impl fmt::Display for UnsupportedSyntax {
           "tokens starting with {character:?} are not supported yet"
         )
       }
-      Self::SurrogateEscape => f.write_str("surrogate escapes are not supported yet"),
       Self::TopLevelStatement => f.write_str("this top-level statement is not supported yet"),
       Self::Statement => f.write_str("this statement is not supported inside functions yet"),
       Self::ForAwait => f.write_str("'for await' loops are not supported yet"),

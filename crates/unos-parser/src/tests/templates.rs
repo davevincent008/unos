@@ -64,7 +64,9 @@ fn template_parts(ast: &Ast<'_, '_>, id: NodeId) -> (Vec<Element>, Vec<NodeId>) 
       };
       (
         ast.text(raw).to_owned(),
-        cooked.resolve(raw).map(|text| ast.text(text).to_owned()),
+        cooked
+          .resolve(raw)
+          .map(|text| ast.string_value(text).to_string()),
         ast.span(quasi),
       )
     })
@@ -295,22 +297,88 @@ fn tagged_templates_allow_not_escape_sequences() {
   });
 }
 
+/// TemplateLiteral（或带标签模板的 `quasi`）各元素 cooked 的 UTF-16 码元，缺省为 `None`。
+fn cooked_units(ast: &Ast<'_, '_>, id: NodeId) -> Vec<Option<Vec<u16>>> {
+  let id = match ast.data(id) {
+    NodeData::TaggedTemplateExpression { quasi, .. } => quasi,
+    _ => id,
+  };
+  let NodeData::TemplateLiteral { quasis, .. } = ast.data(id) else {
+    panic!("template literal expected, got {:?}", ast.data(id));
+  };
+  ast
+    .children(quasis)
+    .iter()
+    .map(|&quasi| {
+      let NodeData::TemplateElement { raw, cooked } = ast.data(quasi) else {
+        panic!("template element expected");
+      };
+      cooked
+        .resolve(raw)
+        .map(|text| ast.string_value(text).encode_utf16().collect())
+    })
+    .collect()
+}
+
 #[test]
-fn lone_surrogate_escapes_are_pending() {
-  // A lone surrogate is a valid TV, but the UTF-8 string pool cannot hold it yet.
-  for source in [r"var a = `\u{D800}`;", r"var a = tag`\u{D800}`;"] {
-    parse_both(source, |_, ast| {
-      let error = ast.unwrap_err();
+fn lone_surrogate_escapes_are_kept_as_wtf8() {
+  // ES2026 §12.9.6.1 TV：与字符串的 SV 相同，孤立代理项合法，cooked 存为 WTF-8（见 `CookedText`）；
+  // raw 是原文。代理对不跨越替换合成；CR 规范化出的 LF 隔开两侧，也不合成。续行的 TV 为空，
+  // 两侧照常合成，值存进 UTF-8 字符串池。
+  let units = |text: &str| Some(text.encode_utf16().collect::<Vec<_>>());
+  for (template, expected) in [
+    (r"`\u{D800}`", vec![Some(vec![0xD800])]),
+    (r"tag`\u{D800}`", vec![Some(vec![0xD800])]),
+    (r"`\uDE00\uD83D`", vec![Some(vec![0xDE00, 0xD83D])]),
+    (
+      r"`a\uD83D${b}\uDE00`",
+      vec![Some(vec![0x61, 0xD83D]), Some(vec![0xDE00])],
+    ),
+    (
+      "`\\uD83D\r\n\\uDE00`",
+      vec![Some(vec![0xD83D, 0x0A, 0xDE00])],
+    ),
+    ("`\\uD83D\\\n\\uDE00`", vec![units("😀")]),
+    ("`\\uD83D\\\r\n\\u{DE00}`", vec![units("😀")]),
+  ] {
+    let source = format!("{PREFIX}{template};");
+    parse_both(&source, |language, ast| {
+      let ast = ast.unwrap_or_else(|error| panic!("{language:?} {template:?}: {error}"));
       assert_eq!(
-        (error.offset, error.kind),
-        (
-          source.find('\\').unwrap(),
-          ParseErrorKind::Unsupported(UnsupportedSyntax::SurrogateEscape)
-        ),
-        "{source:?}"
+        cooked_units(&ast, initializer(&ast)),
+        expected,
+        "{language:?} {template:?}"
       );
     });
   }
+}
+
+#[test]
+fn lone_surrogates_before_not_escape_sequences() {
+  // ES2026 §13.2.8.1：孤立代理项之后的 NotEscapeSequence 在不带标签的模板中照常报错，位置是
+  // 它的反斜杠；带标签时 cooked 缺省（§12.9.6.1），已写入 WTF-8 池的部分撤销，不影响后续的值。
+  let source = r"var a = `\uD800\1`;";
+  parse_both(source, |language, ast| {
+    let error = ast.unwrap_err();
+    assert_eq!(
+      (error.offset, error.kind),
+      (
+        source.find(r"\1").unwrap(),
+        ParseErrorKind::DigitEscapeInTemplate { character: '1' }
+      ),
+      "{language:?}"
+    );
+  });
+  let source = r"var a = tag`\uD800\1`; var b = '\uDC00';";
+  parse_both(source, |language, ast| {
+    let ast = ast.unwrap_or_else(|error| panic!("{language:?}: {error}"));
+    assert_eq!(
+      cooked_units(&ast, initializer(&ast)),
+      [None],
+      "{language:?}"
+    );
+    assert_eq!(ast.wtf8_pool(), b"\xED\xB0\x80", "{language:?}");
+  });
 }
 
 #[test]

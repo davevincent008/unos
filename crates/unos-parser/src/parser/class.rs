@@ -460,8 +460,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// PrivateIdentifier 的 PropName 为空）。
   fn property_name_is(&self, key: NodeId, word: &str) -> bool {
     match self.ast.data(key) {
-      NodeData::Identifier { text } | NodeData::StringLiteral { text } => {
-        self.ast.text(text) == word
+      NodeData::Identifier { .. } | NodeData::StringLiteral { .. } => {
+        // 含孤立代理项的 WTF-8 字节不会等于任何 UTF-8 文本。
+        self.ast.name_or_string_bytes(key) == word.as_bytes()
       }
       _ => false,
     }

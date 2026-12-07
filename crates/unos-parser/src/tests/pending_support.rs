@@ -35,27 +35,6 @@ fn at(source: &str, needle: &str) -> usize {
 }
 
 #[test]
-fn string_lone_surrogate_escape() {
-  // ES2026 §12.9.4.2 SV: string values are UTF-16 code units, so lone surrogates are
-  // valid. The UTF-8 string pool cannot represent them yet; surrogate pairs are supported.
-  let prefix = "function f() { return ";
-  for (literal, backslash) in [
-    (r"'\uD800'", 1),
-    (r"'\u{DC00}'", 1),
-    (r"'\uDE00\uD83D'", 1),
-    (r"'a\uD83Dx'", 2),
-    (r"'\uD83DA'", 1),
-  ] {
-    let source = format!("{prefix}{literal}; }}");
-    assert_current_error(
-      &source,
-      prefix.len() + backslash,
-      UnsupportedSyntax::SurrogateEscape,
-    );
-  }
-}
-
-#[test]
 fn typescript_non_null_assertion() {
   // TypeScript main tsc/internal/parser/parser.go (parseMemberExpressionRest):
   // `!` after a member expression on the same line is a NonNullExpression.
