@@ -255,7 +255,6 @@ fn scope_rules_covers_every_scope_diagnostic() {
         crate::ParseErrorKind::Redeclaration { .. }
           | crate::ParseErrorKind::DuplicateExport { .. }
           | crate::ParseErrorKind::UndeclaredExport { .. }
-          | crate::ParseErrorKind::Unsupported(crate::UnsupportedSyntax::CatchParameterVar)
       ) {
         continue;
       }

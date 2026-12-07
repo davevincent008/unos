@@ -100,7 +100,7 @@
 - [x] `import` / `export`（default、命名、命名空间、字符串导出名、re-export）、import attributes（`with { ... }`）、top-level await，及 `ExportedNames` / `ExportedBindings` 早期错误（已完成，见 `tests/module_declarations.rs`；TS 专有的模块语法见 P5）
 - [x] JS 重复声明早期错误：覆盖 `let`、`const` 与同一作用域中的词法声明、`var`、函数参数及 Module 顶层函数的名称冲突
 - [ ] 其余早期错误：随 `class` 和块级函数补齐声明查重，并覆盖 `super`、解构与赋值目标；`class`、块级函数的声明查重与 `super` 已完成
-- [ ] Annex B.3（仅 JS；除 B.3.4 外只用于非严格代码）：B.3.1 标签内的函数声明、B.3.2 块级函数声明（B.3.2.4、B.3.2.5 的重名放宽已完成，B.3.2.1–B.3.2.3 的 var 提升属运行时语义，模型尚未建立）、B.3.3 `if` 子句中的函数声明、B.3.4 catch 块中与参数同名的 `var`（不限严格性，目前报 `Unsupported(CatchParameterVar)`）、B.3.5 `for (var x = … in …)` 初始值
+- [ ] Annex B.3（仅 JS；除 B.3.4 外只用于非严格代码）：B.3.1 标签内的函数声明、B.3.2 块级函数声明（B.3.2.4、B.3.2.5 的重名放宽已完成，B.3.2.1–B.3.2.3 的 var 提升属运行时语义，模型尚未建立）、B.3.3 `if` 子句中的函数声明、B.3.4 catch 块中与参数同名的 `var`（不限严格性，已完成，见 `tests/try_statement.rs`）、B.3.5 `for (var x = … in …)` 初始值
 
 ## P5 TypeScript
 

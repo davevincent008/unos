@@ -51,8 +51,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 参数与 catch 块的早期错误（§14.15.1）：
   /// - 与块直接声明的 `let`、`const` 同名是语法错误。tsc `checkCatchClause` 用
   ///   `grammarErrorOnNode` 报 TS2492，只看块的 locals 中的块级变量，两种模式都报告。
-  /// - 与块中（含内层块）的 `var` 同名：参数是 BindingIdentifier 时只在支持 Annex B.3.4 的宿主
-  ///   合法，JavaScript 报尚未支持；参数是绑定模式时是语法错误。tsc 不报语法诊断。
+  /// - 与块中（含内层块）的 `var` 同名：参数是 BindingIdentifier 时按 Annex B.3.4 接受（支持
+  ///   该特性的宿主中合法，不限严格性）；参数是绑定模式时是语法错误。tsc 不报语法诊断。
   /// - 绑定模式中的名称不能重复（JavaScript；tsc 的 TS2300 来自 binder）。
   fn catch_clause(&mut self) -> Result<NodeId, ParseError> {
     let start = self.expect(TokenKind::Catch)?.start;

@@ -18,7 +18,7 @@ use super::names::{
   NameKey, Named, SHORT_NAME_LIST, contains_name, first_duplicate_name, name_groups, name_hash,
   sort_by_name,
 };
-use super::{ParseError, ParseErrorKind, Parser, UnsupportedSyntax};
+use super::{ParseError, ParseErrorKind, Parser};
 use crate::ast::{Ast, NodeId};
 
 /// 声明名表中的一项：绑定名的 `Identifier` 节点、名称的哈希值，以及它是否为词法声明。
@@ -128,9 +128,10 @@ impl Declarations {
   /// 结束带参数的 catch 块作用域（ES2026 §14.15.1）。参数不进入声明名表，也不向外传。
   ///
   /// 退出前，`bindings[mark..]` 恰好是 catch 块的 LexicallyDeclaredNames（内层块的词法名已在
-  /// 内层退出时丢弃）与 VarDeclaredNames（含内层块提升上来的 var 名）。
-  /// 先报确定的语法错误：参数与本层词法名同名，再是块内自身的重复声明；参数与 var 名同名只在
-  /// 支持 Annex B.3.4 的宿主中合法，最后报尚未支持。每项只比较一次，`O(n)`。
+  /// 内层退出时丢弃）与 VarDeclaredNames（含内层块提升上来的 var 名）。参数与本层词法名同名是
+  /// 语法错误，先于块内自身的重复声明报告。参数与 var 名同名按 Annex B.3.4 VariableStatements
+  /// in Catch Blocks 接受（§14.15.1 的 normative-optional 条款，不限严格性），不检查。
+  /// 每项只比较一次，`O(n)`。
   pub(crate) fn exit_catch_scope(
     &mut self,
     ast: &Ast<'_, '_>,
@@ -138,44 +139,23 @@ impl Declarations {
     param: NodeId,
   ) -> Result<(), ParseError> {
     if self.lexical_bindings != mark.lexical
-      && let Some(binding) = self.find_binding(ast, mark.bindings, param, true)
+      && let Some(binding) = self.find_lexical_binding(ast, mark.bindings, param)
     {
       return Err(self.redeclaration(ast, binding));
     }
-    self.exit_block_scope(ast, mark)?;
-    // 退出后本层只剩 var 名。
-    match self.find_binding(ast, mark.bindings, param, false) {
-      Some(binding) => Err(Self::catch_parameter_var(ast, binding)),
-      None => Ok(()),
-    }
+    self.exit_block_scope(ast, mark)
   }
 
-  /// `bindings[top..]` 中第一个与 `name`（`Identifier` 节点）同名、种类为 `lexical` 的项。
-  fn find_binding(
-    &self,
-    ast: &Ast<'_, '_>,
-    top: usize,
-    name: NodeId,
-    lexical: bool,
-  ) -> Option<Binding> {
+  /// `bindings[top..]` 中第一个与 `name`（`Identifier` 节点）同名的词法名。
+  fn find_lexical_binding(&self, ast: &Ast<'_, '_>, top: usize, name: NodeId) -> Option<Binding> {
     let wanted = ast.identifier_name(name);
     let hash = name_hash(wanted);
     self.bindings[top..]
       .iter()
       .find(|binding| {
-        binding.lexical == lexical
-          && binding.hash == hash
-          && ast.identifier_name(binding.name) == wanted
+        binding.lexical && binding.hash == hash && ast.identifier_name(binding.name) == wanted
       })
       .copied()
-  }
-
-  #[cold]
-  fn catch_parameter_var(ast: &Ast<'_, '_>, binding: Binding) -> ParseError {
-    ParseError {
-      offset: ast.span(binding.name).start as usize,
-      kind: ParseErrorKind::Unsupported(UnsupportedSyntax::CatchParameterVar),
-    }
   }
 
   /// 结束函数体或顶层：检查本层的名称后全部丢弃，var 名不再向外传。

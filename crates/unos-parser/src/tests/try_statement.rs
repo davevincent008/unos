@@ -466,10 +466,57 @@ fn catch_scope_hoists_var_names() {
     },
   );
   parse_ok(source, options(Language::TypeScript));
-  // TypeScript：tsc 不对与参数同名的 `var` 报语法诊断（JavaScript 见 pending_support.rs）。
-  parse_ok(
+}
+
+#[test]
+fn annex_b_var_redeclaring_catch_parameter() {
+  // ES2026 §14.15.1 的 normative-optional 条款与 Annex B.3.4 VariableStatements in Catch Blocks：
+  // 支持该特性的宿主（Web 浏览器）中，catch 块的 VarDeclaredNames（含内层块与 for 头部的 `var`）
+  // 可以与 BindingIdentifier 形式的参数同名，不限严格性与 Module；ES2026 不再排除 for-of。
+  // tsc 不对此报语法诊断。
+  // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/statements/try
+  let module = ParseOptions {
+    source_type: SourceType::Module,
+    ..options(Language::JavaScript)
+  };
+  for source in [
+    "try {} catch (e) { var e; }",
+    "try {} catch (e) { var a, e = 1; }",
     "try {} catch (e) { var e; { var e; } }",
-    options(Language::TypeScript),
+    "try {} catch (e) { if (a) var e; }",
+    "try {} catch (e) { for (var e;;) ; }",
+    "try {} catch (e) { for (var e in a) ; }",
+    "try {} catch (e) { for (var e of a) ; }",
+    "function f() { try {} catch (e) { var e; } }",
+    "'use strict'; try {} catch (e) { var e; }",
+    // var 名照常提升，与外层的 var 同名不冲突。
+    "var e; try {} catch (e) { var e; }",
+  ] {
+    for options in [
+      options(Language::JavaScript),
+      module,
+      options(Language::TypeScript),
+    ] {
+      let arena = Bump::new();
+      if let Err(error) = parse_with_options(source, &arena, options) {
+        panic!("{options:?} {source:?}: {error}");
+      }
+    }
+  }
+  assert_outline(
+    "try {} catch (e) { var e = 1; }",
+    Language::JavaScript,
+    "try{  } catch[e]{ decl[var e = 1;] }",
+  );
+  // 放宽只针对参数本身：提升到外层的 var 名仍与外层词法名冲突。
+  let source = "let e; try {} catch (e) { var e; }";
+  assert_error(
+    source,
+    options(Language::JavaScript),
+    last(source, "e"),
+    ParseErrorKind::Redeclaration {
+      name: "e".to_owned(),
+    },
   );
 }
 

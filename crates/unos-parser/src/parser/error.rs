@@ -16,9 +16,6 @@ pub enum UnsupportedSyntax {
   TopLevelStatement,
   /// 函数体内尚未支持的语句或声明，包括嵌套的函数声明。
   Statement,
-  /// catch 块中与 catch 参数同名的 `var` 声明：只有支持 Annex B.3.4 VariableStatements in
-  /// Catch Blocks 的宿主接受（ES2026 §14.15.1 的 normative-optional 条款，不限严格性）。
-  CatchParameterVar,
   /// TypeScript Script 顶层的 `for await`：tsc 是否接受取决于文件是否为模块（TS1431、TS1432），
   /// 尚未区分。async 函数体与 Module 顶层的 `for await` 已经支持。
   ForAwait,
@@ -95,9 +92,6 @@ impl fmt::Display for UnsupportedSyntax {
       Self::SurrogateEscape => f.write_str("surrogate escapes are not supported yet"),
       Self::TopLevelStatement => f.write_str("this top-level statement is not supported yet"),
       Self::Statement => f.write_str("this statement is not supported inside functions yet"),
-      Self::CatchParameterVar => {
-        f.write_str("`var` declarations that redeclare a catch parameter are not supported yet")
-      }
       Self::ForAwait => f.write_str("'for await' loops are not supported yet"),
       Self::ForInInitializer => {
         f.write_str("initializers in 'for...in' heads (Annex B) are not supported yet")
@@ -215,7 +209,7 @@ mod tests {
       ParseErrorKind::NestingTooDeep { limit: 1 },
       ParseErrorKind::Unsupported(UnsupportedSyntax::Statement),
       ParseErrorKind::Unsupported(UnsupportedSyntax::Character('@')),
-      ParseErrorKind::Unsupported(UnsupportedSyntax::CatchParameterVar),
+      ParseErrorKind::Unsupported(UnsupportedSyntax::ForAwait),
     ] {
       assert!(!kind.is_syntax_error(), "{kind:?}");
     }

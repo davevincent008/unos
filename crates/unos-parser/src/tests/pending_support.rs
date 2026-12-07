@@ -7,8 +7,7 @@
 
 use super::parse_js;
 use crate::{
-  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax,
-  parse_with_options,
+  Language, ParseErrorKind, ParseOptions, TokenKind, UnsupportedSyntax, parse_with_options,
 };
 use bumpalo::Bump;
 
@@ -225,42 +224,6 @@ fn catch_parameter_type_annotations() {
       "{source:?}"
     );
   }
-}
-
-#[test]
-fn annex_b_var_redeclaring_catch_parameter() {
-  // ES2026 §14.15.1 的 normative-optional 条款与 Annex B.3.4 VariableStatements in Catch Blocks：
-  // 支持该特性的宿主（Web 浏览器）中，catch 块的 `var` 可以与 BindingIdentifier 形式的参数同名，
-  // 不限严格性；VarDeclaredNames 包含内层块中的 `var`。tsc 接受，见 try_statement.rs。
-  // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/statements/try
-  for source in [
-    "try {} catch (e) { var e; }",
-    "try {} catch (e) { var a, e = 1; }",
-    "try {} catch (e) { { var e; } }",
-    "try {} catch (e) { if (a) var e; }",
-    "function f() { try {} catch (e) { var e; } }",
-  ] {
-    assert_current_error(
-      source,
-      source.rfind("e;").or_else(|| source.rfind("e =")).unwrap(),
-      UnsupportedSyntax::CatchParameterVar,
-    );
-  }
-  let module = ParseOptions {
-    language: Language::JavaScript,
-    source_type: SourceType::Module,
-    ..ParseOptions::default()
-  };
-  let arena = Bump::new();
-  let source = "try {} catch (e) { var e; }";
-  let error = parse_with_options(source, &arena, module).unwrap_err();
-  assert_eq!(
-    (error.offset, error.kind),
-    (
-      source.rfind('e').unwrap(),
-      ParseErrorKind::Unsupported(UnsupportedSyntax::CatchParameterVar)
-    )
-  );
 }
 
 #[test]
