@@ -157,11 +157,6 @@ fn question_dot_needs_a_chain_element() {
   for (source, needle, syntax) in [
     ("a?.<T>();", "<", UnsupportedSyntax::TypeArguments),
     ("a?.b<T>();", "<", UnsupportedSyntax::TypeArguments),
-    (
-      "a?.b!;",
-      "!",
-      UnsupportedSyntax::Operator(crate::TokenKind::Bang),
-    ),
   ] {
     assert_rejects(
       source,

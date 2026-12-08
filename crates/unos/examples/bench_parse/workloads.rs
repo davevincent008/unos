@@ -43,6 +43,8 @@ pub fn build_workloads() -> Vec<Workload> {
   let many_parameters = format!("function f({}) {{ return p0; }}\n", parameters.join(", "));
   // TypeScript 中每个 `<`、`<<` 都要经类型实参前瞻；与同一输入的 JavaScript 对照。
   let relational = "a = i < n ? x << 2 : y >>> 1, b >= c;\n".repeat(20_000);
+  // TypeScript 的非空断言：成员链、调用、可选链与赋值目标中的后缀 `!`，各自生成 NonNullExpression。
+  let non_null = "a!.b = c.d!(e!)!, f?.g!.h, i![0]!++;\n".repeat(20_000);
   let lexical =
     "function f(a) { let b = a, c; { const d = b; var e = d; } const g = e; }\n".repeat(10_000);
   // 每个标签都要在外层标签中查重，`break`、`continue` 的标签从内向外查找；`a: b: c:` 是一条
@@ -412,6 +414,11 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "relational-ts",
       source: relational,
+      options: typescript,
+    },
+    Workload {
+      name: "non-null-ts",
+      source: non_null,
       options: typescript,
     },
     Workload {

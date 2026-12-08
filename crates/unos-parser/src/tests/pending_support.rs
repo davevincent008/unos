@@ -6,9 +6,7 @@
 //! target stage lands.
 
 use super::parse_js;
-use crate::{
-  Language, ParseErrorKind, ParseOptions, TokenKind, UnsupportedSyntax, parse_with_options,
-};
+use crate::{Language, ParseErrorKind, ParseOptions, UnsupportedSyntax, parse_with_options};
 use bumpalo::Bump;
 
 fn assert_current_error(source: &str, offset: usize, syntax: UnsupportedSyntax) {
@@ -32,33 +30,6 @@ fn at(source: &str, needle: &str) -> usize {
   source
     .find(needle)
     .unwrap_or_else(|| panic!("{needle:?} not in {source:?}"))
-}
-
-#[test]
-fn typescript_non_null_assertion() {
-  // TypeScript main tsc/internal/parser/parser.go (parseMemberExpressionRest):
-  // `!` after a member expression on the same line is a NonNullExpression.
-  let options = ParseOptions {
-    language: Language::TypeScript,
-    ..ParseOptions::default()
-  };
-  for source in [
-    "var a = b!;",
-    "var a = b!.c;",
-    "var a = b.c!(d);",
-    "b! = c;",
-  ] {
-    let arena = Bump::new();
-    let error = parse_with_options(source, &arena, options).unwrap_err();
-    assert_eq!(
-      (error.offset, error.kind),
-      (
-        source.find('!').unwrap(),
-        ParseErrorKind::Unsupported(UnsupportedSyntax::Operator(TokenKind::Bang))
-      ),
-      "{source:?}"
-    );
-  }
 }
 
 #[test]

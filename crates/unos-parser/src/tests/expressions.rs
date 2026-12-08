@@ -75,6 +75,7 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
       shape(ast, property)
     ),
     NodeData::ChainExpression { expression } => format!("(chain {})", shape(ast, expression)),
+    NodeData::NonNullExpression { expression } => format!("({} !)", shape(ast, expression)),
     NodeData::CallExpression {
       callee,
       arguments,

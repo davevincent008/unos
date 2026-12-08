@@ -102,7 +102,7 @@ GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发�
 | 解构 | 数组与对象绑定模式，支持默认值、嵌套模式和 rest 元素，可用于 `var`、`let`、`const`、`for` 头部、`catch` 参数、函数与方法参数和箭头参数。`=` 左侧或 for-in/of 头部的数组、对象字面量改作赋值模式（ES2026 §13.15.5），延迟的早期错误在改写之后判定。rest 元素必须在最后（`RestElementNotLast`），后面不能有逗号（`RestElementTrailingComma`，tsc 的 TS1013），也不能带初始值（`RestElementInitializer`）；对象 rest 必须是简单目标（`ObjectRestPattern`，tsc 的 TS2501），赋值模式的每个元素都必须是合法目标（`InvalidDestructuringTarget`）。TypeScript 模式与 tsc 一致，元素目标、rest 的位置与初始值以及赋值模式中的方法交给 checker，只有 TS1013 和 TS2501 仍是语法错误。模式绑定的名称遵循与标识符绑定相同的重复声明和严格模式规则。 |
 | 二元表达式 | `+`、`-`、`*`、`/`、`%`、`**`、`<<`、`>>`、`>>>`、`<`、`>`、`<=`、`>=`、`in`、`instanceof`、`==`、`!=`、`===`、`!==`、`&`、`^`、`\|`、`&&`、`\|\|`、`??` |
 | 成员访问与调用 | `a.b`（属性名可以是保留字）、`a[b]` 和 `f(a, b)`（可带尾逗号和展开实参 `f(...a)`），可以任意链式组合；同样的链中还可以接带标签模板 ``tag`a${b}` ``（模板之前的换行不插入分号）。`new callee(arguments)` 与省略实参的 `new callee`：callee 是不含调用的成员链，实参属于最内层还没有实参的 `new`（`new new A()()` 即 `new (new A())()`）；callee 之后紧跟可选链报告 `OptionalChainInNewCallee`（tsc 的 TS1209）。`new.target` 必须是未转义的拼写（`InvalidMetaProperty`，tsc 的 TS17012；tsc 按解码后的名称比较，TypeScript 模式因此接受转义）；JavaScript 中只能出现在普通函数内，或其中的箭头函数内（`NewTargetOutsideFunction`），TypeScript 在任何位置都接受，因为 tsc 的 TS17013 来自 checker。可选链 `a?.b`、`a?.[b]`、`a?.(b)`、`a?.#b` 及其后任意的成员访问与调用由 `ChainExpression` 包住，链在括号与运算符处结束。可选链中任何位置的带标签模板（模板前有换行也一样）报告 `OptionalChainTemplate`（ES2026 §13.3.1.1，tsc 的 TS1358）。JavaScript 模式拒绝以可选链作赋值、更新、`for`-`in`/`of` 与解构目标（ES2026 §8.6.4），并在严格代码中拒绝 `delete` 以私有名称结尾的可选链（§13.5.1.1）；TypeScript 模式接受这些目标（tsc 由 checker 报告），但拒绝可选链中的任何私有名称（`PrivateNameInOptionalChain`，tsc 的 TS18030；`a?.#b` 报告 `ExpectedPropertyName`，即 TS1003）。类型实参待支持。`import(source)` 与 `import(source, options)`（ES2026 §13.3.10，可带尾逗号；空实参、展开、多余实参与 `new import(…)` 是语法错误，tsc 的 TS1450、TS1325）生成 `ImportExpression`。`import.meta` 必须是未转义的拼写（`InvalidImportMeta`，tsc 的 TS17012，按解码后的名称比较）；JavaScript 中只能出现在 Module 里（`ImportMetaOutsideModule`，ES2026 §13.3.1），TypeScript 在 Script 中也接受，因为 tsc 把这样的文件当作模块，并与 tsc 的 `parseNewExpressionOrNewDotTarget` 一样拒绝 `new import.meta`。TypeScript 的 phase import `import.defer(…)`、`import.source(…)` 待支持，JavaScript 拒绝（未进入 ES2026）。JavaScript 中两者都不是赋值目标。import 声明见“模块”一行。 |
-| 一元表达式 | 前缀 `+`、`-`、`!`、`~`、`typeof`、`void` 和 `delete`。async 函数、async 箭头函数、async 方法内以及 Module 顶层的 `await expression`；与其他一元运算一样，未加括号的 `await a` 不能作 `**` 的左操作数。TypeScript 的非空断言 `a!` 待支持。 |
+| 一元表达式 | 前缀 `+`、`-`、`!`、`~`、`typeof`、`void` 和 `delete`。async 函数、async 箭头函数、async 方法内以及 Module 顶层的 `await expression`；与其他一元运算一样，未加括号的 `await a` 不能作 `**` 的左操作数。TypeScript 另有后缀非空断言 `a!`（见下文）。 |
 | 更新表达式 | 前置 `++a`、`--a` 和后置 `a++`、`a--` |
 | 赋值、条件与逗号 | `=`，复合赋值 `+=` `-=` `*=` `/=` `%=` `**=` `<<=` `>>=` `>>>=` `&=` `\|=` `^=`，逻辑赋值 `&&=` `\|\|=` `??=`，`a ? b : c`，逗号表达式 `a, b`，以及解构赋值 `[a, b] = c` 与 `({ a, b } = c)`。 |
 | 空白与注释 | ECMAScript 空白和行终止符、`//` 行注释、`/*…*/` 块注释，以及源码起点的 hashbang；JavaScript Script 中还有 Annex B 的 HTML 风格注释（任意位置的 `<!--`，行首或源码起点的 `-->`）；token 保留前方换行信息 |
@@ -128,7 +128,7 @@ TypeScript 模式下，操作数之后的 `<`、`<<` 可能开始类型实参，
 
 不带括号的一元表达式不能作 `**` 的左操作数：`-2 ** 2`、`!a ** b` 被拒绝，`(-2) ** 2`、`-(2 ** 2)` 和 `2 ** -2` 被接受。
 
-严格的 JavaScript 代码中，`delete x` 报告 `DeleteOfIdentifier`，带括号的标识符如 `delete ((x))` 同样报告（ES2026 §13.5.1.1）。TypeScript 模式按 binder 的 `checkStrictModeDeleteExpression`，拒绝 `delete x`、接受 `delete (x)`。`delete 1` 等非引用操作数在两种模式下都接受。TypeScript 模式下，与操作数同一行的后置 `!` 是非空断言，报告为未支持的运算符；JavaScript 中它是语法错误。
+严格的 JavaScript 代码中，`delete x` 报告 `DeleteOfIdentifier`，带括号的标识符如 `delete ((x))` 同样报告（ES2026 §13.5.1.1）。TypeScript 模式按 binder 的 `checkStrictModeDeleteExpression`，拒绝 `delete x`、接受 `delete (x)`。`delete 1` 等非引用操作数在两种模式下都接受。TypeScript 模式下，成员访问或调用之后同一行的 `!` 是非空断言（`NonNullExpression`，parser.go 的 `parseMemberExpressionRest`）：`a!.b`、`f()!`、`new a!()`，也可以出现在可选链中，链在其后继续（`a?.b!.c`）。它可以作赋值、更新、for-in/of 与解构的目标，由 checker 校验。JavaScript 中它是语法错误。
 
 `++` 和 `--` 都生成 `UpdateExpression`，可以作为 `**` 的左操作数，例如 `--a ** 2` 和 `a++ ** 2`。后置更新运算符须与操作数在同一行，注释里的换行也算。前置更新运算符可以与操作数分行。在当前 JavaScript 子集里，操作数须为标识符或成员表达式，可以带括号。`f()++` 这样的调用只在非严格的 Script 代码中按 ES2026 §8.6.4 的 web-compat 规则接受，严格代码拒绝。TypeScript 模式接受 `++1`、`1--` 这样的语法形式，TS2357 等操作数诊断由类型检查器负责。按 binder 的严格模式语法规则，TypeScript 模式拒绝直接以 `eval` 或 `arguments` 为操作数的更新表达式。
 
@@ -265,6 +265,7 @@ extras_count 个 u32 子节点 ID
 | 81 | `ExportDefaultDeclaration` | `[declaration_id]`；`FunctionDeclaration` 或 `ClassDeclaration`（名称可以省略），或者表达式 |
 | 82 | `ExportAllDeclaration` | `[exported_id, source_id, attributes_id]`；`exported_id` 是 `* as name` 中的 `Identifier`（任意 IdentifierName）或 `StringLiteral`，`export *` 时为 `0xFFFFFFFF`；`source_id` 是 `StringLiteral`，`attributes_id` 是 `WithClause` 或 `0xFFFFFFFF` |
 | 83 | `ExportSpecifier` | `[local_id, exported_id]`；两者都是 `Identifier`（任意 IdentifierName）或 `StringLiteral`；省略 `as` 时 `exported_id` 等于 `local_id` |
+| 84 | `NonNullExpression` | `[expression_id]`，TypeScript 的 `expression!`；在可选链中时位于 `ChainExpression` 之内 |
 
 tag 编号和 payload 布局以 `crates/unos-parser/src/nodes.rs` 中的节点清单为唯一来源。测试会核对本表每行开头的 payload 字名与清单生成的一致，以及 `js/read.mjs` 中的布局表和编码表与清单一致；设置 `UNOS_BLESS=1` 运行测试可重新生成读取器的表。JavaScript 读取器按这些表通过 `DataView` 遍历记录，遇到未知节点 tag 或枚举编码会报错。
 

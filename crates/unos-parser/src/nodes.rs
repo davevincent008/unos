@@ -384,8 +384,9 @@ macro_rules! for_each_node {
         text: TextRef,
       },
       /// 一条完整的可选链（ES2026 §13.3 OptionalExpression）。`expression` 是链中最后一环：
-      /// StaticMemberExpression、ComputedMemberExpression 或 CallExpression，其中至少一环
-      /// `optional` 为真。链在括号或运算符处结束：`(a?.b).c` 中 ChainExpression 只包住 `a?.b`。
+      /// StaticMemberExpression、ComputedMemberExpression、CallExpression 或 TypeScript 的
+      /// NonNullExpression，其中至少一环 `optional` 为真。链在括号或运算符处结束：`(a?.b).c` 中
+      /// ChainExpression 只包住 `a?.b`。
       ChainExpression = 71 {
         expression: NodeId,
       },
@@ -463,6 +464,12 @@ macro_rules! for_each_node {
       ExportSpecifier = 83 {
         local: NodeId,
         exported: NodeId,
+      },
+      /// TypeScript 的非空断言 `expression!`（TypeScript main `tsc/internal/parser/parser.go`
+      /// `parseMemberExpressionRest`），`!` 与 `expression` 之间不能换行。在可选链中时位于
+      /// ChainExpression 之内，链在 `!` 之后继续：`a?.b!.c` 是一条链。
+      NonNullExpression = 84 {
+        expression: NodeId,
       },
     }
   };

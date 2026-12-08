@@ -233,6 +233,7 @@ const LAYOUT = Object.freeze({
     81: ["ExportDefaultDeclaration", ["declaration", "node"]],
     82: ["ExportAllDeclaration", ["exported", "node?"], ["source", "node"], ["attributes", "node?"]],
     83: ["ExportSpecifier", ["local", "node"], ["exported", "node"]],
+    84: ["NonNullExpression", ["expression", "node"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

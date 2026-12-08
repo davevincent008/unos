@@ -467,7 +467,8 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       }
       ExpressionStatement { expression }
       | ParenthesizedExpression { expression }
-      | ChainExpression { expression } => self.node(expression),
+      | ChainExpression { expression }
+      | NonNullExpression { expression } => self.node(expression),
       ReturnStatement { argument } | YieldExpression { argument, .. } => self.optional(argument),
       UnaryExpression { argument, .. }
       | UpdateExpression { argument, .. }

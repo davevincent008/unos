@@ -24,6 +24,7 @@ mod members_and_calls;
 mod module_declarations;
 mod nested_functions;
 mod new_and_this;
+mod non_null_assertion;
 mod nulls;
 mod numbers;
 mod optional_chaining;

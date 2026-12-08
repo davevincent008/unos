@@ -885,7 +885,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         // TypeScript 的非空断言 `a!`：parser.go 的 `parseMemberExpressionRest` 在没有 `?.` 且
         // `!` 之前没有换行时生成 NonNullExpression。JavaScript 中这里的 `!` 是语法错误。
         TokenKind::Bang if self.is_ts() && !self.state.current_token.line_break_before => {
-          return Err(self.unsupported(UnsupportedSyntax::Operator(TokenKind::Bang)));
+          self.non_null(expression)?
         }
         _ => return Ok(expression),
       };
@@ -922,8 +922,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         {
           return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
         }
+        // parser.go 的 `tryReparseOptionalChain`：`!` 之后的成员访问与调用仍属同一条链。
         TokenKind::Bang if self.is_ts() && !self.state.current_token.line_break_before => {
-          return Err(self.unsupported(UnsupportedSyntax::Operator(TokenKind::Bang)));
+          self.non_null(expression)?
         }
         _ => break,
       };
@@ -954,6 +955,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       _ => self.member_name(object, question_dot.end, true),
     }
+  }
+
+  /// TypeScript 的非空断言 `expression!`，当前 token 是同一行的 `!`（只在 TypeScript 中调用）。
+  /// 不在 JavaScript 的路径上，不强制内联。
+  fn non_null(&mut self, expression: NodeId) -> Result<NodeId, ParseError> {
+    self.advance()?;
+    Ok(self.finish(
+      self.ast.span(expression).start,
+      NodeData::NonNullExpression { expression },
+    ))
   }
 
   /// `object . IdentifierName`。属性名可以是保留字，按解码值比较的规则也不适用（ES2026 §13.3）。
@@ -1125,8 +1136,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// `new` 的 callee：基本表达式之后的 `.name`、`[expr]`，不含调用（ES2026 §13.3
-  /// MemberExpression）。TypeScript 的类型实参与非空断言同 [`Self::left_hand_side_rest`]，
-  /// 尚未支持。
+  /// MemberExpression）。TypeScript 的非空断言同 [`Self::left_hand_side_rest`]（`new a!()`），
+  /// 类型实参尚未支持。
   fn member_rest(&mut self, mut expression: NodeId) -> Result<NodeId, ParseError> {
     loop {
       expression = match self.state.current_token.kind {
@@ -1142,7 +1153,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
         }
         TokenKind::Bang if self.is_ts() && !self.state.current_token.line_break_before => {
-          return Err(self.unsupported(UnsupportedSyntax::Operator(TokenKind::Bang)));
+          self.non_null(expression)?
         }
         _ => return Ok(expression),
       };
