@@ -1,5 +1,7 @@
 use super::meta::{Features, Meta, Phase, parse_frontmatter};
-use super::{Mode, Outcome, Pipeline, dir_key, run_mode};
+use super::{
+  Mode, Outcome, Pipeline, Report, Skip, TEST262_COMMIT, Tally, dir_key, gate, run_mode,
+};
 use bumpalo::Bump;
 
 #[test]
@@ -118,4 +120,47 @@ fn dir_key_takes_leading_directories() {
   );
   assert_eq!(dir_key("language/a.js", 2), "language");
   assert_eq!(dir_key("built-ins/Array/from/a.js", 1), "built-ins");
+}
+
+#[test]
+fn gate_requires_full_pass_at_pinned_commit() {
+  let all = Tally {
+    passed: 3,
+    total: 3,
+  };
+  let report = Report {
+    overall: all,
+    ..Report::default()
+  };
+  assert!(gate(&report, Some(TEST262_COMMIT)).is_empty());
+
+  let one_failed = Report {
+    overall: Tally {
+      passed: 2,
+      total: 3,
+    },
+    ..Report::default()
+  };
+  let unmet = gate(&one_failed, Some(TEST262_COMMIT));
+  assert_eq!(unmet.len(), 1);
+  assert!(unmet[0].contains("2/3"), "{unmet:?}");
+
+  let unmet = gate(&report, Some("0000000"));
+  assert_eq!(unmet.len(), 1);
+  assert!(unmet[0].contains("0000000"), "{unmet:?}");
+  assert_eq!(gate(&report, None).len(), 1);
+
+  let mut broken = Report {
+    overall: all,
+    ..Report::default()
+  };
+  broken.skipped.insert(Skip::NotUtf8, 2);
+  broken.skipped.insert(Skip::NoFrontmatter, 5);
+  let unmet = gate(&broken, Some(TEST262_COMMIT));
+  assert_eq!(unmet.len(), 1);
+  assert!(unmet[0].contains("UTF-8"), "{unmet:?}");
+
+  let empty = gate(&Report::default(), Some(TEST262_COMMIT));
+  assert_eq!(empty.len(), 1);
+  assert!(empty[0].contains("没有计入"), "{empty:?}");
 }

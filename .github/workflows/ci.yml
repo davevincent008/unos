@@ -87,3 +87,60 @@ jobs:
           node js/read.mjs
           cargo run --locked -p unos --example ts_interface
 
+
+  test262:
+    name: Test262 (ES2026)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        # Rustup installs the version and components from rust-toolchain.toml.
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Read pinned Test262 commit
+        id: test262
+        # 唯一来源是运行器中的 TEST262_COMMIT 常量。
+        run: |
+          commit=$(sed -n 's/^const TEST262_COMMIT: &str = "\([0-9a-f]*\)";$/\1/p' crates/unos/examples/test262.rs)
+          test -n "$commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "dir=$RUNNER_TEMP/test262" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Test262 checkout
+        id: test262-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.test262.outputs.dir }}
+          key: test262-${{ steps.test262.outputs.commit }}
+
+      - name: Fetch Test262
+        if: steps.test262-cache.outputs.cache-hit != 'true'
+        env:
+          DIR: ${{ steps.test262.outputs.dir }}
+          COMMIT: ${{ steps.test262.outputs.commit }}
+        run: |
+          git init "$DIR"
+          git -C "$DIR" fetch --depth 1 https://github.com/tc39/test262 "$COMMIT"
+          git -C "$DIR" checkout FETCH_HEAD
+
+      - name: Run Test262 (one-pass check)
+        shell: bash
+        env:
+          DIR: ${{ steps.test262.outputs.dir }}
+        run: cargo run --release --locked -p unos --example test262 -- --dir "$DIR" --require-all | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Run Test262 (syntax then semantic check)
+        shell: bash
+        env:
+          DIR: ${{ steps.test262.outputs.dir }}
+        run: cargo run --release --locked -p unos --example test262 -- --dir "$DIR" --require-all --staged | tee -a "$GITHUB_STEP_SUMMARY"

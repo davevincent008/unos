@@ -10,6 +10,8 @@
 //! - `--depth <N>`：按目录汇总时取 `test/` 下的前 N 层，默认 2。
 //! - `--list-failures`：逐个列出未通过的用例、模式与诊断。
 //! - `--timeout <秒>`：单个用例的解析超时，默认 10；超时视为卡死，立即以失败退出。
+//! - `--require-all`：门禁模式（CI 使用）。计入的用例未全部通过、检出不是基准提交、有文件
+//!   无法读取或非 UTF-8、或没有计入任何用例时，打印原因与未通过用例，以非零状态退出。
 //! - `--staged`：改用 `syntax::parse` 后接 `semantic::check`，代替一遍完成检查的
 //!   `parse_with_options`。两种管线的接受与拒绝应逐项一致，只有首错可能不同；对比两次运行的
 //!   `--list-failures` 输出可以验证这一点。
@@ -25,7 +27,7 @@
 //!   一个用例的所有模式都通过才计为通过。
 //!
 //! 健壮性底线：任何输入都只能返回结构化 `ParseError`。解析 panic 或超时都会使进程以非零状态
-//! 退出，便于接入 CI；通过率本身不设门槛。
+//! 退出，便于接入 CI；通过率门槛由 `--require-all` 开启。
 
 use bumpalo::Bump;
 use std::collections::BTreeMap;
@@ -62,6 +64,7 @@ struct Args {
   filter: String,
   depth: usize,
   list_failures: bool,
+  require_all: bool,
   timeout: Duration,
   pipeline: Pipeline,
 }
@@ -90,6 +93,7 @@ fn parse_args() -> Result<Args, String> {
     filter: String::new(),
     depth: 2,
     list_failures: false,
+    require_all: false,
     timeout: Duration::from_secs(10),
     pipeline: Pipeline::Full,
   };
@@ -111,6 +115,7 @@ fn parse_args() -> Result<Args, String> {
         args.timeout = Duration::from_secs(secs);
       }
       "--list-failures" => args.list_failures = true,
+      "--require-all" => args.require_all = true,
       "--staged" => args.pipeline = Pipeline::Staged,
       other => return Err(format!("未知参数 {other}")),
     }
@@ -255,15 +260,52 @@ fn main() -> ExitCode {
   };
   let report = Report::build(&cases, &records, args.depth);
   print!("{}", report.render(commit.as_deref(), &args.filter));
-  if args.list_failures {
+  let unmet = if args.require_all {
+    gate(&report, commit.as_deref())
+  } else {
+    Vec::new()
+  };
+  if args.list_failures || !unmet.is_empty() {
     print!("{}", render_failures(&cases, &records));
   }
   eprintln!("用时 {:.1} 秒", started.elapsed().as_secs_f64());
+  let mut failed = false;
   if report.panics > 0 {
     eprintln!("健壮性底线未达成：{} 个用例 panic", report.panics);
-    return ExitCode::FAILURE;
+    failed = true;
   }
-  ExitCode::SUCCESS
+  for reason in &unmet {
+    eprintln!("门禁未达成：{reason}");
+    failed = true;
+  }
+  if failed {
+    ExitCode::FAILURE
+  } else {
+    ExitCode::SUCCESS
+  }
+}
+
+/// `--require-all` 的门槛：返回全部未达成的条件，空表示达标。
+fn gate(report: &Report, commit: Option<&str>) -> Vec<String> {
+  let mut unmet = Vec::new();
+  if report.overall.total == 0 {
+    unmet.push("没有计入任何用例".to_owned());
+  } else if report.overall.passed < report.overall.total {
+    unmet.push(format!(
+      "通过 {}/{}，未达 100%",
+      report.overall.passed, report.overall.total
+    ));
+  }
+  if let Some(&count) = report.skipped.get(&Skip::NotUtf8) {
+    unmet.push(format!("{count} 个文件无法读取或非 UTF-8，检出可能损坏"));
+  }
+  if commit != Some(TEST262_COMMIT) {
+    unmet.push(format!(
+      "检出提交是 {}，不是基准提交 {TEST262_COMMIT}",
+      commit.unwrap_or("未知")
+    ));
+  }
+  unmet
 }
 
 fn checkout_commit(dir: &Path) -> Option<String> {
