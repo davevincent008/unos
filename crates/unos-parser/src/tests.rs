@@ -1,3 +1,4 @@
+mod arena;
 mod asi;
 mod assignments;
 mod await_expression;
