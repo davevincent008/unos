@@ -2,7 +2,7 @@ use super::super::{Lexer, TokenKind};
 use crate::ast::Span;
 use crate::parser::ParseErrorKind;
 
-// ES2026 §12.2–12.5：空白、行终止符、注释和 hashbang。
+// ES2026 §12.2、§12.3、§12.4、§12.5：空白、行终止符、注释和 hashbang。
 // https://262.ecma-international.org/17.0/#sec-ecmascript-language-lexical-grammar
 
 #[test]
@@ -118,6 +118,7 @@ fn comments_are_not_nested_and_do_not_consume_division() {
 
 #[test]
 fn hashbang_requires_byte_zero() {
+  // ES2026 §12.5 HashbangComment：只能出现在源码的第 0 个字节。
   for newline in ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}"] {
     let source = format!("#!/usr/bin/env node{newline}变量");
     let token = Lexer::new(&source).next().unwrap();

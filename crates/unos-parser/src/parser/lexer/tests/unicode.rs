@@ -52,6 +52,8 @@ fn unicode_names_and_token_boundaries() {
 
 #[test]
 fn invalid_escapes_and_positions() {
+  // ES2026 §12.7.1.1 EE#1（转义后的 IdentifierStart 必须是 ID_Start、`$` 或 `_`）与
+  // §12.7.1.1 EE#2（IdentifierPart 必须是 ID_Continue、`$`、ZWNJ 或 ZWJ）。
   for (raw, offset, kind) in [
     (
       r"\u0030x",

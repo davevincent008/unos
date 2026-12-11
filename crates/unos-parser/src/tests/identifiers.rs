@@ -5,6 +5,8 @@ use bumpalo::Bump;
 
 #[test]
 fn decoded_identifier() {
+  // ES2026 §13.1 BindingIdentifier（函数名）与 §13.1 IdentifierReference（`return` 的操作数），
+  // 都按解码后的 StringValue 取名。
   let arena = Bump::new();
   let ast = parse(r"function \u0061() { return \u0061; }", &arena).unwrap();
 

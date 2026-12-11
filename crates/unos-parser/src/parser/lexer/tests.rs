@@ -1054,3 +1054,31 @@ fn contextual_keywords_are_classified_only_when_unescaped() {
     assert_eq!(token.contextual, Contextual::None, "{source:?}");
   }
 }
+
+#[test]
+fn common_tokens_and_source_characters() {
+  // ES2026 §12.6 CommonToken：IdentifierName、PrivateIdentifier、Punctuator、NumericLiteral、
+  // StringLiteral 与 Template 各一例。§11.1 SourceCharacter 是任意码点：注释、字符串与模板中
+  // 的 U+0000、非字符 U+FFFE 与 U+10FFFF 原样接受。
+  let source = "a #b += 1 'c\u{0}\u{10FFFF}' `d\u{FFFE}` /* \u{0}\u{10FFFF} */";
+  let mut lexer = Lexer::new(source);
+  let mut kinds = Vec::new();
+  loop {
+    let token = lexer.next().unwrap();
+    if token.kind == TokenKind::Eof {
+      break;
+    }
+    kinds.push(token.kind);
+  }
+  assert_eq!(
+    kinds,
+    [
+      TokenKind::Ident,
+      TokenKind::PrivateName,
+      TokenKind::PlusEqual,
+      TokenKind::Number,
+      TokenKind::String,
+      TokenKind::NoSubstitutionTemplate,
+    ]
+  );
+}

@@ -6,7 +6,7 @@
 //! `parseBreakOrContinueStatement` 解析同样的形式；重复标签由 `tsc/internal/checker/checker.go` 的
 //! `checkLabeledStatement` 报 TS1114，跳转目标由 `tsc/internal/checker/grammarchecks.go` 的
 //! `checkGrammarBreakOrContinueStatement` 报 TS1107、TS1115、TS1116，都是 `grammarErrorOnNode`。
-//! 两种模式不同的地方（标签之后的声明）单独列出并注明 tsc 的出处。
+//! 两种模式不同的地方（标签之后的声明）单独列出并注明 tsc 的出处。标签名是 §13.1 LabelIdentifier。
 //! Test262 用例见
 //! https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/statements/labeled
 
@@ -351,7 +351,8 @@ fn javascript_declarations_after_labels() {
 #[test]
 fn javascript_labelled_functions() {
   // ES2026 §14.13.1：LabelledItem 中的函数声明是早期错误，Annex B.3.1 只在非严格代码中放宽；
-  // 循环体和 `if` 子句中的带标签函数仍是语法错误（§14.7.1.1、§14.6.1 的 IsLabelledFunction）。
+  // 循环体和 `if` 子句中的带标签函数仍是语法错误（§14.7.1.1、§14.6.1 的 IsLabelledFunction；
+  // `while` 为 §14.7.3.1 EE#1，`do-while` 为 §14.7.2.1 EE#1）。
   // 放宽后合法的形式见 `annex_b_labelled_function_declarations`。
   // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/statements/labeled/decl-fun-strict.js
   let kind = ParseErrorKind::DeclarationInStatementPosition;

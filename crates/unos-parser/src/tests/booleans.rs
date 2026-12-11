@@ -4,6 +4,7 @@ use bumpalo::Bump;
 
 #[test]
 fn parses_boolean_initializer_and_operands() {
+  // ES2026 §12.9.2 BooleanLiteral。
   let source = "function f() { var x = false; return true+false; }";
   let arena = Bump::new();
   let ast = parse(source, &arena).unwrap();

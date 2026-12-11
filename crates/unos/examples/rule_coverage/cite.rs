@@ -36,13 +36,18 @@ pub fn is_test_path(rel: &str) -> bool {
   rel.split('/').any(|c| c == "tests" || c == "tests.rs")
 }
 
-/// 扫描一个源文件。非测试文件只扫描 `#[cfg(test)]` 之后的部分（内联的测试模块）。
+/// 扫描一个源文件。非测试文件只扫描内联测试模块（紧跟 `mod` 的 `#[cfg(test)]`）之后的部分；
+/// 函数体中用 `#[cfg(test)]` 标注的语句不算。
 pub fn scan_file(rel: &str, text: &str) -> Vec<Citation> {
   let mut in_tests = is_test_path(rel);
   let mut out = Vec::new();
-  for (i, line) in text.lines().enumerate() {
+  let mut lines = text.lines().enumerate().peekable();
+  while let Some((i, line)) = lines.next() {
     if !in_tests {
-      in_tests = line.trim_start().starts_with("#[cfg(test)]");
+      in_tests = line.trim() == "#[cfg(test)]"
+        && lines
+          .peek()
+          .is_some_and(|(_, next)| next.trim_start().starts_with("mod "));
       continue;
     }
     let Some(comment) = comment_part(line) else {

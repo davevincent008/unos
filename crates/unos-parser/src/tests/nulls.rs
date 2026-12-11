@@ -41,6 +41,7 @@ fn assert_null(ast: &Ast<'_, '_>, id: NodeId, start: usize) {
 
 #[test]
 fn parses_null_in_return() {
+  // ES2026 §12.9.1 NullLiteral。
   let source = format!("{RETURN_PREFIX}null; }}");
   let arena = Bump::new();
   let ast = parse(&source, &arena).unwrap();

@@ -139,10 +139,10 @@ fn scans_only_test_code() {
   assert!(is_test_path("crates/unos-parser/src/tests/labels.rs"));
   assert!(is_test_path("crates/unos-parser/src/parser/lexer/tests.rs"));
   assert!(!is_test_path("crates/unos-parser/src/parser/error_kind.rs"));
-  let source = "// ES2026 §1\nfn a() {}\n#[cfg(test)]\nmod tests {\n  // ES2026 §2\n}\n";
+  let source = "// ES2026 §1\nfn a() {\n  #[cfg(test)]\n  let x = 1;\n  // ES2026 §3\n}\n#[cfg(test)]\nmod tests {\n  // ES2026 §2\n}\n";
   let found = scan_file("crates/x/src/lib.rs", source);
   assert_eq!(found.len(), 1);
-  assert_eq!((found[0].section.as_str(), found[0].line), ("2", 5));
+  assert_eq!((found[0].section.as_str(), found[0].line), ("2", 9));
 }
 
 #[test]

@@ -116,7 +116,7 @@ fn annex_b_extended_atoms() {
   // typescript_rejects_annex_b_escapes）。
   accepts_in_javascript("/\\8\\9/");
   use RegExpError as E;
-  // B.1.2.1：InvalidBracedQuantifier 作为 ExtendedAtom 是早期错误。
+  // §B.1.2.1 EE#1：InvalidBracedQuantifier 作为 ExtendedAtom 是早期错误。
   rejects(&[
     ("/{1}/", 1, E::NothingToRepeat),
     ("/a|{1,}/", 3, E::NothingToRepeat),
@@ -250,7 +250,10 @@ fn modifiers() {
 #[test]
 fn class_ranges() {
   // §22.2.1 ClassRanges 与 §22.2.1.1 的范围早期错误；非 Unicode 模式按 UTF-16 码元比较，
-  // Annex B.1.2.1 允许类转义作端点、B.1.2 ClassControlLetter。
+  // Annex B.1.2.1 允许类转义作端点、B.1.2 ClassControlLetter。第一个范围
+  // （NonemptyClassRanges）对应 §B.1.2.1 EE#2 与 §B.1.2.1 EE#3，其后的范围
+  // （NonemptyClassRangesNoDash）对应 §B.1.2.1 EE#4 与 §B.1.2.1 EE#5：类转义作端点只在
+  // UnicodeMode 中是错误，乱序范围在两种模式中都是错误。
   accepts(&[
     "/[a-z0-9_-]/",
     "/[-a]/",
@@ -258,6 +261,8 @@ fn class_ranges() {
     "/[--a]/",
     "/[\\d-a]/",
     "/[a-\\w]/",
+    "/[x\\d-a]/",
+    "/[xa-\\w]/",
     "/[\\c1\\c_]/",
     "/[\\c]/",
     "/[\\b\\-]/u",
@@ -278,6 +283,9 @@ fn class_ranges() {
     ("/[\\c-a]/", 3, E::ClassRangeOutOfOrder),
     ("/[\\d-a]/u", 2, E::ClassRangeBoundedByClass),
     ("/[a-\\s]/u", 2, E::ClassRangeBoundedByClass),
+    ("/[x\\d-a]/u", 3, E::ClassRangeBoundedByClass),
+    ("/[xa-\\s]/u", 3, E::ClassRangeBoundedByClass),
+    ("/[xb-a]/", 3, E::ClassRangeOutOfOrder),
     ("/[\\1]/u", 2, E::ClassDecimalEscape),
     ("/[\\c1]/u", 2, E::InvalidControlEscape),
   ]);

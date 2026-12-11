@@ -351,7 +351,11 @@ fn assert_shapes_in_both_languages(cases: &[(&str, &str)]) {
 
 #[test]
 fn parses_every_binary_operator_at_its_precedence() {
-  // ES2026 §13.6–§13.13; TypeScript main: tsc/internal/ast/precedence.go
+  // ES2026 §13.6 ExponentiationExpression, §13.7 MultiplicativeExpression,
+  // §13.7 MultiplicativeOperator, §13.8 AdditiveExpression, §13.9 ShiftExpression,
+  // §13.10 RelationalExpression, §13.11 EqualityExpression, §13.12 BitwiseANDExpression,
+  // §13.12 BitwiseXORExpression, §13.12 BitwiseORExpression, §13.13 LogicalANDExpression,
+  // §13.13 LogicalORExpression; TypeScript main: tsc/internal/ast/precedence.go
   // (GetBinaryOperatorPrecedence). Levels from loosest to tightest. In TypeScript, every `<` here
   // must be ruled out as type arguments by the bounded lookahead (see relational_and_shift.rs).
   let levels: &[&[&str]] = &[
@@ -1023,4 +1027,54 @@ fn nesting_limit_is_configurable() {
     .unwrap()
     .join()
     .unwrap();
+}
+
+#[test]
+fn primary_literals() {
+  // ES2026 §13.2.3 Literal：NullLiteral、BooleanLiteral、NumericLiteral、StringLiteral 都是
+  // PrimaryExpression。
+  assert_shapes_in_both_languages(&[
+    ("null", "null"),
+    ("true", "true"),
+    ("false", "false"),
+    ("1", "1"),
+    ("'a'", "\"a\""),
+  ]);
+}
+
+#[test]
+fn parenthesized_cover_must_be_an_expression_unless_an_arrow_follows() {
+  // ES2026 §13.2.9.1 EE#1：不是箭头参数时，CoverParenthesizedExpressionAndArrowParameterList
+  // 必须覆盖 ParenthesizedExpression；`()`、尾逗号与剩余元素只属于 ArrowFormalParameters
+  // （§15.3）。位置是 `)` 之后缺少 `=>` 的 token。TypeScript main 的
+  // `parseParenthesizedArrowFunctionExpression` 同样只把它们当作箭头参数。
+  for language in [Language::JavaScript, Language::TypeScript] {
+    let options = ParseOptions::default().with_language(language);
+    for (source, offset, found) in [
+      ("();", 2, TokenKind::Semi),
+      ("(a,);", 4, TokenKind::Semi),
+      ("(...a);", 6, TokenKind::Semi),
+      ("(a, ...b);", 9, TokenKind::Semi),
+      ("x = (a, ...[b]) + 1;", 16, TokenKind::Plus),
+    ] {
+      let arena = Bump::new();
+      let error = parse_with_options(source, &arena, options).unwrap_err();
+      assert_eq!(
+        (error.offset as usize, error.kind),
+        (
+          offset,
+          ParseErrorKind::UnexpectedToken {
+            expected: TokenKind::Arrow,
+            found,
+          }
+        ),
+        "{language:?} {source:?}"
+      );
+    }
+    for source in ["(a, b);", "(a,) => a;", "(...a) => a;", "() => 1;"] {
+      let arena = Bump::new();
+      parse_with_options(source, &arena, options)
+        .unwrap_or_else(|error| panic!("{language:?} {source:?}: {error}"));
+    }
+  }
 }
