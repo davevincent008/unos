@@ -502,7 +502,7 @@ fn nullish_mixing_that_only_javascript_rejects() {
   let arena = Bump::new();
   let error = parse(&source, &arena).unwrap_err();
   assert!(!error.kind.is_syntax_error(), "{source:?}: {error}");
-  assert_eq!(error.offset, PREFIX.len() + 12, "{source:?}");
+  assert_eq!(error.offset as usize, PREFIX.len() + 12, "{source:?}");
 }
 
 #[test]
@@ -710,7 +710,7 @@ pub(super) fn assert_error_with_options(
   let Err(error) = parse_with_options(&source, &arena, options) else {
     panic!("expected an error for {source:?}");
   };
-  assert_eq!(error.offset, PREFIX.len() + offset, "{source:?}");
+  assert_eq!(error.offset as usize, PREFIX.len() + offset, "{source:?}");
   assert_eq!(error.kind, kind, "{source:?}");
 }
 

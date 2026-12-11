@@ -46,16 +46,14 @@ fn assert_rejects(source: &str, needle: &str, kind: ParseErrorKind, options: Par
     panic!("expected an error for {source:?} with {options:?}");
   };
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (at(source, needle), kind),
     "{source:?} with {options:?}"
   );
 }
 
-fn reserved(name: &str) -> ParseErrorKind {
-  ParseErrorKind::ReservedWordAsIdentifier {
-    name: name.to_owned(),
-  }
+fn reserved(_: &str) -> ParseErrorKind {
+  ParseErrorKind::ReservedWordAsIdentifier
 }
 
 /// 在 `function* g() { return 表达式; }` 中解析各表达式，检查形状与 Span。

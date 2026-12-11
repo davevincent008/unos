@@ -36,7 +36,7 @@ impl<'src, 'arena> Parsed<'src, 'arena> {
 /// let options = ParseOptions::default().with_language(Language::JavaScript);
 /// let parsed = syntax::parse("let x; let x;", &arena, options)?;
 /// let error = semantic::check(&parsed).unwrap_err();
-/// assert!(matches!(error.kind, ParseErrorKind::Redeclaration { .. }));
+/// assert!(matches!(error.kind, ParseErrorKind::Redeclaration));
 /// assert_eq!(error.offset, 11);
 /// # Ok::<(), unos_parser::ParseError>(())
 /// ```
@@ -66,7 +66,7 @@ pub fn parse<'src, 'arena>(
 /// let arena = Bump::new();
 /// let options = ParseOptions::default().with_language(Language::JavaScript);
 /// let error = syntax::parse_checked("let x; let x;", &arena, options).unwrap_err();
-/// assert!(matches!(error.kind, ParseErrorKind::Redeclaration { .. }));
+/// assert!(matches!(error.kind, ParseErrorKind::Redeclaration));
 ///
 /// let parsed = syntax::parse_checked("let x; x;", &arena, options)?;
 /// let model = semantic::analyze(&parsed, semantic::AnalyzeOptions::default())?;

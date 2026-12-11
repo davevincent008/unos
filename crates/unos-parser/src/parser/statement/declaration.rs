@@ -128,7 +128,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[cold]
   pub(super) fn lexical_binding_error(&self, binding: NodeId, kind: ParseErrorKind) -> ParseError {
     ParseError {
-      offset: self.ast.span(binding).start as usize,
+      offset: self.ast.span(binding).start,
       kind,
     }
   }

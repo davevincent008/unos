@@ -95,7 +95,7 @@ fn assert_error(source: &str, options: ParseOptions, offset: usize, kind: &Parse
   };
   assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
   assert_eq!(
-    (error.offset, &error.kind),
+    (error.offset as usize, &error.kind),
     (offset, kind),
     "{:?} {source:?}",
     options.language
@@ -174,7 +174,7 @@ fn else_belongs_to_the_nearest_if() {
     let arena = Bump::new();
     let error = parse_with_options(source, &arena, options(language)).unwrap_err();
     assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
-    assert_eq!(error.offset, source.rfind("else").unwrap());
+    assert_eq!(error.offset as usize, source.rfind("else").unwrap());
   }
 }
 
@@ -429,9 +429,7 @@ fn annex_b_function_declarations_in_if_clauses() {
     source,
     script,
     source.rfind('x').unwrap(),
-    &ParseErrorKind::Redeclaration {
-      name: "x".to_owned(),
-    },
+    &ParseErrorKind::Redeclaration,
   );
 }
 
@@ -458,9 +456,7 @@ fn let_declarations_in_typescript_clauses() {
     "if (a) let\nx",
     module(Language::JavaScript),
     7,
-    &ParseErrorKind::ReservedWordAsIdentifier {
-      name: "let".to_owned(),
-    },
+    &ParseErrorKind::ReservedWordAsIdentifier,
   );
 }
 
@@ -530,7 +526,7 @@ fn nested_statements_count_toward_the_nesting_limit() {
       let arena = Bump::new();
       let error = parse_with_options(source, &arena, limited).unwrap_err();
       assert_eq!(
-        (error.offset, error.kind),
+        (error.offset as usize, error.kind),
         (
           source.find(needle).unwrap(),
           ParseErrorKind::NestingTooDeep { limit: 3 }

@@ -48,7 +48,7 @@ fn assert_rejects(source: &str, needle: &str, kind: ParseErrorKind, options: Par
     panic!("expected an error for {source:?} with {options:?}");
   };
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (at(source, needle), kind),
     "{source:?} with {options:?}"
   );
@@ -140,9 +140,7 @@ fn async_function_declarations() {
   assert_rejects(
     "async function await() {}",
     "await",
-    ParseErrorKind::ReservedWordAsIdentifier {
-      name: "await".to_owned(),
-    },
+    ParseErrorKind::ReservedWordAsIdentifier,
     module(Language::JavaScript),
   );
   // 参数与函数体在 `[+Await]` 中：`await` 不能作参数名。
@@ -150,9 +148,7 @@ fn async_function_declarations() {
     assert_rejects(
       "async function f(await) {}",
       "await",
-      ParseErrorKind::ReservedWordAsIdentifier {
-        name: "await".to_owned(),
-      },
+      ParseErrorKind::ReservedWordAsIdentifier,
       script(language),
     );
   }
@@ -206,9 +202,7 @@ fn await_is_not_allowed_in_parameters() {
   assert_rejects(
     "async (await) => 1",
     "await",
-    ParseErrorKind::ReservedWordAsIdentifier {
-      name: "await".to_owned(),
-    },
+    ParseErrorKind::ReservedWordAsIdentifier,
     script(Language::JavaScript),
   );
 }

@@ -201,7 +201,7 @@ fn assert_source_error(source: &str, options: ParseOptions, offset: usize, kind:
     panic!("accepted {source:?} ({options:?})");
   };
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (offset, kind),
     "{source:?} ({options:?})"
   );
@@ -313,7 +313,7 @@ fn import_attribute_errors() {
     let arena = Bump::new();
     let error = parse_with_options(source, &arena, options).unwrap_err();
     assert!(error.kind.is_syntax_error(), "{error:?}");
-    assert_eq!(error.offset, at(source, "assert"));
+    assert_eq!(error.offset as usize, at(source, "assert"));
   }
   // ES2026 §16.2.2.1：WithClauseToAttributes 不能有相同的键，按 StringValue 比较。tsc 没有相应的
   // 语法诊断，TypeScript 接受。
@@ -328,9 +328,7 @@ fn import_attribute_errors() {
       source,
       module(Language::JavaScript),
       second,
-      ParseErrorKind::DuplicateImportAttribute {
-        key: "type".to_owned(),
-      },
+      ParseErrorKind::DuplicateImportAttribute,
     );
     assert_accepts(source, module(Language::TypeScript));
   }
@@ -344,9 +342,7 @@ fn import_attribute_errors() {
     &source,
     module(Language::JavaScript),
     source.rfind("k3").unwrap(),
-    ParseErrorKind::DuplicateImportAttribute {
-      key: "k3".to_owned(),
-    },
+    ParseErrorKind::DuplicateImportAttribute,
   );
 }
 
@@ -402,9 +398,7 @@ fn import_attribute_keys_with_lone_surrogates() {
     source,
     module(Language::JavaScript),
     at(source, r"'\u{D800}'"),
-    ParseErrorKind::DuplicateImportAttribute {
-      key: r"\u{d800}".to_owned(),
-    },
+    ParseErrorKind::DuplicateImportAttribute,
   );
   assert_accepts(source, module(Language::TypeScript));
 }
@@ -528,9 +522,7 @@ fn import_clause_errors() {
         source,
         options,
         source.rfind(name).unwrap(),
-        ParseErrorKind::ReservedWordAsIdentifier {
-          name: name.to_owned(),
-        },
+        ParseErrorKind::ReservedWordAsIdentifier,
       );
     }
     for source in [
@@ -546,9 +538,7 @@ fn import_clause_errors() {
         source,
         options,
         at(source, name),
-        ParseErrorKind::RestrictedBindingIdentifier {
-          name: name.to_owned(),
-        },
+        ParseErrorKind::RestrictedBindingIdentifier,
       );
     }
   }
@@ -571,15 +561,14 @@ fn import_bindings_are_lexical_declarations() {
     ("import a from 'm'; import { a } from 'n';", "a", "a }"),
     ("import a from 'm'; { var a; }", "a", "a; }"),
   ] {
-    let kind = ParseErrorKind::Redeclaration {
-      name: name.to_owned(),
-    };
+    let kind = ParseErrorKind::Redeclaration;
     assert_source_error(
       source,
       module(Language::JavaScript),
       source.rfind(needle).unwrap(),
       kind,
     );
+    super::assert_error_name(source, module(Language::JavaScript), name);
     assert_accepts(source, module(Language::TypeScript));
     // 分阶段检查与一遍检查报告同一个诊断。
     let arena = Bump::new();
@@ -862,7 +851,7 @@ fn export_default_forms() {
     let source = "export default 1 2";
     let arena = Bump::new();
     let error = parse_with_options(source, &arena, options).unwrap_err();
-    assert_eq!(error.offset, at(source, "2"), "{options:?}");
+    assert_eq!(error.offset as usize, at(source, "2"), "{options:?}");
   }
 }
 
@@ -925,7 +914,7 @@ fn export_syntax_errors() {
         panic!("accepted {source:?} ({options:?})");
       };
       assert_eq!(
-        error.offset,
+        error.offset as usize,
         at(source, needle),
         "{source:?} ({options:?}): {error:?}"
       );
@@ -962,7 +951,11 @@ fn local_export_names() {
   ] {
     let arena = Bump::new();
     let error = parse_with_options(source, &arena, module(Language::JavaScript)).unwrap_err();
-    assert_eq!(error.offset, at(source, name), "{source:?}: {error:?}");
+    assert_eq!(
+      error.offset as usize,
+      at(source, name),
+      "{source:?}: {error:?}"
+    );
     assert!(error.kind.is_syntax_error(), "{source:?}: {error:?}");
     for options in [module(Language::TypeScript), script(Language::TypeScript)] {
       assert_accepts(source, options);
@@ -1027,13 +1020,8 @@ fn exported_names_are_unique() {
       "'y z' }",
     ),
   ] {
-    assert_js_module_error(
-      source,
-      needle,
-      ParseErrorKind::DuplicateExport {
-        name: name.to_owned(),
-      },
-    );
+    assert_js_module_error(source, needle, ParseErrorKind::DuplicateExport);
+    super::assert_error_name(source, module(Language::JavaScript), name);
   }
   // 不同名，或 `export *` 不导出名称。
   for source in [
@@ -1073,12 +1061,14 @@ fn exported_bindings_are_declared() {
       // `default` 是保留字，在查作用域之前就报错。
       let arena = Bump::new();
       let error = parse_with_options(source, &arena, module(Language::JavaScript)).unwrap_err();
-      assert_eq!(error.offset, source.rfind(needle).unwrap(), "{source}");
+      assert_eq!(
+        error.offset as usize,
+        source.rfind(needle).unwrap(),
+        "{source}"
+      );
       continue;
     } else {
-      ParseErrorKind::UndeclaredExport {
-        name: name.to_owned(),
-      }
+      ParseErrorKind::UndeclaredExport
     };
     assert_js_module_error(source, needle, kind);
   }
@@ -1102,9 +1092,7 @@ fn exported_bindings_are_declared() {
   assert_js_module_error(
     "export { b }; let a; let a;",
     "a;",
-    ParseErrorKind::Redeclaration {
-      name: "a".to_owned(),
-    },
+    ParseErrorKind::Redeclaration,
   );
 }
 
@@ -1128,18 +1116,10 @@ fn long_export_lists() {
   assert_js_module_error(
     &duplicate,
     &format!("e{} }}", count - 1),
-    ParseErrorKind::DuplicateExport {
-      name: format!("e{}", count - 1),
-    },
+    ParseErrorKind::DuplicateExport,
   );
   let undeclared = format!("{source} export {{ w }};");
-  assert_js_module_error(
-    &undeclared,
-    "w }",
-    ParseErrorKind::UndeclaredExport {
-      name: "w".to_owned(),
-    },
-  );
+  assert_js_module_error(&undeclared, "w }", ParseErrorKind::UndeclaredExport);
 }
 
 #[test]

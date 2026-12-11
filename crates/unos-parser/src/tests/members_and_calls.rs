@@ -246,7 +246,7 @@ fn typescript_rejects_a_name_pair_after_a_dot_and_line_break() {
     let arena = Bump::new();
     let error = parse_with_options(&source, &arena, options(Language::TypeScript)).unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (PREFIX.len() + 2, ParseErrorKind::ExpectedPropertyName),
       "{source:?}"
     );

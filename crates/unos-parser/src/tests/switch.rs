@@ -83,7 +83,7 @@ fn assert_error(source: &str, language: Language, offset: usize, kind: ParseErro
     .expect_err(&format!("{language:?} {source:?} should be rejected"));
   assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (offset, kind),
     "{language:?} {source:?}"
   );
@@ -347,9 +347,7 @@ fn case_block_is_one_lexical_scope() {
   // ES2026 §14.12.1：CaseBlock 的 LexicallyDeclaredNames 不能有重名，也不能与它的
   // VarDeclaredNames 相交；所有子句共享这一个作用域。var 名继续提升到外层。
   // TypeScript 模式接受这些输入（tsc 由 binder 符号表报 TS2451）。
-  let redeclaration = |name: &str| ParseErrorKind::Redeclaration {
-    name: name.to_owned(),
-  };
+  let redeclaration = |_: &str| ParseErrorKind::Redeclaration;
   for (source, needle) in [
     ("switch (a) { case 0: let b; case 1: let b; }", "b; }"),
     ("switch (a) { case 0: let b; default: var b; }", "b; }"),
@@ -402,7 +400,7 @@ fn nesting_depth_counts_switch_statements() {
     let arena = Bump::new();
     let error = parse_with_options(source, &arena, limited).unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (
         at(source, "c)"),
         ParseErrorKind::NestingTooDeep { limit: 3 }

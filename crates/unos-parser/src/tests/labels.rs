@@ -86,7 +86,7 @@ fn assert_error(source: &str, options: ParseOptions, offset: usize, kind: &Parse
   let arena = Bump::new();
   let error = parse_with_options(source, &arena, options).unwrap_err();
   assert_eq!(
-    (error.offset, &error.kind),
+    (error.offset as usize, &error.kind),
     (offset, kind),
     "{source:?} ({:?})",
     options.language
@@ -207,10 +207,9 @@ fn duplicate_labels() {
         source,
         options(language),
         offset,
-        &ParseErrorKind::DuplicateLabel {
-          name: name.to_owned(),
-        },
+        &ParseErrorKind::DuplicateLabel,
       );
+      super::assert_error_name(source, options(language), name);
     }
   }
 }
@@ -313,7 +312,7 @@ fn label_names() {
     let arena = Bump::new();
     let error = parse_with_options(source, &arena, options).unwrap_err();
     assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
-    assert_eq!(error.offset, offset, "{source:?}: {error}");
+    assert_eq!(error.offset as usize, offset, "{source:?}: {error}");
   }
 }
 
@@ -414,9 +413,7 @@ fn annex_b_labelled_function_declarations() {
   let labelled = ast.children(statements)[1];
   assert_eq!(ast.source_text(ast.span(labelled)), "a: b: function f() {}");
 
-  let redeclaration = ParseErrorKind::Redeclaration {
-    name: "f".to_owned(),
-  };
+  let redeclaration = ParseErrorKind::Redeclaration;
   for source in [
     "{ a: function f() {} let f; }",
     "{ let f; a: function f() {} }",

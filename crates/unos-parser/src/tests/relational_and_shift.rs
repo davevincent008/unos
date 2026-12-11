@@ -197,7 +197,7 @@ fn typescript_reports_possible_type_arguments_as_unsupported() {
     let error = parses_in(TS, &source).unwrap_err();
     assert!(!error.kind.is_syntax_error(), "{source:?}: {error}");
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (
         PREFIX.len() + tail.find('<').unwrap(),
         ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments)

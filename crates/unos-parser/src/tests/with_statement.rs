@@ -78,7 +78,7 @@ fn assert_error(source: &str, options: ParseOptions, offset: usize, kind: ParseE
     .expect_err(&format!("{options:?} {source:?} should be rejected"));
   assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (offset, kind),
     "{options:?} {source:?}"
   );
@@ -229,7 +229,7 @@ fn nested_with_statements_count_toward_nesting_depth() {
   let source = "with (o) with (p) with (q) ;";
   let error = parse_with_options(source, &arena, limited).unwrap_err();
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (
       at(source, "q)"),
       ParseErrorKind::NestingTooDeep { limit: 3 }

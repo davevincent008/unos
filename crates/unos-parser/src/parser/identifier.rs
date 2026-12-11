@@ -1,4 +1,5 @@
 use super::{Context, ParseError, ParseErrorKind, TokenKind};
+use crate::ast::source_offset;
 use bumpalo::collections::String as ArenaString;
 
 /// 由同一份词表生成 [`keyword_kind`]、[`is_keyword_kind`] 和 lexer 用的 [`classify_word`]，几者不会不同步。
@@ -216,7 +217,7 @@ pub(super) fn read_unicode_escape(source: &str, cursor: &mut usize) -> Result<ch
   let mut i = start + 1;
   if bytes.get(i) != Some(&b'u') {
     return Err(ParseError {
-      offset: i,
+      offset: source_offset(i),
       kind: ParseErrorKind::ExpectedUnicodeEscape,
     });
   }
@@ -258,7 +259,7 @@ pub(super) fn read_unicode_escape(source: &str, cursor: &mut usize) -> Result<ch
           value = value * 16 + digit;
           if value > 0x10FFFF {
             return Err(ParseError {
-              offset: start,
+              offset: source_offset(start),
               kind: ParseErrorKind::InvalidIdentifierCodePoint,
             });
           }
@@ -271,7 +272,7 @@ pub(super) fn read_unicode_escape(source: &str, cursor: &mut usize) -> Result<ch
           // \u{4G}   G 不是十六进制数字
           // \u{41    到达输入末尾，get(i) 返回 None
           return Err(ParseError {
-            offset: start,
+            offset: source_offset(start),
             kind: ParseErrorKind::InvalidBracedUnicodeEscape,
           });
         }
@@ -285,7 +286,7 @@ pub(super) fn read_unicode_escape(source: &str, cursor: &mut usize) -> Result<ch
       .filter(|digits| digits.iter().all(u8::is_ascii_hexdigit))
     else {
       return Err(ParseError {
-        offset: i,
+        offset: source_offset(i),
         kind: ParseErrorKind::InvalidFourDigitUnicodeEscape,
       });
     };
@@ -300,7 +301,7 @@ pub(super) fn read_unicode_escape(source: &str, cursor: &mut usize) -> Result<ch
   // 把数值转换成 Rust 的 char，这里会拒绝 0xD800..=0xDFFF 这样的代理码点
   let Some(ch) = char::from_u32(value) else {
     return Err(ParseError {
-      offset: start,
+      offset: source_offset(start),
       kind: ParseErrorKind::InvalidIdentifierCodePoint,
     });
   };
@@ -368,7 +369,7 @@ pub(super) fn validate_name(
   };
 
   if reserved {
-    return Err(reserved_word_error(name));
+    return Err(ParseErrorKind::ReservedWordAsIdentifier);
   }
 
   if strict {
@@ -406,7 +407,7 @@ pub(super) fn validate_unescaped_ident<'a>(
 /// 即 `yield`（§13.1.1）与 [`validate_strict_name`] 的各项。用于严格模式指令对函数名与参数的追溯校验。
 pub(super) fn validate_strict_binding(name: &str) -> Result<(), ParseErrorKind> {
   if name == "yield" {
-    return Err(reserved_word_error(name));
+    return Err(ParseErrorKind::ReservedWordAsIdentifier);
   }
   validate_strict_name(name, NameRole::Binding)
 }
@@ -424,11 +425,9 @@ pub(super) fn validate_strict_binding(name: &str) -> Result<(), ParseErrorKind> 
 fn validate_strict_name(name: &str, role: NameRole) -> Result<(), ParseErrorKind> {
   match name {
     "implements" | "interface" | "let" | "package" | "private" | "protected" | "public"
-    | "static" => Err(reserved_word_error(name)),
+    | "static" => Err(ParseErrorKind::ReservedWordAsIdentifier),
     "eval" | "arguments" if role == NameRole::Binding => {
-      Err(ParseErrorKind::RestrictedBindingIdentifier {
-        name: name.to_owned(),
-      })
+      Err(ParseErrorKind::RestrictedBindingIdentifier)
     }
     "arguments" if role == NameRole::Reference => Err(ParseErrorKind::ArgumentsInClassInitializer),
     _ => Ok(()),
@@ -446,13 +445,6 @@ pub(super) fn arguments_allowed(
     return Ok(());
   }
   Err(kind)
-}
-
-#[cold]
-fn reserved_word_error(name: &str) -> ParseErrorKind {
-  ParseErrorKind::ReservedWordAsIdentifier {
-    name: name.to_owned(),
-  }
 }
 
 #[cfg(test)]

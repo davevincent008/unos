@@ -173,6 +173,6 @@ fn rejects_missing_operand_after_null() {
     panic!("expected an error for a missing operand");
   };
 
-  assert_eq!(error.offset, prefix.len());
+  assert_eq!(error.offset as usize, prefix.len());
   assert_eq!(error.kind, ParseErrorKind::ExpectedExpression);
 }

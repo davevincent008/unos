@@ -167,10 +167,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[cold]
   fn catch_parameter_redeclaration(&self, binding: NodeId) -> ParseError {
     ParseError {
-      offset: self.ast.span(binding).start as usize,
-      kind: ParseErrorKind::Redeclaration {
-        name: self.ast.identifier_name(binding).to_owned(),
-      },
+      offset: self.ast.span(binding).start,
+      kind: ParseErrorKind::Redeclaration,
     }
   }
 }

@@ -19,7 +19,7 @@ fn assert_current_error(source: &str, offset: usize, syntax: UnsupportedSyntax) 
     "valid input {source:?} reported as a syntax error: {error}"
   );
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (offset, ParseErrorKind::Unsupported(syntax)),
     "{source:?}"
   );
@@ -65,7 +65,7 @@ fn typescript_functions_in_statement_position() {
     let arena = Bump::new();
     let error = parse_with_options(source, &arena, options).unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (
         at(source, needle),
         ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelStatement)
@@ -87,7 +87,7 @@ fn declarations_in_case_clauses() {
   };
   let error = parse_with_options(source, &arena, options).unwrap_err();
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (
       at(source, "interface"),
       ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelStatement)
@@ -111,7 +111,7 @@ fn typescript_assertions_in_case_tests() {
     let arena = Bump::new();
     let error = parse_with_options(source, &arena, options).unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (
         at(source, needle),
         ParseErrorKind::Unsupported(UnsupportedSyntax::TypeAssertion)
@@ -129,7 +129,7 @@ fn catch_parameter_type_annotations() {
   for source in ["try {} catch (e: unknown) {}", "try {} catch (e: any) {}"] {
     let error = parse_with_options(source, &arena, ParseOptions::default()).unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (
         at(source, ":"),
         ParseErrorKind::Unsupported(UnsupportedSyntax::TypeAnnotation)
@@ -147,7 +147,7 @@ fn for_statement_forms_waiting_for_other_features() {
   let error =
     parse_with_options("for await (x of xs) ;", &arena, ParseOptions::default()).unwrap_err();
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (4, ParseErrorKind::Unsupported(UnsupportedSyntax::ForAwait)),
   );
   // TypeScript 的 `using` 声明（tsc `parseForOrForInOrForOfStatement` 的
@@ -155,7 +155,7 @@ fn for_statement_forms_waiting_for_other_features() {
   for source in ["for (using x of xs) ;", "for (using x = a;;) ;"] {
     let error = parse_with_options(source, &arena, ParseOptions::default()).unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (
         5,
         ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelStatement)

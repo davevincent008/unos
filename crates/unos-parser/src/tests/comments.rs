@@ -119,7 +119,7 @@ fn html_close_comments_only_in_javascript_scripts() {
   ] {
     let arena = Bump::new();
     let error = parse_with_options(source, &arena, options(language, source_type)).unwrap_err();
-    assert_eq!(error.offset, source.find("--").unwrap());
+    assert_eq!(error.offset as usize, source.find("--").unwrap());
     assert_eq!(
       error.kind,
       ParseErrorKind::UnexpectedToken {

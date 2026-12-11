@@ -74,7 +74,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     };
     if accessor_error {
       return Err(ParseError {
-        offset: function_start as usize,
+        offset: function_start,
         kind: ParseErrorKind::InvalidAccessorParameters,
       });
     }
@@ -424,12 +424,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   fn parameter_mark_error(await_offset: u32, yield_offset: u32) -> ParseError {
     if await_offset < yield_offset {
       ParseError {
-        offset: await_offset as usize,
+        offset: await_offset,
         kind: ParseErrorKind::AwaitInParameters,
       }
     } else {
       ParseError {
-        offset: yield_offset as usize,
+        offset: yield_offset,
         kind: ParseErrorKind::YieldInParameters,
       }
     }
@@ -507,7 +507,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let ast = &self.ast;
     let check = |id: NodeId| {
       validate_strict_binding(ast.identifier_name(id)).map_err(|kind| ParseError {
-        offset: ast.span(id).start as usize,
+        offset: ast.span(id).start,
         kind,
       })
     };
@@ -520,10 +520,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     match first_duplicate_identifier(ast, parameters, &mut self.scratch.names) {
       Some(id) => Err(ParseError {
-        offset: ast.span(id).start as usize,
-        kind: ParseErrorKind::DuplicateParameter {
-          name: ast.identifier_name(id).to_owned(),
-        },
+        offset: ast.span(id).start,
+        kind: ParseErrorKind::DuplicateParameter,
       }),
       None => Ok(()),
     }
@@ -538,10 +536,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let ast = &self.ast;
     match first_duplicate_identifier(ast, &self.scratch.list[top..], &mut self.scratch.names) {
       Some(id) => Err(ParseError {
-        offset: ast.span(id).start as usize,
-        kind: ParseErrorKind::DuplicateParameter {
-          name: ast.identifier_name(id).to_owned(),
-        },
+        offset: ast.span(id).start,
+        kind: ParseErrorKind::DuplicateParameter,
       }),
       None => Ok(()),
     }

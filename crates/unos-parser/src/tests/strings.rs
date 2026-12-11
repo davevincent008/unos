@@ -185,7 +185,7 @@ fn rejects_malformed_string_literals() {
       };
       assert!(error.kind.is_syntax_error(), "{tail:?}");
       assert_eq!(
-        (error.offset, &error.kind),
+        (error.offset as usize, &error.kind),
         (RETURN_PREFIX.len() + relative_offset, &expected_kind),
         "{language:?} {tail:?}"
       );
@@ -274,7 +274,7 @@ fn lone_surrogates_and_legacy_escapes_in_strict_code() {
   };
   let error = parse_with_options(&source, &arena, options).unwrap_err();
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (
       RETURN_PREFIX.len() + 7,
       ParseErrorKind::LegacyEscapeInStrictMode { character: '1' }

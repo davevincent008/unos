@@ -5,6 +5,7 @@
 //! `tsc/internal/parser/parser.go` 的 `parseTemplateExpression`、`parseTemplateSpan`、
 //! `parseTaggedTemplateRest` 与 `parsePrimaryExpression` 中的 `reScanSlashToken`。
 
+use crate::ast::source_offset;
 use crate::ast::{CookedText, NodeData, NodeId, RegExpFlags, Span, StringRef, TextRef};
 use crate::parser::lexer::Rescan;
 use crate::parser::string_literal::{
@@ -149,7 +150,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     };
     let cooked = match decoded {
       Ok(value) => CookedText::pool(value).ok_or(ParseError {
-        offset: start,
+        offset: source_offset(start),
         kind: ParseErrorKind::SourceTooLarge,
       })?,
       Err(error) if tagged && error.kind.is_syntax_error() => CookedText::ABSENT,
@@ -188,7 +189,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let mut flags = RegExpFlags::NONE;
     for (offset, ch) in text[close + 1..].char_indices() {
       let error = |kind| ParseError {
-        offset: flags_start + offset,
+        offset: source_offset(flags_start + offset),
         kind,
       };
       let Some(flag) = RegExpFlags::from_char(ch) else {

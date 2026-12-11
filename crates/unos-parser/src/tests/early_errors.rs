@@ -11,12 +11,10 @@ mod nulls {
       panic!("expected a reserved-word error for {source:?}");
     };
 
-    assert_eq!(error.offset, expected_offset, "{source:?}");
+    assert_eq!(error.offset as usize, expected_offset, "{source:?}");
     assert_eq!(
       error.kind,
-      ParseErrorKind::ReservedWordAsIdentifier {
-        name: "null".to_owned(),
-      },
+      ParseErrorKind::ReservedWordAsIdentifier,
       "{source:?}"
     );
   }
@@ -74,14 +72,14 @@ fn rejects_boolean_spellings_as_identifiers() {
     let Err(error) = parse(&source, &arena) else {
       panic!("expected a reserved-word error for {source:?}");
     };
-    assert_eq!(error.offset, prefix.len(), "{source:?}");
+    assert_eq!(error.offset as usize, prefix.len(), "{source:?}");
     assert_eq!(
       error.kind,
-      ParseErrorKind::ReservedWordAsIdentifier {
-        name: name.to_owned(),
-      },
+      ParseErrorKind::ReservedWordAsIdentifier,
       "{source:?}"
     );
+    // 名称按解码后的值取回：`tr\u0075e` 是 `true`
+    assert_eq!(error.name(&source).as_deref(), Some(name), "{source:?}");
   }
 }
 
@@ -124,12 +122,10 @@ fn reserved_words_cannot_be_binding_names() {
               crate::TokenKind::This,
             ))
           } else {
-            crate::ParseErrorKind::ReservedWordAsIdentifier {
-              name: name.to_owned(),
-            }
+            crate::ParseErrorKind::ReservedWordAsIdentifier
           };
           assert_eq!(
-            (error.offset, error.kind),
+            (error.offset as usize, error.kind),
             (prefix.len(), expected),
             "{source} {language:?}"
           );
@@ -151,12 +147,10 @@ fn escaped_reserved_words_cannot_be_identifier_references() {
       let Err(error) = crate::parse(&source, &arena) else {
         panic!("accepted {source}");
       };
-      assert_eq!(error.offset, prefix.len(), "{source}");
+      assert_eq!(error.offset as usize, prefix.len(), "{source}");
       assert_eq!(
         error.kind,
-        crate::ParseErrorKind::ReservedWordAsIdentifier {
-          name: name.to_owned()
-        },
+        crate::ParseErrorKind::ReservedWordAsIdentifier,
         "{source}"
       );
     }
@@ -198,10 +192,8 @@ fn strict_identifier_rules_differ_by_language() {
     assert_eq!(
       parse_with_options(&source, &arena, typescript).unwrap_err(),
       ParseError {
-        offset: prefix.len(),
-        kind: ParseErrorKind::ReservedWordAsIdentifier {
-          name: name.to_owned(),
-        },
+        offset: crate::ast::source_offset(prefix.len()),
+        kind: ParseErrorKind::ReservedWordAsIdentifier,
       },
       "{source:?}"
     );
@@ -236,7 +228,7 @@ fn rejects_invalid_javascript_update_targets() {
     let source = format!("{prefix}{expression};");
     let arena = bumpalo::Bump::new();
     let error = parse_js(&source, &arena).unwrap_err();
-    assert_eq!(error.offset, prefix.len() + offset, "{source:?}");
+    assert_eq!(error.offset as usize, prefix.len() + offset, "{source:?}");
     assert_eq!(
       error.kind,
       crate::ParseErrorKind::InvalidUpdateTarget,
@@ -284,10 +276,8 @@ mod module_code {
     }
   }
 
-  fn reserved(name: &str) -> ParseErrorKind {
-    ParseErrorKind::ReservedWordAsIdentifier {
-      name: name.to_owned(),
-    }
+  fn reserved(_: &str) -> ParseErrorKind {
+    ParseErrorKind::ReservedWordAsIdentifier
   }
 
   #[test]
@@ -301,9 +291,7 @@ mod module_code {
     // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/expressions/postfix-increment/eval.js
     let module = options(Language::JavaScript, SourceType::Module);
     let script = options(Language::JavaScript, SourceType::Script);
-    let restricted_update = |name: &str| ParseErrorKind::RestrictedUpdateIdentifier {
-      name: name.to_owned(),
-    };
+    let restricted_update = |_: &str| ParseErrorKind::RestrictedUpdateIdentifier;
     for (source, offset, kind) in [
       ("var await;", 4, reserved("await")),
       (r"var aw\u0061it;", 4, reserved("await")),
@@ -313,13 +301,7 @@ mod module_code {
       ("function f() { return await; }", 22, reserved("await")),
       ("var public;", 4, reserved("public")),
       ("var yield;", 4, reserved("yield")),
-      (
-        "var eval;",
-        4,
-        ParseErrorKind::RestrictedBindingIdentifier {
-          name: "eval".to_owned(),
-        },
-      ),
+      ("var eval;", 4, ParseErrorKind::RestrictedBindingIdentifier),
       ("var x = eval++;", 8, restricted_update("eval")),
       ("var x = ++(arguments);", 11, restricted_update("arguments")),
       (
@@ -330,7 +312,11 @@ mod module_code {
     ] {
       let error = parse_error(source, module);
       assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
-      assert_eq!((error.offset, error.kind), (offset, kind), "{source:?}");
+      assert_eq!(
+        (error.offset as usize, error.kind),
+        (offset, kind),
+        "{source:?}"
+      );
       assert_parses(source, script);
     }
   }
@@ -371,7 +357,7 @@ mod module_code {
         "{source:?}"
       );
       let operator = source.find("++").or_else(|| source.find("--")).unwrap();
-      assert_eq!(error.offset, operator, "{source:?}");
+      assert_eq!(error.offset as usize, operator, "{source:?}");
     }
   }
 
@@ -382,9 +368,7 @@ mod module_code {
     // parameter list allows them. Names compare by StringValue, so escapes count.
     let module = options(Language::JavaScript, SourceType::Module);
     let script = options(Language::JavaScript, SourceType::Script);
-    let duplicate = |name: &str| ParseErrorKind::DuplicateParameter {
-      name: name.to_owned(),
-    };
+    let duplicate = |_: &str| ParseErrorKind::DuplicateParameter;
     for (source, offset, name) in [
       ("function f(a, a) {}", 14, "a"),
       (r"function f(a, b, \u0061) {}", 17, "a"),
@@ -400,7 +384,7 @@ mod module_code {
       let error = parse_error(source, module);
       assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
       assert_eq!(
-        (error.offset, error.kind),
+        (error.offset as usize, error.kind),
         (offset, duplicate(name)),
         "{source:?}"
       );
@@ -432,7 +416,7 @@ mod module_code {
     ] {
       let error = parse_error(source, module);
       assert_eq!(
-        (error.offset, error.kind),
+        (error.offset as usize, error.kind),
         (offset, reserved("await")),
         "{source:?}"
       );
@@ -462,7 +446,7 @@ mod module_code {
       .unwrap_or_else(|error| panic!("{language:?}: {error}"));
       let error = parse_error("var x = await y;", options(language, SourceType::Script));
       assert_eq!(
-        (error.offset, error.kind),
+        (error.offset as usize, error.kind),
         (
           14,
           ParseErrorKind::UnexpectedToken {
@@ -486,9 +470,7 @@ mod module_code {
     // `"use strict"`：tsc/testdata/baselines/reference/compiler/deleteOperator1.errors.txt 中
     // 没有指令的文件同样报 TS1102。因此 TS 模式接受 `delete (x)`，与 JS 严格代码不同。
     // parserStrictMode16.errors.txt：`delete 1`、`delete this` 只有类型诊断 TS2703。
-    let delete_of = |name: &str| ParseErrorKind::DeleteOfIdentifier {
-      name: name.to_owned(),
-    };
+    let delete_of = |_: &str| ParseErrorKind::DeleteOfIdentifier;
     let module = options(Language::JavaScript, SourceType::Module);
     for (source, offset, name) in [
       ("delete x;", 7, "x"),
@@ -499,7 +481,7 @@ mod module_code {
     ] {
       let error = parse_error(source, module);
       assert_eq!(
-        (error.offset, error.kind),
+        (error.offset as usize, error.kind),
         (offset, delete_of(name)),
         "{source:?}"
       );
@@ -517,7 +499,7 @@ mod module_code {
     for source_type in [SourceType::Script, SourceType::Module] {
       let typescript = options(Language::TypeScript, source_type);
       let error = parse_error("delete x;", typescript);
-      assert_eq!((error.offset, error.kind), (7, delete_of("x")));
+      assert_eq!((error.offset as usize, error.kind), (7, delete_of("x")));
       for source in ["delete (x);", "delete ((x));", "delete x.y;", "delete 1;"] {
         assert_parses(source, typescript);
       }
@@ -588,7 +570,11 @@ mod break_and_continue {
             let arena = Bump::new();
             let error = parse_with_options(&source, &arena, options).unwrap_err();
             assert!(error.kind.is_syntax_error());
-            assert_eq!((error.offset, error.kind), (offset, kind), "{source:?}");
+            assert_eq!(
+              (error.offset as usize, error.kind),
+              (offset, kind),
+              "{source:?}"
+            );
           }
         }
         // 循环体内任意嵌套的语句都在循环内。
@@ -634,16 +620,14 @@ mod lexical_declarations {
       panic!("expected an error for {source:?} {options:?}");
     };
     assert_eq!(
-      (error.offset, &error.kind),
+      (error.offset as usize, &error.kind),
       (offset, kind),
       "{source:?} {options:?}"
     );
   }
 
-  fn redeclaration(name: &str) -> ParseErrorKind {
-    ParseErrorKind::Redeclaration {
-      name: name.to_owned(),
-    }
+  fn redeclaration(_: &str) -> ParseErrorKind {
+    ParseErrorKind::Redeclaration
   }
 
   /// `marker` 最后一次出现的位置，用于定位冲突中靠后的绑定名。
@@ -671,9 +655,7 @@ mod lexical_declarations {
     // 严格代码（Module、TypeScript）中 `let` 是保留字，名称校验先报保留字；tsc 的 binder
     // `checkContextualIdentifier` 同样先报 TS1212，checker 的 TS2480
     // （`checkGrammarNameInLetOrConstDeclarations`）只在没有它时出现。
-    let reserved = ParseErrorKind::ReservedWordAsIdentifier {
-      name: "let".to_owned(),
-    };
+    let reserved = ParseErrorKind::ReservedWordAsIdentifier;
     for strict in [
       options(Language::JavaScript, SourceType::Module),
       options(Language::TypeScript, SourceType::Script),

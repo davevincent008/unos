@@ -50,7 +50,7 @@ fn assert_error(source: &str, needle: &str, kind: ParseErrorKind, options: Parse
   let error = parse_error(source, options);
   assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (at(source, needle), kind),
     "{source:?} with {options:?}"
   );
@@ -281,12 +281,8 @@ fn arrow_parameter_names() {
   let javascript = options(Language::JavaScript);
   let typescript = options(Language::TypeScript);
   let module = javascript_module();
-  let restricted = |name: &str| ParseErrorKind::RestrictedBindingIdentifier {
-    name: name.to_owned(),
-  };
-  let reserved = |name: &str| ParseErrorKind::ReservedWordAsIdentifier {
-    name: name.to_owned(),
-  };
+  let restricted = |_: &str| ParseErrorKind::RestrictedBindingIdentifier;
+  let reserved = |_: &str| ParseErrorKind::ReservedWordAsIdentifier;
   // ES2026 §13.1.1：严格模式代码中 `eval`、`arguments` 不能作绑定名。tsc binder 的
   // `checkStrictModeEvalOrArguments` 对参数报 TS1100。
   assert_parses("var x = (eval, arguments) => 1;", javascript);
@@ -318,9 +314,7 @@ fn arrow_parameters_are_unique() {
   // ES2026 §15.3.1：ArrowFormalParameters 是 UniqueFormalParameters，非严格代码中也不能重名；
   // 普通函数只在严格模式代码中不能重名（§15.2.1）。
   let javascript = options(Language::JavaScript);
-  let duplicate = || ParseErrorKind::DuplicateParameter {
-    name: "a".to_owned(),
-  };
+  let duplicate = || ParseErrorKind::DuplicateParameter;
   assert_error("var x = (a, b, a) => 1;", "a)", duplicate(), javascript);
   assert_error("var x = async (a, a) => 1;", "a)", duplicate(), javascript);
   assert_parses("var x = function (a, a) {};", javascript);
@@ -335,20 +329,13 @@ fn arrow_parameters_are_unique() {
   let source = format!("var x = ({}, a7) => 1;", names.join(", "));
   assert_eq!(
     parse_error(&source, javascript).kind,
-    ParseErrorKind::DuplicateParameter {
-      name: "a7".to_owned()
-    }
+    ParseErrorKind::DuplicateParameter
   );
   // 有多组重名时报告源码中最早出现的第二个同名参数，与排序后的组序无关。
   let source = format!("var x = ({}, z, a9, z, a3) => 1;", names.join(", "));
   let error = parse_error(&source, javascript);
-  assert_eq!(
-    error.kind,
-    ParseErrorKind::DuplicateParameter {
-      name: "a9".to_owned()
-    }
-  );
-  assert_eq!(Some(error.offset), source.find("a9, z"));
+  assert_eq!(error.kind, ParseErrorKind::DuplicateParameter);
+  assert_eq!(Some(error.offset as usize), source.find("a9, z"));
   // TypeScript：重名由 binder 的 `declareSymbol` 报 TS2300，不是语法诊断。
   assert_parses("var x = (a, a) => 1;", options(Language::TypeScript));
 }
@@ -380,9 +367,7 @@ fn function_bodies_are_function_boundaries() {
     assert_parses("x => { return x; }; l: x => { l: ; };", options);
   }
   let javascript = options(Language::JavaScript);
-  let redeclared = || ParseErrorKind::Redeclaration {
-    name: "a".to_owned(),
-  };
+  let redeclared = || ParseErrorKind::Redeclaration;
   assert_error("(a) => { let a; };", "a;", redeclared(), javascript);
   assert_error(
     "(function (a) { const a = 1; });",
@@ -433,17 +418,13 @@ fn function_expression_names() {
   assert_error(
     "var x = async function await() {};",
     "await",
-    ParseErrorKind::ReservedWordAsIdentifier {
-      name: "await".to_owned(),
-    },
+    ParseErrorKind::ReservedWordAsIdentifier,
     javascript,
   );
   assert_error(
     "var x = function eval() {};",
     "eval",
-    ParseErrorKind::RestrictedBindingIdentifier {
-      name: "eval".to_owned(),
-    },
+    ParseErrorKind::RestrictedBindingIdentifier,
     javascript_module(),
   );
   // async 函数体是 `[+Await]`，普通函数体不是，即使位于 async 函数内（ES2026 §15.8）。
@@ -454,9 +435,7 @@ fn function_expression_names() {
   assert_error(
     "var x = async () => { var await; };",
     "await",
-    ParseErrorKind::ReservedWordAsIdentifier {
-      name: "await".to_owned(),
-    },
+    ParseErrorKind::ReservedWordAsIdentifier,
     javascript,
   );
 }

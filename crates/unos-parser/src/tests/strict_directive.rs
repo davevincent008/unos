@@ -30,19 +30,19 @@ fn assert_error(source: &str, needle: &str, kind: ParseErrorKind) {
   let arena = Bump::new();
   let error = parse_with_options(source, &arena, js()).expect_err(source);
   let offset = source.rfind(needle).expect(needle);
-  assert_eq!((error.offset, error.kind), (offset, kind), "{source:?}");
+  assert_eq!(
+    (error.offset as usize, error.kind),
+    (offset, kind),
+    "{source:?}"
+  );
 }
 
-fn reserved(name: &str) -> ParseErrorKind {
-  ParseErrorKind::ReservedWordAsIdentifier {
-    name: name.to_owned(),
-  }
+fn reserved(_: &str) -> ParseErrorKind {
+  ParseErrorKind::ReservedWordAsIdentifier
 }
 
-fn restricted(name: &str) -> ParseErrorKind {
-  ParseErrorKind::RestrictedBindingIdentifier {
-    name: name.to_owned(),
-  }
+fn restricted(_: &str) -> ParseErrorKind {
+  ParseErrorKind::RestrictedBindingIdentifier
 }
 
 #[test]
@@ -161,9 +161,7 @@ fn function_directive_rechecks_name_and_parameters() {
   assert_error(
     "function f(a, b, a) { 'use strict'; var static; }",
     "a)",
-    ParseErrorKind::DuplicateParameter {
-      name: "a".to_owned(),
-    },
+    ParseErrorKind::DuplicateParameter,
   );
   // 函数名在参数之前检查。
   assert_error(

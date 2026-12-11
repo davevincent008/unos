@@ -115,9 +115,7 @@ fn recognizes_interface_only_in_typescript_declaration_context() {
       error,
       ParseError {
         offset: 0,
-        kind: ParseErrorKind::ReservedWordAsIdentifier {
-          name: "interface".to_owned(),
-        },
+        kind: ParseErrorKind::ReservedWordAsIdentifier,
       }
     );
   }
@@ -140,9 +138,7 @@ fn interface_without_a_same_line_name_is_an_identifier_expression() {
       parse_ts(source, &arena).unwrap_err(),
       ParseError {
         offset: 0,
-        kind: ParseErrorKind::ReservedWordAsIdentifier {
-          name: "interface".to_owned(),
-        },
+        kind: ParseErrorKind::ReservedWordAsIdentifier,
       },
       "{source:?}",
     );
@@ -239,10 +235,8 @@ fn strict_identifier_rules_distinguish_interface_names() {
     assert_eq!(
       parse_ts(&format!("interface {name} {{}}"), &arena).unwrap_err(),
       ParseError {
-        offset: "interface ".len(),
-        kind: ParseErrorKind::ReservedWordAsIdentifier {
-          name: name.to_owned(),
-        },
+        offset: crate::ast::source_offset("interface ".len()),
+        kind: ParseErrorKind::ReservedWordAsIdentifier,
       },
       "{name:?}"
     );
@@ -253,10 +247,8 @@ fn strict_identifier_rules_distinguish_interface_names() {
     assert_eq!(
       parse_ts(&source, &arena).unwrap_err(),
       ParseError {
-        offset: "var ".len(),
-        kind: ParseErrorKind::RestrictedBindingIdentifier {
-          name: name.to_owned(),
-        },
+        offset: crate::ast::source_offset("var ".len()),
+        kind: ParseErrorKind::RestrictedBindingIdentifier,
       },
       "{source:?}"
     );
@@ -297,7 +289,11 @@ fn reports_member_errors_at_the_offending_token_or_eof() {
   ] {
     let source = format!("{prefix}{suffix}");
     let error = parse_ts(&source, &arena).unwrap_err();
-    assert_eq!((error.offset, error.kind), (prefix.len(), kind), "{source}");
+    assert_eq!(
+      (error.offset as usize, error.kind),
+      (prefix.len(), kind),
+      "{source}"
+    );
   }
 }
 
@@ -373,13 +369,13 @@ fn rejects_direct_eval_and_arguments_updates_in_typescript() {
     assert_eq!(
       parse_ts(&source, &arena).unwrap_err(),
       ParseError {
-        offset: prefix.len(),
-        kind: ParseErrorKind::RestrictedUpdateIdentifier {
-          name: name.to_owned(),
-        },
+        offset: crate::ast::source_offset(prefix.len()),
+        kind: ParseErrorKind::RestrictedUpdateIdentifier,
       },
       "{source:?}",
     );
+    let error = parse_ts(&source, &arena).unwrap_err();
+    assert_eq!(error.name(&source).as_deref(), Some(name), "{source:?}");
   }
 }
 
@@ -418,7 +414,7 @@ fn rejects_extra_tokens_after_typescript_updates() {
     assert_eq!(
       parse_ts(&source, &arena).unwrap_err(),
       ParseError {
-        offset: prefix.len(),
+        offset: crate::ast::source_offset(prefix.len()),
         kind: ParseErrorKind::UnexpectedToken {
           expected: TokenKind::Semi,
           found,
@@ -439,7 +435,7 @@ fn assert_pending_ts(source: &str, offset: usize, syntax: UnsupportedSyntax) {
     "valid input {source:?} reported as a syntax error: {error}"
   );
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (offset, ParseErrorKind::Unsupported(syntax)),
     "{source:?}"
   );
@@ -707,7 +703,7 @@ fn typescript_only_forms_are_syntax_errors_in_javascript() {
     let error = parse_js(source, &arena).unwrap_err();
     assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (offset, ParseErrorKind::UnexpectedToken { expected, found }),
       "{source:?}"
     );
@@ -767,7 +763,7 @@ fn type_assertion_operators_must_be_on_the_same_line() {
       };
       let error = parse_with_options(source, &arena, options).unwrap_err();
       assert_eq!(
-        (error.offset, error.kind),
+        (error.offset as usize, error.kind),
         (
           offset,
           ParseErrorKind::UnexpectedToken {
@@ -795,7 +791,7 @@ fn rejects_return_types_after_expressions_that_are_not_arrow_parameters() {
     let arena = Bump::new();
     let error = parse_ts(source, &arena).unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (
         source.find(':').unwrap(),
         ParseErrorKind::UnexpectedToken {
@@ -846,24 +842,14 @@ fn modifiers_in_parentheses_that_are_not_arrow_parameters() {
   let source = "var a = (public as T);";
   let error = parse_ts(source, &arena).unwrap_err();
   assert_eq!(
-    (error.offset, error.kind),
-    (
-      9,
-      ParseErrorKind::ReservedWordAsIdentifier {
-        name: "public".to_owned()
-      }
-    )
+    (error.offset as usize, error.kind),
+    (9, ParseErrorKind::ReservedWordAsIdentifier)
   );
   // The same exception applies after a comma inside the parentheses.
   let error = parse_ts("var a = (b, public as T);", &arena).unwrap_err();
   assert_eq!(
-    (error.offset, error.kind),
-    (
-      12,
-      ParseErrorKind::ReservedWordAsIdentifier {
-        name: "public".to_owned()
-      }
-    )
+    (error.offset as usize, error.kind),
+    (12, ParseErrorKind::ReservedWordAsIdentifier)
   );
   // `readonly` is not reserved: `(readonly)` is an ordinary parenthesized identifier.
   parse_ts("var a = (readonly);", &arena).unwrap();
@@ -871,7 +857,7 @@ fn modifiers_in_parentheses_that_are_not_arrow_parameters() {
   // Only a comma list directly inside `(` can be arrow parameters; a condition cannot.
   let error = parse_ts("if (a, readonly b) {}", &arena).unwrap_err();
   assert!(error.kind.is_syntax_error(), "{error}");
-  assert_eq!(error.offset, 16);
+  assert_eq!(error.offset as usize, 16);
   for source in [
     "var f = (public a) => 1;",
     "var f = (readonly a) => 1;",
@@ -880,6 +866,10 @@ fn modifiers_in_parentheses_that_are_not_arrow_parameters() {
   ] {
     let error = parse_js(source, &arena).unwrap_err();
     assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
-    assert_eq!(error.offset, source.find(" a)").unwrap() + 1, "{source:?}");
+    assert_eq!(
+      error.offset as usize,
+      source.find(" a)").unwrap() + 1,
+      "{source:?}"
+    );
   }
 }

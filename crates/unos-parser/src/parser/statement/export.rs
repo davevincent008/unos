@@ -7,6 +7,7 @@
 //! `parseExportAssignment` 与 `parseDeclarationWorker` 解析同样的形状，TS 专有的形式报尚未支持。
 
 use super::BodyKind;
+use crate::ast::source_offset;
 use crate::ast::{FunctionFlags, NodeData, NodeId, NodeRange, VariableKind};
 use crate::parser::identifier::{Contextual, validate_name};
 use crate::parser::{
@@ -162,7 +163,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }
         _ => continue,
       };
-      return Err(ParseError { offset, kind });
+      return Err(ParseError {
+        offset: source_offset(offset),
+        kind,
+      });
     }
     Ok(())
   }

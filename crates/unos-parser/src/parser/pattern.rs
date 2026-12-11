@@ -117,7 +117,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       CoverErrorKind::PropertyAndAccessor => ParseErrorKind::ObjectPropertyAndAccessor,
     };
     ParseError {
-      offset: self.state.cover_error.offset as usize,
+      offset: self.state.cover_error.offset,
       kind,
     }
   }
@@ -179,7 +179,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[cold]
   fn rest_not_last(&self, rest: NodeId) -> ParseError {
     ParseError {
-      offset: self.ast.span(rest).start as usize,
+      offset: self.ast.span(rest).start,
       kind: ParseErrorKind::RestElementNotLast,
     }
   }
@@ -298,7 +298,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[cold]
   pub(super) fn error_at(&self, id: NodeId, kind: ParseErrorKind) -> ParseError {
     ParseError {
-      offset: self.ast.span(id).start as usize,
+      offset: self.ast.span(id).start,
       kind,
     }
   }
@@ -414,7 +414,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     match self.comma_follows(spread)? {
       Some(offset) => Err(ParseError {
-        offset: offset as usize,
+        offset,
         kind: ParseErrorKind::RestElementTrailingComma,
       }),
       None => Ok(()),
@@ -430,7 +430,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       .next()
       .map_or(self.ast.span(left).end, |token| token.span.start);
     ParseError {
-      offset: offset as usize,
+      offset,
       kind: ParseErrorKind::RestElementInitializer,
     }
   }
@@ -477,12 +477,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     match self.assignment_target_type(target) {
       super::expression::AssignmentTargetType::Simple => Ok(()),
-      super::expression::AssignmentTargetType::RestrictedIdentifier(id) => Err(self.error_at(
-        id,
-        ParseErrorKind::RestrictedAssignmentIdentifier {
-          name: self.ast.identifier_name(id).to_owned(),
-        },
-      )),
+      super::expression::AssignmentTargetType::RestrictedIdentifier(id) => {
+        Err(self.error_at(id, ParseErrorKind::RestrictedAssignmentIdentifier))
+      }
       _ => Err(self.error_at(target, ParseErrorKind::InvalidDestructuringTarget)),
     }
   }
@@ -504,7 +501,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }
         if let Some(offset) = self.comma_follows(item)? {
           return Err(ParseError {
-            offset: offset as usize,
+            offset,
             kind: ParseErrorKind::RestElementTrailingComma,
           });
         }
@@ -581,7 +578,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
                 && let Some(offset) = self.comma_follows(element)?
               {
                 return Err(ParseError {
-                  offset: offset as usize,
+                  offset,
                   kind: ParseErrorKind::RestElementTrailingComma,
                 });
               }
@@ -608,7 +605,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
                 && let Some(offset) = self.comma_follows(property)?
               {
                 return Err(ParseError {
-                  offset: offset as usize,
+                  offset,
                   kind: ParseErrorKind::RestElementTrailingComma,
                 });
               }

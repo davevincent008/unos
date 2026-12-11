@@ -129,7 +129,7 @@ fn rejects_non_null_assertions_outside_typescript_expressions() {
   let source = "var x = b!;";
   let error = parse_with_options(source, &arena, options(Language::JavaScript)).unwrap_err();
   assert!(error.kind.is_syntax_error(), "{error}");
-  assert_eq!(error.offset, source.find('!').unwrap());
+  assert_eq!(error.offset as usize, source.find('!').unwrap());
   // 箭头函数的参数不能带非空断言。
   for (tail, offset) in [("(a!) => 0;", 1), ("async (a!) => 0;", 7)] {
     assert_error_with_options(

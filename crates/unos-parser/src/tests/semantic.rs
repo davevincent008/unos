@@ -97,7 +97,7 @@ fn independent_checks_match_first_scope_error_and_offset() {
   let src = "{let x; let x;} return;";
   assert!(matches!(
     parse_with_options(src, &arena, js()).unwrap_err().kind,
-    crate::ParseErrorKind::Redeclaration { .. }
+    crate::ParseErrorKind::Redeclaration
   ));
   assert_eq!(
     syntax::parse(src, &arena, js()).unwrap_err().kind,
@@ -337,9 +337,9 @@ fn scope_rules_covers_every_scope_diagnostic() {
       };
       if !matches!(
         error.kind,
-        crate::ParseErrorKind::Redeclaration { .. }
-          | crate::ParseErrorKind::DuplicateExport { .. }
-          | crate::ParseErrorKind::UndeclaredExport { .. }
+        crate::ParseErrorKind::Redeclaration
+          | crate::ParseErrorKind::DuplicateExport
+          | crate::ParseErrorKind::UndeclaredExport
       ) {
         continue;
       }

@@ -118,7 +118,7 @@ fn assert_error(source: &str, options: ParseOptions, offset: usize, kind: ParseE
     .expect_err(&format!("{options:?} {source:?} should be rejected"));
   assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (offset, kind),
     "{options:?} {source:?}"
   );
@@ -476,7 +476,7 @@ fn annex_b_initializers_in_for_in_heads() {
     let arena = Bump::new();
     let error = parse_with_options(source, &arena, script()).unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (9, ParseErrorKind::ForInOfInitializer),
       "{source:?}"
     );
@@ -574,17 +574,13 @@ fn rejects_invalid_assignment_targets_on_the_left() {
       "for (eval in c) ;",
       module(),
       5,
-      ParseErrorKind::RestrictedAssignmentIdentifier {
-        name: "eval".to_owned(),
-      },
+      ParseErrorKind::RestrictedAssignmentIdentifier,
     ),
     (
       "for ((arguments) of c) ;",
       module(),
       6,
-      ParseErrorKind::RestrictedAssignmentIdentifier {
-        name: "arguments".to_owned(),
-      },
+      ParseErrorKind::RestrictedAssignmentIdentifier,
     ),
   ] {
     assert_error(source, options, offset, kind);
@@ -606,9 +602,7 @@ fn for_heads_form_a_lexical_scope() {
       source,
       script(),
       source.rfind(needle).unwrap(),
-      ParseErrorKind::Redeclaration {
-        name: "a".to_owned(),
-      },
+      ParseErrorKind::Redeclaration,
     );
   }
   for (source, expected) in [
@@ -659,7 +653,7 @@ fn for_statements_count_nesting_depth() {
   let error =
     parse_with_options("for (;;) for (;;) for (;;) for (;;) ;", &arena, options).unwrap_err();
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (27, ParseErrorKind::NestingTooDeep { limit: 3 })
   );
 }

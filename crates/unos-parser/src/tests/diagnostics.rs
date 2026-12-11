@@ -15,7 +15,7 @@ fn rejects_missing_right_operand_before_semicolon_or_eof() {
         panic!("expected a missing-operand error for {source:?}");
       };
 
-      assert_eq!(error.offset, prefix.len(), "{source:?}");
+      assert_eq!(error.offset as usize, prefix.len(), "{source:?}");
       assert_eq!(error.kind, ParseErrorKind::ExpectedExpression, "{source:?}");
     }
   }
@@ -36,7 +36,7 @@ fn reports_expected_and_found_tokens() {
       panic!("expected a token mismatch for {source:?}");
     };
 
-    assert_eq!(error.offset, prefix.len(), "{source:?}");
+    assert_eq!(error.offset as usize, prefix.len(), "{source:?}");
     assert_eq!(
       error.kind,
       ParseErrorKind::UnexpectedToken { expected, found },
@@ -94,7 +94,7 @@ fn rejects_malformed_var_lists_at_the_offending_token() {
       let arena = Bump::new();
       let error = parse_with_options(&source, &arena, options).unwrap_err();
       assert_eq!(
-        (error.offset, error.kind),
+        (error.offset as usize, error.kind),
         (prefix.len(), kind),
         "{source:?}"
       );
@@ -127,12 +127,10 @@ fn rejects_reserved_keyword_expression_fragments() {
     let Err(error) = parse(&source, &arena) else {
       panic!("accepted {source}");
     };
-    assert_eq!(error.offset, prefix.len(), "{source}");
+    assert_eq!(error.offset as usize, prefix.len(), "{source}");
     assert_eq!(
       error.kind,
-      ParseErrorKind::ReservedWordAsIdentifier {
-        name: name.to_owned()
-      },
+      ParseErrorKind::ReservedWordAsIdentifier,
       "{source}"
     );
   }
@@ -147,7 +145,7 @@ fn rejects_reserved_keyword_expression_fragments() {
       _ => None,
     } {
       assert_eq!(
-        (error.offset, error.kind),
+        (error.offset as usize, error.kind),
         (
           prefix.len() + name.len(),
           ParseErrorKind::UnexpectedToken {
@@ -161,7 +159,7 @@ fn rejects_reserved_keyword_expression_fragments() {
     }
     if name == "super" {
       assert_eq!(
-        (error.offset, error.kind),
+        (error.offset as usize, error.kind),
         (prefix.len() + name.len(), ParseErrorKind::UnexpectedSuper),
         "{source}"
       );
@@ -169,7 +167,7 @@ fn rejects_reserved_keyword_expression_fragments() {
     }
     assert_eq!(name, "new");
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (
         prefix.len() + name.len(),
         ParseErrorKind::ExpectedExpression
@@ -182,7 +180,7 @@ fn rejects_reserved_keyword_expression_fragments() {
     let arena = Bump::new();
     let error = parse(&source, &arena).unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (
         prefix.len() + name.len(),
         ParseErrorKind::ExpectedExpression
@@ -240,12 +238,8 @@ fn async_names_that_start_no_async_function_are_syntax_errors() {
   // parser.go `nextIsUnParenthesizedAsyncArrowFunction` only takes an identifier, so `async if`
   // is not an arrow function there either; both modes reject the reserved word.
   let typescript = ParseOptions::default();
-  let reserved = |name: &str| ParseErrorKind::ReservedWordAsIdentifier {
-    name: name.to_owned(),
-  };
-  let restricted = |name: &str| ParseErrorKind::RestrictedBindingIdentifier {
-    name: name.to_owned(),
-  };
+  let reserved = |_: &str| ParseErrorKind::ReservedWordAsIdentifier;
+  let restricted = |_: &str| ParseErrorKind::RestrictedBindingIdentifier;
   for (options, name, kind) in [
     (javascript, "await", reserved("await")),
     (javascript, "if", reserved("if")),
@@ -261,7 +255,7 @@ fn async_names_that_start_no_async_function_are_syntax_errors() {
     let arena = Bump::new();
     let error = parse_with_options(&source, &arena, options).unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (prefix.len(), kind),
       "{source:?} {options:?}"
     );
@@ -279,7 +273,7 @@ fn assert_unexpected(
   let arena = Bump::new();
   let error = parse_with_options(&source, &arena, options).unwrap_err();
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (
       prefix.len(),
       ParseErrorKind::UnexpectedToken { expected, found }
@@ -321,12 +315,7 @@ fn escaped_spelling_cannot_be_a_keyword() {
     // ES2026 §12.7.2 and §13.1.1: an escaped keyword is not the keyword, and its decoded
     // value is a reserved word, so it cannot be an identifier either. tsc reports TS1260
     // (parser.go parseIdentifier) for the same input.
-    assert_eq!(error.offset, 0);
-    assert_eq!(
-      error.kind,
-      ParseErrorKind::ReservedWordAsIdentifier {
-        name: "var".to_owned(),
-      }
-    );
+    assert_eq!(error.offset as usize, 0);
+    assert_eq!(error.kind, ParseErrorKind::ReservedWordAsIdentifier);
   }
 }

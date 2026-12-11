@@ -305,10 +305,8 @@ impl Declarations {
   #[cold]
   fn redeclaration(&self, ast: &Ast<'_, '_>, binding: Binding) -> ParseError {
     ParseError {
-      offset: ast.span(binding.name).start as usize,
-      kind: ParseErrorKind::Redeclaration {
-        name: ast.identifier_name(binding.name).to_owned(),
-      },
+      offset: ast.span(binding.name).start,
+      kind: ParseErrorKind::Redeclaration,
     }
   }
 }

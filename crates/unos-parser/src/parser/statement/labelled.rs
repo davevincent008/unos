@@ -55,7 +55,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     if self.is_ts() && self.at_labelled_declaration()? {
       return Err(ParseError {
-        offset: self.ast.span(label).start as usize,
+        offset: self.ast.span(label).start,
         kind: ParseErrorKind::LabelNotAllowedHere,
       });
     }
@@ -98,7 +98,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let limit = self.options.max_nesting_depth;
     if self.state.depth == limit {
       return Err(ParseError {
-        offset: self.ast.span(label).start as usize,
+        offset: self.ast.span(label).start,
         kind: ParseErrorKind::NestingTooDeep { limit },
       });
     }
@@ -113,10 +113,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[cold]
   fn duplicate_label(&self, label: NodeId) -> ParseError {
     ParseError {
-      offset: self.ast.span(label).start as usize,
-      kind: ParseErrorKind::DuplicateLabel {
-        name: self.ast.identifier_name(label).to_owned(),
-      },
+      offset: self.ast.span(label).start,
+      kind: ParseErrorKind::DuplicateLabel,
     }
   }
 

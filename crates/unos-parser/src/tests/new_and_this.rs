@@ -239,7 +239,7 @@ fn new_target_spelling() {
       let arena = Bump::new();
       let error = parse_with_options(&source, &arena, options(language)).unwrap_err();
       assert_eq!(
-        (error.offset, error.kind),
+        (error.offset as usize, error.kind),
         (prefix.len() + 4, ParseErrorKind::InvalidMetaProperty),
         "{source:?}"
       );
@@ -257,7 +257,7 @@ fn new_target_spelling() {
   let arena = Bump::new();
   let error = parse_with_options(&escaped, &arena, options(Language::JavaScript)).unwrap_err();
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (prefix.len() + 4, ParseErrorKind::InvalidMetaProperty)
   );
   assert_eq!(

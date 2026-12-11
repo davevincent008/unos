@@ -61,7 +61,11 @@ fn assert_error(source: &str, options: ParseOptions, offset: usize, kind: ParseE
   let Err(error) = parse_with_options(source, &arena, options) else {
     panic!("expected an error for {source:?}");
   };
-  assert_eq!((error.offset, error.kind), (offset, kind), "{source:?}");
+  assert_eq!(
+    (error.offset as usize, error.kind),
+    (offset, kind),
+    "{source:?}"
+  );
 }
 
 #[test]
@@ -185,14 +189,7 @@ fn let_is_reserved_in_strict_code() {
   };
   for options in [module, options(Language::TypeScript)] {
     for source in ["let;", "let\n"] {
-      assert_error(
-        source,
-        options,
-        0,
-        ParseErrorKind::ReservedWordAsIdentifier {
-          name: "let".to_owned(),
-        },
-      );
+      assert_error(source, options, 0, ParseErrorKind::ReservedWordAsIdentifier);
     }
   }
 }
@@ -297,7 +294,7 @@ fn typescript_declaration_words_are_identifiers_in_javascript() {
   for (source, offset) in [("type A = B;", 5), ("declare var a;", 8)] {
     let arena = Bump::new();
     let error = parse_with_options(source, &arena, options(Language::JavaScript)).unwrap_err();
-    assert_eq!(error.offset, offset, "{source:?}");
+    assert_eq!(error.offset as usize, offset, "{source:?}");
     assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
   }
 }

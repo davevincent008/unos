@@ -82,7 +82,7 @@ fn assert_error(source: &str, offset: usize, kind: &ParseErrorKind) {
       "{language:?} {source:?}: {error}"
     );
     assert_eq!(
-      (error.offset, &error.kind),
+      (error.offset as usize, &error.kind),
       (offset, kind),
       "{language:?} {source:?}"
     );

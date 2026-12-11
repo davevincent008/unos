@@ -40,16 +40,14 @@ fn assert_rejects(source: &str, needle: &str, kind: ParseErrorKind, options: Par
     panic!("expected an error for {source:?} with {options:?}");
   };
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (at(source, needle), kind),
     "{source:?} with {options:?}"
   );
 }
 
-fn reserved(name: &str) -> ParseErrorKind {
-  ParseErrorKind::ReservedWordAsIdentifier {
-    name: name.to_owned(),
-  }
+fn reserved(_: &str) -> ParseErrorKind {
+  ParseErrorKind::ReservedWordAsIdentifier
 }
 
 #[test]
@@ -154,9 +152,7 @@ fn static_block_early_errors() {
       (
         "class C { static { x: x: ; } }",
         "x: ;",
-        ParseErrorKind::DuplicateLabel {
-          name: "x".to_owned(),
-        },
+        ParseErrorKind::DuplicateLabel,
       ),
     ] {
       assert_rejects(source, needle, kind, options);
@@ -171,13 +167,8 @@ fn static_block_early_errors() {
     let arena = Bump::new();
     let error = parse_with_options(source, &arena, js).unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
-      (
-        source.rfind(needle).unwrap(),
-        ParseErrorKind::Redeclaration {
-          name: "a".to_owned()
-        }
-      ),
+      (error.offset as usize, error.kind),
+      (source.rfind(needle).unwrap(), ParseErrorKind::Redeclaration),
       "{source:?}"
     );
   }

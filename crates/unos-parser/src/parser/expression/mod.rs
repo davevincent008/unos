@@ -11,6 +11,7 @@ use super::{
   Context, Language, LoneSurrogate, NameRole, ParseError, ParseErrorKind, Parser, TokenKind,
   UnsupportedSyntax, Wtf8Sink, decode_string_into, is_name_token,
 };
+use crate::ast::source_offset;
 use crate::ast::{
   AssignmentOp, BinaryOp, FunctionFlags, NodeData, NodeId, Span, StringRef, TextRef, UnaryOp,
   UpdateOp,
@@ -454,7 +455,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     };
     match conflict {
       Some(id) => Err(ParseError {
-        offset: self.ast.span(id).start as usize,
+        offset: self.ast.span(id).start,
         kind: ParseErrorKind::MixedNullishCoalescing,
       }),
       None => Ok(()),
@@ -667,12 +668,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       target = self.ast.data(expression);
     }
     match target {
-      NodeData::Identifier { text } => Err(self.restricted_target(
-        operand,
-        ParseErrorKind::DeleteOfIdentifier {
-          name: self.ast.text(text).to_owned(),
-        },
-      )),
+      NodeData::Identifier { .. } => {
+        Err(self.restricted_target(operand, ParseErrorKind::DeleteOfIdentifier))
+      }
       // ES2026 §13.5.1.1：`delete o.#x` 同样是早期错误（括号内亦然）。tsc 的 TS18011 来自 checker，
       // TypeScript 接受。
       NodeData::StaticMemberExpression { property, .. }
@@ -725,12 +723,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if self.is_ts() {
       // binder.go 的 checkStrictModeEvalOrArguments 只检查直接作操作数的标识符；
       // 调用、字面量等操作数的 TS2357 由 checker 的类型检查报告，不是语法诊断。
-      return match self.restricted_identifier(argument) {
-        Some(name) => Err(self.restricted_target(
-          argument,
-          ParseErrorKind::RestrictedUpdateIdentifier { name },
-        )),
-        None => Ok(()),
+      return if self.is_restricted_identifier(argument) {
+        Err(self.restricted_target(argument, ParseErrorKind::RestrictedUpdateIdentifier))
+      } else {
+        Ok(())
       };
     }
     match self.assignment_target_type(argument) {
@@ -740,11 +736,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       // 要求非严格代码接受。
       AssignmentTargetType::Simple | AssignmentTargetType::WebCompat => Ok(()),
       AssignmentTargetType::RestrictedIdentifier(id) => {
-        let name = self.restricted_identifier(id).unwrap_or_default();
-        Err(self.restricted_target(id, ParseErrorKind::RestrictedUpdateIdentifier { name }))
+        Err(self.restricted_target(id, ParseErrorKind::RestrictedUpdateIdentifier))
       }
       AssignmentTargetType::Invalid => Err(ParseError {
-        offset,
+        offset: source_offset(offset),
         kind: ParseErrorKind::InvalidUpdateTarget,
       }),
     }
@@ -769,7 +764,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     left: NodeId,
   ) -> Result<(), ParseError> {
     let invalid = || ParseError {
-      offset: self.ast.span(left).start as usize,
+      offset: self.ast.span(left).start,
       kind: ParseErrorKind::InvalidAssignmentTarget,
     };
     if matches!(
@@ -784,20 +779,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Err(invalid());
     }
     if self.is_ts() {
-      return match self.restricted_identifier(left) {
-        Some(name) => Err(self.restricted_target(
-          left,
-          ParseErrorKind::RestrictedAssignmentIdentifier { name },
-        )),
-        None => Ok(()),
+      return if self.is_restricted_identifier(left) {
+        Err(self.restricted_target(left, ParseErrorKind::RestrictedAssignmentIdentifier))
+      } else {
+        Ok(())
       };
     }
     match self.assignment_target_type(left) {
       AssignmentTargetType::Simple => Ok(()),
       AssignmentTargetType::WebCompat if !operator.is_logical() => Ok(()),
       AssignmentTargetType::RestrictedIdentifier(id) => {
-        let name = self.restricted_identifier(id).unwrap_or_default();
-        Err(self.restricted_target(id, ParseErrorKind::RestrictedAssignmentIdentifier { name }))
+        Err(self.restricted_target(id, ParseErrorKind::RestrictedAssignmentIdentifier))
       }
       AssignmentTargetType::WebCompat | AssignmentTargetType::Invalid => Err(invalid()),
     }
@@ -814,7 +806,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     match target {
       // 严格模式代码中 `eval`、`arguments` 不是 simple。
       NodeData::Identifier { .. } => {
-        if self.strict() && self.restricted_identifier(target_id).is_some() {
+        if self.strict() && self.is_restricted_identifier(target_id) {
           AssignmentTargetType::RestrictedIdentifier(target_id)
         } else {
           AssignmentTargetType::Simple
@@ -830,21 +822,18 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  /// `id` 是名为 `eval` 或 `arguments` 的标识符时返回该名称；按解码后的值比较。
-  fn restricted_identifier(&self, id: NodeId) -> Option<String> {
+  /// `id` 是否是名为 `eval` 或 `arguments` 的标识符；按解码后的值比较。
+  fn is_restricted_identifier(&self, id: NodeId) -> bool {
     match self.ast.data(id) {
-      NodeData::Identifier { text } => {
-        let name = self.ast.text(text);
-        matches!(name, "eval" | "arguments").then(|| name.to_owned())
-      }
-      _ => None,
+      NodeData::Identifier { text } => matches!(self.ast.text(text), "eval" | "arguments"),
+      _ => false,
     }
   }
 
   #[cold]
   fn restricted_target(&self, id: NodeId, kind: ParseErrorKind) -> ParseError {
     ParseError {
-      offset: self.ast.span(id).start as usize,
+      offset: self.ast.span(id).start,
       kind,
     }
   }
@@ -1001,7 +990,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         .is_ok_and(|next| is_name_token(next.kind) && !next.line_break_before)
     {
       return Err(ParseError {
-        offset: dot_end as usize,
+        offset: dot_end,
         kind: ParseErrorKind::ExpectedPropertyName,
       });
     }
@@ -1184,7 +1173,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     if !self.is_ts() && !self.state.context.contains(Context::NEW_TARGET) {
       return Err(ParseError {
-        offset: start as usize,
+        offset: start,
         kind: ParseErrorKind::NewTargetOutsideFunction,
       });
     }
@@ -1207,9 +1196,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   fn import_expression(&mut self, in_new_callee: bool) -> Result<NodeId, ParseError> {
     let span = self.state.current_token.span;
     if in_new_callee && self.is_ts() {
-      return Err(self.error(ParseErrorKind::ReservedWordAsIdentifier {
-        name: "import".to_owned(),
-      }));
+      return Err(self.error(ParseErrorKind::ReservedWordAsIdentifier));
     }
     self.advance()?;
     match self.state.current_token.kind {
@@ -1277,7 +1264,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       if !self.state.context.contains(Context::MODULE) {
         return Err(ParseError {
-          offset: span.start as usize,
+          offset: span.start,
           kind: ParseErrorKind::ImportMetaOutsideModule,
         });
       }
@@ -1309,7 +1296,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     };
     if !self.is_ts() && !self.state.context.contains(allowed) {
       return Err(ParseError {
-        offset: span.start as usize,
+        offset: span.start,
         kind: if allowed == Context::SUPER_CALL {
           ParseErrorKind::SuperCallNotAllowed
         } else {
@@ -1568,7 +1555,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 #[cold]
 fn legacy_numeric_error(offset: usize) -> ParseError {
   ParseError {
-    offset,
+    offset: source_offset(offset),
     kind: ParseErrorKind::LegacyNumericLiteral,
   }
 }
@@ -1577,7 +1564,7 @@ fn legacy_numeric_error(offset: usize) -> ParseError {
 #[cold]
 pub(in crate::parser) fn legacy_escape_error(offset: usize, digit: u8) -> ParseError {
   ParseError {
-    offset,
+    offset: source_offset(offset),
     kind: ParseErrorKind::LegacyEscapeInStrictMode {
       character: char::from(digit),
     },

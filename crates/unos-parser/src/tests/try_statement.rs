@@ -92,7 +92,7 @@ fn assert_error(source: &str, options: ParseOptions, offset: usize, kind: ParseE
     .expect_err(&format!("{options:?} {source:?} should be rejected"));
   assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (offset, kind),
     "{options:?} {source:?}"
   );
@@ -308,23 +308,17 @@ fn rejects_malformed_try_statements() {
       (
         "try {} catch {} catch {}",
         16,
-        ParseErrorKind::ReservedWordAsIdentifier {
-          name: "catch".to_owned(),
-        },
+        ParseErrorKind::ReservedWordAsIdentifier,
       ),
       (
         "try {} finally {} finally {}",
         18,
-        ParseErrorKind::ReservedWordAsIdentifier {
-          name: "finally".to_owned(),
-        },
+        ParseErrorKind::ReservedWordAsIdentifier,
       ),
       (
         "try {} finally {} catch {}",
         18,
-        ParseErrorKind::ReservedWordAsIdentifier {
-          name: "catch".to_owned(),
-        },
+        ParseErrorKind::ReservedWordAsIdentifier,
       ),
       (
         "try {",
@@ -361,19 +355,16 @@ fn catch_parameter_is_a_binding_identifier() {
       source,
       options,
       14,
-      ParseErrorKind::RestrictedBindingIdentifier {
-        name: name.to_owned(),
-      },
+      ParseErrorKind::RestrictedBindingIdentifier,
     );
+    super::assert_error_name(source, options, name);
   }
   for language in BOTH {
     assert_error(
       "try {} catch (if) {}",
       options(language),
       14,
-      ParseErrorKind::ReservedWordAsIdentifier {
-        name: "if".to_owned(),
-      },
+      ParseErrorKind::ReservedWordAsIdentifier,
     );
   }
   assert_eq!(
@@ -387,9 +378,7 @@ fn catch_parameter_conflicts_with_block_lexical_names() {
   // ES2026 §14.15.1：catch 参数不能出现在 catch 块的 LexicallyDeclaredNames 中。tsc 的
   // `checkCatchClause` 对块 locals 中同名的块级变量报 TS2492，两种模式都是语法错误，位置是
   // 块中的绑定名；名称按解码后的值比较。
-  let redeclaration = |name: &str| ParseErrorKind::Redeclaration {
-    name: name.to_owned(),
-  };
+  let redeclaration = |_: &str| ParseErrorKind::Redeclaration;
   for language in BOTH {
     for source in [
       "try {} catch (e) { let e; }",
@@ -461,9 +450,7 @@ fn catch_scope_hoists_var_names() {
     source,
     options(Language::JavaScript),
     last(source, "a"),
-    ParseErrorKind::Redeclaration {
-      name: "a".to_owned(),
-    },
+    ParseErrorKind::Redeclaration,
   );
   parse_ok(source, options(Language::TypeScript));
 }
@@ -514,9 +501,7 @@ fn annex_b_var_redeclaring_catch_parameter() {
     source,
     options(Language::JavaScript),
     last(source, "e"),
-    ParseErrorKind::Redeclaration {
-      name: "e".to_owned(),
-    },
+    ParseErrorKind::Redeclaration,
   );
 }
 
@@ -553,7 +538,7 @@ fn assert_error_kind(source: &str, options: ParseOptions, offset: usize) {
   let arena = Bump::new();
   let error = parse_with_options(source, &arena, options).unwrap_err();
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (
       offset,
       ParseErrorKind::NestingTooDeep {

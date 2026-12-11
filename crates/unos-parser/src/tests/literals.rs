@@ -74,7 +74,7 @@ pub(super) fn assert_syntax_error(
 ) {
   let error = parse_error(source, options);
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (offset, kind),
     "{source:?} with {options:?}"
   );
@@ -285,9 +285,7 @@ fn shorthand_properties_are_identifier_references() {
     assert_syntax_error(
       source,
       at(source, "if"),
-      ParseErrorKind::ReservedWordAsIdentifier {
-        name: "if".to_owned(),
-      },
+      ParseErrorKind::ReservedWordAsIdentifier,
       options(language),
     );
     let source = "x = { true };";
@@ -300,9 +298,7 @@ fn shorthand_properties_are_identifier_references() {
     assert_syntax_error(
       source,
       at(source, "await }"),
-      ParseErrorKind::ReservedWordAsIdentifier {
-        name: "await".to_owned(),
-      },
+      ParseErrorKind::ReservedWordAsIdentifier,
       options(language),
     );
   }
@@ -311,9 +307,7 @@ fn shorthand_properties_are_identifier_references() {
   assert_syntax_error(
     source,
     at(source, "let"),
-    ParseErrorKind::ReservedWordAsIdentifier {
-      name: "let".to_owned(),
-    },
+    ParseErrorKind::ReservedWordAsIdentifier,
     module(Language::JavaScript),
   );
 }
@@ -458,7 +452,7 @@ fn typescript_duplicate_property_names() {
     let error = parse_error(source, typescript);
     assert_eq!(error.kind, kind, "{source:?}");
     // 位置是后一项的属性名，在第一个逗号之后
-    assert!(error.offset > at(source, ","), "{source:?}");
+    assert!(error.offset as usize > at(source, ","), "{source:?}");
     assert_parses(source, options(Language::JavaScript));
   }
   let source = "x = { b: 1, a: 1, c: 1, a: 2 };";
@@ -543,9 +537,7 @@ fn methods_and_accessors() {
   assert_syntax_error(
     source,
     last(source, "b"),
-    ParseErrorKind::DuplicateParameter {
-      name: "b".to_owned(),
-    },
+    ParseErrorKind::DuplicateParameter,
     options(Language::JavaScript),
   );
   // `async` 与属性名之间不能换行（ES2026 §15.8 AsyncMethod）
@@ -559,9 +551,7 @@ fn methods_and_accessors() {
   assert_syntax_error(
     source,
     at(source, "await"),
-    ParseErrorKind::ReservedWordAsIdentifier {
-      name: "await".to_owned(),
-    },
+    ParseErrorKind::ReservedWordAsIdentifier,
     options(Language::JavaScript),
   );
 }
@@ -585,7 +575,7 @@ fn object_literal_forms_waiting_for_other_features() {
   ] {
     let error = parse_error(source, typescript);
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (at(source, needle), ParseErrorKind::Unsupported(syntax)),
       "{source:?}"
     );

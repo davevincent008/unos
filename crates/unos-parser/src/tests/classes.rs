@@ -50,7 +50,7 @@ fn assert_rejects(source: &str, needle: &str, kind: ParseErrorKind, options: Par
     panic!("expected an error for {source:?} with {options:?}");
   };
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (at(source, needle), kind),
     "{source:?} with {options:?}"
   );
@@ -60,10 +60,8 @@ fn unsupported(syntax: UnsupportedSyntax) -> ParseErrorKind {
   ParseErrorKind::Unsupported(syntax)
 }
 
-fn reserved(name: &str) -> ParseErrorKind {
-  ParseErrorKind::ReservedWordAsIdentifier {
-    name: name.to_owned(),
-  }
+fn reserved(_: &str) -> ParseErrorKind {
+  ParseErrorKind::ReservedWordAsIdentifier
 }
 
 #[test]
@@ -332,9 +330,7 @@ fn class_code_is_strict() {
     (
       "class eval {}",
       "eval",
-      ParseErrorKind::RestrictedBindingIdentifier {
-        name: "eval".to_owned(),
-      },
+      ParseErrorKind::RestrictedBindingIdentifier,
     ),
     (
       "class C extends (function () { with (a) {} }) {}",
@@ -349,9 +345,7 @@ fn class_code_is_strict() {
     (
       "class C { m(a, a) {} }",
       "a) {}",
-      ParseErrorKind::DuplicateParameter {
-        name: "a".to_owned(),
-      },
+      ParseErrorKind::DuplicateParameter,
     ),
     (
       "class C { x = implements }",
@@ -421,13 +415,8 @@ fn class_names_are_lexical_declarations() {
     let arena = Bump::new();
     let error = parse_with_options(source, &arena, js).unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
-      (
-        source.rfind(needle).unwrap(),
-        ParseErrorKind::Redeclaration {
-          name: "C".to_owned()
-        }
-      ),
+      (error.offset as usize, error.kind),
+      (source.rfind(needle).unwrap(), ParseErrorKind::Redeclaration),
       "{source:?}"
     );
     assert_accepts(source, script(Language::TypeScript));

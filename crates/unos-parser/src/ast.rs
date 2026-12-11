@@ -80,6 +80,17 @@ impl Span {
   }
 }
 
+/// 源码内的字节偏移转为 `u32`，不做范围检查，理由同 [`Span::from_source_offsets`]。
+#[expect(
+  clippy::cast_possible_truncation,
+  reason = "parse_with_options rejects sources longer than u32::MAX bytes"
+)]
+#[inline]
+pub(crate) const fn source_offset(offset: usize) -> u32 {
+  debug_assert!(offset <= u32::MAX as usize, "source offset must fit u32");
+  offset as u32
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NodeRange {
   pub(crate) start: u32,
@@ -845,15 +856,6 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       other => unreachable!("expected an identifier or a string literal, got {other:?}"),
     };
     self.text(text).as_bytes()
-  }
-
-  /// Identifier 或 StringLiteral 节点的 StringValue，例如属性名与 AttributeKey。
-  pub(crate) fn name_or_string_value(&self, id: NodeId) -> StringValue<'_> {
-    match self.data(id) {
-      NodeData::Identifier { text } => StringValue::Utf8(self.text(text)),
-      NodeData::StringLiteral { text } => self.string_value(text),
-      other => unreachable!("expected an identifier or a string literal, got {other:?}"),
-    }
   }
 
   /// 一段子节点列表，例如 `Program` 的语句或函数的参数。

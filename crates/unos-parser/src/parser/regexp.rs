@@ -22,6 +22,7 @@ mod unicode_property;
 use super::identifier::{is_identifier_part, is_identifier_start};
 use super::{ParseError, ParseErrorKind};
 use crate::ast::RegExpFlags;
+use crate::ast::source_offset;
 use std::fmt;
 use unicode_property::{
   is_binary_property, is_general_category_value, is_property_of_strings, is_property_value,
@@ -357,7 +358,7 @@ pub(super) fn validate_pattern(
 #[cold]
 fn regexp_error(offset: usize, error: RegExpError) -> ParseError {
   ParseError {
-    offset,
+    offset: source_offset(offset),
     kind: ParseErrorKind::InvalidRegExp(error),
   }
 }

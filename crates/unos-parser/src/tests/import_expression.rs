@@ -43,7 +43,11 @@ fn assert_source_error(source: &str, options: ParseOptions, offset: usize, kind:
   let Err(error) = parse_with_options(source, &arena, options) else {
     panic!("accepted {source:?} ({options:?})");
   };
-  assert_eq!((error.offset, error.kind), (offset, kind), "{source:?}");
+  assert_eq!(
+    (error.offset as usize, error.kind),
+    (offset, kind),
+    "{source:?}"
+  );
 }
 
 #[test]
@@ -151,9 +155,7 @@ fn import_call_argument_errors() {
     script(Language::TypeScript),
     "new import('m');",
     4,
-    ParseErrorKind::ReservedWordAsIdentifier {
-      name: "import".to_owned(),
-    },
+    ParseErrorKind::ReservedWordAsIdentifier,
   );
   // TypeScript 的 `import<T>('m')`：grammarchecks.go 的 TS1326。
   assert_error_with_options(
@@ -189,9 +191,7 @@ fn import_meta_in_modules() {
     module(Language::TypeScript),
     "new import.meta.A();",
     4,
-    ParseErrorKind::ReservedWordAsIdentifier {
-      name: "import".to_owned(),
-    },
+    ParseErrorKind::ReservedWordAsIdentifier,
   );
 }
 

@@ -71,7 +71,7 @@ fn rejects_identifier_after_decimal_integer() {
   ] {
     let error = Lexer::new(source).next().unwrap_err();
     assert_eq!(
-      error.offset,
+      error.offset as usize,
       source.len() - source.trim_start_matches(char::is_numeric).len(),
       "{source:?}"
     );
@@ -150,7 +150,7 @@ fn rejects_misplaced_numeric_separators() {
   ] {
     let error = Lexer::new(source).next().unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (offset, ParseErrorKind::InvalidNumericSeparator),
       "{source:?}"
     );
@@ -179,7 +179,7 @@ fn rejects_missing_numeric_digits() {
   ] {
     let error = Lexer::new(source).next().unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (offset, ParseErrorKind::ExpectedDigit),
       "{source:?}"
     );
@@ -206,7 +206,7 @@ fn rejects_identifier_or_digit_after_other_numeric_forms() {
   ] {
     let error = Lexer::new(source).next().unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (offset, ParseErrorKind::IdentifierStartAfterNumericLiteral),
       "{source:?}"
     );
@@ -269,7 +269,11 @@ fn rejects_invalid_bigint_literals() {
     ("07_1", 2, ParseErrorKind::InvalidNumericSeparator),
   ] {
     let error = Lexer::new(source).next().unwrap_err();
-    assert_eq!((error.offset, error.kind), (offset, kind), "{source:?}");
+    assert_eq!(
+      (error.offset as usize, error.kind),
+      (offset, kind),
+      "{source:?}"
+    );
   }
 }
 
@@ -327,7 +331,7 @@ fn lexes_legacy_leading_zero_literals() {
   // 八进制形式后的 `8`、`e` 不会让它变成十进制：`07e1` 的 `e` 紧跟数字字面量。
   for (source, offset) in [("07e1", 2), ("00b0", 2), ("08e", 3)] {
     let error = Lexer::new(source).next().unwrap_err();
-    assert_eq!(error.offset, offset, "{source:?}");
+    assert_eq!(error.offset as usize, offset, "{source:?}");
     assert!(error.kind.is_syntax_error(), "{source:?}");
   }
 }
@@ -435,7 +439,7 @@ fn reports_unsupported_token_starts() {
   // `@` starts TypeScript decorators; ES2026 has no such token.
   let error = Lexer::new("@").next().unwrap_err();
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (
       0,
       ParseErrorKind::Unsupported(UnsupportedSyntax::Character('@'))
@@ -500,7 +504,7 @@ fn reports_characters_that_cannot_start_a_token() {
       }
     };
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (offset, ParseErrorKind::InvalidCharacter { character }),
       "{source:?}"
     );
@@ -518,7 +522,7 @@ fn reports_identifier_escape_errors() {
   for (source, offset, expected_kind) in cases {
     let error = Lexer::new(source).next().unwrap_err();
 
-    assert_eq!(error.offset, offset, "{source:?}");
+    assert_eq!(error.offset as usize, offset, "{source:?}");
     assert_eq!(error.kind, expected_kind, "{source:?}");
   }
 }
@@ -554,7 +558,11 @@ fn validates_string_escapes_before_returning_the_token() {
     ("'abc\\", 5, UnterminatedEscape),
   ] {
     let error = Lexer::new(source).next().unwrap_err();
-    assert_eq!((error.offset, error.kind), (offset, kind), "{source:?}");
+    assert_eq!(
+      (error.offset as usize, error.kind),
+      (offset, kind),
+      "{source:?}"
+    );
   }
 
   for (source, contains_escape) in [
@@ -969,7 +977,7 @@ fn dots_after_decimal_digits_belong_to_the_literal() {
   // `0.x`：`0.` 之后紧跟 IdentifierStart
   let error = Lexer::new("0.x").next().unwrap_err();
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (2, ParseErrorKind::IdentifierStartAfterNumericLiteral)
   );
 }

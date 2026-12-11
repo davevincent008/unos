@@ -8,6 +8,7 @@
 //! [`Wtf8Sink`] 重新解码，写入 AST 的 WTF-8 池。
 
 use super::{ParseError, ParseErrorKind};
+use crate::ast::source_offset;
 use bumpalo::collections::{String as ArenaString, Vec as ArenaVec};
 
 /// 一个转义的 SV。
@@ -120,12 +121,12 @@ pub(super) fn read_string_escape(source: &str, cursor: &mut usize) -> Result<Esc
   debug_assert_eq!(bytes.get(start), Some(&b'\\'));
 
   let error = |kind| ParseError {
-    offset: start,
+    offset: source_offset(start),
     kind,
   };
   let Some(&escape) = bytes.get(start + 1) else {
     return Err(ParseError {
-      offset: start + 1,
+      offset: source_offset(start + 1),
       kind: ParseErrorKind::UnterminatedEscape,
     });
   };
@@ -232,7 +233,7 @@ pub(super) fn first_legacy_escape(raw: &str) -> Option<(usize, u8)> {
 /// 诊断同样指向它的反斜杠。
 fn read_unicode_escape_sequence(bytes: &[u8], start: usize) -> Result<(Escape, usize), ParseError> {
   let (code, end) = read_code_unit_escape(bytes, start).map_err(|kind| ParseError {
-    offset: start,
+    offset: source_offset(start),
     kind,
   })?;
   let value = match code {
@@ -352,7 +353,7 @@ pub(super) fn decode_template_into(
     }
     if let Some(digit) = legacy_escape_digit(bytes, at) {
       return Err(TemplateDecodeError::Invalid(ParseError {
-        offset: at,
+        offset: source_offset(at),
         kind: ParseErrorKind::DigitEscapeInTemplate {
           character: char::from(digit),
         },

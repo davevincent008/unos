@@ -24,7 +24,7 @@ fn exact_whitespace_set() {
     let source = format!("{ch}x");
     let error = Lexer::new(&source).next().unwrap_err();
 
-    assert_eq!(error.offset, 0);
+    assert_eq!(error.offset as usize, 0);
     assert_eq!(
       error.kind,
       ParseErrorKind::InvalidCharacter { character: ch }
@@ -111,7 +111,7 @@ fn comments_are_not_nested_and_do_not_consume_division() {
   for (source, offset) in [("/*", 0), ("/*未闭合", 0), ("/**", 0), ("\u{FEFF}/*", 3)] {
     let error = Lexer::new(source).next().unwrap_err();
 
-    assert_eq!(error.offset, offset);
+    assert_eq!(error.offset as usize, offset);
     assert_eq!(error.kind, ParseErrorKind::UnterminatedBlockComment);
   }
 }
@@ -140,7 +140,7 @@ fn hashbang_requires_byte_zero() {
       error.kind,
       ParseErrorKind::InvalidCharacter { character: '#' }
     );
-    assert_eq!(error.offset, source.rfind('#').unwrap());
+    assert_eq!(error.offset as usize, source.rfind('#').unwrap());
   }
 }
 
@@ -183,7 +183,7 @@ fn comments_skip_e2_prefixed_non_terminators() {
 
   let error = Lexer::new("/*—*").next().unwrap_err();
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (0, ParseErrorKind::UnterminatedBlockComment)
   );
 }

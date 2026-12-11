@@ -41,16 +41,11 @@ fn first_error(source: &str, options: ParseOptions) -> Option<(usize, ParseError
     semantic::analyze(&tree, AnalyzeOptions::default().with_check(true)).map(|_| ())
   });
   assert_eq!(staged.err(), full, "{options:?} {source:?}");
-  full.map(|error| (error.offset, error.kind))
+  full.map(|error| (error.offset as usize, error.kind))
 }
 
-fn redeclaration(offset: usize, name: &str) -> Option<(usize, ParseErrorKind)> {
-  Some((
-    offset,
-    ParseErrorKind::Redeclaration {
-      name: name.to_owned(),
-    },
-  ))
+fn redeclaration(offset: usize, _: &str) -> Option<(usize, ParseErrorKind)> {
+  Some((offset, ParseErrorKind::Redeclaration))
 }
 
 /// `statement` 是函数声明，返回它的 flags。

@@ -450,7 +450,7 @@ fn run_mode(source: &str, mode: Mode, negative: bool, pipeline: Pipeline, arena:
       if negative {
         Outcome::Pass
       } else {
-        Outcome::WrongReject(format!("{:?} @{}", error.kind, error.offset))
+        Outcome::WrongReject(format!("{:?}: {}", error.kind, error.display_with(text)))
       }
     }
     Ok(Err(error)) => match error.kind {

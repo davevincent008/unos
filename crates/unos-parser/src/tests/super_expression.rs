@@ -40,7 +40,7 @@ fn assert_rejects_super(source: &str, kind: ParseErrorKind, options: ParseOption
     panic!("expected an error for {source:?} with {options:?}");
   };
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (at_last(source, "super"), kind),
     "{source:?} with {options:?}"
   );
@@ -98,7 +98,7 @@ fn super_must_be_followed_by_arguments_or_a_member_access() {
       let arena = Bump::new();
       let error = parse_with_options(source, &arena, script(language)).unwrap_err();
       assert_eq!(
-        (error.offset, error.kind),
+        (error.offset as usize, error.kind),
         (at_last(source, needle), ParseErrorKind::UnexpectedSuper),
         "{language:?} {source:?}"
       );
@@ -123,7 +123,7 @@ fn super_must_be_followed_by_arguments_or_a_member_access() {
   let arena = Bump::new();
   let error = parse_with_options(source, &arena, script(Language::TypeScript)).unwrap_err();
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (
       at_last(source, "<"),
       ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments)

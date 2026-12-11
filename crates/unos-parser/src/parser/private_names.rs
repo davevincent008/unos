@@ -156,7 +156,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if self.state.class_depth == 0 {
       return Err(if self.is_ts() && usage == PrivateUse::Member {
         ParseError {
-          offset: self.ast.span(name).start as usize,
+          offset: self.ast.span(name).start,
           kind: ParseErrorKind::Unsupported(UnsupportedSyntax::PrivateMemberOutsideClass),
         }
       } else {
@@ -191,12 +191,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       && let Some(&key) = self.scratch.private_names.references.first()
     {
       // 未解析的引用按源码顺序保留，第一项就是最早的一处。
-      return Err(self.error_at(
-        key.id,
-        ParseErrorKind::UndeclaredPrivateName {
-          name: self.private_name(key.id).to_owned(),
-        },
-      ));
+      return Err(self.error_at(key.id, ParseErrorKind::UndeclaredPrivateName));
     }
     Ok(())
   }
@@ -237,12 +232,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       .min_by_key(|id| id.index());
     declarations.truncate(end);
     match conflict {
-      Some(id) => Err(self.error_at(
-        id,
-        ParseErrorKind::DuplicatePrivateName {
-          name: self.private_name(id).to_owned(),
-        },
-      )),
+      Some(id) => Err(self.error_at(id, ParseErrorKind::DuplicatePrivateName)),
       None => Ok(()),
     }
   }

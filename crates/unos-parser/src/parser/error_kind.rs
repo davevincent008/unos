@@ -30,7 +30,10 @@ impl ContextualKeyword {
 ///
 /// 只有第二类的 [`Self::is_syntax_error`] 返回 `true`。统计一致性测试时，其余两类的拒绝
 /// 不能算作“正确拒绝”。
-#[derive(Debug, PartialEq, Eq)]
+///
+/// 涉及名称的变体（[`Self::has_name`]）不保存名称：诊断位置就是名称所在的 token，
+/// 由 [`ParseError::name`](super::ParseError::name) 从源码中惰性取回，失败路径因此不做堆分配。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParseErrorKind {
   /// 源码超过 `u32::MAX` 字节。
   SourceTooLarge,
@@ -136,25 +139,25 @@ pub enum ParseErrorKind {
   /// （如 `1 = 2`、`a + b = c`）；位置是左侧的起点。
   InvalidAssignmentTarget,
   /// 保留字用作名称。
-  ReservedWordAsIdentifier { name: String },
+  ReservedWordAsIdentifier,
   /// 参数重名：严格模式代码中的函数，以及任何箭头函数（ES2026 §15.2.1、§15.3.1 的
   /// UniqueFormalParameters）。
-  DuplicateParameter { name: String },
+  DuplicateParameter,
   /// 严格模式下用 `eval` 或 `arguments` 作绑定名。
-  RestrictedBindingIdentifier { name: String },
+  RestrictedBindingIdentifier,
   /// 严格模式下更新 `eval` 或 `arguments`。
-  RestrictedUpdateIdentifier { name: String },
+  RestrictedUpdateIdentifier,
   /// 严格模式下给 `eval` 或 `arguments` 赋值。
-  RestrictedAssignmentIdentifier { name: String },
+  RestrictedAssignmentIdentifier,
   /// 严格模式下 `delete` 的操作数是标识符引用（ES2026 §13.5.1.1；tsc 的 TS1102）。
-  DeleteOfIdentifier { name: String },
+  DeleteOfIdentifier,
   /// 不带标签的 `break` 不在循环内（ES2026 §14.9.1；tsc 的 TS1105）。
   BreakOutsideIteration,
   /// 不带标签的 `continue` 不在循环内（ES2026 §14.8.1；tsc 的 TS1104）。
   ContinueOutsideIteration,
   /// 外层已有同名的标签（ES2026 §14.13.1 ContainsDuplicateLabels；tsc 的 TS1114）；位置是
   /// 内层的标签。按解码后的名称比较，不跨越函数边界。
-  DuplicateLabel { name: String },
+  DuplicateLabel,
   /// `break label` 的标签不在外层（ES2026 §14.9.1 ContainsUndefinedBreakTarget；tsc 的 TS1116、
   /// TS1107）；位置是 `break`。
   UndefinedBreakTarget,
@@ -184,7 +187,7 @@ pub enum ParseErrorKind {
   /// 一般只在 JavaScript 模式下报告：tsc 的 TS2451、TS2300 来自 binder 的符号表，不是语法诊断。
   /// 例外是 catch 块直接声明的 `let`、`const` 与 catch 参数同名（ES2026 §14.15.1），tsc 的
   /// `checkCatchClause` 用 `grammarErrorOnNode` 报 TS2492，两种模式都报告。
-  Redeclaration { name: String },
+  Redeclaration,
   /// `let` 或 `const` 声明的绑定名是 `let`（ES2026 §14.3.1.1；tsc 的 TS2480）。
   LetInLexicalBinding,
   /// `const` 声明缺少初始化（ES2026 §14.3.1.1；tsc 的 TS1155）；位置是绑定名。
@@ -286,7 +289,7 @@ pub enum ParseErrorKind {
   /// JavaScript：同一个 `with { … }` 中重复的键（ES2026 §16.2.2.1 WithClauseToAttributes，按
   /// StringValue 比较，`type` 与 `"type"` 相同）；位置是后出现的键。tsc 没有相应的语法诊断
   /// （checker.go `checkImportAttributesExpression` 只建立对象类型），TypeScript 模式接受。
-  DuplicateImportAttribute { key: String },
+  DuplicateImportAttribute,
   /// JavaScript：ModuleExportName 是含孤立代理项的 StringLiteral，例如 `export { a as '\uD800' }`
   /// （ES2026 §16.2.1.1：IsStringWellFormedUnicode(SV) 为假是语法错误）；位置是该字符串。tsc 没有
   /// 相应的诊断（checker.go `checkModuleExportName` 只检查是否允许 StringLiteral 与 `--module`
@@ -300,11 +303,11 @@ pub enum ParseErrorKind {
   /// `export { a, b as a }`（ES2026 §16.2.1.1，按 StringValue 比较）；位置是后出现的导出名，
   /// `export default` 的位置是 `export`。tsc 由 binder 的 `declareSymbol` 报 TS2300、TS2528，
   /// TypeScript 模式接受。
-  DuplicateExport { name: String },
+  DuplicateExport,
   /// JavaScript：没有 `from` 的 `export { name }` 导出了模块顶层没有声明的名称（ES2026 §16.2.1.1
   /// ExportedBindings）；位置是该名称。tsc 由 checker 报普通诊断（TS2304、TS2661），TypeScript
   /// 模式接受。
-  UndeclaredExport { name: String },
+  UndeclaredExport,
   /// `new` 的 callee 之后紧跟 `?.`，例如 `new a?.b()`（ES2026 §13.3 的文法：OptionalChain 不能
   /// 位于 `new` 的 MemberExpression 中；tsc 的 TS1209）；位置是 `?.`。
   OptionalChainInNewCallee,
@@ -348,10 +351,10 @@ pub enum ParseErrorKind {
   PrivateNameOutsideClass,
   /// JavaScript：外层 class 都没有声明的私有名称（ES2026 §15.7.1、§16.1.1 的
   /// AllPrivateIdentifiersValid）。tsc 由 checker 报普通诊断，TypeScript 模式接受。
-  UndeclaredPrivateName { name: String },
+  UndeclaredPrivateName,
   /// JavaScript：同一个类体中重复的私有名称，同为 static 或同为非 static 的一对 getter、setter
   /// 除外（ES2026 §15.7.1）。tsc 由 binder 的符号表报告，TypeScript 模式接受。
-  DuplicatePrivateName { name: String },
+  DuplicatePrivateName,
   /// `#constructor`（ES2026 §15.7.1；tsc binder 的 `checkPrivateIdentifier`，TS18012）。
   PrivateConstructorName,
   /// JavaScript：严格代码中 `delete` 的操作数是 `object.#name`（ES2026 §13.5.1.1）。tsc 的 TS18011
@@ -385,6 +388,89 @@ impl ParseErrorKind {
       self,
       Self::SourceTooLarge | Self::NestingTooDeep { .. } | Self::Unsupported(_)
     )
+  }
+
+  /// 诊断文案是否带名称：位置是名称所在的 token（重复的 `export default` 是 `export`），
+  /// 名称由 [`ParseError::name`](super::ParseError::name) 取回。
+  #[must_use]
+  pub const fn has_name(&self) -> bool {
+    matches!(
+      self,
+      Self::ReservedWordAsIdentifier
+        | Self::DuplicateParameter
+        | Self::RestrictedBindingIdentifier
+        | Self::RestrictedUpdateIdentifier
+        | Self::RestrictedAssignmentIdentifier
+        | Self::DeleteOfIdentifier
+        | Self::DuplicateLabel
+        | Self::Redeclaration
+        | Self::DuplicateImportAttribute
+        | Self::DuplicateExport
+        | Self::UndeclaredExport
+        | Self::UndeclaredPrivateName
+        | Self::DuplicatePrivateName
+    )
+  }
+
+  /// 写出文案；`name` 是从源码取回的名称，`None` 时省略。不带名称的变体忽略 `name`。
+  #[cold]
+  pub(super) fn fmt_name(self, f: &mut fmt::Formatter<'_>, name: Option<&str>) -> fmt::Result {
+    let Some(name) = name else {
+      return f.write_str(match self {
+        Self::ReservedWordAsIdentifier => "reserved word cannot be used as an identifier",
+        Self::DuplicateParameter => "duplicate parameter name",
+        Self::RestrictedBindingIdentifier => {
+          "'eval' or 'arguments' cannot be a binding name in strict code"
+        }
+        Self::RestrictedUpdateIdentifier => {
+          "'eval' or 'arguments' cannot be updated in strict code"
+        }
+        Self::RestrictedAssignmentIdentifier => {
+          "'eval' or 'arguments' cannot be assigned in strict code"
+        }
+        Self::DeleteOfIdentifier => "'delete' cannot be applied to an identifier in strict code",
+        Self::DuplicateLabel => "label has already been declared",
+        Self::Redeclaration => "identifier has already been declared",
+        Self::DuplicateImportAttribute => "import attribute is specified more than once",
+        Self::DuplicateExport => "duplicate export name",
+        Self::UndeclaredExport => "export is not defined in module",
+        Self::UndeclaredPrivateName => "private name must be declared in an enclosing class",
+        Self::DuplicatePrivateName => "private name has already been declared",
+        other => return fmt::Display::fmt(&other, f),
+      });
+    };
+    match self {
+      Self::ReservedWordAsIdentifier => {
+        write!(f, "reserved word '{name}' cannot be used as an identifier")
+      }
+      Self::DuplicateParameter => write!(f, "duplicate parameter name '{name}'"),
+      Self::RestrictedBindingIdentifier => {
+        write!(f, "'{name}' cannot be a binding name in strict code")
+      }
+      Self::RestrictedUpdateIdentifier => write!(f, "'{name}' cannot be updated in strict code"),
+      Self::RestrictedAssignmentIdentifier => {
+        write!(f, "'{name}' cannot be assigned in strict code")
+      }
+      Self::DeleteOfIdentifier => write!(
+        f,
+        "'delete' cannot be applied to identifier '{name}' in strict code"
+      ),
+      Self::DuplicateLabel => write!(f, "label '{name}' has already been declared"),
+      Self::Redeclaration => write!(f, "identifier '{name}' has already been declared"),
+      Self::DuplicateImportAttribute => {
+        write!(f, "import attribute '{name}' is specified more than once")
+      }
+      Self::DuplicateExport => write!(f, "duplicate export of '{name}'"),
+      Self::UndeclaredExport => write!(f, "export '{name}' is not defined in module"),
+      Self::UndeclaredPrivateName => {
+        write!(
+          f,
+          "private name '#{name}' must be declared in an enclosing class"
+        )
+      }
+      Self::DuplicatePrivateName => write!(f, "private name '#{name}' has already been declared"),
+      other => fmt::Display::fmt(&other, f),
+    }
   }
 }
 
@@ -460,30 +546,21 @@ impl fmt::Display for ParseErrorKind {
       }
       Self::InvalidUpdateTarget => f.write_str("invalid operand for update operator"),
       Self::InvalidAssignmentTarget => f.write_str("invalid left-hand side in assignment"),
-      Self::ReservedWordAsIdentifier { name } => {
-        write!(f, "reserved word '{name}' cannot be used as an identifier")
-      }
-      Self::DuplicateParameter { name } => {
-        write!(f, "duplicate parameter name '{name}'")
-      }
-      Self::RestrictedBindingIdentifier { name } => {
-        write!(f, "'{name}' cannot be a binding name in strict code")
-      }
-      Self::RestrictedUpdateIdentifier { name } => {
-        write!(f, "'{name}' cannot be updated in strict code")
-      }
-      Self::RestrictedAssignmentIdentifier { name } => {
-        write!(f, "'{name}' cannot be assigned in strict code")
-      }
-      Self::DeleteOfIdentifier { name } => {
-        write!(
-          f,
-          "'delete' cannot be applied to identifier '{name}' in strict code"
-        )
-      }
+      Self::ReservedWordAsIdentifier
+      | Self::DuplicateParameter
+      | Self::RestrictedBindingIdentifier
+      | Self::RestrictedUpdateIdentifier
+      | Self::RestrictedAssignmentIdentifier
+      | Self::DeleteOfIdentifier
+      | Self::DuplicateLabel
+      | Self::Redeclaration
+      | Self::DuplicateImportAttribute
+      | Self::DuplicateExport
+      | Self::UndeclaredExport
+      | Self::UndeclaredPrivateName
+      | Self::DuplicatePrivateName => self.fmt_name(f, None),
       Self::BreakOutsideIteration => f.write_str("'break' is only valid inside a loop"),
       Self::ContinueOutsideIteration => f.write_str("'continue' is only valid inside a loop"),
-      Self::DuplicateLabel { name } => write!(f, "label '{name}' has already been declared"),
       Self::UndefinedBreakTarget => f.write_str("'break' must target an enclosing label"),
       Self::UndefinedContinueTarget => {
         f.write_str("'continue' must target the label of an enclosing loop")
@@ -498,7 +575,6 @@ impl fmt::Display for ParseErrorKind {
       Self::DeclarationInStatementPosition => {
         f.write_str("a declaration cannot be the body of a statement")
       }
-      Self::Redeclaration { name } => write!(f, "identifier '{name}' has already been declared"),
       Self::LetInLexicalBinding => {
         f.write_str("'let' cannot be a name in 'let' or 'const' declarations")
       }
@@ -573,19 +649,12 @@ impl fmt::Display for ParseErrorKind {
       Self::ModuleDeclarationNotAtTopLevel => {
         f.write_str("import and export declarations can only be used at the top level of a module")
       }
-      Self::DuplicateImportAttribute { key } => {
-        write!(f, "import attribute '{key}' is specified more than once")
-      }
       Self::IllFormedModuleExportName => {
         f.write_str("a module export name cannot contain a lone surrogate")
       }
       Self::StringLocalExport => f.write_str(
         "a string literal cannot be used as an exported binding without 'from'",
       ),
-      Self::DuplicateExport { name } => write!(f, "duplicate export of '{name}'"),
-      Self::UndeclaredExport { name } => {
-        write!(f, "export '{name}' is not defined in module")
-      }
       Self::OptionalChainInNewCallee => {
         f.write_str("an optional chain cannot follow the callee of a new expression")
       }
@@ -622,12 +691,6 @@ impl fmt::Display for ParseErrorKind {
       }
       Self::PrivateNameOutsideClass => {
         f.write_str("private names are only valid inside class bodies")
-      }
-      Self::UndeclaredPrivateName { name } => {
-        write!(f, "private name '#{name}' must be declared in an enclosing class")
-      }
-      Self::DuplicatePrivateName { name } => {
-        write!(f, "private name '#{name}' has already been declared")
       }
       Self::PrivateConstructorName => f.write_str("'#constructor' is a reserved word"),
       Self::DeletePrivateName => {

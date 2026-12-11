@@ -418,7 +418,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   fn error(&self, kind: ParseErrorKind) -> ParseError {
     ParseError {
       kind,
-      offset: self.state.current_token.span.start as usize,
+      offset: self.state.current_token.span.start,
     }
   }
 
@@ -577,7 +577,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     // `arguments` 引用的放行在出错路径上判断，见 `validate_unescaped_ident`。
     if let Err(kind) = checked {
       arguments_allowed(kind, self.state.context).map_err(|kind| ParseError {
-        offset: token.span.start as usize,
+        offset: token.span.start,
         kind,
       })?;
     }

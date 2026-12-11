@@ -115,22 +115,15 @@ fn bound_names(ast: &Ast<'_, '_>, declaration: NodeId, out: &mut Vec<NodeId>) {
 #[cold]
 pub(super) fn duplicate_export(ast: &Ast<'_, '_>, id: NodeId) -> ParseError {
   ParseError {
-    offset: ast.span(id).start as usize,
-    kind: ParseErrorKind::DuplicateExport {
-      name: match ast.data(id) {
-        NodeData::ExportDefaultDeclaration { .. } => "default".to_owned(),
-        _ => ast.name_or_string_value(id).to_string(),
-      },
-    },
+    offset: ast.span(id).start,
+    kind: ParseErrorKind::DuplicateExport,
   }
 }
 
 #[cold]
 pub(super) fn undeclared_export(ast: &Ast<'_, '_>, local: NodeId) -> ParseError {
   ParseError {
-    offset: ast.span(local).start as usize,
-    kind: ParseErrorKind::UndeclaredExport {
-      name: ast.identifier_name(local).to_owned(),
-    },
+    offset: ast.span(local).start,
+    kind: ParseErrorKind::UndeclaredExport,
   }
 }

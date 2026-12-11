@@ -26,7 +26,7 @@ fn accepts(literals: &[&str]) {
       if let Err(error) = parse(language, literal) {
         panic!(
           "{language:?} rejects {literal}: {:?} @{}",
-          error.kind, error.offset
+          error.kind, error.offset as usize
         );
       }
     }
@@ -41,7 +41,7 @@ fn rejects_in(language: Language, cases: &[(&str, usize, RegExpError)]) {
       panic!("{language:?} accepts {literal}");
     };
     assert_eq!(
-      (actual.offset, &actual.kind),
+      (actual.offset as usize, &actual.kind),
       (offset, &ParseErrorKind::InvalidRegExp(error)),
       "{language:?} {literal}"
     );
@@ -424,7 +424,7 @@ fn accepts_in_javascript(literal: &str) {
   if let Err(error) = parse(Language::JavaScript, literal) {
     panic!(
       "JavaScript rejects {literal}: {:?} @{}",
-      error.kind, error.offset
+      error.kind, error.offset as usize
     );
   }
 }
@@ -435,7 +435,7 @@ fn offsets_are_source_offsets() {
   let arena = Bump::new();
   let error = crate::parse("var re = /a{2,1}/;", &arena).unwrap_err();
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (
       12,
       ParseErrorKind::InvalidRegExp(RegExpError::QuantifierOutOfOrder)

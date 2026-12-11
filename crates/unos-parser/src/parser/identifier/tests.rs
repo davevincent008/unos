@@ -57,9 +57,7 @@ fn contextual_name_rules() {
     for context in [strict, module] {
       assert_eq!(
         validate_name(name, NameRole::Binding, context),
-        Err(ParseErrorKind::RestrictedBindingIdentifier {
-          name: name.to_owned(),
-        })
+        Err(ParseErrorKind::RestrictedBindingIdentifier)
       );
 
       assert!(validate_name(name, NameRole::Reference, context).is_ok());

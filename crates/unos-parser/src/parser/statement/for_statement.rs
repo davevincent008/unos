@@ -1,3 +1,4 @@
+use crate::ast::source_offset;
 use crate::ast::{AssignmentOp, NodeData, NodeId, VariableKind};
 use crate::parser::identifier::Contextual;
 use crate::parser::{
@@ -195,7 +196,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let declarators = self.ast.children(declarations);
     if let [_, second, ..] = declarators {
       return Err(ParseError {
-        offset: self.ast.span(*second).start as usize,
+        offset: self.ast.span(*second).start,
         kind: ParseErrorKind::ForInOfMultipleDeclarations,
       });
     }
@@ -231,7 +232,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let offset = self.ast.span(left).start as usize;
     if starts_with_let {
       return Err(ParseError {
-        offset,
+        offset: source_offset(offset),
         kind: ParseErrorKind::ForOfLeftStartsWithLet,
       });
     }
@@ -241,7 +242,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Ok(());
     }
     Err(ParseError {
-      offset,
+      offset: source_offset(offset),
       kind: ParseErrorKind::ForOfLeftIsAsync,
     })
   }

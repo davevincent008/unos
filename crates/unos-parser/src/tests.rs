@@ -64,6 +64,20 @@ fn parse_js<'src, 'arena>(
   parse_with_options(source, arena, options)
 }
 
+/// 解析 `source` 必须失败，且诊断涉及的名称（[`ParseError::name`]）是 `name`。
+#[track_caller]
+fn assert_error_name(source: &str, options: ParseOptions, name: &str) {
+  let arena = Bump::new();
+  let Err(error) = parse_with_options(source, &arena, options) else {
+    panic!("expected an error for {source:?}");
+  };
+  assert_eq!(
+    error.name(source).as_deref(),
+    Some(name),
+    "{source:?}: {error:?}"
+  );
+}
+
 fn only_var_declarator(ast: &Ast<'_, '_>, statement: NodeId) -> (NodeId, Option<NodeId>) {
   let NodeData::VariableDeclaration {
     kind: VariableKind::Var,

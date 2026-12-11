@@ -40,7 +40,11 @@ fn assert_error(source: &str, options: ParseOptions, needle: &str, kind: ParseEr
   let arena = Bump::new();
   let error = parse_with_options(source, &arena, options).expect_err(source);
   let offset = source.find(needle).expect(needle);
-  assert_eq!((error.offset, error.kind), (offset, kind), "{source:?}");
+  assert_eq!(
+    (error.offset as usize, error.kind),
+    (offset, kind),
+    "{source:?}"
+  );
 }
 
 fn escape(character: char) -> ParseErrorKind {
@@ -81,7 +85,7 @@ fn sloppy_numeric_literal_values() {
   ));
   let error = parse_with_options("var a = 07.5;", &arena, script()).unwrap_err();
   assert!(error.kind.is_syntax_error(), "{error}");
-  assert_eq!(error.offset, "var a = 07".len());
+  assert_eq!(error.offset as usize, "var a = 07".len());
 }
 
 #[test]

@@ -85,7 +85,7 @@ fn assert_unsupported(
     "valid input {source:?} reported as a syntax error: {error}"
   );
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (offset, ParseErrorKind::Unsupported(syntax)),
     "{source:?} with {options:?}"
   );
@@ -295,7 +295,7 @@ fn call_targets_follow_the_web_compat_rule() {
     for options in [script, strict] {
       let error = parse_error(source, options);
       assert_eq!(
-        (error.offset, error.kind),
+        (error.offset as usize, error.kind),
         (0, ParseErrorKind::InvalidAssignmentTarget),
         "{source:?}"
       );
@@ -321,15 +321,11 @@ fn strict_javascript_cannot_assign_eval_or_arguments() {
     assert_parses(source, script);
     let error = parse_error(source, strict);
     assert_eq!(
-      (error.offset, error.kind),
-      (
-        offset,
-        ParseErrorKind::RestrictedAssignmentIdentifier {
-          name: name.to_owned()
-        }
-      ),
+      (error.offset as usize, error.kind),
+      (offset, ParseErrorKind::RestrictedAssignmentIdentifier),
       "{source:?}"
     );
+    assert_eq!(error.name(source).as_deref(), Some(name), "{source:?}");
   }
   assert_parses("eval.x = 1; arguments[0] = 1; evil = 1;", strict);
 }
@@ -357,15 +353,11 @@ fn typescript_reports_only_grammar_diagnostics_for_targets() {
   ] {
     let error = parse_error(source, typescript);
     assert_eq!(
-      (error.offset, error.kind),
-      (
-        offset,
-        ParseErrorKind::RestrictedAssignmentIdentifier {
-          name: name.to_owned()
-        }
-      ),
+      (error.offset as usize, error.kind),
+      (offset, ParseErrorKind::RestrictedAssignmentIdentifier),
       "{source:?}"
     );
+    assert_eq!(error.name(source).as_deref(), Some(name), "{source:?}");
   }
 }
 
@@ -442,7 +434,7 @@ fn reports_missing_operands_and_colons() {
     for (source, offset) in [("a, ;", 3), ("(a, , b);", 4), ("a[b, ];", 5)] {
       let error = parse_error(source, options(language));
       assert_eq!(
-        (error.offset, error.kind),
+        (error.offset as usize, error.kind),
         (offset, ParseErrorKind::ExpectedExpression),
         "{source:?}"
       );

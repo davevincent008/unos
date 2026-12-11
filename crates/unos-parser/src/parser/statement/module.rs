@@ -207,7 +207,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       && !self.is_ts()
     {
       return Err(ParseError {
-        offset: self.ast.span(name).start as usize,
+        offset: self.ast.span(name).start,
         kind: ParseErrorKind::IllFormedModuleExportName,
       });
     }
@@ -297,10 +297,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[cold]
   fn duplicate_import_attribute(&self, key: NodeId) -> ParseError {
     ParseError {
-      offset: self.ast.span(key).start as usize,
-      kind: ParseErrorKind::DuplicateImportAttribute {
-        key: self.ast.name_or_string_value(key).to_string(),
-      },
+      offset: self.ast.span(key).start,
+      kind: ParseErrorKind::DuplicateImportAttribute,
     }
   }
 

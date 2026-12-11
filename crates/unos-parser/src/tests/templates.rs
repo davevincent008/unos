@@ -213,7 +213,7 @@ fn untagged_templates_reject_not_escape_sequences() {
     parse_both(&source, |_, ast| {
       let error = ast.unwrap_err();
       assert_eq!(
-        (error.offset, &error.kind),
+        (error.offset as usize, &error.kind),
         (backslash, &kind),
         "{template:?}"
       );
@@ -361,7 +361,7 @@ fn lone_surrogates_before_not_escape_sequences() {
   parse_both(source, |language, ast| {
     let error = ast.unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (
         source.find(r"\1").unwrap(),
         ParseErrorKind::DigitEscapeInTemplate { character: '1' }
@@ -391,7 +391,7 @@ fn substitutions_need_a_closing_brace() {
     parse_both(source, |_, ast| {
       let error = ast.unwrap_err();
       assert_eq!(
-        (error.offset, error.kind),
+        (error.offset as usize, error.kind),
         (
           offset,
           ParseErrorKind::UnexpectedToken {
@@ -407,7 +407,7 @@ fn substitutions_need_a_closing_brace() {
   parse_both("var a = `${}`;", |_, ast| {
     let error = ast.unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (11, ParseErrorKind::ExpectedExpression)
     );
   });
@@ -415,7 +415,7 @@ fn substitutions_need_a_closing_brace() {
   parse_both("var a = `${b}", |_, ast| {
     let error = ast.unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (12, ParseErrorKind::UnterminatedTemplate)
     );
   });
@@ -472,7 +472,7 @@ fn typescript_type_arguments_before_templates_are_pending() {
   for source in ["var a = f<T>`x`;", "var a = f<T>`x${y}`;"] {
     let error = parse_with_options(source, &arena, options(Language::TypeScript)).unwrap_err();
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (
         9,
         ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments)

@@ -42,22 +42,18 @@ fn assert_rejects(source: &str, needle: &str, kind: ParseErrorKind, options: Par
     panic!("expected an error for {source:?} with {options:?}");
   };
   assert_eq!(
-    (error.offset, error.kind),
+    (error.offset as usize, error.kind),
     (at_last(source, needle), kind),
     "{source:?} with {options:?}"
   );
 }
 
-fn undeclared(name: &str) -> ParseErrorKind {
-  ParseErrorKind::UndeclaredPrivateName {
-    name: name.to_owned(),
-  }
+fn undeclared(_: &str) -> ParseErrorKind {
+  ParseErrorKind::UndeclaredPrivateName
 }
 
-fn duplicate(name: &str) -> ParseErrorKind {
-  ParseErrorKind::DuplicatePrivateName {
-    name: name.to_owned(),
-  }
+fn duplicate(_: &str) -> ParseErrorKind {
+  ParseErrorKind::DuplicatePrivateName
 }
 
 #[test]

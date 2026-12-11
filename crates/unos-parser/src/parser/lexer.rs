@@ -6,6 +6,7 @@ use super::string_literal::read_string_escape;
 use super::token_kind::TokenKind;
 use super::{ParseError, ParseErrorKind, UnsupportedSyntax};
 use crate::ast::Span;
+use crate::ast::source_offset;
 use crate::parser::identifier::can_start_identifier;
 
 /// 可以开始 ASCII 标识符的字节（`A-Za-z$_`），用作 `match` 模式。
@@ -85,7 +86,10 @@ pub(super) enum Rescan {
 /// 数字字面量的诊断，与热循环分开
 #[cold]
 fn number_error(offset: usize, kind: ParseErrorKind) -> ParseError {
-  ParseError { offset, kind }
+  ParseError {
+    offset: source_offset(offset),
+    kind,
+  }
 }
 
 fn is_unicode_whitespace(ch: char) -> bool {
@@ -184,7 +188,7 @@ impl<'src> Lexer<'src> {
 
   fn err(&self, kind: ParseErrorKind) -> ParseError {
     ParseError {
-      offset: self.cursor,
+      offset: source_offset(self.cursor),
       kind,
     }
   }
@@ -288,7 +292,7 @@ impl<'src> Lexer<'src> {
     }
 
     Err(ParseError {
-      offset: start,
+      offset: source_offset(start),
       kind: ParseErrorKind::UnterminatedBlockComment,
     })
   }
@@ -337,7 +341,7 @@ impl<'src> Lexer<'src> {
     };
     if !starts_name {
       return Err(ParseError {
-        offset: start,
+        offset: source_offset(start),
         kind: ParseErrorKind::InvalidCharacter { character: '#' },
       });
     }
@@ -364,7 +368,7 @@ impl<'src> Lexer<'src> {
 
         if !valid {
           return Err(ParseError {
-            offset: position,
+            offset: source_offset(position),
             kind: if first {
               ParseErrorKind::InvalidIdentifierStart { character: decoded }
             } else {
@@ -629,7 +633,7 @@ impl<'src> Lexer<'src> {
       }
     }
     Err(ParseError {
-      offset: start,
+      offset: source_offset(start),
       kind: ParseErrorKind::UnterminatedTemplate,
     })
   }
@@ -644,7 +648,7 @@ impl<'src> Lexer<'src> {
   fn scan_regexp(&mut self, start: usize) -> Result<(), ParseError> {
     let bytes = self.source.as_bytes();
     let unterminated = || ParseError {
-      offset: start,
+      offset: source_offset(start),
       kind: ParseErrorKind::UnterminatedRegExp,
     };
     let ends_line = |at: usize| match bytes.get(at) {
@@ -706,7 +710,7 @@ impl<'src> Lexer<'src> {
       return Ok(NonAscii::Whitespace);
     }
     Err(ParseError {
-      offset: start,
+      offset: source_offset(start),
       kind: ParseErrorKind::InvalidCharacter { character: ch },
     })
   }
@@ -945,7 +949,7 @@ impl<'src> Lexer<'src> {
         _ => {
           let ch = char::from(byte);
           return Err(ParseError {
-            offset: start,
+            offset: source_offset(start),
             kind: if starts_unsupported_token(ch) {
               ParseErrorKind::Unsupported(UnsupportedSyntax::Character(ch))
             } else {

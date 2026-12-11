@@ -175,7 +175,7 @@ fn reports_numeric_errors_at_the_relevant_byte() {
     };
 
     assert_eq!(
-      error.offset,
+      error.offset as usize,
       RETURN_PREFIX.len() + relative_offset,
       "{tail:?}"
     );
@@ -318,7 +318,7 @@ fn reports_other_numeric_literal_errors() {
       };
       assert!(error.kind.is_syntax_error(), "{tail:?}");
       assert_eq!(
-        (error.offset, &error.kind),
+        (error.offset as usize, &error.kind),
         (RETURN_PREFIX.len() + relative_offset, &expected_kind),
         "{tail:?}"
       );
@@ -411,7 +411,7 @@ fn bigint_property_assignment_names_in_typescript() {
       .unwrap_or_else(|| panic!("{source:?} should be rejected in TS"));
     assert!(error.kind.is_syntax_error(), "{source:?}");
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (
         source.find(key).unwrap(),
         ParseErrorKind::BigIntPropertyName
@@ -442,7 +442,7 @@ fn reports_invalid_bigint_literals() {
         panic!("expected an error for {tail:?}");
       };
       assert_eq!(
-        (error.offset, &error.kind),
+        (error.offset as usize, &error.kind),
         (
           RETURN_PREFIX.len() + relative_offset,
           &ParseErrorKind::IdentifierStartAfterNumericLiteral

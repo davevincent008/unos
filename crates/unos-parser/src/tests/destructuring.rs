@@ -166,10 +166,7 @@ fn assignment_pattern_early_errors_in_javascript() {
   ] {
     let error = parse_error(source, module(Language::JavaScript));
     assert!(
-      matches!(
-        error.kind,
-        ParseErrorKind::RestrictedAssignmentIdentifier { .. }
-      ),
+      matches!(error.kind, ParseErrorKind::RestrictedAssignmentIdentifier),
       "{source:?}: {error:?}"
     );
   }
@@ -375,7 +372,7 @@ fn binding_pattern_errors() {
   let source = "var { eval } = a;";
   assert!(matches!(
     parse_error(source, module(Language::JavaScript)).kind,
-    ParseErrorKind::RestrictedBindingIdentifier { .. }
+    ParseErrorKind::RestrictedBindingIdentifier
   ));
 }
 
@@ -394,11 +391,10 @@ fn binding_pattern_names_are_declared() {
     assert_syntax_error(
       source,
       last(source, needle),
-      ParseErrorKind::Redeclaration {
-        name: name.to_owned(),
-      },
+      ParseErrorKind::Redeclaration,
       javascript,
     );
+    super::assert_error_name(source, javascript, name);
   }
   let source = "let [let] = a;";
   assert_syntax_error(
@@ -451,9 +447,7 @@ fn catch_parameter_patterns() {
     assert_syntax_error(
       source,
       last(source, "a"),
-      ParseErrorKind::Redeclaration {
-        name: "a".to_owned(),
-      },
+      ParseErrorKind::Redeclaration,
       options(language),
     );
   }
@@ -465,9 +459,7 @@ fn catch_parameter_patterns() {
     assert_syntax_error(
       source,
       last(source, needle),
-      ParseErrorKind::Redeclaration {
-        name: "a".to_owned(),
-      },
+      ParseErrorKind::Redeclaration,
       javascript,
     );
   }
@@ -535,13 +527,7 @@ fn non_simple_parameter_lists() {
     "function f({ a, b: a }) {}",
   ] {
     let error = parse_error(source, javascript);
-    assert_eq!(
-      error.kind,
-      ParseErrorKind::DuplicateParameter {
-        name: "a".to_owned(),
-      },
-      "{source:?}"
-    );
+    assert_eq!(error.kind, ParseErrorKind::DuplicateParameter, "{source:?}");
   }
   // 简单参数列表在非严格代码中可以重名
   assert_parses("function f(a, a) {}", javascript);
@@ -550,9 +536,7 @@ fn non_simple_parameter_lists() {
   assert_syntax_error(
     source,
     last(source, "a"),
-    ParseErrorKind::Redeclaration {
-      name: "a".to_owned(),
-    },
+    ParseErrorKind::Redeclaration,
     javascript,
   );
   for language in BOTH {
@@ -685,13 +669,7 @@ fn arrow_parameter_pattern_errors() {
     "x = (a, ...a) => 1;",
   ] {
     let error = parse_error(source, options(Language::JavaScript));
-    assert_eq!(
-      error.kind,
-      ParseErrorKind::DuplicateParameter {
-        name: "a".to_owned(),
-      },
-      "{source:?}"
-    );
+    assert_eq!(error.kind, ParseErrorKind::DuplicateParameter, "{source:?}");
   }
   // async 箭头的参数在 `[+Await]` 中
   let source = "x = async ({ await }) => 1;";
@@ -717,7 +695,7 @@ fn typescript_annotated_pattern_parameters_are_pending() {
   ] {
     let error = parse_error(source, typescript);
     assert_eq!(
-      (error.offset, error.kind),
+      (error.offset as usize, error.kind),
       (
         at(source, needle),
         ParseErrorKind::Unsupported(crate::UnsupportedSyntax::TypeAnnotation)

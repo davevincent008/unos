@@ -24,7 +24,7 @@
 ### 2.2 解析核心（也是 TypeScript 的前置）
 
 - [ ] 回溯检查点：以纯标量水位线 O(1) 回滚 lexer、当前 token、`node_data`、`node_spans`、extras、字符串池、`Scratch` 中的各栈、上下文、深度；限定回溯范围并禁止失败路径堆分配；配套深层嵌套反退化测试。泛型箭头、泛型调用、类型断言与 JSX 的歧义都依赖它
-- [ ] `ParseError` 体积：现为 40 字节（`ParseErrorKind` 含 `String`），每层 `Result<NodeId, ParseError>` 都经内存返回。原型把 `kind` 改为 `Box` 后解析 Ir −0.42%，但每个错误都要堆分配，与“失败路径禁止堆分配”冲突；随回溯检查点一起改为不含 `String` 的小型 `Copy` 诊断（名称按 offset 惰性取回）
+- [x] `ParseError` 体积：由 40 字节降到 16 字节且为 `Copy`（`offset` 改为 `u32`，13 种带名称的诊断不再保存 `String`，名称由 `ParseError::name(source)` 按偏移重新扫描惰性取回），`Result<NodeId, ParseError>` 也是 16 字节；失败路径不再堆分配，解析 Ir −0.39%
 - [ ] AST 布局：`FunctionDeclaration` 载荷已用满 `NodeData` 的 24 字节（async、generator 已打包进 `FunctionFlags`）；类型参数、返回类型需改用子节点或 extras，布尔修饰符（`readonly`、`declare`、`abstract`、`override` 等）追加到位标志（class 成员沿用 `ClassElementFlags`），保持 `size_of::<NodeData>() <= 24` 与 wire 6 个 payload 字限制；更多节点支持可选子节点（`Option<NodeId>` 已借 `NonZeroU32` 压缩为 4 字节）
 - [ ] 由 `nodes!` 节点清单生成子节点遍历，`semantic/walk.rs` 只保留角色与作用域逻辑，避免每加一种语法都要同时修改 parser、walk 和 model
 - [ ] 嵌套深度覆盖函数与箭头函数（块、语句、数组、对象、绑定模式、类与模板替换已计入；类型与 JSX 随后续阶段计入）

@@ -149,7 +149,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     if body_kind == BodyKind::NonSimpleFunctionBody {
       return Err(ParseError {
-        offset: span.start as usize,
+        offset: span.start,
         kind: ParseErrorKind::UseStrictWithNonSimpleParameters,
       });
     }
@@ -497,7 +497,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if declaration {
       // 指向关键字本身，而不是它之后的 token。
       ParseError {
-        offset: self.ast.span(expression).start as usize,
+        offset: self.ast.span(expression).start,
         ..self.unsupported_statement()
       }
     } else {
@@ -630,7 +630,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let keyword = self.expect(TokenKind::Throw)?;
     if self.state.current_token.line_break_before {
       return Err(ParseError {
-        offset: keyword.end as usize,
+        offset: keyword.end,
         kind: ParseErrorKind::LineBreakAfterThrow,
       });
     }
@@ -691,7 +691,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     };
     if !valid {
       return Err(ParseError {
-        offset: keyword.span.start as usize,
+        offset: keyword.span.start,
         kind: match (is_break, label.is_some()) {
           (true, false) => ParseErrorKind::BreakOutsideIteration,
           (false, false) => ParseErrorKind::ContinueOutsideIteration,

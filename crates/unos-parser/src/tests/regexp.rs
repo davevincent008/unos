@@ -172,14 +172,18 @@ fn rejects_invalid_flags() {
     let offset = source.rfind(flag).unwrap();
     parse_both(source, |ast| {
       let error = ast.unwrap_err();
-      assert_eq!((error.offset, &error.kind), (offset, &kind), "{source:?}");
+      assert_eq!(
+        (error.offset as usize, &error.kind),
+        (offset, &kind),
+        "{source:?}"
+      );
       assert!(error.kind.is_syntax_error());
     });
   }
   // IdentifierPartChar has no escapes: `\u{67}` after the flags is a separate identifier token.
   parse_both(r"var a = /x/\u{67};", |ast| {
     let error = ast.unwrap_err();
-    assert_eq!(error.offset, 11);
+    assert_eq!(error.offset as usize, 11);
   });
 }
 
@@ -195,7 +199,7 @@ fn rejects_unterminated_regular_expressions() {
     parse_both(source, |ast| {
       let error = ast.unwrap_err();
       assert_eq!(
-        (error.offset, error.kind),
+        (error.offset as usize, error.kind),
         (8, ParseErrorKind::UnterminatedRegExp),
         "{source:?}"
       );
