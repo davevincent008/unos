@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 源码和 arena 必须在 AST 使用期间保持有效。`Ast::node_count()` 返回节点总数；即使源码为空，解析结果也包含一个 `Program` 根节点。目前两个包都禁止发布到 crates.io。
 
-`parse` 和 `ParseOptions::default()` 默认选择 TypeScript 模式和 Script 目标符号。若需使用 JavaScript 模式，将 `ParseOptions::language` 设为 `Language::JavaScript`，再调用 `parse_with_options`；将 `ParseOptions::source_type` 设为 `SourceType::Module` 可按 Module 代码解析。
+`parse` 和 `ParseOptions::default()` 默认选择 TypeScript 模式和 Script 目标符号。`ParseOptions` 以后会增加字段，请从 `Default` 开始用 `with_*` 方法设置：向 `parse_with_options` 传入 `ParseOptions::default().with_language(Language::JavaScript)` 使用 JavaScript 模式，再加 `.with_source_type(SourceType::Module)` 按 Module 代码解析。
 
 ### 解析与语义分析
 
@@ -46,6 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | 入口 | 结果 |
 |---|---|
 | `parse`、`parse_with_options` | 在解析过程中完成现有检查，包括 JS 声明冲突，返回 AST 或首个诊断 |
+| `syntax::parse_checked` | 诊断与一遍检查相同，但返回 `Parsed`，可直接交给 `semantic::analyze` 建模而无须再次检查 |
 | `semantic::check(&parsed)` | 返回首个延后的作用域诊断及其 UTF-8 字节偏移 |
 | `semantic::analyze(&parsed, AnalyzeOptions::default().with_check(check))` | 生成文件内作用域和名称绑定模型。启用检查后，同一次 AST 遍历也会报告延后的诊断 |
 
@@ -134,7 +135,7 @@ TypeScript 模式下，操作数之后的 `<`、`<<` 可能开始类型实参，
 
 Lexer 会将相邻的 `++`、`--` 识别为完整 token。加上空格后，`+ +2` 和 `- -2` 都使用两个一元运算符。Lexer 同样按最长匹配识别其他运算符。`?.` 只在后面不是十进制数字时才是可选链 token，`a?.5:1` 是条件表达式。出现在表达式操作数之后的 `=>` 报告为未支持的运算符。Lexer 与 tsc 的 scanner 一样，总是把 `>` 扫描成单个 token；在运算符位置，parser 把它与紧随其后的 `>`、`=` 重新扫描成 `>=`、`>>`、`>>>`、`>>=` 或 `>>>=`，因此 `a > = b` 是语法错误。表达式开头的 `/` 和 `/=` 由 parser 重新扫描成正则字面量（如 `/=/`），模板替换之后的 `}` 重新扫描成模板续段；前瞻从不重新扫描，遇到这些 token 时保守地停下。
 
-表达式和嵌套语句默认最多嵌套 `DEFAULT_MAX_NESTING_DEPTH`（256）层。最外层表达式算一层，每个括号分组、前置一元或更新运算符的操作数、`**` 的右操作数、计算成员的索引、每个调用实参、每个 `new` 的 callee 和每个模板替换再各加一层；每个块语句、`if`、`while`、`do` 语句以及每个标签也加一层，其中的表达式和语句在这一层上继续累计。后置更新表达式和成员访问、调用链沿用操作数所在的层数。更深的输入返回 `NestingTooDeep`，不会耗尽调用栈；设置 `ParseOptions::max_nesting_depth` 后传给 `parse_with_options` 可调整上限。左结合运算的长链（如 `1 + 2 + 3 + …`）不累计层数，所以 AST 深度不受这个上限约束：长链会形成同样深的左子树，因此调试打印另设 `DEFAULT_TREE_DEPTH`（256）层上限，更深的子树打印为 `…`；Rust 端用 `ast.tree().max_depth(n)`、JavaScript 端用 `node js/read.mjs --max-depth N` 调整层数。调高任何一项上限都需要相应更大的调用栈。
+表达式和嵌套语句默认最多嵌套 `DEFAULT_MAX_NESTING_DEPTH`（256）层。最外层表达式算一层，每个括号分组、前置一元或更新运算符的操作数、`**` 的右操作数、计算成员的索引、每个调用实参、每个 `new` 的 callee 和每个模板替换再各加一层；每个块语句、`if`、`while`、`do` 语句以及每个标签也加一层，其中的表达式和语句在这一层上继续累计。后置更新表达式和成员访问、调用链沿用操作数所在的层数。更深的输入返回 `NestingTooDeep`，不会耗尽调用栈；用 `ParseOptions::with_max_nesting_depth` 设置后传给 `parse_with_options` 可调整上限。左结合运算的长链（如 `1 + 2 + 3 + …`）不累计层数，所以 AST 深度不受这个上限约束：长链会形成同样深的左子树，因此调试打印另设 `DEFAULT_TREE_DEPTH`（256）层上限，更深的子树打印为 `…`；Rust 端用 `ast.tree().max_depth(n)`、JavaScript 端用 `node js/read.mjs --max-depth N` 调整层数。调高任何一项上限都需要相应更大的调用栈。
 
 空白与注释保留原始源码的字节位置。LF、CR、LS、PS 均作为行终止符；CRLF 一次消费，但源码范围仍占两个字节。块注释中的换行会计入下一枚 token 的换行标志，包括 EOF。块注释不嵌套。Hashbang 只允许出现在字节位置 0，前方不能有 BOM 或空白。JavaScript Script 中，`<!--` 在任意位置开始单行注释；`-->` 与前方换行或源码起点之间只隔着空白和不含换行的块注释时也开始单行注释（ES2026 Annex B.1.1），其他位置的 `-->` 是 `--` 后接 `>`。Module 代码与 TypeScript（同 tsc）都不识别这两种形式。
 

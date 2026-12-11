@@ -60,6 +60,12 @@ fn independent_checks_match_first_scope_error_and_offset() {
       for src in cases {
         let arena = Bump::new();
         let full = parse_with_options(src, &arena, options);
+        let checked_once = syntax::parse_checked(src, &arena, options);
+        assert_eq!(
+          checked_once.as_ref().err(),
+          full.as_ref().err(),
+          "{language:?} {source_type:?} {src}"
+        );
         let phases = syntax::parse(src, &arena, options);
         match phases {
           Ok(tree) => {
@@ -97,6 +103,58 @@ fn independent_checks_match_first_scope_error_and_offset() {
     syntax::parse(src, &arena, js()).unwrap_err().kind,
     crate::ParseErrorKind::ReturnOutsideFunction
   );
+}
+
+#[test]
+fn parse_checked_builds_the_same_model_as_separate_phases() {
+  let cases = [
+    "x; let x; { x; let x; obj.x; obj[x]; ({x}); } x;",
+    "function f(a, {b}) { var c = a + b; return () => c; } f(1, {b: 2});",
+    "try {} catch ({x}) { x; } class C { m() { C; } }",
+    "import a from 'm'; export let b = a;",
+  ];
+  for language in [Language::JavaScript, Language::TypeScript] {
+    for source_type in [SourceType::Script, SourceType::Module] {
+      let options = ParseOptions::default()
+        .with_language(language)
+        .with_source_type(source_type);
+      for src in cases {
+        let arena = Bump::new();
+        let full = parse_with_options(src, &arena, options);
+        let once = syntax::parse_checked(src, &arena, options);
+        assert_eq!(once.as_ref().err(), full.as_ref().err(), "{src}");
+        let (Ok(once), Ok(full)) = (once, full) else {
+          continue;
+        };
+        assert_eq!(
+          once.ast().to_wire_bytes().unwrap(),
+          full.to_wire_bytes().unwrap()
+        );
+        let phases = syntax::parse(src, &arena, options).unwrap();
+        let model = semantic::analyze(&once, AnalyzeOptions::default()).unwrap();
+        let expected = semantic::analyze(&phases, AnalyzeOptions { check: true }).unwrap();
+        assert_eq!(
+          format!("{model:?}"),
+          format!("{expected:?}"),
+          "{language:?} {source_type:?} {src}"
+        );
+      }
+    }
+  }
+}
+
+#[test]
+fn parse_options_builders_set_each_field() {
+  let options = ParseOptions::default()
+    .with_max_nesting_depth(7)
+    .with_language(Language::JavaScript)
+    .with_source_type(SourceType::Module);
+  let expected = ParseOptions {
+    max_nesting_depth: 7,
+    language: Language::JavaScript,
+    source_type: SourceType::Module,
+  };
+  assert_eq!(options, expected);
 }
 
 #[test]

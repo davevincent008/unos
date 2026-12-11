@@ -1,9 +1,11 @@
 //! A JavaScript and TypeScript parser with an arena-backed flat AST.
 //!
 //! [`parse`] uses TypeScript mode by default, including support for top-level
-//! interfaces with primitive property types. To use JavaScript mode, set
-//! [`ParseOptions::language`] to [`Language::JavaScript`] and call [`parse_with_options`];
-//! set [`ParseOptions::source_type`] to [`SourceType::Module`] for Module code.
+//! interfaces with primitive property types. To use JavaScript mode, pass
+//! `ParseOptions::default().with_language(Language::JavaScript)` to [`parse_with_options`];
+//! use [`ParseOptions::with_source_type`] with [`SourceType::Module`] for Module code.
+//! [`syntax::parse_checked`] runs the same one-pass check and returns [`syntax::Parsed`], which
+//! [`semantic::analyze`] accepts.
 //! Valid syntax outside the supported subset reports [`ParseErrorKind::Unsupported`]; see
 //! [`ParseErrorKind::is_syntax_error`].
 //! The source and the arena must both outlive the AST.

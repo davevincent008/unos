@@ -11,18 +11,10 @@ pub struct Workload {
 }
 
 pub fn build_workloads() -> Vec<Workload> {
-  let javascript = ParseOptions {
-    language: Language::JavaScript,
-    ..ParseOptions::default()
-  };
-  let typescript = ParseOptions {
-    language: Language::TypeScript,
-    ..ParseOptions::default()
-  };
-  let module = ParseOptions {
-    source_type: SourceType::Module,
-    ..javascript
-  };
+  let javascript = ParseOptions::default().with_language(Language::JavaScript);
+  let typescript = ParseOptions::default().with_language(Language::TypeScript);
+  let module = javascript.with_source_type(SourceType::Module);
+  let typescript_module = typescript.with_source_type(SourceType::Module);
   let arithmetic = "var a = b + c * d;\n".repeat(20_000);
   // 不写分号，每条语句靠换行或 `}` 前的自动分号插入结束；与对应的有分号输入对照。
   let arithmetic_asi = "var a = b + c * d\n".repeat(20_000);
@@ -489,10 +481,7 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "await-ts",
       source: awaits,
-      options: ParseOptions {
-        source_type: SourceType::Module,
-        ..typescript
-      },
+      options: typescript_module,
     },
     Workload {
       name: "imports-mjs",
@@ -502,10 +491,7 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "imports-ts",
       source: imports,
-      options: ParseOptions {
-        source_type: SourceType::Module,
-        ..typescript
-      },
+      options: typescript_module,
     },
     Workload {
       name: "exports-mjs",
@@ -515,10 +501,7 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "exports-ts",
       source: exports,
-      options: ParseOptions {
-        source_type: SourceType::Module,
-        ..typescript
-      },
+      options: typescript_module,
     },
   ]
 }

@@ -438,11 +438,9 @@ fn run_mode(source: &str, mode: Mode, negative: bool, pipeline: Pipeline, arena:
     }
     Mode::Module => (source, SourceType::Module),
   };
-  let options = ParseOptions {
-    language: Language::JavaScript,
-    source_type,
-    ..ParseOptions::default()
-  };
+  let options = ParseOptions::default()
+    .with_language(Language::JavaScript)
+    .with_source_type(source_type);
   let result = panic::catch_unwind(AssertUnwindSafe(|| pipeline.parse(text, arena, options)));
   match result {
     Err(payload) => Outcome::Panic(panic_message(payload.as_ref())),

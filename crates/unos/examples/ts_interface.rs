@@ -4,10 +4,7 @@ use unos_parser::{Language, ParseError, ParseOptions, parse_with_options};
 fn main() -> Result<(), ParseError> {
   let source = "interface Person { name: string }";
   let arena = Bump::new();
-  let options = ParseOptions {
-    language: Language::TypeScript,
-    ..ParseOptions::default()
-  };
+  let options = ParseOptions::default().with_language(Language::TypeScript);
   let ast = parse_with_options(source, &arena, options)?;
   println!("{source}\n{:#?}", ast.tree());
   Ok(())

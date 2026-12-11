@@ -63,7 +63,20 @@ pub enum SourceType {
 }
 
 /// 解析配置；[`Default`] 给出 [`parse`] 使用的默认值。
+///
+/// 以后会增加字段（例如提案开关），crate 外从 [`Default`] 开始用 `with_*` 方法设置。
+///
+/// ```
+/// use unos_parser::{Language, ParseOptions, SourceType};
+///
+/// let options = ParseOptions::default()
+///   .with_language(Language::JavaScript)
+///   .with_source_type(SourceType::Module);
+/// assert_eq!(options.language, Language::JavaScript);
+/// assert_eq!(options.source_type, SourceType::Module);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ParseOptions {
   /// 表达式和嵌套语句最多嵌套的层数，默认 [`DEFAULT_MAX_NESTING_DEPTH`]；绝大多数调用方无须设置。
   ///
@@ -89,6 +102,29 @@ impl Default for ParseOptions {
       language: Language::default(),
       source_type: SourceType::default(),
     }
+  }
+}
+
+impl ParseOptions {
+  /// 设置 [`Self::max_nesting_depth`]。
+  #[must_use]
+  pub const fn with_max_nesting_depth(mut self, max_nesting_depth: u32) -> Self {
+    self.max_nesting_depth = max_nesting_depth;
+    self
+  }
+
+  /// 设置 [`Self::language`]。
+  #[must_use]
+  pub const fn with_language(mut self, language: Language) -> Self {
+    self.language = language;
+    self
+  }
+
+  /// 设置 [`Self::source_type`]。
+  #[must_use]
+  pub const fn with_source_type(mut self, source_type: SourceType) -> Self {
+    self.source_type = source_type;
+    self
   }
 }
 
@@ -119,27 +155,21 @@ pub fn parse<'src, 'arena>(
 /// use unos_parser::{parse_with_options, ParseErrorKind, ParseOptions};
 ///
 /// let arena = Bump::new();
-/// let options = ParseOptions {
-///   max_nesting_depth: 2,
-///   ..ParseOptions::default()
-/// };
+/// let options = ParseOptions::default().with_max_nesting_depth(2);
 /// // 最外层表达式计一层，括号再加一层
 /// assert!(parse_with_options("var x = (1);", &arena, options).is_ok());
 /// let error = parse_with_options("var x = ((1));", &arena, options).unwrap_err();
 /// assert_eq!(error.kind, ParseErrorKind::NestingTooDeep { limit: 2 });
 /// ```
 ///
-/// 将 [`ParseOptions::language`] 设为 [`Language::JavaScript`] 可选择 JavaScript 模式。
+/// 用 [`ParseOptions::with_language`] 设为 [`Language::JavaScript`] 可选择 JavaScript 模式。
 ///
 /// ```
 /// use bumpalo::Bump;
 /// use unos_parser::{parse_with_options, Language, ParseOptions};
 ///
 /// let arena = Bump::new();
-/// let options = ParseOptions {
-///   language: Language::JavaScript,
-///   ..ParseOptions::default()
-/// };
+/// let options = ParseOptions::default().with_language(Language::JavaScript);
 /// assert!(parse_with_options("interface Person { name: string }", &arena, options).is_err());
 /// ```
 pub fn parse_with_options<'src, 'arena>(

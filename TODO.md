@@ -28,7 +28,7 @@
 - [ ] 由 `nodes!` 节点清单生成子节点遍历，`semantic/walk.rs` 只保留角色与作用域逻辑，避免每加一种语法都要同时修改 parser、walk 和 model
 - [ ] 嵌套深度覆盖函数与箭头函数（块、语句、数组、对象、绑定模式、类与模板替换已计入；类型与 JSX 随后续阶段计入）
 - [ ] 惰性诊断位置换算：非热路径按需将 UTF-8 字节偏移换算为行列号与 UTF-16 偏移
-- [ ] API：`ParseOptions` 字段公开且未标 `#[non_exhaustive]`，增加选项会破坏 crate 外的结构体字面量；与 `semantic::AnalyzeOptions` 一样改为 `Default` 加 `with_*`（阶段三的提案开关依赖它）。另外，从 `parse_with_options` 取得 `Ast` 的调用方无法建立模型，提供返回 `syntax::Parsed` 的一遍检查入口
+- [x] API：`ParseOptions` 字段公开且未标 `#[non_exhaustive]`，增加选项会破坏 crate 外的结构体字面量；与 `semantic::AnalyzeOptions` 一样改为 `Default` 加 `with_*`（阶段三的提案开关依赖它）。另外，从 `parse_with_options` 取得 `Ast` 的调用方无法建立模型，提供返回 `syntax::Parsed` 的一遍检查入口
 
 ### 2.3 性能
 
