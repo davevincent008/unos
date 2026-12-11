@@ -157,7 +157,7 @@ ES2026 之后的提案语法与其余 TypeScript 语法待支持。语句开头�
 
 ## Parser 和 AST 布局
 
-Lexer 按字节偏移扫描 UTF-8 源码，按需提供 token。Parser 只保留当前 token，不预先收集完整 token 数组。解析接口返回 `Result<Ast, ParseError>`，诊断包含结构化错误类型和 `u32` 字节偏移，体积固定为 16 字节且是 `Copy`，构造时不做堆分配。涉及名称的诊断（重复声明、保留字等）不保存名称：`ParseError::name(source)` 从诊断位置重新扫描取回解码后的名称，`display_with(source)` 给出带名称的完整文案，`Display` 本身省略名称。`ParseErrorKind::is_syntax_error()` 区分确定的语法错误与实现上限、`Unsupported(..)`：当前子集之外的合法语法报告 `Unsupported`，表示解析器尚未判断输入是否合法。统计一致性测试时，这类拒绝不能计为正确拒绝。
+Lexer 按字节偏移扫描 UTF-8 源码，按需提供 token。Parser 只保留当前 token，不预先收集完整 token 数组。需要试探回溯的歧义使用标量水位线快照：记下 lexer 游标、整份解析状态与各数组长度，失败时截断回去，取得与恢复都是 O(1)，嵌套试探限制为一层。解析接口返回 `Result<Ast, ParseError>`，诊断包含结构化错误类型和 `u32` 字节偏移，体积固定为 16 字节且是 `Copy`，构造时不做堆分配。涉及名称的诊断（重复声明、保留字等）不保存名称：`ParseError::name(source)` 从诊断位置重新扫描取回解码后的名称，`display_with(source)` 给出带名称的完整文案，`Display` 本身省略名称。`ParseErrorKind::is_syntax_error()` 区分确定的语法错误与实现上限、`Unsupported(..)`：当前子集之外的合法语法报告 `Unsupported`，表示解析器尚未判断输入是否合法。统计一致性测试时，这类拒绝不能计为正确拒绝。
 
 扁平 AST 使用 `NodeId` 索引 bump arena 中并行存放的 `node_data` 和 `node_spans` 数组。`NodeData` 是带类型的枚举，并不是把每种节点的所有字段都拆成独立列。可变长度的子节点列表存放在 `extras` 中，通过 `NodeRange` 定位。
 

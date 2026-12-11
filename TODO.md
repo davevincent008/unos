@@ -23,7 +23,7 @@
 
 ### 2.2 解析核心（也是 TypeScript 的前置）
 
-- [ ] 回溯检查点：以纯标量水位线 O(1) 回滚 lexer、当前 token、`node_data`、`node_spans`、extras、字符串池、`Scratch` 中的各栈、上下文、深度；限定回溯范围并禁止失败路径堆分配；配套深层嵌套反退化测试。泛型箭头、泛型调用、类型断言与 JSX 的歧义都依赖它
+- [x] 回溯检查点：`parser/checkpoint.rs` 的 `Checkpoint`（lexer 游标、`State` 整份复制、`Ast` 各数组与 `Scratch` 各栈的长度及栈外标量）与 `Parser::try_parse`，O(1) 回滚，失败路径不分配，嵌套试探限一层。测试钩子在每个语句列表项前试探并回退或保留，与不试探的解析逐字节一致（含 Test262 `language`、`annexB` 的 50402 次解析，`--ignored speculation_over_test262`）；深层嵌套下试探次数与层数成正比。第一个调用方是阶段四的泛型箭头
 - [x] `ParseError` 体积：由 40 字节降到 16 字节且为 `Copy`（`offset` 改为 `u32`，13 种带名称的诊断不再保存 `String`，名称由 `ParseError::name(source)` 按偏移重新扫描惰性取回），`Result<NodeId, ParseError>` 也是 16 字节；失败路径不再堆分配，解析 Ir −0.39%
 - [ ] AST 布局：`FunctionDeclaration` 载荷已用满 `NodeData` 的 24 字节（async、generator 已打包进 `FunctionFlags`）；类型参数、返回类型需改用子节点或 extras，布尔修饰符（`readonly`、`declare`、`abstract`、`override` 等）追加到位标志（class 成员沿用 `ClassElementFlags`），保持 `size_of::<NodeData>() <= 24` 与 wire 6 个 payload 字限制；更多节点支持可选子节点（`Option<NodeId>` 已借 `NonZeroU32` 压缩为 4 字节）
 - [ ] 由 `nodes!` 节点清单生成子节点遍历，`semantic/walk.rs` 只保留角色与作用域逻辑，避免每加一种语法都要同时修改 parser、walk 和 model

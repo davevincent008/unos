@@ -91,6 +91,23 @@ pub(crate) const fn source_offset(offset: usize) -> u32 {
   offset as u32
 }
 
+/// [`Ast`] 各数组的长度，见 [`Ast::mark`]。
+#[cfg_attr(
+  not(test),
+  expect(
+    dead_code,
+    reason = "used by parser::checkpoint; first caller: TypeScript generic arrows"
+  )
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AstMark {
+  nodes: usize,
+  extras: usize,
+  string_pool: usize,
+  wtf8_pool: usize,
+  root: Option<NodeId>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NodeRange {
   pub(crate) start: u32,
@@ -756,6 +773,49 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   pub fn root(&self) -> NodeId {
     self.root.expect("parse must have completed")
   }
+  /// 各数组的当前长度，供解析器的试探回溯截断回来，见 `parser::checkpoint`。
+  #[cfg_attr(
+    not(test),
+    expect(
+      dead_code,
+      reason = "used by parser::checkpoint; first caller: TypeScript generic arrows"
+    )
+  )]
+  pub(crate) fn mark(&self) -> AstMark {
+    AstMark {
+      nodes: self.node_data.len(),
+      extras: self.extras.len(),
+      string_pool: self.string_pool.len(),
+      wtf8_pool: self.wtf8_pool.len(),
+      root: self.root,
+    }
+  }
+
+  /// 截断回 `mark` 记录的长度：之后加入的节点、子节点列表与池文本全部丢弃，容量保留。
+  /// 数组只在末尾增长，所以 O(1)；调用方保证此后没有原地改写 `mark` 之前的节点。
+  #[cfg_attr(
+    not(test),
+    expect(
+      dead_code,
+      reason = "used by parser::checkpoint; first caller: TypeScript generic arrows"
+    )
+  )]
+  pub(crate) fn truncate(&mut self, mark: AstMark) {
+    debug_assert!(
+      self.node_data.len() >= mark.nodes
+        && self.extras.len() >= mark.extras
+        && self.string_pool.len() >= mark.string_pool
+        && self.wtf8_pool.len() >= mark.wtf8_pool,
+      "AST arrays only grow between a mark and its truncation"
+    );
+    self.node_data.truncate(mark.nodes);
+    self.node_spans.truncate(mark.nodes);
+    self.extras.truncate(mark.extras);
+    self.string_pool.truncate(mark.string_pool);
+    self.wtf8_pool.truncate(mark.wtf8_pool);
+    self.root = mark.root;
+  }
+
   pub(crate) fn set_root(&mut self, id: NodeId) {
     self.root = Some(id);
   }

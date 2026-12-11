@@ -1,3 +1,4 @@
+mod checkpoint;
 mod class;
 mod error;
 mod error_kind;
@@ -193,19 +194,28 @@ pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
       kind: ParseErrorKind::SourceTooLarge,
     });
   }
-  let mut parser = Parser::<CHECK> {
-    lexer: Lexer::new(source).with_html_comments(
-      options.language == Language::JavaScript && options.source_type == SourceType::Script,
-    ),
-    state: State::initial(options),
-    ast: Ast::new(source, arena),
-    scratch: Scratch::default(),
-    options,
-  };
+  let mut parser = Parser::<CHECK>::new(source, arena, options);
   // 因为初始化的token是eof，所以这里先前进一步
   parser.advance()?;
   parser.program()?;
   Ok((parser.ast, parser.state.scope_rules))
+}
+
+impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
+  /// 位于源码开头、尚未读入首个 token 的解析器。调用方已检查源码长度不超过 `u32::MAX`。
+  fn new(source: &'src str, arena: &'arena Bump, options: ParseOptions) -> Self {
+    Self {
+      lexer: Lexer::new(source).with_html_comments(
+        options.language == Language::JavaScript && options.source_type == SourceType::Script,
+      ),
+      state: State::initial(options),
+      ast: Ast::new(source, arena),
+      scratch: Scratch::default(),
+      options,
+      #[cfg(test)]
+      hooks: checkpoint::Hooks::default(),
+    }
+  }
 }
 
 /// 语句与表达式的上下文标志，打包在两个字节里。
@@ -354,6 +364,8 @@ struct State {
   /// 正在解析的函数体所属函数的名称与参数，供函数体中的严格模式指令追溯校验
   /// （见 `statement` 模块的 `directive`）。由 `function_body` 写入，只在函数体的序言指令中读取。
   function_head: FunctionHead,
+  /// 外层正在进行的试探层数，见 [`checkpoint`]。
+  speculation_depth: u8,
 }
 
 impl State {
@@ -374,6 +386,7 @@ impl State {
         name: None,
         parameters: NodeRange { start: 0, len: 0 },
       },
+      speculation_depth: 0,
     }
   }
 }
@@ -387,8 +400,8 @@ struct Scratch {
   /// 把 `top` 之后的部分连续写入 extras 并截断回 `top`。递归下降保证内层列表先于
   /// 外层完成，所以各层只用自己 `top` 之上的部分，互不覆盖。
   ///
-  /// 出错时不截断：parser 遇到第一个错误就返回并丢弃 Parser。以后加入错误恢复或
-  /// 试探回溯时，回退点必须把它截断回记录的长度。
+  /// 出错时不截断：parser 遇到第一个错误就返回并丢弃 Parser；试探回溯由
+  /// [`Parser::rewind`] 截断回快照时的长度。
   list: Vec<NodeId>,
   /// 长名称列表查重时的（散列、节点）暂存，见 [`names`]。
   names: Vec<NameKey>,
@@ -412,6 +425,9 @@ struct Parser<'src, 'arena, const CHECK: bool> {
   /// 整次解析复用的暂存缓冲，见 [`Scratch`]。
   scratch: Scratch,
   options: ParseOptions,
+  /// 测试用的试探钩子与计数，见 [`checkpoint`] 的测试。
+  #[cfg(test)]
+  hooks: checkpoint::Hooks,
 }
 
 impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {

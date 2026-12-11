@@ -95,7 +95,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     // 序言中已解析的指令里首个遗留转义（反斜杠位置与数字），见 [`Self::directive`]。
     let mut legacy_escape = None;
     while !body_kind.at_end(self.state.current_token.kind) {
+      #[cfg(not(test))]
       let statement = self.statement_list_item(body_kind)?;
+      #[cfg(test)]
+      let statement = self.speculative_statement_list_item(body_kind)?;
       if prologue {
         prologue = self.directive(statement, body_kind, &mut legacy_escape)?;
       }
@@ -163,7 +166,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ES2026 §14 StatementListItem：一条语句或声明，顶层、函数体与块共用。
   ///
   /// 先处理只能出现在这里的声明和列表的结束 token，其余交给 [`Self::statement`]。
-  fn statement_list_item(&mut self, body_kind: BodyKind) -> Result<NodeId, ParseError> {
+  pub(super) fn statement_list_item(&mut self, body_kind: BodyKind) -> Result<NodeId, ParseError> {
     match self.state.current_token.kind {
       // 函数声明可以出现在任何语句列表中，名称按所在位置声明，见 [`Self::function_declaration`]。
       TokenKind::Function => {

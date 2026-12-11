@@ -80,7 +80,60 @@ pub(crate) struct Declarations {
   export_keys: Vec<NameKey>,
 }
 
+/// [`Declarations`] 的全部状态：各栈的长度与两个标量，见 `parser::checkpoint`。
+#[cfg_attr(
+  not(test),
+  expect(
+    dead_code,
+    reason = "used by parser::checkpoint; first caller: TypeScript generic arrows"
+  )
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DeclarationsMark {
+  bindings: usize,
+  lexical_bindings: usize,
+  exports: bool,
+  export_nodes: usize,
+  export_keys: usize,
+}
+
 impl Declarations {
+  /// 记下全部状态，供试探回溯恢复。
+  #[cfg_attr(
+    not(test),
+    expect(
+      dead_code,
+      reason = "used by parser::checkpoint; first caller: TypeScript generic arrows"
+    )
+  )]
+  pub(crate) fn mark(&self) -> DeclarationsMark {
+    DeclarationsMark {
+      bindings: self.bindings.len(),
+      lexical_bindings: self.lexical_bindings,
+      exports: self.exports,
+      export_nodes: self.export_nodes.len(),
+      export_keys: self.export_keys.len(),
+    }
+  }
+
+  /// 恢复 `mark`。各栈只在末尾增长；作用域退出时的原地压缩只作用于该作用域进入时的长度之上，
+  /// 而试探中进入的作用域都不低于 `mark`，所以截断即可。
+  #[cfg_attr(
+    not(test),
+    expect(
+      dead_code,
+      reason = "used by parser::checkpoint; first caller: TypeScript generic arrows"
+    )
+  )]
+  pub(crate) fn rewind(&mut self, mark: DeclarationsMark) {
+    debug_assert!(self.bindings.len() >= mark.bindings);
+    self.bindings.truncate(mark.bindings);
+    self.lexical_bindings = mark.lexical_bindings;
+    self.exports = mark.exports;
+    self.export_nodes.truncate(mark.export_nodes);
+    self.export_keys.truncate(mark.export_keys);
+  }
+
   /// 记录当前作用域的声明名。`annex_b` 只用于非严格代码中块或 `case` 子句里的普通函数声明
   /// （此时 `lexical` 也为真）：它与同样标记的声明同名不冲突，见 [`Binding::annex_b`]。
   #[inline]

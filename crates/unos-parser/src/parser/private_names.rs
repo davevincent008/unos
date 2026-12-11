@@ -52,10 +52,41 @@ pub(super) struct PrivateNames {
 }
 
 /// 类体开始时两个栈的长度。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PrivateScope {
   declarations: usize,
   references: usize,
+}
+
+impl PrivateNames {
+  /// 两个栈的当前长度，供试探回溯截断回来，见 `parser::checkpoint`。
+  #[cfg_attr(
+    not(test),
+    expect(
+      dead_code,
+      reason = "used by parser::checkpoint; first caller: TypeScript generic arrows"
+    )
+  )]
+  pub(super) fn mark(&self) -> PrivateScope {
+    PrivateScope {
+      declarations: self.declarations.len(),
+      references: self.references.len(),
+    }
+  }
+
+  /// 截断回 `mark`。类体结束时的原地压缩只作用于该类体进入时的长度之上，同样不低于 `mark`。
+  #[cfg_attr(
+    not(test),
+    expect(
+      dead_code,
+      reason = "used by parser::checkpoint; first caller: TypeScript generic arrows"
+    )
+  )]
+  pub(super) fn rewind(&mut self, mark: PrivateScope) {
+    debug_assert!(self.declarations.len() >= mark.declarations);
+    self.declarations.truncate(mark.declarations);
+    self.references.truncate(mark.references);
+  }
 }
 
 /// 私有名称的用法，决定 class 之外的报错方式。
