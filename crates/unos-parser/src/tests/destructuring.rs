@@ -75,6 +75,8 @@ fn array_and_object_assignment_patterns() {
 fn assignment_pattern_early_errors_in_javascript() {
   // ES2026 §13.15.5.1：不是字面量的目标的 AssignmentTargetType 必须是 simple（非严格代码中的调用
   // 也不行）；带括号的字面量不是模式；对象剩余元素不能是字面量；剩余元素必须最后且不带默认值。
+  // 逐条：简写属性 §13.15.5.1 EE#1，对象剩余 §13.15.5.1 EE#2，嵌套字面量 §13.15.5.1 EE#3，
+  // 其余目标 §13.15.5.1 EE#4；`=` 左侧字面量必须覆盖模式 §13.15.1 EE#1。
   let javascript = options(Language::JavaScript);
   for (source, needle, kind) in [
     (
@@ -225,7 +227,7 @@ fn typescript_assignment_patterns_keep_checker_diagnostics() {
 
 #[test]
 fn for_in_of_assignment_patterns() {
-  // ES2026 §14.7.5.1：for-in/of 左侧的字面量必须覆盖 AssignmentPattern。
+  // ES2026 §14.7.5.1 EE#2：for-in/of 左侧的字面量必须覆盖 AssignmentPattern。
   for language in BOTH {
     for source in [
       "for ([a, b] of c) {}",
@@ -379,7 +381,8 @@ fn binding_pattern_errors() {
 
 #[test]
 fn binding_pattern_names_are_declared() {
-  // ES2026 §14.3.1.1、§14.2.1：模式中的每个名称都是 BoundNames，参与重复声明和 `let` 的检查。
+  // ES2026 §14.3.1.1、§14.2.1：模式中的每个名称都是 BoundNames，参与重复声明和 `let` 的检查；
+  // for-in/of 的 ForDeclaration 见 §14.7.5.1 EE#6。
   let javascript = options(Language::JavaScript);
   for (source, needle, name) in [
     ("let [a, a] = b;", "a] =", "a"),

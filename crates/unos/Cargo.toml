@@ -18,6 +18,10 @@ test = true
 name = "test262"
 test = true
 
+[[example]]
+name = "rule_coverage"
+test = true
+
 [dependencies]
 bumpalo.workspace = true
 unos-parser.workspace = true

@@ -210,7 +210,8 @@ fn strict_identifier_rules_differ_by_language() {
 
 #[test]
 fn rejects_invalid_javascript_update_targets() {
-  // ES2026 §8.6.4 and §13.4.1. A group delegates target validation to its contents.
+  // ES2026 §8.6.4 and §13.4.1 (postfix §13.4.1 EE#1, prefix §13.4.1 EE#2). A group delegates
+  // target validation to its contents.
   for (expression, offset) in [
     ("++2", 0),
     ("1++", 1),

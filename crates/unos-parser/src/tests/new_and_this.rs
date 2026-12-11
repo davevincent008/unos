@@ -39,7 +39,7 @@ fn this_is_a_primary_expression() {
       options(language),
     );
   }
-  // JavaScript：`this` 不是赋值目标（ES2026 §13.2.1.2 AssignmentTargetType 为 invalid）。
+  // JavaScript：`this` 不是赋值目标（ES2026 §8.6.4 AssignmentTargetType 为 invalid）。
   // TypeScript 的 TS2364 由 checker 的 `checkReferenceExpression` 报告，不是语法诊断。
   assert_error_with_options(
     options(Language::JavaScript),

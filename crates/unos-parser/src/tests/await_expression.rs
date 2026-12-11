@@ -78,7 +78,7 @@ fn await_is_a_unary_expression_in_module_code() {
 
 #[test]
 fn await_in_async_function_bodies() {
-  // §15.8 AsyncFunctionBody、§15.9 AsyncConciseBody 与 §15.4 AsyncMethod 是 `[+Await]`。
+  // §15.8 AsyncFunctionBody、§15.9 AsyncConciseBody 与 §15.8 AsyncMethod 是 `[+Await]`。
   for language in BOTH {
     assert_shapes_with_options(
       &[

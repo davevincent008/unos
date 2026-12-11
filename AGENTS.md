@@ -48,7 +48,7 @@
    - 最小正例检查 token、AST、值或 Span；边界和反例检查诊断种类和字节偏移是否命中目标规则。
    - 需要区分语言模式时，JS 和 TS 两种模式各验证一次，例如类型注解在 JS 模式被拒绝、在 TS 模式生成 AST；TSX 中 JSX 与泛型、类型断言的歧义要有专门用例。修复问题时保留最小复现。
    - 规范允许但未实现的输入放进 pending 测试，实现后迁为正例。这类输入必须报 `ParseErrorKind::Unsupported(..)`；只有能确定输入非法时才报语法错误种类，`is_syntax_error()` 据此区分两者。
-   - 出处写在测试注释里，沿用现有的 `ES2026 §x` 和固定提交链接格式。
+   - 出处写在测试注释里，沿用现有的 `ES2026 §x` 和固定提交链接格式。用例针对单条规则时写精确标签：`§14.2 Block`（该节定义的产生式）、`§13.15.1 EE#2`（早期错误条款内从 1 连续编号的第 2 条）；`rule_coverage` 示例据此统计规则级覆盖，并校验节号与条目序号。
 6. **更新文档并验证。** 同步中英文 README 的支持子集，然后运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` 和 `cargo test --workspace --locked`。涉及热路径、AST 布局或 wire 时，同步维护 `bench_parse` 对应 workload（`crates/unos/examples/bench_parse/workloads.rs`），提交前运行 `cargo run --release --locked -p unos --example bench_ci -- --base HEAD --format commit`，把输出写进本次提交说明；推送后查看 CodSpeed 报告。
 
 ### 性能与体验规则

@@ -74,7 +74,7 @@ cargo nextest run --workspace --locked --no-tests fail -E 'test(tests::strings::
 cargo nextest run --workspace --locked --no-tests fail -E 'test(parser::lexer::tests::)'
 ```
 
-Nextest 不运行文档测试，需另行执行 `cargo test --workspace --doc --locked`。安装 Bacon 后，`bacon run` 运行演示程序，`bacon test` 调用仓库配置的 nextest 任务，在编辑时自动重跑 workspace 测试。修改热路径前后运行 `cargo run --release --locked -p unos --example bench_parse`，它在固定输入上报告解析耗时、wire 编码耗时和 arena 用量。`cargo run --release --locked -p unos --example bench_ci -- --base HEAD --format commit` 只用确定性指标（Callgrind 指令数和 arena 字节数）对比工作区与基线提交，需要 Valgrind，输出可直接写进提交说明。`cargo run --release --locked -p unos --example test262` 用 JavaScript 模式跑 `target/test262` 下固定提交的 Test262（不存在时打印获取命令），按目录、feature、模式和失败原因汇总通过率；`--filter <目录前缀>` 缩小范围，`--list-failures` 列出未通过用例。解析 panic 或超时时以非零状态退出；加 `--require-all` 后，计入的用例未全部通过或检出不是固定提交时也以非零状态退出，CI 的 `test262` job 用它对一遍检查和 `--staged` 两条管线守住 100%。
+Nextest 不运行文档测试，需另行执行 `cargo test --workspace --doc --locked`。安装 Bacon 后，`bacon run` 运行演示程序，`bacon test` 调用仓库配置的 nextest 任务，在编辑时自动重跑 workspace 测试。修改热路径前后运行 `cargo run --release --locked -p unos --example bench_parse`，它在固定输入上报告解析耗时、wire 编码耗时和 arena 用量。`cargo run --release --locked -p unos --example bench_ci -- --base HEAD --format commit` 只用确定性指标（Callgrind 指令数和 arena 字节数）对比工作区与基线提交，需要 Valgrind，输出可直接写进提交说明。`cargo run --release --locked -p unos --example test262` 用 JavaScript 模式跑 `target/test262` 下固定提交的 Test262（不存在时打印获取命令），按目录、feature、模式和失败原因汇总通过率；`--filter <目录前缀>` 缩小范围，`--list-failures` 列出未通过用例。解析 panic 或超时时以非零状态退出；加 `--require-all` 后，计入的用例未全部通过或检出不是固定提交时也以非零状态退出，CI 的 `test262` job 用它对一遍检查和 `--staged` 两条管线守住 100%。`cargo run --release --locked -p unos --example rule_coverage` 统计 ECMA-262 每个产生式和每条早期错误有没有带出处的本地测试，并与 Test262 用例的 `esid` 交叉对照；规范页面用 `curl` 下载到 `target/ecma262-2026` 缓存，不进入仓库。`--filter <节号>` 缩小范围，`--list-uncovered` 列出缺少精确标签的单元；测试注释引用了不存在的节号或越界的条目时以非零状态退出。
 
 ## 开发检查和 CI
 
@@ -284,6 +284,6 @@ JavaScript 用 ECMA-262 确定预期，用 Test262 补充用例。本地 Rust �
 
 TypeScript 与 JSX/TSX 从 `main` 上的官方 [TypeScript 编译器测试](https://github.com/microsoft/TypeScript/tree/main/tsc/testdata/tests/cases)中筛选解析相关用例，包括声明文件用例。初期提取测试意图，手写最小 Rust 用例；不把纯类型检查诊断作为解析失败预期。
 
-Test262 由 `test262` 示例直接读取固定提交的原始 fixture 统计通过率，fixture 不进入仓库；判定规则见该示例的模块注释。ES2026 范围内的用例目前全部通过。TypeScript 官方用例尚无运行器。需要在仓库中保留上游用例时，应逐批引入上游 fixture（Test262 按固定提交，TypeScript 记录来源 `main` 的提交号），保留上游路径、原文和许可，并按 fixture 元数据选择语言模式及相关解析上下文。分别跟踪 JavaScript、TypeScript、JSX/TSX 和声明文件的适用规则覆盖、适用用例通过率和待支持项。Test262 与 TypeScript 官方用例的结果分开统计，Test262 通过率不代表 TypeScript 覆盖。各项最终规范验收均要求适用规则有验证、适用用例全部通过、待支持项清零；上游测试的覆盖缺口用本地用例补齐。
+Test262 由 `test262` 示例直接读取固定提交的原始 fixture 统计通过率，fixture 不进入仓库；判定规则见该示例的模块注释。ES2026 范围内的用例目前全部通过。规则覆盖由 `rule_coverage` 示例统计。TypeScript 官方用例尚无运行器。需要在仓库中保留上游用例时，应逐批引入上游 fixture（Test262 按固定提交，TypeScript 记录来源 `main` 的提交号），保留上游路径、原文和许可，并按 fixture 元数据选择语言模式及相关解析上下文。分别跟踪 JavaScript、TypeScript、JSX/TSX 和声明文件的适用规则覆盖、适用用例通过率和待支持项。Test262 与 TypeScript 官方用例的结果分开统计，Test262 通过率不代表 TypeScript 覆盖。各项最终规范验收均要求适用规则有验证、适用用例全部通过、待支持项清零；上游测试的覆盖缺口用本地用例补齐。
 
 后续性能对比需统一输入和实际工作量。原生解析与 AST 构建，应与 wire 序列化、传输及可能的 JavaScript 对象构建分别衡量；一条路径的成绩不能代替另一条路径的速度。

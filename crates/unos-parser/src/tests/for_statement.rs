@@ -207,7 +207,7 @@ fn parses_for_in_and_for_of_statements() {
 #[test]
 fn in_operator_is_allowed_inside_nested_for_head_expressions() {
   // `[~In]` 只作用于头部第一项的顶层：括号、实参、计算成员和条件表达式的 `?` 分支是 `[+In]`
-  // （ES2026 §13.2.10、§13.3、§13.14）。第二、三项与右侧本身就是 `[+In]`。
+  // （ES2026 §13.2.9、§13.3、§13.14）。第二、三项与右侧本身就是 `[+In]`。
   for options in [script(), typescript()] {
     for (source, expected) in [
       ("for ((a in b);;) ;", "for((a in b);_;_) empty"),
@@ -332,7 +332,7 @@ fn for_bodies_are_loops() {
       ParseErrorKind::DeclarationInStatementPosition,
     );
   }
-  // 体中的带标签函数满足 IsLabelledFunction（§14.7.4.1、§14.7.5.1）。
+  // 体中的带标签函数满足 IsLabelledFunction（§14.7.4.1、§14.7.5.1 EE#1）。
   assert_error(
     "for (x of xs) a: function f() {}",
     script(),
@@ -500,7 +500,7 @@ fn for_heads_check_const_initializers_and_let_names() {
       ParseErrorKind::MissingConstInitializer,
     );
   }
-  // §14.7.5.1：ForDeclaration 的绑定名不能是 `let`。
+  // §14.7.5.1 EE#4：ForDeclaration 的绑定名不能是 `let`。
   for source in ["for (let let in o) ;", "for (const let of xs) ;"] {
     assert_error(
       source,
@@ -537,7 +537,7 @@ fn for_of_left_cannot_start_with_let_or_be_async() {
 
 #[test]
 fn rejects_invalid_assignment_targets_on_the_left() {
-  // ES2026 §14.7.5.1：左侧不是 Object/ArrayLiteral 时，AssignmentTargetType 不能是 invalid。
+  // ES2026 §14.7.5.1 EE#3：左侧不是 Object/ArrayLiteral 时，AssignmentTargetType 不能是 invalid。
   for (source, options, offset, kind) in [
     (
       "for (a + b in c) ;",
@@ -594,7 +594,7 @@ fn rejects_invalid_assignment_targets_on_the_left() {
 #[test]
 fn for_heads_form_a_lexical_scope() {
   // §14.7.4.1、§14.7.5.1：`let`/`const` 的绑定名不重复（LexicalDeclaration 的 §14.3.1.1），也不
-  // 出现在体的 VarDeclaredNames 中。体中的块是内层作用域；`var` 名照常提升到外层。
+  // 出现在体的 VarDeclaredNames 中（for-in/of 为 §14.7.5.1 EE#5）。体中的块是内层作用域；`var` 名照常提升到外层。
   for (source, needle) in [
     ("for (let a;;) { var a; }", "a; }"),
     ("for (let a, a;;) ;", "a;;"),

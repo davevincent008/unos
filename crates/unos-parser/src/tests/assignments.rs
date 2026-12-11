@@ -248,7 +248,8 @@ fn rejects_operands_that_are_not_left_hand_side_expressions() {
 #[test]
 fn rejects_javascript_targets_that_are_not_simple() {
   // ES2026 §13.15.1 与 §8.6.4 AssignmentTargetType：字面量、括号中的非目标表达式都是 invalid；
-  // 括号把取值交给内部表达式。
+  // 括号把取值交给内部表达式。`=`、复合赋值与逻辑赋值分别对应 §13.15.1 EE#2、§13.15.1 EE#3 与
+  // §13.15.1 EE#4。
   for tail in [
     "1 = 2;",
     "'a' = 1;",
@@ -273,7 +274,7 @@ fn rejects_javascript_targets_that_are_not_simple() {
 fn call_targets_follow_the_web_compat_rule() {
   // ES2026 §8.6.4 CallExpression 的 Normative Optional 规则（Annex B.3.9 Runtime Errors for
   // Function Call Assignment Targets）：非严格代码中的调用是 web-compat。§13.15.1 中 `=` 和
-  // 复合赋值只拒绝 invalid，逻辑赋值要求 simple。
+  // 复合赋值只拒绝 invalid（§13.15.1 EE#2、§13.15.1 EE#3），逻辑赋值要求 simple（§13.15.1 EE#4）。
   // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/expressions/assignmenttargettype/callexpression.js
   // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/expressions/assignmenttargettype/callexpression-in-compound-assignment.js
   // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/expressions/assignmenttargettype/direct-callexpression.js
