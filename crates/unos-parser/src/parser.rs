@@ -81,7 +81,7 @@ pub enum SourceType {
 pub struct ParseOptions {
   /// 表达式和嵌套语句最多嵌套的层数，默认 [`DEFAULT_MAX_NESTING_DEPTH`]；绝大多数调用方无须设置。
   ///
-  /// 上限只计嵌套层数（括号分组、前置运算的操作数、块语句、`if` 等），与文件大小无关；
+  /// 上限只计嵌套层数（括号分组、前置运算的操作数、块语句、`if`、函数体等），与文件大小无关；
   /// 左结合运算链和成员、调用链不累计层数，完整计数规则见 README。超过上限返回
   /// [`ParseErrorKind::NestingTooDeep`]，不会耗尽调用栈。
   ///

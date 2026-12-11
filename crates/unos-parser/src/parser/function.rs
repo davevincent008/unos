@@ -226,6 +226,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// [`Self::in_function`] 与 [`Self::in_arrow_function`] 的共同部分，`inherited` 是函数内另外
   /// 设置的位（[`Context::NEW_TARGET`] 等）。
+  ///
+  /// 每个函数边界计一层嵌套深度（[`Self::with_nesting_depth`]）：函数声明、函数表达式、方法、
+  /// 访问器与箭头函数的 `{ … }` 体都经过这里，嵌套的函数声明因此不会耗尽线程栈。超限时诊断
+  /// 指向进入边界时的 token（声明与方法的 `(`、函数表达式的名称或 `(`、箭头体的 `{`）。箭头
+  /// 函数的表达式体不经过这里，由表达式自身计层。
   #[inline]
   fn function_context<T>(
     &mut self,
@@ -256,7 +261,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     // Contains 不进入非箭头函数（ES2026 §8.5.1），函数内的 `await`、`yield` 与外层的参数无关；
     // 箭头函数体同样不是箭头参数的一部分。见 [`Parser::record_await`]。
     let marks = self.take_parameter_marks();
-    let result = self.with_context(inner, parse);
+    let result = self.with_nesting_depth(|parser| parser.with_context(inner, parse));
     self.state.label_base = label_base;
     self.restore_parameter_marks(marks);
     result

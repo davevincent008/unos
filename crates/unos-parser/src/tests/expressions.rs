@@ -965,6 +965,10 @@ fn every_nesting_form_fits_the_debug_stack_budget() {
         format!("var a = {}x;", "!".repeat(depth)),
         format!("{}{}", "{".repeat(depth), "}".repeat(depth)),
         format!("{}x;", "if (a) ".repeat(depth)),
+        format!("{}{}", "function f() {".repeat(depth), "}".repeat(depth)),
+        format!("{}{}", "({ m() {".repeat(depth), "} })".repeat(depth)),
+        format!("{}{}", "class A { m() {".repeat(depth), "} }".repeat(depth)),
+        format!("{}{}", "() => {".repeat(depth), "}".repeat(depth)),
       ] {
         let error = parse(&source, &Bump::new()).unwrap_err();
         assert!(
@@ -999,13 +1003,19 @@ fn nesting_limit_is_configurable() {
   let tail = format!("{};", nested_parens(3));
   assert_error_with_options(options, &tail, 3, NestingTooDeep { limit: 3 });
 
-  // 上限 0 拒绝任何表达式，诊断指向表达式开头；不含表达式的程序不受影响
+  // 上限 0 拒绝任何表达式，诊断指向表达式开头；函数边界同样计一层，诊断指向 `(`。不含
+  // 表达式与函数的程序不受影响
   let zero = ParseOptions {
     max_nesting_depth: 0,
     ..ParseOptions::default()
   };
   assert_error_with_options(zero, "1;", 0, NestingTooDeep { limit: 0 });
-  assert!(parse_with_options("function f(a) {}", &Bump::new(), zero).is_ok());
+  let error = parse_with_options("function f(a) {}", &Bump::new(), zero).unwrap_err();
+  assert_eq!(
+    (error.offset, error.kind),
+    (10, NestingTooDeep { limit: 0 })
+  );
+  assert!(parse_with_options("var a; ;", &Bump::new(), zero).is_ok());
 
   // 调高上限后，默认配置下超限的输入可以解析。与默认上限的测试一样固定 2 MiB 线程栈
   std::thread::Builder::new()

@@ -467,3 +467,86 @@ fn nested_arrows_count_nesting_depth() {
   }
   assert_parses(&format!("{}x;", "x => ".repeat(30)), limited);
 }
+
+#[test]
+fn function_bodies_count_nesting_depth() {
+  use crate::DEFAULT_MAX_NESTING_DEPTH;
+
+  // 每个函数边界（声明、表达式、方法、访问器、箭头函数的 `{ … }` 体）计一层嵌套深度，诊断
+  // 指向进入边界时的 token；函数体内的语句和表达式在这一层上继续累计。
+  let limited = |limit| ParseOptions {
+    max_nesting_depth: limit,
+    ..options(Language::JavaScript)
+  };
+  let too_deep = |limit| ParseErrorKind::NestingTooDeep { limit };
+  for (source, limit, needle) in [
+    // 声明：每层函数一层
+    ("function a() { function b() {} }", 2, None),
+    ("function a() { function b() {} }", 1, Some("() {} }")),
+    ("function a() { function b() { {} } }", 2, Some("{} } }")),
+    (
+      "async function a() { function* b() {} }",
+      1,
+      Some("() {} }"),
+    ),
+    // 方法：表达式、括号、对象字面量各一层，方法再加一层
+    ("({ m() {} });", 4, None),
+    ("({ m() {} });", 3, Some("() {}")),
+    ("({ get m() {} });", 3, Some("() {}")),
+    // class：class 体一层，方法再加一层
+    ("class A { m() {} }", 2, None),
+    ("class A { m() {} }", 1, Some("() {}")),
+    // 函数表达式：边界在名称处
+    ("(function f() {});", 3, None),
+    ("(function f() {});", 2, Some("f() {}")),
+    // 箭头函数的 `{ … }` 体
+    ("() => {};", 2, None),
+    ("() => {};", 1, Some("{};")),
+  ] {
+    let options = limited(limit);
+    match needle {
+      None => assert_parses(source, options),
+      Some(needle) => {
+        let error = parse_error(source, options);
+        assert_eq!(
+          (error.offset as usize, error.kind),
+          (at(source, needle), too_deep(limit)),
+          "{source:?} with limit {limit}"
+        );
+      }
+    }
+  }
+
+  // 嵌套的函数声明原本不计层，足够深的输入会耗尽线程栈；现在在默认上限处报 NestingTooDeep。
+  let depth = 10_000;
+  for language in BOTH {
+    for (open, close) in [
+      ("function f() {", "}"),
+      ("async function f() {", "}"),
+      ("function* f() {", "}"),
+    ] {
+      let source = format!("{}{}", open.repeat(depth), close.repeat(depth));
+      let error = parse_error(&source, options(language));
+      assert_eq!(
+        error.kind,
+        too_deep(DEFAULT_MAX_NESTING_DEPTH),
+        "{language:?} {open:?}"
+      );
+    }
+  }
+  // Annex B.3.1：非严格 JavaScript 中带标签的函数声明（TypeScript 报 LabelNotAllowedHere）
+  let source = format!("{}{}", "a: function f() {".repeat(depth), "}".repeat(depth));
+  assert_eq!(
+    parse_error(&source, options(Language::JavaScript)).kind,
+    too_deep(DEFAULT_MAX_NESTING_DEPTH)
+  );
+  let source = format!(
+    "export default function () {{{}{}}}",
+    "function f() {".repeat(depth),
+    "}".repeat(depth)
+  );
+  assert_eq!(
+    parse_error(&source, javascript_module()).kind,
+    too_deep(DEFAULT_MAX_NESTING_DEPTH)
+  );
+}

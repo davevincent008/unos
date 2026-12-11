@@ -181,13 +181,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     })
   }
 
-  /// 在多一层嵌套的深度下运行 `parse`。表达式和嵌套语句（块、`if`、循环）共用这一个计数器，
-  /// 上限是 [`ParseOptions::max_nesting_depth`](crate::ParseOptions::max_nesting_depth)。
+  /// 在多一层嵌套的深度下运行 `parse`。表达式、嵌套语句（块、`if`、循环）与函数边界（见
+  /// [`Self::function_context`]）共用这一个计数器，上限是
+  /// [`ParseOptions::max_nesting_depth`](crate::ParseOptions::max_nesting_depth)。
   #[cfg_attr(not(debug_assertions), inline(always))]
-  pub(super) fn with_nesting_depth(
+  pub(super) fn with_nesting_depth<T>(
     &mut self,
-    parse: impl FnOnce(&mut Self) -> Result<NodeId, ParseError>,
-  ) -> Result<NodeId, ParseError> {
+    parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+  ) -> Result<T, ParseError> {
     let limit = self.options.max_nesting_depth;
     if self.state.depth == limit {
       return Err(self.error(ParseErrorKind::NestingTooDeep { limit }));
