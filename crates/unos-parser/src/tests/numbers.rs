@@ -43,6 +43,7 @@ fn assert_number(ast: &Ast<'_, '_>, id: NodeId, expected: f64) {
 
 #[test]
 fn parses_decimal_integer_literals() {
+  // ES2026 §12.9.3 DecimalIntegerLiteral：`0` 或 §12.9.3 NonZeroDigit 开头的数字串。
   let cases: [(String, f64); 6] = [
     ("0".into(), 0.0),
     ("42".into(), 42.0),
@@ -191,6 +192,11 @@ fn parse_both<'a>(source: &'a str, arena: &'a Bump) -> [Result<Ast<'a, 'a>, Pars
 #[test]
 fn parses_other_numeric_literal_forms() {
   // ES2026 §12.9.3 NumericLiteral 与 §12.9.3.3 MV：两种模式一致（tsc `scanner.go` 的 `scanNumber`）。
+  // 逐个产生式：§12.9.3 DecimalDigits 与 §12.9.3 DecimalDigit（小数部分），§12.9.3 ExponentPart 由
+  // §12.9.3 ExponentIndicator 与 §12.9.3 SignedInteger 组成；§12.9.3 NonDecimalIntegerLiteral 是
+  // §12.9.3 HexIntegerLiteral（§12.9.3 HexDigits、§12.9.3 HexDigit）、§12.9.3 OctalIntegerLiteral
+  // （§12.9.3 OctalDigits）或 §12.9.3 BinaryIntegerLiteral（§12.9.3 BinaryDigits、§12.9.3 BinaryDigit），
+  // 数字之间可以有 §12.9.3 NumericLiteralSeparator。
   let cases: [(&str, f64); 22] = [
     ("1.5", 1.5),
     ("1.", 1.0),
@@ -337,7 +343,7 @@ fn assert_bigint(ast: &Ast<'_, '_>, id: NodeId, expected: &str, pooled: bool) {
 
 #[test]
 fn parses_bigint_literals() {
-  // ES2026 §12.9.3 NumericLiteral :: DecimalBigIntegerLiteral、NonDecimalIntegerLiteral
+  // ES2026 §12.9.3 NumericLiteral :: §12.9.3 DecimalBigIntegerLiteral、NonDecimalIntegerLiteral
   // BigIntLiteralSuffix，两种模式一致（tsc `scanner.go` 的 `scanNumber` 产出 KindBigIntLiteral）。
   // 值文本去掉 `n` 与分隔符、保留进制前缀；只有含分隔符时才写入字符串池。
   let cases = [

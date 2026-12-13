@@ -17,7 +17,11 @@ fn rescan_first(source: &str, goal: Rescan) -> (Lexer<'_>, Result<Token, crate::
 
 #[test]
 fn rescans_slash_as_regular_expression() {
-  // RegularExpressionClassChars may contain `/`; a backslash escapes any non-terminator, including
+  // ES2026 §12.9.5 RegularExpressionBody = RegularExpressionFirstChar §12.9.5 RegularExpressionChars;
+  // each §12.9.5 RegularExpressionChar is a §12.9.5 RegularExpressionNonTerminator, a
+  // §12.9.5 RegularExpressionBackslashSequence or a §12.9.5 RegularExpressionClass whose
+  // §12.9.5 RegularExpressionClassChars (§12.9.5 RegularExpressionClassChar) may contain `/`;
+  // §12.9.5 RegularExpressionFlags follow. A backslash escapes any non-terminator, including
   // `/` and `[`. `/=/` begins with the `/=` punctuator but `=` is RegularExpressionFirstChar.
   for (source, end) in [
     ("/a/", 3),
@@ -85,7 +89,9 @@ fn splits_templates_at_substitutions() {
     Ident, NoSubstitutionTemplate, RBrace, TemplateHead, TemplateMiddle, TemplateTail,
   };
   // ES2026 §12.9.6: `${` opens a substitution, `$` alone and `{` alone are template characters, and
-  // an escaped `` ` `` or `$` does not end the span.
+  // an escaped `` ` `` or `$` does not end the span. §12.9.6 Template is §12.9.6 NoSubstitutionTemplate
+  // or §12.9.6 TemplateHead; the parser rescans `}` as a §12.9.6 TemplateSubstitutionTail, that is
+  // §12.9.6 TemplateMiddle or §12.9.6 TemplateTail.
   for (source, kind, end) in [
     ("``", NoSubstitutionTemplate, 2),
     ("`a$b{c}`", NoSubstitutionTemplate, 8),

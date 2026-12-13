@@ -848,6 +848,7 @@ fn slash_is_division_unless_it_starts_a_line_comment() {
 
 #[test]
 fn reserved_word_tokens_match_exact_spellings() {
+  // ES2026 §12.7.2 ReservedWord：每个保留字都有自己的 token，拼写必须完全一致。
   // An independent ES2026 ReservedWord oracle, including contextual await/yield.
   // Rejecting a binding alone would not catch a keyword mapped to the wrong token.
   use TokenKind::*;
@@ -904,6 +905,8 @@ fn reserved_word_tokens_match_exact_spellings() {
 
 #[test]
 fn punctuator_display_matches_source_spelling() {
+  // ES2026 §12.8 OtherPunctuator、§12.8 DivPunctuator（`/`、`/=`）与 §12.8 RightBracePunctuator
+  // （`}`）各自切成一个 token。
   let source = "( ) { } [ ] . , ; : = == === => + += - -= * *= / /= ** **= ++ --";
   let mut lexer = Lexer::new(source);
   loop {

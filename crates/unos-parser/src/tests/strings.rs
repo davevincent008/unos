@@ -60,7 +60,12 @@ fn parse_both(source: &str, check: impl Fn(Language, Result<Ast<'_, '_>, ParseEr
 
 #[test]
 fn parses_string_literals() {
-  // ES2026 §12.9.4 StringLiteral 与 §12.9.4.2 SV；Test262 对应目录：
+  // ES2026 §12.9.4 StringLiteral 与 §12.9.4.2 SV。§12.9.4 DoubleStringCharacters 与
+  // §12.9.4 SingleStringCharacters 由 §12.9.4 DoubleStringCharacter、§12.9.4 SingleStringCharacter
+  // 组成：字符本身、§12.9.4 LineContinuation 或 `\` §12.9.4 EscapeSequence。转义逐类：
+  // §12.9.4 CharacterEscapeSequence 是 §12.9.4 SingleEscapeCharacter 或 §12.9.4 NonEscapeCharacter
+  // （不是 §12.9.4 EscapeCharacter 的字符），`\0`，HexEscapeSequence，§12.9.4 UnicodeEscapeSequence
+  // （§12.9.4 Hex4Digits 或 `{ CodePoint }`）。Test262 对应目录：
   // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/literals/string
   let cases = [
     ("''", ""),

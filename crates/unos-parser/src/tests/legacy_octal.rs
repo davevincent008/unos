@@ -53,8 +53,9 @@ fn escape(character: char) -> ParseErrorKind {
 
 #[test]
 fn sloppy_numeric_literal_values() {
-  // §12.9.3.3 MV：LegacyOctalIntegerLiteral 按八进制，NonOctalDecimalIntegerLiteral 按十进制，后者
-  // 属于 DecimalIntegerLiteral，可以接小数与指数。
+  // §12.9.3.3 MV：LegacyOctalIntegerLiteral 按八进制（§12.9.3 OctalDigit），
+  // §12.9.3 NonOctalDecimalIntegerLiteral 按十进制，后者属于 DecimalIntegerLiteral，可以接小数与
+  // 指数。`0128` 是 §12.9.3 LegacyOctalLikeDecimalIntegerLiteral `012` 加 §12.9.3 NonOctalDigit `8`。
   for (literal, expected) in [
     ("00", 0.0),
     ("07", 7.0),
@@ -90,8 +91,9 @@ fn sloppy_numeric_literal_values() {
 
 #[test]
 fn sloppy_string_escape_values() {
-  // §12.9.4.2 SV：`[0-3]` 后最多再取两位八进制数字，`[4-7]` 后最多一位；`\0` 后接 `8`、`9`
-  // 只取 `\0`；`\8`、`\9` 的值是数字本身。
+  // §12.9.4.2 SV：LegacyOctalEscapeSequence 中，单独的 §12.9.4 NonZeroOctalDigit（`\1`、`\7a`），
+  // §12.9.4 ZeroToThree 后最多再取两位八进制数字，§12.9.4 FourToSeven 后最多一位；`\0` 后接 `8`、
+  // `9` 只取 `\0`；§12.9.4 NonOctalDecimalEscapeSequence `\8`、`\9` 的值是数字本身。
   for (literal, expected) in [
     (r"'\1'", "\u{1}"),
     (r"'\00'", "\0"),
@@ -116,6 +118,7 @@ fn sloppy_string_escape_values() {
 
 #[test]
 fn strict_code_rejects_legacy_numeric_literals() {
+  // ES2026 §12.9.3.1 EE#1：严格代码中的 LegacyOctalIntegerLiteral 与 NonOctalDecimalIntegerLiteral。
   let strict_sources = [
     "'use strict'; var a = 0123;",
     "'use strict'; var a = 08;",
@@ -162,6 +165,7 @@ fn strict_code_rejects_legacy_numeric_literals() {
 
 #[test]
 fn strict_code_rejects_legacy_escapes() {
+  // ES2026 §12.9.4.1 EE#1：严格代码中的 LegacyOctalEscapeSequence 与 NonOctalDecimalEscapeSequence。
   for (source, needle, digit) in [
     (r"'use strict'; var a = '\1';", r"\1", '1'),
     (r"'use strict'; var a = 'x\00';", r"\00", '0'),

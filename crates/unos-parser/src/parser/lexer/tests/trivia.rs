@@ -7,6 +7,7 @@ use crate::parser::ParseErrorKind;
 
 #[test]
 fn exact_whitespace_set() {
+  // ES2026 §12.2 WhiteSpace：恰好是这些码点，U+0085、U+180E、U+200B 不在其中。
   let chars = [
     '\t', '\u{000B}', '\u{000C}', ' ', '\u{00A0}', '\u{1680}', '\u{202F}', '\u{205F}', '\u{3000}',
     '\u{FEFF}',
@@ -34,6 +35,7 @@ fn exact_whitespace_set() {
 
 #[test]
 fn line_sequences_and_trivia_flags() {
+  // ES2026 §12.3 LineTerminator（LF、CR、LS、PS）与 §12.3 LineTerminatorSequence（CRLF 是一个）。
   for newline in ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}"] {
     let mut lexer = Lexer::new(newline);
 
@@ -187,4 +189,41 @@ fn comments_skip_e2_prefixed_non_terminators() {
     (error.offset as usize, error.kind),
     (0, ParseErrorKind::UnterminatedBlockComment)
   );
+}
+
+#[test]
+fn comment_grammar() {
+  // ES2026 §12.4 Comment 的各产生式逐个一例：注释之后的 `b` 位置正确，说明注释恰好在 `*/` 或
+  // 行终止符处结束。
+  for comment in [
+    // §12.4 MultiLineComment，MultiLineCommentChars 省略
+    "/**/",
+    // §12.4 MultiLineCommentChars 以 §12.4 MultiLineNotAsteriskChar 开头（含 `/`）
+    "/* a / b */",
+    // `*` 之后是 §12.4 PostAsteriskCommentChars，其中 §12.4 MultiLineNotForwardSlashOrAsteriskChar
+    "/* a * b */",
+    // PostAsteriskCommentChars : `*` PostAsteriskCommentChars（连续的 `*`）
+    "/*** a ***/",
+    // §12.4 SingleLineComment 的 §12.4 SingleLineCommentChars 由 §12.4 SingleLineCommentChar 组成
+    "// a */ b\n",
+    "//\n",
+  ] {
+    let source = format!("a{comment}b");
+    let mut lexer = Lexer::new(&source);
+    assert_eq!(lexer.next().unwrap().span, Span::new(0, 1), "{comment:?}");
+    let b = lexer.next().unwrap();
+    assert_eq!(
+      (b.kind, b.span),
+      (
+        TokenKind::Ident,
+        Span::new(1 + comment.len(), 2 + comment.len())
+      ),
+      "{comment:?}"
+    );
+    assert_eq!(
+      b.line_break_before,
+      comment.starts_with("//"),
+      "{comment:?}"
+    );
+  }
 }

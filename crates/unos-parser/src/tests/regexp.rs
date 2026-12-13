@@ -206,3 +206,37 @@ fn rejects_unterminated_regular_expressions() {
     });
   }
 }
+
+#[test]
+fn lexical_goal_follows_the_syntactic_context() {
+  // ES2026 §12：lexer 的目标符号由语法位置决定（parser 驱动重新扫描）。每行给出正则字面量的个数。
+  for (source, regexps) in [
+    // §12 InputElementHashbangOrRegExp：Script 或 Module 的开头可以是 hashbang 或正则。
+    ("/a/.test(b);", 1),
+    ("#!x\n/a/.test(b);", 1),
+    // §12 InputElementDiv：表达式之后的 `/` 是除号。
+    ("a / b / c;", 0),
+    // §12 InputElementRegExpOrTemplateTail：替换的开头可以是正则，`}` 之后是模板续段。
+    ("`${/a/}`;", 1),
+    // §12 InputElementTemplateTail：替换中表达式之后的 `/` 是除号，`}` 之后是模板续段，其中的
+    // `/c/` 是模板文本。
+    ("`${a /b}/c/`;", 0),
+  ] {
+    for source_type in [crate::SourceType::Script, crate::SourceType::Module] {
+      let options = ParseOptions {
+        language: Language::JavaScript,
+        source_type,
+        ..ParseOptions::default()
+      };
+      let arena = Bump::new();
+      let ast = parse_with_options(source, &arena, options)
+        .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+      let count = ast
+        .node_data()
+        .iter()
+        .filter(|data| matches!(data, NodeData::RegExpLiteral { .. }))
+        .count();
+      assert_eq!(count, regexps, "{source:?} {source_type:?}");
+    }
+  }
+}

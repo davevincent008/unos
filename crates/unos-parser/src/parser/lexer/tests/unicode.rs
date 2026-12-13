@@ -7,6 +7,10 @@ use crate::parser::ParseErrorKind;
 
 #[test]
 fn unicode_names_and_token_boundaries() {
+  // ES2026 §12.7 IdentifierName 由 §12.7 IdentifierStart 与 §12.7 IdentifierPart 组成，二者是
+  // §12.7 IdentifierStartChar、§12.7 IdentifierPartChar 或 `\` UnicodeEscapeSequence。逐类：
+  // §12.7 AsciiLetter 与 `$`、`_`（`$_0`），§12.7 UnicodeIDStart（`变量`、`𐐀`、`\u309B`），
+  // §12.7 UnicodeIDContinue（组合符 U+0301、U+30FB），以及 ZWNJ、ZWJ。
   for raw in [
     "变量",
     "𐐀",

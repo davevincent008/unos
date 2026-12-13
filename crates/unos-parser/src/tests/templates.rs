@@ -151,7 +151,9 @@ fn substitutions_alternate_with_elements() {
 
 #[test]
 fn cooked_and_raw_values() {
-  // ES2026 §12.9.6.1 TV decodes escapes; §12.9.6.2 TRV keeps them. Both normalize CR and CRLF to LF,
+  // ES2026 §12.9.6.1 TV decodes escapes; §12.9.6.2 TRV keeps them. Each §12.9.6 TemplateCharacter is
+  // a plain character, `$` not before `{`, a LineContinuation or a §12.9.6 TemplateEscapeSequence
+  // (`\u{…}` takes a §12.9.6 CodePoint). Both normalize CR and CRLF to LF,
   // and a LineContinuation contributes nothing to TV but its normalized terminator to TRV.
   for (template, raw, cooked) in [
     (r"`\x41\u{42}\n`", r"\x41\u{42}\n", "AB\n"),
@@ -160,6 +162,7 @@ fn cooked_and_raw_values() {
     ("`a\r\nb\rc`", "a\nb\nc", "a\nb\nc"),
     ("`a\\\r\nb`", "a\\\nb", "ab"),
     ("`\\0`", "\\0", "\0"),
+    (r"`\u{10FFFF}`", r"\u{10FFFF}", "\u{10FFFF}"),
   ] {
     let source = format!("{PREFIX}{template};");
     parse_both(&source, |_, ast| {
@@ -287,11 +290,15 @@ fn tagged_templates() {
 
 #[test]
 fn tagged_templates_allow_not_escape_sequences() {
-  // ES2026 §12.9.6.1: the TV of a template containing NotEscapeSequence is undefined, so the cooked
-  // value is absent; TRV is still defined. Other parts keep their cooked values.
+  // ES2026 §12.9.6.1: the TV of a template containing §12.9.6 NotEscapeSequence is undefined, so the
+  // cooked value is absent; TRV is still defined. `\u{110000}` is a §12.9.6 NotCodePoint. Other parts keep their cooked values.
   for (template, expected) in [
     (r"tag`\unicode`", vec![element(r"\unicode", None, 12, 20)]),
     (r"tag`\01`", vec![element(r"\01", None, 12, 15)]),
+    (
+      r"tag`\u{110000}`",
+      vec![element(r"\u{110000}", None, 12, 22)],
+    ),
     (
       r"tag`\x${a}\u{41}${b}\8`",
       vec![
