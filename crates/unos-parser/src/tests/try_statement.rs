@@ -115,7 +115,7 @@ fn last(source: &str, needle: &str) -> usize {
 #[test]
 fn try_statement_shapes() {
   // ES2026 §14.15：`try Block Catch`、`try Block Finally`、`try Block Catch Finally`；
-  // Catch 的绑定可以省略（`catch Block`）。
+  // §14.15 Catch 的 §14.15 CatchParameter 可以省略（`catch Block`）；§14.15 Finally。
   for language in BOTH {
     for (source, expected) in [
       ("try {} catch (e) {}", "try{  } catch[e]{  }"),

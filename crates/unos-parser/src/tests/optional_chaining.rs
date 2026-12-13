@@ -54,6 +54,7 @@ fn assert_rejects(source: &str, needle: &str, kind: ParseErrorKind, options: Par
 
 #[test]
 fn parses_optional_chains() {
+  // ES2026 §13.3 OptionalChain。
   for language in BOTH {
     assert_shapes_with_options(
       &[
@@ -106,8 +107,8 @@ fn parses_optional_chains() {
 
 #[test]
 fn optional_chains_cannot_be_tagged() {
-  // ES2026 §13.3.1.1：`?. TemplateLiteral` 与 `OptionalChain TemplateLiteral` 是早期错误，模板前有
-  // 换行也一样（不按 ASI 拆成两条语句）。tsc 的 TS1358（`checkGrammarTaggedTemplateChain`）。
+  // ES2026 §13.3.1.1 EE#1：`?. TemplateLiteral` 与 `OptionalChain TemplateLiteral` 是早期错误，
+  // 模板前有换行也一样（不按 ASI 拆成两条语句）。tsc 的 TS1358（`checkGrammarTaggedTemplateChain`）。
   for language in BOTH {
     for (source, needle) in [
       ("a?.`x`;", "`x"),
@@ -235,7 +236,7 @@ fn optional_chains_with_private_names() {
   );
   // 私有名称同样要由外层 class 声明（§15.7.1 AllPrivateIdentifiersValid）。
   assert_rejects("a?.#x;", "#x", ParseErrorKind::PrivateNameOutsideClass, js);
-  // §13.5.1.1：严格代码中 `delete` 的操作数不能以私有名称结尾；class 体是严格代码。
+  // §13.5.1.1 EE#1：严格代码中 `delete` 的操作数不能以私有名称结尾；class 体是严格代码。
   for source in [
     "class C { #x; m(o) { delete o?.#x; } }",
     "class C { #x; m(o) { delete o?.b.#x; } }",

@@ -129,7 +129,7 @@ fn slash_is_division_after_an_operand() {
 
 #[test]
 fn rejects_invalid_flags() {
-  // ES2026 §13.2.7.1 early error via IsValidRegularExpressionLiteral (§13.2.7.2): flags are
+  // ES2026 §13.2.7.1 EE#1 via IsValidRegularExpressionLiteral (§13.2.7.2): flags are
   // distinct members of `dgimsuvy`, and `u` and `v` exclude each other. The offset is the
   // offending flag, checked in the order of tsc's ReScanSlashToken.
   for (source, flag, kind) in [

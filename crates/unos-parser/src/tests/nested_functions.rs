@@ -194,7 +194,8 @@ fn function_declarations_are_var_names_in_function_bodies() {
 #[test]
 fn block_function_declarations_are_lexical() {
   // ES2026 §14.2.1、§14.12.1：块与 `case` 块中的函数声明是词法名，不能与同一块的其他
-  // 词法名或 var 名（含内层块提升上来的 var 名）同名。§14.15.1：也不能与 catch 参数同名。
+  // 词法名（§14.2.1 EE#1）或 var 名（§14.2.1 EE#2，含内层块提升上来的 var 名）同名。
+  // §14.15.1：也不能与 catch 参数同名。
   // Annex B.3.2.4 只放宽函数声明之间的重名，与 `let`、`var` 同名仍是错误。
   for (source, needle) in [
     ("{ function f() {} let f; }", "f; }"),

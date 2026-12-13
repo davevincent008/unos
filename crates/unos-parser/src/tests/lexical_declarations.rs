@@ -75,6 +75,7 @@ fn assert_outline(source: &str, options: ParseOptions, expected: &str) {
 
 #[test]
 fn let_and_const_declarations() {
+  // ES2026 §14.3.1 LetOrConst、§14.3.1 BindingList 与 §14.3.1 LexicalBinding（初始化可省略）。
   for language in BOTH {
     for source_type in [SourceType::Script, SourceType::Module] {
       let options = options(language, source_type);

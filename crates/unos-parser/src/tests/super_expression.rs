@@ -48,6 +48,7 @@ fn assert_rejects_super(source: &str, kind: ParseErrorKind, options: ParseOption
 
 #[test]
 fn super_properties_and_calls() {
+  // ES2026 §13.3 SuperCall（`super(a, ...b)`）与 §13.3 SuperProperty（`super.x`、`super[y]`）。
   for language in BOTH {
     assert_shapes_with_options(
       &[
@@ -167,7 +168,7 @@ fn super_property_outside_methods() {
 #[test]
 fn super_call_outside_derived_constructors() {
   // ES2026 §15.7.1：没有 ClassHeritage 的 constructor、其他方法与 static 方法不能 HasDirectSuper；
-  // §13.2.5.1：对象字面量的方法同样不能；§15.7.1：字段初始值不能 Contains SuperCall。Test262
+  // §13.2.5.1 EE#1：对象字面量的方法同样不能；§15.7.1：字段初始值不能 Contains SuperCall。Test262
   // `2e58f87d` 的 test/language/statements/class/elements/syntax/early-errors/
   // grammar-ctor-super-no-heritage.js、grammar-special-meth-contains-super-*.js、
   // grammar-static-*-super.js 与 *-init-err-contains-super.js。

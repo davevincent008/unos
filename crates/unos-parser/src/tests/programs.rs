@@ -175,7 +175,8 @@ fn parses_var_lists_and_optional_initializers_in_both_modes() {
   // are inherent to the ESTree shape, which multiple declarators, type
   // annotations, and binding patterns all build on.
   //
-  // ES2026 §14.3.2. Test262 covers a list with mixed initializers:
+  // ES2026 §14.3.2 VariableStatement, §14.3.2 VariableDeclarationList and §14.3.2 VariableDeclaration
+  // (initializer optional). Test262 covers a list with mixed initializers:
   // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/statements/variable/S12.2_A1.js
   // TypeScript main: tsc/internal/parser/parser.go (parseVariableDeclarationList, parseInitializer),
   // conformance/parser/ecmascript5/VariableDeclarations/parserVariableDeclaration9.ts and 11.ts.

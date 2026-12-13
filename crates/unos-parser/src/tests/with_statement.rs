@@ -175,7 +175,7 @@ fn with_keeps_enclosing_loop_switch_and_label_context() {
 
 #[test]
 fn rejects_with_in_strict_code() {
-  // ES2026 §14.11.1：严格模式代码中的 WithStatement 是语法错误；Module 总是严格模式代码
+  // ES2026 §14.11.1 EE#1：严格模式代码中的 WithStatement 是语法错误；Module 总是严格模式代码
   // （§11.2.2）。TypeScript 由 binder 的 `checkStrictModeWithStatement` 报 TS1101。
   for options in [module(), typescript()] {
     for source in [
@@ -198,8 +198,8 @@ fn rejects_with_in_strict_code() {
 
 #[test]
 fn rejects_declarations_as_with_body() {
-  // ES2026 §14.11 的体是 Statement，不含声明；§14.11.1 IsLabelledFunction(Statement) 为真时
-  // 也是语法错误，Annex B.3.1 只放宽语句列表中的带标签函数，B.3.3 只放宽 `if` 子句。
+  // ES2026 §14.11 的体是 Statement，不含声明；§14.11.1 EE#2：IsLabelledFunction(Statement)
+  // 为真时也是语法错误，Annex B.3.1 只放宽语句列表中的带标签函数，B.3.3 只放宽 `if` 子句。
   for (source, needle) in [
     ("with (o) function f() {}", "function"),
     ("with (o) function* g() {}", "function"),

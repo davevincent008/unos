@@ -350,9 +350,9 @@ fn javascript_declarations_after_labels() {
 
 #[test]
 fn javascript_labelled_functions() {
-  // ES2026 §14.13.1：LabelledItem 中的函数声明是早期错误，Annex B.3.1 只在非严格代码中放宽；
+  // ES2026 §14.13.1 EE#1：LabelledItem 中的函数声明是早期错误，Annex B.3.1 只在非严格代码中放宽；
   // 循环体和 `if` 子句中的带标签函数仍是语法错误（§14.7.1.1、§14.6.1 的 IsLabelledFunction；
-  // `while` 为 §14.7.3.1 EE#1，`do-while` 为 §14.7.2.1 EE#1）。
+  // `while` 为 §14.7.3.1 EE#1，`do-while` 为 §14.7.2.1 EE#1，`for (;;)` 为 §14.7.4.1 EE#1）。
   // 放宽后合法的形式见 `annex_b_labelled_function_declarations`。
   // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/statements/labeled/decl-fun-strict.js
   let kind = ParseErrorKind::DeclarationInStatementPosition;
@@ -367,7 +367,13 @@ fn javascript_labelled_functions() {
       "do a: b: function f() {} while (x)",
       options(Language::JavaScript),
     ),
+    ("for (;;) a: function f() {}", options(Language::JavaScript)),
+    // `if` 的三种位置：§14.6.1 EE#3、§14.6.1 EE#1、§14.6.1 EE#2。
     ("if (x) a: function f() {}", options(Language::JavaScript)),
+    (
+      "if (x) a: function f() {} else ;",
+      options(Language::JavaScript),
+    ),
     (
       "if (x) ; else a: function f() {}",
       options(Language::JavaScript),

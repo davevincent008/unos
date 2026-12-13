@@ -461,7 +461,8 @@ mod module_code {
 
   #[test]
   fn strict_code_cannot_delete_identifier_references() {
-    // ES2026 §13.5.1.1：严格代码中 `delete` 的操作数不能是 IdentifierReference，括号内的也不行。
+    // ES2026 §13.5.1.1 EE#1：严格代码中 `delete` 的操作数不能是 IdentifierReference；
+    // §13.5.1.1 EE#2：括号内的也不行（递归适用）。
     // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/expressions/delete/identifier-strict.js
     // https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/expressions/delete/identifier-strict-recursive.js
     //
@@ -534,7 +535,7 @@ mod break_and_continue {
   use crate::{Language, ParseErrorKind, ParseOptions, SourceType, parse_with_options};
   use bumpalo::Bump;
 
-  /// ES2026 §14.8.1、§14.9.1：不带标签的 `continue` 必须在循环内，`break` 必须在循环或 `switch`
+  /// ES2026 §14.8.1 EE#1、§14.9.1 EE#1：不带标签的 `continue` 必须在循环内，`break` 必须在循环或 `switch`
   /// 内，且不跨越函数边界（ContainsUndefinedContinueTarget、ContainsUndefinedBreakTarget 不进入
   /// 函数体）。与严格性和目标符号无关。TypeScript main（`6327ae16673fe527482c24c37814a5b55162395d`）
   /// `tsc/internal/checker/grammarchecks.go` 的 `checkGrammarBreakOrContinueStatement` 报
@@ -637,7 +638,7 @@ mod lexical_declarations {
 
   #[test]
   fn let_cannot_be_a_lexically_bound_name() {
-    // ES2026 §14.3.1.1：BoundNames of BindingList 含 "let" 是语法错误，非严格代码也一样；按
+    // ES2026 §14.3.1.1 EE#1：BoundNames of BindingList 含 "let" 是语法错误，非严格代码也一样；按
     // StringValue 比较，转义拼写同样拒绝。
     // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/statements/let/syntax
     // （let-let-declaration-split-across-two-lines.js 等）
@@ -667,7 +668,7 @@ mod lexical_declarations {
 
   #[test]
   fn const_requires_an_initializer() {
-    // ES2026 §14.3.1.1：IsConstantDeclaration 为真时 Initializer 不可省略。
+    // ES2026 §14.3.1.1 EE#3：IsConstantDeclaration 为真时 Initializer 不可省略。
     // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/statements/const/syntax
     // （without-initializer-default.js）
     // TypeScript：`tsc/internal/checker/grammarchecks.go` 的 `checkGrammarVariableDeclaration`
@@ -698,6 +699,7 @@ mod lexical_declarations {
   fn lexical_names_cannot_be_redeclared() {
     // ES2026 §16.1.1（Script）、§16.2.1.1（Module）、§14.2.1（Block）、§15.2.1（FunctionBody）：
     // LexicallyDeclaredNames 不能有重名，也不能出现在 VarDeclaredNames 中；var 名会穿过块提升。
+    // 同一声明中的重名（`let a, a;`）是 §14.3.1.1 EE#2。
     // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/block-scope/syntax/redeclaration
     for source_type in SCRIPT_AND_MODULE {
       let options = options(Language::JavaScript, source_type);

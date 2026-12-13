@@ -117,7 +117,8 @@ fn no_substitution_template() {
 
 #[test]
 fn substitutions_alternate_with_elements() {
-  // SubstitutionTemplate : TemplateHead Expression TemplateSpans. The quasis are one more than the
+  // ES2026 §13.2.8 SubstitutionTemplate : TemplateHead Expression §13.2.8 TemplateSpans, with a
+  // §13.2.8 TemplateMiddleList when there is more than one substitution. The quasis are one more than the
   // substitutions; spans exclude `${` and `}`.
   let source = "var a = `a${b}cd${e + f}`;";
   parse_both(source, |_, ast| {
@@ -184,9 +185,16 @@ fn template_elements(ast: &Ast<'_, '_>) -> (Vec<Element>, Vec<NodeId>) {
 
 #[test]
 fn untagged_templates_reject_not_escape_sequences() {
-  // ES2026 §13.2.8.1: without [Tagged], a NotEscapeSequence in any template part is a Syntax Error.
-  // tsc reports TS1487/TS1488 for digit escapes and the string diagnostics for `\x` and `\u`.
+  // ES2026 §13.2.8.1: without [Tagged], a NotEscapeSequence in any template part is a Syntax Error:
+  // NoSubstitutionTemplate (§13.2.8.1 EE#1), TemplateHead (§13.2.8.1 EE#3), TemplateTail
+  // (§13.2.8.1 EE#4) and TemplateMiddle (§13.2.8.1 EE#5). tsc reports TS1487/TS1488 for digit
+  // escapes and the string diagnostics for `\x` and `\u`.
   for (template, kind) in [
+    (r"`\x${a}`", ParseErrorKind::InvalidHexEscape),
+    (
+      r"`${a}\u{110000}${b}`",
+      ParseErrorKind::UnicodeEscapeOutOfRange,
+    ),
     (
       r"`\01`",
       ParseErrorKind::DigitEscapeInTemplate { character: '0' },
@@ -220,6 +228,17 @@ fn untagged_templates_reject_not_escape_sequences() {
       assert!(error.kind.is_syntax_error());
     });
   }
+}
+
+#[test]
+fn template_string_count_limit_is_unreachable() {
+  // ES2026 §13.2.8.1 EE#2：TemplateStrings 的元素数达到 2^32 是语法错误。n 个 TemplateString 需要
+  // n − 1 个替换，每个替换至少 `${0}` 4 个字节，再加两端的反引号；这样的源码超过 `u32::MAX` 字节，
+  // `parse_source` 在扫描任何 token 之前就报 SourceTooLarge，因此这条规则无法单独触发。
+  const MIN_SUBSTITUTION: u64 = "${0}".len() as u64;
+  const STRINGS: u64 = 1 << 32;
+  let shortest_source = (STRINGS - 1) * MIN_SUBSTITUTION + "``".len() as u64;
+  assert!(shortest_source > u64::from(u32::MAX));
 }
 
 #[test]

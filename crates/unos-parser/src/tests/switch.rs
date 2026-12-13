@@ -106,7 +106,8 @@ fn last(source: &str, needle: &str) -> usize {
 #[test]
 fn case_block_shapes() {
   // ES2026 §14.12 CaseBlock：`{ CaseClauses? DefaultClause? CaseClauses? }`，`default` 可以在
-  // 任意位置；子句可以省略 StatementList，空子句贯穿到下一个子句。
+  // 任意位置；子句可以省略 StatementList，空子句贯穿到下一个子句。逐个产生式：
+  // §14.12 CaseClauses、§14.12 CaseClause、§14.12 DefaultClause。
   for language in BOTH {
     for (source, expected) in [
       ("switch (a) {}", "switch[a]{  }"),
@@ -344,8 +345,8 @@ fn break_and_continue_inside_switch() {
 
 #[test]
 fn case_block_is_one_lexical_scope() {
-  // ES2026 §14.12.1：CaseBlock 的 LexicallyDeclaredNames 不能有重名，也不能与它的
-  // VarDeclaredNames 相交；所有子句共享这一个作用域。var 名继续提升到外层。
+  // ES2026 §14.12.1 EE#1：CaseBlock 的 LexicallyDeclaredNames 不能有重名；§14.12.1 EE#2：
+  // 也不能与它的 VarDeclaredNames 相交；所有子句共享这一个作用域。var 名继续提升到外层。
   // TypeScript 模式接受这些输入（tsc 由 binder 符号表报 TS2451）。
   let redeclaration = |_: &str| ParseErrorKind::Redeclaration;
   for (source, needle) in [

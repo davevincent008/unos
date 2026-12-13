@@ -213,7 +213,7 @@ fn parses_while_and_do_while_statements() {
 
 #[test]
 fn parses_throw_and_debugger_statements() {
-  // ES2026 §14.14、§14.16；Test262 `2e58f87d` language/statements/throw/S12.13_A2_T*.js。
+  // ES2026 §14.14、§14.16 DebuggerStatement；Test262 `2e58f87d` language/statements/throw/S12.13_A2_T*.js。
   for language in BOTH {
     assert_outlines(
       &[
@@ -320,6 +320,119 @@ fn let_in_a_javascript_clause_is_an_expression() {
     ],
     options(Language::JavaScript),
   );
+}
+
+#[test]
+fn statement_alternatives() {
+  // ES2026 §14 Statement 的每个分支都能作 `if` 的子句，该位置只接受 Statement：§14.2 BlockStatement、
+  // VariableStatement、EmptyStatement、ExpressionStatement、IfStatement，§14 BreakableStatement
+  // （§14.7 IterationStatement 的五种循环与 SwitchStatement），ContinueStatement、BreakStatement、
+  // ReturnStatement、WithStatement、LabelledStatement、ThrowStatement、TryStatement 与
+  // §14.16 DebuggerStatement。外层的函数、标签和循环让跳转语句都有目标。`with` 只在非严格代码中合法。
+  type Check = fn(NodeData) -> bool;
+  let cases: &[(&str, Check)] = &[
+    ("{}", |d| matches!(d, NodeData::BlockStatement { .. })),
+    ("var b;", |d| {
+      matches!(d, NodeData::VariableDeclaration { .. })
+    }),
+    (";", |d| matches!(d, NodeData::EmptyStatement)),
+    ("b;", |d| matches!(d, NodeData::ExpressionStatement { .. })),
+    ("if (b) ;", |d| matches!(d, NodeData::IfStatement { .. })),
+    ("do ; while (b);", |d| {
+      matches!(d, NodeData::DoWhileStatement { .. })
+    }),
+    ("while (b) ;", |d| {
+      matches!(d, NodeData::WhileStatement { .. })
+    }),
+    ("for (;;) ;", |d| matches!(d, NodeData::ForStatement { .. })),
+    ("for (b in c) ;", |d| {
+      matches!(d, NodeData::ForInStatement { .. })
+    }),
+    ("for (b of c) ;", |d| {
+      matches!(d, NodeData::ForOfStatement { .. })
+    }),
+    ("switch (b) {}", |d| {
+      matches!(d, NodeData::SwitchStatement { .. })
+    }),
+    ("continue x;", |d| {
+      matches!(d, NodeData::ContinueStatement { .. })
+    }),
+    ("break;", |d| matches!(d, NodeData::BreakStatement { .. })),
+    ("return;", |d| matches!(d, NodeData::ReturnStatement { .. })),
+    ("with (b) ;", |d| {
+      matches!(d, NodeData::WithStatement { .. })
+    }),
+    ("y: ;", |d| matches!(d, NodeData::LabeledStatement { .. })),
+    ("throw b;", |d| matches!(d, NodeData::ThrowStatement { .. })),
+    ("try {} finally {}", |d| {
+      matches!(d, NodeData::TryStatement { .. })
+    }),
+    ("debugger;", |d| matches!(d, NodeData::DebuggerStatement)),
+  ];
+  for &(statement, check) in cases {
+    let source = format!("function f() {{ x: while (a) if (a) {statement} }}");
+    let arena = Bump::new();
+    let ast = parse_with_options(&source, &arena, options(Language::JavaScript))
+      .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+    let NodeData::Program { statements } = ast.data(ast.root()) else {
+      unreachable!()
+    };
+    let NodeData::FunctionDeclaration { body, .. } = ast.data(ast.children(statements)[0]) else {
+      panic!("{source:?}: function expected");
+    };
+    let NodeData::LabeledStatement { body: loop_, .. } = ast.data(ast.children(body)[0]) else {
+      panic!("{source:?}: label expected");
+    };
+    let NodeData::WhileStatement { body: if_, .. } = ast.data(loop_) else {
+      panic!("{source:?}: while expected");
+    };
+    let NodeData::IfStatement { consequent, .. } = ast.data(if_) else {
+      panic!("{source:?}: if expected");
+    };
+    assert!(
+      check(ast.data(consequent)),
+      "{source:?}: {:?}",
+      ast.data(consequent)
+    );
+    assert_eq!(
+      ast.source_text(ast.span(consequent)),
+      statement,
+      "{source:?}"
+    );
+  }
+
+  // §14.2 StatementList 由 §14.2 StatementListItem 组成，后者是 Statement 或 §14 Declaration：
+  // §14 HoistableDeclaration、ClassDeclaration 与 LexicalDeclaration。
+  for language in BOTH {
+    let source = "{ a; function f() {} function* g() {} async function h() {} class C {} let b; const c = 1; }";
+    let arena = Bump::new();
+    let ast = parse_with_options(source, &arena, options(language))
+      .unwrap_or_else(|error| panic!("{language:?}: {error}"));
+    let NodeData::Program { statements } = ast.data(ast.root()) else {
+      unreachable!()
+    };
+    let NodeData::BlockStatement { body } = ast.data(ast.children(statements)[0]) else {
+      panic!("{language:?}: block expected");
+    };
+    let items: Vec<_> = ast
+      .children(body)
+      .iter()
+      .map(|&item| ast.source_text(ast.span(item)))
+      .collect();
+    assert_eq!(
+      items,
+      [
+        "a;",
+        "function f() {}",
+        "function* g() {}",
+        "async function h() {}",
+        "class C {}",
+        "let b;",
+        "const c = 1;"
+      ],
+      "{language:?}"
+    );
+  }
 }
 
 #[test]

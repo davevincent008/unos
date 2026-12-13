@@ -163,6 +163,7 @@ fn return_shape(source: &str, options: ParseOptions) -> String {
 
 #[test]
 fn new_target_inside_functions() {
+  // ES2026 §13.3 NewTarget。
   for language in BOTH {
     for options in [options(language), module(language)] {
       for (source, expected) in [

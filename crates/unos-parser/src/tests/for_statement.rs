@@ -169,8 +169,9 @@ fn parses_for_statements() {
 
 #[test]
 fn parses_for_in_and_for_of_statements() {
-  // ES2026 §14.7.5：左侧是 `var ForBinding`、ForDeclaration 或 LeftHandSideExpression；for-in 的
-  // 右侧是 Expression，for-of 的右侧是 AssignmentExpression，都是 `[+In]`。
+  // ES2026 §14.7.5：左侧是 `var` §14.7.5 ForBinding、§14.7.5 ForDeclaration 或
+  // LeftHandSideExpression；for-in 的右侧是 Expression，for-of 的右侧是 AssignmentExpression，
+  // 都是 `[+In]`。
   for options in [script(), module(), typescript()] {
     for (source, expected) in [
       ("for (x in o) ;", "for(x in o) empty"),
@@ -590,7 +591,8 @@ fn rejects_invalid_assignment_targets_on_the_left() {
 #[test]
 fn for_heads_form_a_lexical_scope() {
   // §14.7.4.1、§14.7.5.1：`let`/`const` 的绑定名不重复（LexicalDeclaration 的 §14.3.1.1），也不
-  // 出现在体的 VarDeclaredNames 中（for-in/of 为 §14.7.5.1 EE#5）。体中的块是内层作用域；`var` 名照常提升到外层。
+  // 出现在体的 VarDeclaredNames 中（`for (;;)` 为 §14.7.4.1 EE#2，for-in/of 为 §14.7.5.1 EE#5）。
+  // 体中的块是内层作用域；`var` 名照常提升到外层。
   for (source, needle) in [
     ("for (let a;;) { var a; }", "a; }"),
     ("for (let a, a;;) ;", "a;;"),

@@ -19,6 +19,9 @@ const BOTH: [Language; 2] = [Language::JavaScript, Language::TypeScript];
 
 #[test]
 fn parses_member_and_call_chains() {
+  // ES2026 §13.3 MemberExpression（`.`、`[]`）与 §13.3 CallExpression；首次调用 `f(a)` 是
+  // §13.3 CallMemberExpression（CoverCallExpressionAndAsyncArrowHead 覆盖的形式），实参是
+  // §13.3 Arguments。
   for language in BOTH {
     assert_shapes_with_options(
       &[

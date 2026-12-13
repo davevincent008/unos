@@ -67,6 +67,22 @@ fn unary_operators_nest_and_bind_tighter_than_binary_operators() {
 }
 
 #[test]
+fn update_expressions() {
+  // ES2026 §13.4 UpdateExpression：前缀与后缀的 `++`、`--`，操作数是 LeftHandSideExpression。
+  for language in LANGUAGES {
+    assert_shapes_with_options(
+      &[
+        ("a++", "(a ++)"),
+        ("a.b--", "((. a b) --)"),
+        ("++a[0]", "(++ ([] a 0))"),
+        ("--a", "(-- a)"),
+      ],
+      options(language),
+    );
+  }
+}
+
+#[test]
 fn preserves_operator_and_argument_spans() {
   for (expression, operator, argument) in [
     ("!a", UnaryOp::LogicalNot, "a"),

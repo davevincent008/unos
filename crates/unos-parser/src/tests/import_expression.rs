@@ -168,7 +168,7 @@ fn import_call_argument_errors() {
 
 #[test]
 fn import_meta_in_modules() {
-  // ES2026 §13.3 MetaProperty：ImportMeta 是 MemberExpression，可以作 `new` 的 callee。
+  // ES2026 §13.3 MetaProperty：§13.3 ImportMeta 是 MemberExpression，可以作 `new` 的 callee。
   assert_shapes_with_options(
     &[
       ("import.meta", "import.meta"),
@@ -197,7 +197,7 @@ fn import_meta_in_modules() {
 
 #[test]
 fn import_meta_outside_modules() {
-  // ES2026 §13.3.1：ImportMeta 的语法目标不是 Module 时是早期错误，函数内同样适用。
+  // ES2026 §13.3.1.1 EE#2：ImportMeta 的语法目标不是 Module 时是早期错误，函数内同样适用。
   for (source, offset) in [
     ("import.meta;", 0),
     ("var a = import.meta.url;", 8),

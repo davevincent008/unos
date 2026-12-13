@@ -19,7 +19,12 @@ use bumpalo::Bump;
 #[test]
 fn array_and_object_assignment_patterns() {
   // ES2026 §13.15.5：`=` 左侧的字面量改写为 AssignmentPattern；元素可以是成员访问、嵌套模式、
-  // 带默认值的目标和最后的剩余元素。
+  // 带默认值的目标和最后的剩余元素。逐个产生式：
+  // §13.15.5 AssignmentPattern，§13.15.5 ArrayAssignmentPattern 与 §13.15.5 ObjectAssignmentPattern；
+  // §13.15.5 AssignmentElementList，§13.15.5 AssignmentElisionElement（`[a, , b]`），
+  // §13.15.5 AssignmentElement（`a = 1`），§13.15.5 AssignmentRestElement（`...c`）；
+  // §13.15.5 AssignmentPropertyList，§13.15.5 AssignmentProperty（`a`、`b: c`），
+  // §13.15.5 AssignmentRestProperty（`...f`）；§13.15.5 DestructuringAssignmentTarget（`a.b`、`c[0]`）。
   for language in BOTH {
     for (source, expected) in [
       ("[a, b] = c;", "(= (array-pattern a b) c)"),
@@ -263,7 +268,11 @@ fn declarator_binding_shape(source: &str, options: ParseOptions) -> String {
 
 #[test]
 fn binding_patterns_in_declarations() {
-  // ES2026 §14.3.3 BindingPattern 与 §14.3.1、§14.3.2 的 BindingPattern Initializer。
+  // ES2026 §14.3.3 BindingPattern 与 §14.3.1、§14.3.2 的 BindingPattern Initializer。逐个产生式：
+  // §14.3.3 ArrayBindingPattern，§14.3.3 BindingElementList，§14.3.3 BindingElisionElement
+  // （`[a, , b]`），§14.3.3 BindingRestElement（`...b`）；§14.3.3 ObjectBindingPattern，
+  // §14.3.3 BindingPropertyList，§14.3.3 BindingProperty（`b: [c]`），§14.3.3 BindingRestProperty
+  // （`...e`）；§14.3.3 BindingElement（`[c]`、`a = 1`），§14.3.3 SingleNameBinding（`d = 1`）。
   for language in BOTH {
     for (source, expected) in [
       ("var [a, , b] = c;", "(array-pattern a <hole> b)"),
@@ -431,8 +440,9 @@ fn for_in_of_declarations_with_patterns() {
 
 #[test]
 fn catch_parameter_patterns() {
-  // ES2026 §14.15.1：CatchParameter 的 BoundNames 不能重复，不能与块的 LexicallyDeclaredNames
-  // 相交；参数是绑定模式时与 var 名同名也是语法错误（Annex B.3.4 只放宽 BindingIdentifier）。
+  // ES2026 §14.15.1 EE#1：CatchParameter 的 BoundNames 不能重复；§14.15.1 EE#2：不能与块的
+  // LexicallyDeclaredNames 相交；§14.15.1 EE#3：参数是绑定模式时与 var 名同名也是语法错误
+  // （Annex B.3.4 只放宽 BindingIdentifier）。
   let javascript = options(Language::JavaScript);
   for language in BOTH {
     for source in [

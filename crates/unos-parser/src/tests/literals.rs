@@ -94,7 +94,8 @@ pub(super) fn last(source: &str, needle: &str) -> usize {
 
 #[test]
 fn array_literals() {
-  // ES2026 §13.2.4：Elision 产生空位，尾逗号不产生；元素可以是 `...` 展开。
+  // ES2026 §13.2.4 Elision 产生空位，尾逗号不产生；§13.2.4 ElementList 的元素可以是
+  // §13.2.4 SpreadElement。
   for language in BOTH {
     for (source, expected) in [
       ("[];", "[]"),
@@ -176,8 +177,9 @@ fn array_literal_errors() {
 
 #[test]
 fn object_literals() {
-  // ES2026 §13.2.5 PropertyDefinition：`key: value`、简写、计算属性名、展开、方法与访问器。
-  // 属性名是 IdentifierName（可以是保留字）、字符串或数字。
+  // ES2026 §13.2.5 PropertyDefinitionList（含尾逗号）：`key: value`、简写、计算属性名、展开、方法
+  // 与访问器。§13.2.5 PropertyName 是 §13.2.5 LiteralPropertyName（IdentifierName，可以是保留字；
+  // 字符串或数字）或 §13.2.5 ComputedPropertyName。
   for language in BOTH {
     for (source, expected) in [
       ("x = {};", "(= x {})"),
@@ -314,9 +316,9 @@ fn shorthand_properties_are_identifier_references() {
 
 #[test]
 fn cover_initialized_name_outside_a_pattern() {
-  // ES2026 §13.2.5.1 PropertyDefinition : CoverInitializedName 只在字面量成为
-  // ObjectAssignmentPattern 时合法；tsc `checkGrammarObjectLiteralExpression` 报 TS1312。
-  // 位置是 `=`。
+  // ES2026 §13.2.5.1 EE#3：§13.2.5 CoverInitializedName（IdentifierReference 加
+  // §13.2.5 Initializer）只在字面量成为 ObjectAssignmentPattern 时合法；tsc
+  // `checkGrammarObjectLiteralExpression` 报 TS1312。位置是 `=`。
   for language in BOTH {
     for source in [
       "x = { a = 1 };",
@@ -355,7 +357,7 @@ fn cover_initialized_name_outside_a_pattern() {
 
 #[test]
 fn duplicate_proto() {
-  // ES2026 §13.2.5.1：两个 `__proto__: value` 形式的属性，按 StringValue 比较；简写、计算属性名
+  // ES2026 §13.2.5.1 EE#4：两个 `__proto__: value` 形式的属性，按 StringValue 比较；简写、计算属性名
   // 和方法不计。字面量成为解构模式时不适用。位置是第二个属性名。
   let javascript = options(Language::JavaScript);
   for source in [
@@ -617,5 +619,28 @@ fn literals_count_nesting_depth() {
       parse_error(&source, options(language)).kind,
       ParseErrorKind::NestingTooDeep { .. }
     ));
+  }
+}
+
+#[test]
+fn private_method_names_in_object_literals() {
+  // ES2026 §13.2.5.1 EE#2：PropertyDefinition : MethodDefinition 的 ClassElementName 可以是
+  // PrivateIdentifier（§15.4），但对象字面量中 PrivateBoundIdentifiers 必须为空。实现在属性名处
+  // 直接拒绝，与不属于任何产生式的 `#a: 1` 同一诊断。
+  for language in BOTH {
+    for (source, needle) in [
+      ("x = { #m() {} };", "#m"),
+      ("x = { get #a() {} };", "#a"),
+      ("x = { set #a(v) {} };", "#a"),
+      ("x = { async *#g() {} };", "#g"),
+      ("x = { #a: 1 };", "#a"),
+    ] {
+      assert_syntax_error(
+        source,
+        at(source, needle),
+        ParseErrorKind::ExpectedPropertyName,
+        options(language),
+      );
+    }
   }
 }

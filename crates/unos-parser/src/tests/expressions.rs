@@ -423,7 +423,9 @@ fn preserves_new_binary_operator_spans_and_flat_chains() {
 
 #[test]
 fn rejects_mixed_nullish_coalescing() {
-  // ES2026 §13.13. Test262 at the pinned commit:
+  // ES2026 §13.13 ShortCircuitExpression is LogicalORExpression or §13.13 CoalesceExpression,
+  // whose §13.13 CoalesceExpressionHead is another CoalesceExpression or a
+  // BitwiseORExpression: `??` cannot take an unparenthesized `&&`/`||` operand. Test262 at the pinned commit:
   // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/expressions/coalesce
   // (cannot-chain-head/tail-with-logical-and/or, chainable-if-parenthesis-covered-*).
   // TypeScript main: tsc/internal/checker/checker.go (checkNullishCoalesceOperands, TS5076),
@@ -653,6 +655,7 @@ fn parses_updates_as_return_arguments() {
 
 #[test]
 fn preserves_group_unary_and_literal_spans() {
+  // ES2026 §13.2 ParenthesizedExpression 保留为节点，Span 包含两侧括号。
   let source = format!("{PREFIX}(1)+2;");
   let arena = Bump::new();
   let ast = parse(&source, &arena).unwrap();
@@ -1058,6 +1061,7 @@ fn parenthesized_cover_must_be_an_expression_unless_an_arrow_follows() {
   // 必须覆盖 ParenthesizedExpression；`()`、尾逗号与剩余元素只属于 ArrowFormalParameters
   // （§15.3）。位置是 `)` 之后缺少 `=>` 的 token。TypeScript main 的
   // `parseParenthesizedArrowFunctionExpression` 同样只把它们当作箭头参数。
+  // §13.2 CoverParenthesizedExpressionAndArrowParameterList 的每种形式各有一例，后跟箭头时都接受。
   for language in [Language::JavaScript, Language::TypeScript] {
     let options = ParseOptions::default().with_language(language);
     for (source, offset, found) in [
