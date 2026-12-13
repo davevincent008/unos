@@ -2,6 +2,7 @@ use super::identifier::{decode_identifier_into, is_name_token};
 use super::lexer::Lexer;
 use super::string_literal::{CodeUnitSink, LoneSurrogate, decode_string_into};
 use super::{ParseErrorKind, TokenKind};
+use crate::position::{self, Location};
 use bumpalo::collections::String as ArenaString;
 use std::borrow::Cow;
 use std::fmt;
@@ -134,8 +135,34 @@ impl ParseError {
     }
   }
 
+  /// 诊断位置的行号、列号与 UTF-16 偏移，按需从 [`Self::offset`] 换算。
+  ///
+  /// `source` 必须是产生该诊断的源码。只扫描到偏移处为止，不建表；同一份源码要换算多个位置时
+  /// 改用 [`LineIndex`](crate::position::LineIndex)。约定见 [`Location`]。
+  ///
+  /// ```
+  /// use bumpalo::Bump;
+  /// use unos_parser::{Language, Location, ParseOptions, parse_with_options};
+  ///
+  /// let arena = Bump::new();
+  /// let source = "let s = '😀';\r\nlet s;";
+  /// let options = ParseOptions::default().with_language(Language::JavaScript);
+  /// let error = parse_with_options(source, &arena, options).unwrap_err();
+  /// assert_eq!(error.offset, 21);
+  /// assert_eq!(
+  ///   error.location(source),
+  ///   Location { line: 2, column: 4, utf16_offset: 19 }
+  /// );
+  /// ```
+  #[cold]
+  #[must_use]
+  pub fn location(&self, source: &str) -> Location {
+    position::locate(source, self.offset)
+  }
+
   /// 带名称的完整文案，例如 `at byte 4: reserved word 'null' cannot be used as an identifier`。
   /// `source` 必须是产生该诊断的源码；[`Display`](fmt::Display) 本身不读源码，省略名称。
+  /// 需要行列号时用 [`Self::location`]。
   #[must_use]
   pub fn display_with<'a>(&'a self, source: &'a str) -> impl fmt::Display + 'a {
     struct WithSource<'a> {

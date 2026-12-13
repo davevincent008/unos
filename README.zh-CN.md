@@ -18,7 +18,7 @@ crates/
 js/read.mjs     # JavaScript wire 读取器
 ```
 
-`unos-parser` 公开 `ast` 模块，并在 crate 根部导出 `parse`、`parse_with_options`、`Language`、`ParseOptions`、`SourceType`、`ParseError`、`ParseErrorKind`、`UnsupportedSyntax`、`TokenKind`、`DEFAULT_MAX_NESTING_DEPTH` 和 `DEFAULT_TREE_DEPTH`。例如，`unos` 包可以这样使用解析库：
+`unos-parser` 公开 `ast` 模块，并在 crate 根部导出 `parse`、`parse_with_options`、`Language`、`ParseOptions`、`SourceType`、`ParseError`、`ParseErrorKind`、`UnsupportedSyntax`、`TokenKind`、`LineIndex`、`Location`、`DEFAULT_MAX_NESTING_DEPTH` 和 `DEFAULT_TREE_DEPTH`。例如，`unos` 包可以这样使用解析库：
 
 ```rust
 use bumpalo::Bump;
@@ -161,7 +161,7 @@ Lexer 按字节偏移扫描 UTF-8 源码，按需提供 token。Parser 只保留
 
 扁平 AST 使用 `NodeId` 索引 bump arena 中并行存放的 `node_data` 和 `node_spans` 数组。`NodeData` 是带类型的枚举，并不是把每种节点的所有字段都拆成独立列。可变长度的子节点列表存放在 `extras` 中，通过 `NodeRange` 定位。
 
-每个节点都有显式、左闭右开的 UTF-8 字节范围 `Span { start, end }`。不含转义的标识符和字符串引用原始源码，解码后的文本存入 UTF-8 字符串池，含孤立代理项的字符串值存入单独的 WTF-8 池（代理码元写成三字节 `ED A0..BF 80..BF`）。AST 借用源码和 arena，使用期间二者都必须保持有效。这些偏移是字节偏移，不是 JavaScript 的 UTF-16 字符串索引。
+每个节点都有显式、左闭右开的 UTF-8 字节范围 `Span { start, end }`。不含转义的标识符和字符串引用原始源码，解码后的文本存入 UTF-8 字符串池，含孤立代理项的字符串值存入单独的 WTF-8 池（代理码元写成三字节 `ED A0..BF 80..BF`）。AST 借用源码和 arena，使用期间二者都必须保持有效。这些偏移是字节偏移，不是 JavaScript 的 UTF-16 字符串索引。行列号只在需要时换算：`ParseError::location(source)` 换算一条诊断的偏移，`position::LineIndex::new(source)` 扫描一遍后供多次 `location(offset)`、`span(span)` 查询。`Location` 的 `line` 从 1 开始，`column` 从 0 开始，`column` 与 `utf16_offset` 都按 UTF-16 码元计数，与 ESTree 的 `loc` 相同；行终止符与 lexer 一致，为 LF、CR、CRLF、LS 和 PS。
 
 ## Wire 格式（版本 1）
 

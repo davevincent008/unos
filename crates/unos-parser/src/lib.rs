@@ -25,6 +25,7 @@ pub mod ast;
 mod ast_tree;
 mod nodes;
 mod parser;
+pub mod position;
 pub mod semantic;
 pub mod syntax;
 mod wire;
@@ -33,6 +34,7 @@ pub use parser::{
   ContextualKeyword, Language, ParseError, ParseErrorKind, ParseOptions, RegExpError, SourceType,
   TokenKind, UnsupportedSyntax, parse, parse_with_options,
 };
+pub use position::{LineIndex, Location};
 pub use wire::WireError;
 
 /// [`ParseOptions::max_nesting_depth`] 的默认值：表达式最多嵌套的层数。

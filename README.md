@@ -18,7 +18,7 @@ crates/
 js/read.mjs     # JavaScript wire reader
 ```
 
-`unos-parser` exposes the `ast` module and re-exports `parse`, `parse_with_options`, `Language`, `ParseOptions`, `SourceType`, `ParseError`, `ParseErrorKind`, `UnsupportedSyntax`, `TokenKind`, `DEFAULT_MAX_NESTING_DEPTH`, and `DEFAULT_TREE_DEPTH` at the crate root. For example, the `unos` package can use the library like this:
+`unos-parser` exposes the `ast` module and re-exports `parse`, `parse_with_options`, `Language`, `ParseOptions`, `SourceType`, `ParseError`, `ParseErrorKind`, `UnsupportedSyntax`, `TokenKind`, `LineIndex`, `Location`, `DEFAULT_MAX_NESTING_DEPTH`, and `DEFAULT_TREE_DEPTH` at the crate root. For example, the `unos` package can use the library like this:
 
 ```rust
 use bumpalo::Bump;
@@ -161,7 +161,7 @@ The lexer scans UTF-8 source by byte offset and produces tokens on demand. The p
 
 The flat AST uses `NodeId` to index parallel `node_data` and `node_spans` arrays allocated in a bump arena. `NodeData` is a typed enum; it is not a separate column for every field of every node kind. Variable-length child lists live in `extras` and are addressed by `NodeRange`.
 
-Every node has an explicit half-open UTF-8 byte `Span { start, end }`. Unescaped identifiers and strings reference the original source; decoded text is stored in a UTF-8 string pool, and string values with lone surrogates in a separate WTF-8 pool (a surrogate code unit is the three bytes `ED A0..BF 80..BF`). The AST borrows both the source and the arena, which must remain alive while it is used. These offsets are byte offsets, not JavaScript UTF-16 string indices.
+Every node has an explicit half-open UTF-8 byte `Span { start, end }`. Unescaped identifiers and strings reference the original source; decoded text is stored in a UTF-8 string pool, and string values with lone surrogates in a separate WTF-8 pool (a surrogate code unit is the three bytes `ED A0..BF 80..BF`). The AST borrows both the source and the arena, which must remain alive while it is used. These offsets are byte offsets, not JavaScript UTF-16 string indices. Line and column numbers are computed only on request: `ParseError::location(source)` converts one diagnostic offset, and `position::LineIndex::new(source)` scans once for repeated `location(offset)` and `span(span)` lookups. A `Location` has a 1-based `line`, a 0-based `column`, and a `utf16_offset`, both counted in UTF-16 code units as in ESTree `loc`; LF, CR, CRLF, LS, and PS end a line, as in the lexer.
 
 ## Wire format, version 1
 

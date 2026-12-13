@@ -30,6 +30,7 @@ mod nulls;
 mod numbers;
 mod optional_chaining;
 mod pending_support;
+mod positions;
 mod private_names;
 mod programs;
 mod regexp;
