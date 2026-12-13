@@ -34,7 +34,7 @@
 ### 2.3 性能
 
 - [x] Lexer 字节快路径收尾：`scan_string` 改用 `position` 加 `BYTE_CLASS` 查表整段跳过（逐场景 Ir：新增的 `long-literals-js` −23.1%、`strings-js` −4.7%、`surrogates-js` +0.5%；按 16 字节 `as_chunks` 的三种写法都让短字符串或多转义字符串回退，未采用）；数字主体按块跳过使 `numbers-js` +12.8%，保持逐字节循环；转义解码中只有 `decode_identifier_into` 仍逐字符 `push`，已改为整段拷贝。`bench_parse --workload <名称>` 可逐场景比较 Ir
-- [ ] 语义阶段提速：`analyze` 约为纯语法耗时的 50%～165%。先剖析 `semantic::model::Builder` 中每次出现都做的 SipHash 查表和 `finish` 的两遍查链；可在 lexer 中把标识符 intern 为 atom 编号，同时省掉 `Declarations` 的名称散列
+- [ ] 语义阶段提速：`analyze` 约为纯语法耗时的 50%～165%。剖析结果：`Builder::name` 每次出现的 SipHash 查表占 `analyze` 约四成，已改为用 `name_hash` 预算的键（`bench_parse --stages` 全部场景 `analyze` Ir −24.9%）；其次是 `finish` 的两遍查链（约 13%）；可在 lexer 中把标识符 intern 为 atom 编号，同时省掉 `Declarations` 的名称散列
 - [ ] 扩充 `bench_parse` workload（`crates/unos/examples/bench_parse/workloads.rs`）：大文件与真实代码，在 CodSpeed 持续跟踪 `Ir` 与 Arena 内存
 - [ ] 与 Yuku 等工作量对标：固定双方提交、语言模式和诊断范围，同一输入分别跑到 AST、完成检查、取得模型；原生解析、wire 编码与 JS 读取分项独立计量
 

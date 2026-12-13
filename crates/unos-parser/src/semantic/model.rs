@@ -1,7 +1,8 @@
 use crate::ast::{Ast, NodeId};
+use crate::parser::names::name_hash;
 use std::{
   collections::HashMap,
-  hash::{BuildHasherDefault, DefaultHasher},
+  hash::{BuildHasherDefault, Hash, Hasher},
   mem::size_of,
   num::NonZeroU32,
 };
@@ -54,6 +55,7 @@ pub struct Scope {
 /// TypeScript 的接口声明和运行时变量使用不同的名称空间。
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 #[non_exhaustive]
+#[repr(u8)]
 pub enum NameSpace {
   Value,
   Type,
@@ -123,6 +125,54 @@ struct ScopeState {
   first: Option<usize>,
 }
 
+/// 名称表的键：名称空间与解码后的名称，散列值预先用 [`name_hash`] 算好。
+///
+/// 每个标识符出现一次就查一次表。标准库的 SipHash 要分别写入枚举判别值、字符串字节和结束标记，
+/// 占 `analyze` 指令数的约四成；这里只把预先算好的 64 位散列交给 [`PassThrough`]。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SpellingKey<'tree> {
+  hash: u64,
+  space: NameSpace,
+  text: &'tree str,
+}
+
+impl<'tree> SpellingKey<'tree> {
+  #[inline]
+  fn new(space: NameSpace, text: &'tree str) -> Self {
+    // 两个名称空间的同名键落在不同的位置；相等仍由 `space` 与 `text` 判断。
+    let hash = name_hash(text) ^ (space as u64);
+    Self { hash, space, text }
+  }
+}
+
+impl Hash for SpellingKey<'_> {
+  #[inline]
+  fn hash<H: Hasher>(&self, state: &mut H) {
+    state.write_u64(self.hash);
+  }
+}
+
+/// 只接收 [`SpellingKey`] 预先算好的散列。乘法散列的低位混合较弱，而 `HashMap` 用低位选桶、
+/// 高 7 位作控制字节，所以输出前循环移位，把混合充分的高位也带到低位（同 rustc-hash 2 的
+/// `finish`）。
+#[derive(Default)]
+struct PassThrough(u64);
+
+impl Hasher for PassThrough {
+  #[inline]
+  fn write(&mut self, _bytes: &[u8]) {
+    unreachable!("SpellingKey writes its precomputed hash with write_u64");
+  }
+  #[inline]
+  fn write_u64(&mut self, hash: u64) {
+    self.0 = hash;
+  }
+  #[inline]
+  fn finish(&self) -> u64 {
+    self.0.rotate_left(26)
+  }
+}
+
 struct Occurrence {
   spelling: usize,
   next: Option<usize>,
@@ -133,8 +183,8 @@ pub(super) struct Builder<'tree> {
   model: Semantic,
   current: Option<ScopeId>,
   states: Vec<ScopeState>,
-  // 借用 AST 的解码名称。固定散列器让同一构建的 Callgrind 指令计数可以复测。
-  spellings: HashMap<(NameSpace, &'tree str), usize, BuildHasherDefault<DefaultHasher>>,
+  // 借用 AST 的解码名称。固定散列让同一构建的 Callgrind 指令计数可以复测。
+  spellings: HashMap<SpellingKey<'tree>, usize, BuildHasherDefault<PassThrough>>,
   occurrences: Vec<Occurrence>,
 }
 
@@ -196,7 +246,10 @@ impl<'tree> Builder<'tree> {
       NameSpace::Value
     };
     let count = self.spellings.len();
-    let spelling = *self.spellings.entry((space, text)).or_insert(count);
+    let spelling = *self
+      .spellings
+      .entry(SpellingKey::new(space, text))
+      .or_insert(count);
     let next = self.states[scope.index()]
       .first
       .replace(self.occurrences.len());
@@ -213,7 +266,7 @@ impl<'tree> Builder<'tree> {
     let mut visible = vec![None; self.spellings.len()];
     let arguments = self
       .spellings
-      .get(&(NameSpace::Value, "arguments"))
+      .get(&SpellingKey::new(NameSpace::Value, "arguments"))
       .copied();
     let mut restore: Vec<(usize, Option<(ScopeId, NodeId)>)> = Vec::new();
     let mut open: Vec<(usize, usize)> = Vec::new();
