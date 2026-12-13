@@ -39,7 +39,8 @@ fn assert_same_tree(source: &str, expected: &str) {
 
 #[test]
 fn html_open_comments_anywhere_in_scripts() {
-  // SingleLineHTMLOpenComment :: `<!--` SingleLineCommentChars?，不要求位于行首；
+  // §B.1.1 Comment 新增的 §B.1.1 SingleLineHTMLOpenComment :: `<!--` SingleLineCommentChars?，
+  // 不要求位于行首；
   // 注释结束处的换行照常参与 ASI。
   for (source, expected) in [
     ("var a = 1; <!-- x", "var a = 1; //   x"),
@@ -53,15 +54,24 @@ fn html_open_comments_anywhere_in_scripts() {
 
 #[test]
 fn html_close_comments_at_the_start_of_a_line() {
-  // SingleLineHTMLCloseComment :: LineTerminatorSequence HTMLCloseComment，以及
-  // MultiLineComment 含换行时后接的 HTMLCloseComment。HTMLCloseComment 前可以有空白与
-  // 不含换行的块注释。
+  // §B.1.1 SingleLineHTMLCloseComment :: LineTerminatorSequence HTMLCloseComment，以及
+  // §B.1.1 MultiLineComment 含换行时后接的 §B.1.1 HTMLCloseComment（换行前的部分是
+  // §B.1.1 FirstCommentLine）。HTMLCloseComment 前可以有 §B.1.1 WhiteSpaceSequence 与
+  // §B.1.1 SingleLineDelimitedCommentSequence，即不含换行的 §B.1.1 SingleLineDelimitedComment。
+  // 块注释主体是 §B.1.1 SingleLineDelimitedCommentChars：§B.1.1 SingleLineNotAsteriskChar（含 `/`），
+  // 或 `*` 后接 §B.1.1 SingleLinePostAsteriskCommentChars（连续的 `*`，或
+  // §B.1.1 SingleLineNotForwardSlashOrAsteriskChar）。
   for (source, expected) in [
     ("function f(\n--> c\n){}", "function f(\n//  c\n){}"),
     ("var a\n-->x", "var a\n// x"),
     ("var a = b\r\n  --> x", "var a = b\r\n  //  x"),
     ("var a = 1/*\n*/--> x\n;", "var a = 1/*\n*///  x\n;"),
     ("var a\n/* 1 */ /* 2 */-->", "var a\n/* 1 */ /* 2 */// "),
+    ("var a = 1/* a*b\n*/--> x\n;", "var a = 1/* a*b\n*///  x\n;"),
+    (
+      "var a\n /* a*b** */\t/*/ **/--> x",
+      "var a\n /* a*b** */\t/*/ **///  x",
+    ),
   ] {
     assert_same_tree(source, expected);
   }
@@ -69,7 +79,7 @@ fn html_close_comments_at_the_start_of_a_line() {
 
 #[test]
 fn html_close_comments_on_the_first_line() {
-  // 源码起点的词法目标是 InputElementHashbangOrRegExp，它接受 HTMLCloseComment
+  // 源码起点的词法目标是 §B.1.1 InputElementHashbangOrRegExp，它接受 HTMLCloseComment
   // （single-line-html-close-first-line-*.js）。
   for (source, expected) in [
     ("-->", "// "),

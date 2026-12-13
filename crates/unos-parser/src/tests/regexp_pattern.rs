@@ -101,8 +101,14 @@ fn terms_and_quantifiers() {
 #[test]
 fn annex_b_extended_atoms() {
   // Annex B.1.2：非 Unicode 模式的 ExtendedAtom、ExtendedPatternCharacter、QuantifiableAssertion，
-  // 以及不成为量词的 `{`。Unicode 模式按 §22.2.1 拒绝同样的输入。
+  // 以及不成为量词的 `{`。Unicode 模式按 §22.2.1 拒绝同样的输入。非 Unicode 模式的 §B.1.2 Term 是
+  // §B.1.2 Assertion（`^`、`$`、`\b`、`\B`、后行断言）、可加量词的 §B.1.2 QuantifiableAssertion
+  // （先行断言）或 §B.1.2 ExtendedAtom；ExtendedAtom 包括 §B.1.2 ExtendedPatternCharacter
+  // （`]`、`{`、`}`）、`\` [lookahead = c] 与 `\` §B.1.2 AtomEscape。AtomEscape 的
+  // §B.1.2 CharacterEscape 中，§B.1.2 IdentityEscape 是 §B.1.2 SourceCharacterIdentityEscape
+  // （除 `c` 外的任意字符，含名称分组时再除去 `k`）。
   accepts(&[
+    "/^a$\\b\\B(?<=a)(?<!b)/",
     "/]/",
     "/}/",
     "/{/",
@@ -121,7 +127,7 @@ fn annex_b_extended_atoms() {
   // typescript_rejects_annex_b_escapes）。
   accepts_in_javascript("/\\8\\9/");
   use RegExpError as E;
-  // §B.1.2.1 EE#1：InvalidBracedQuantifier 作为 ExtendedAtom 是早期错误。
+  // §B.1.2.1 EE#1：§B.1.2 InvalidBracedQuantifier 作为 ExtendedAtom 是早期错误。
   rejects(&[
     ("/{1}/", 1, E::NothingToRepeat),
     ("/a|{1,}/", 3, E::NothingToRepeat),
@@ -279,7 +285,8 @@ fn modifiers() {
 #[test]
 fn class_ranges() {
   // §22.2.1 ClassRanges 与 §22.2.1.1 的范围早期错误；非 Unicode 模式按 UTF-16 码元比较，
-  // Annex B.1.2.1 允许类转义作端点、B.1.2 ClassControlLetter。第一个范围
+  // Annex B.1.2.1 允许类转义作端点、§B.1.2 ClassControlLetter（`\c1`、`\c_` 是 §B.1.2 ClassEscape，
+  // `[\c]` 中的 `\` [lookahead = c] 是 §B.1.2 ClassAtomNoDash）。第一个范围
   // （NonemptyClassRanges）对应 §B.1.2.1 EE#2 与 §B.1.2.1 EE#3，其后的范围
   // （NonemptyClassRangesNoDash）对应 §B.1.2.1 EE#4 与 §B.1.2.1 EE#5：类转义作端点只在
   // UnicodeMode 中是错误，乱序范围在两种模式中都是错误。Unicode 模式即 §22.2.1.1 EE#11、

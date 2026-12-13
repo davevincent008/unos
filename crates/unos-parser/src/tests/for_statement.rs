@@ -428,7 +428,7 @@ fn for_in_and_for_of_declarations_bind_one_name_without_initializer() {
 
 #[test]
 fn annex_b_initializers_in_for_in_heads() {
-  // ES2026 Annex B.3.5 Initializers in ForIn Statement Heads：非严格代码中
+  // ES2026 Annex B.3.5 Initializers in ForIn Statement Heads（§B.3.5 ForInOfStatement）：非严格代码中
   // `for (var BindingIdentifier Initializer[~In] in Expression) Statement` 合法；
   // 初始值按 `[~In]` 解析，所以第一个 `in` 结束初始值。绑定模式总是被拒绝。
   // https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/annexB/language/statements/for-in

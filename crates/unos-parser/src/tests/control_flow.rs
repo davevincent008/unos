@@ -490,7 +490,7 @@ fn declarations_are_not_statements() {
 
 #[test]
 fn annex_b_function_declarations_in_if_clauses() {
-  // ES2026 Annex B.3.3 FunctionDeclarations in IfStatement Statement Clauses：非严格代码中
+  // ES2026 Annex B.3.3 FunctionDeclarations in IfStatement Statement Clauses（§B.3.3 IfStatement）：非严格代码中
   // `if` 的子句可以是普通函数声明（不含 generator 和 async），如同它是一个块语句中唯一的
   // 语句项。名称因此是这个块的词法名，不与外层任何声明冲突；AST 中子句直接是函数声明。
   // 严格代码、循环体、generator 与 async 的拒绝见上面的用例。
