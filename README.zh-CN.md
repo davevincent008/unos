@@ -225,7 +225,7 @@ extras_count 个 u32 子节点 ID
 | 40 | `ForStatement` | `[init_id, test_id, update_id, body_id]`，其中 `0xFFFFFFFF` 表示省略的部分；`init_id` 是 `VariableDeclaration` 或表达式 |
 | 41 | `ForInStatement` | `[left_id, right_id, body_id]`；`left_id` 是只有一个声明符且没有初始化的 `VariableDeclaration`，或赋值目标 |
 | 42 | `ForOfStatement` | `[left_id, right_id, body_id, is_await]`；`left_id` 与 `ForInStatement` 相同；`for await` 的 `is_await` 为 `1`，否则为 `0` |
-| 43 | `FunctionExpression` | `[name_id, parameters_start, parameters_count, body_start, body_count, flags]`，匿名函数的 `name_id` 为 `0xFFFFFFFF`；`flags` 是位掩码，`1 = async`、`2 = generator` |
+| 43 | `FunctionExpression` | `[name_id, parameters_start, parameters_count, body_start, body_count, flags]`，匿名函数的 `name_id` 为 `0xFFFFFFFF`；`flags` 是位掩码，`1 = async`、`2 = generator`、`4 = type_parameters`、`8 = return_type`；`4` 或 `8` 置位时，TypeScript 类型参数与返回类型的节点 ID 依次（类型参数在前）存放在 extras 中紧挨参数列表之前。只有尚未支持的 TypeScript 语法才会置这两位，JavaScript 函数没有它们 |
 | 44 | `ArrowFunctionExpression` | `[parameters_start, parameters_count, body_id, flags]`；`{ … }` 体的 `body_id` 是 `BlockStatement`，否则是表达式本身；`flags` 与 `FunctionExpression` 相同 |
 | 45 | `ArrayExpression` | `[elements_start, elements_count]`；空位是 `Elision` |
 | 46 | `ObjectExpression` | `[properties_start, properties_count]`；每个属性是 `Property` 或 `SpreadElement` |

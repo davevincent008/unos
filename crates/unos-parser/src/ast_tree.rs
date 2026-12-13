@@ -232,10 +232,12 @@ macro_rules! define_tree_fmt {
                 unreachable!("dispatched on the node kind")
               };
               let _ = (ast, remaining_depth);
-              f.debug_struct(stringify!($name))
+              let mut out = f.debug_struct(stringify!($name));
+              out
                 .field("span", &span)
-                $($(.field(stringify!($field), &TreeField::view($field, ast, remaining_depth)))*)?
-                .finish()
+                $($(.field(stringify!($field), &TreeField::view($field, ast, remaining_depth)))*)?;
+              signature_fields(&mut out, ast, data, remaining_depth);
+              out.finish()
             }
             fmt_fields(f, ast, data, span, remaining_depth)
           }
@@ -246,6 +248,35 @@ macro_rules! define_tree_fmt {
 }
 
 crate::nodes::for_each_node!(define_tree_fmt);
+
+/// 函数节点的 TypeScript 签名部分（[`Ast::function_signature`]）不是清单中的字段，存在时接在
+/// 生成的字段之后打印；不存在时什么也不打印，JavaScript 的调试树因此不变。
+fn signature_fields(
+  out: &mut fmt::DebugStruct<'_, '_>,
+  ast: &Ast<'_, '_>,
+  data: NodeData,
+  remaining_depth: u32,
+) {
+  let (NodeData::FunctionDeclaration {
+    parameters, flags, ..
+  }
+  | NodeData::FunctionExpression {
+    parameters, flags, ..
+  }
+  | NodeData::ArrowFunctionExpression {
+    parameters, flags, ..
+  }) = data
+  else {
+    return;
+  };
+  let signature = ast.signature_before(parameters, flags);
+  if let Some(id) = signature.type_parameters {
+    out.field("type_parameters", &id.view(ast, remaining_depth));
+  }
+  if let Some(id) = signature.return_type {
+    out.field("return_type", &id.view(ast, remaining_depth));
+  }
+}
 
 impl fmt::Debug for NodeTree<'_, '_, '_> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

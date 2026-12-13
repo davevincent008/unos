@@ -29,6 +29,8 @@ macro_rules! for_each_node {
       /// `function name (parameters) { body }`（ES2026 §15.2 FunctionDeclaration，§15.5、§15.6
       /// generator 声明，§15.8 AsyncFunctionDeclaration）。`body` 是函数体的语句列表。`name` 只在
       /// `export default function () {}` 中省略（§16.2.3 `HoistableDeclaration[+Default]`）。
+      /// 载荷已用满 6 个字：TypeScript 的类型参数与返回类型由 `flags` 标出、存放在 extras 中参数
+      /// 列表之前（`Ast::function_signature`），三种函数节点相同。
       FunctionDeclaration = 2 {
         name: Option<NodeId>,
         parameters: NodeRange,

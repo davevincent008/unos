@@ -128,6 +128,8 @@ const FLAGS = Object.freeze({
     FunctionFlags: Object.freeze([
         [1, "async"],
         [2, "generator"],
+        [4, "type_parameters"],
+        [8, "return_type"],
     ]),
     ClassElementFlags: Object.freeze([
         [1, "static"],
@@ -330,6 +332,22 @@ function flagNames(kind, mask) {
     return names.length === 0 ? "none" : names.join(" | ");
 }
 
+// A function's TypeScript signature nodes are not layout fields: when these FunctionFlags bits are
+// set, their IDs sit in extras just before the parameter list, type parameters first.
+const flagBit = (kind, name) => FLAGS[kind].find(([, bitName]) => bitName === name)[0];
+const SIGNATURE = Object.freeze([
+    ["type_parameters", flagBit("FunctionFlags", "type_parameters")],
+    ["return_type", flagBit("FunctionFlags", "return_type")],
+]);
+
+// [[name, id], ...] for the signature nodes of a function record, in source order.
+function signatureNodes(id, parametersAt, flags) {
+    const present = SIGNATURE.filter(([, bit]) => flags & bit);
+    let at = field(id, parametersAt) - present.length;
+    if (at < 0) throw new RangeError("invalid function signature");
+    return present.map(([name]) => [name, u32(extraStart + 4 * at++)]);
+}
+
 // Words each field kind occupies; enum kinds take one word.
 const WORDS = { node: 1, "node?": 1, list: 2, text: 3, "text?": 3, f64: 2, bool: 1 };
 const CHILD_KINDS = new Set(["node", "node?", "list"]);
@@ -369,10 +387,14 @@ function walk(id, depth = 0) {
 
     const scalars = [];
     const children = [];
-    let word = 0;
+    let word = 0,
+        parametersAt = -1,
+        functionFlags = 0;
     for (const [fieldName, kind] of fields) {
         const at = word;
         word += WORDS[kind] ?? 1;
+        if (fieldName === "parameters" && kind === "list") parametersAt = at;
+        if (kind === "FunctionFlags") functionFlags = field(id, at);
         if (CHILD_KINDS.has(kind)) {
             children.push([fieldName, kind, at]);
         } else if (kind === "text") {
@@ -395,7 +417,10 @@ function walk(id, depth = 0) {
     }
     emit(pad + (scalars.length === 0 ? name : `${name}(${scalars.join(", ")})`));
 
-    const labelled = children.filter(([, kind]) => kind !== "node").length > 1;
+    // Printed after the layout fields, like the Rust debug tree.
+    const signature = parametersAt < 0 ? [] : signatureNodes(id, parametersAt, functionFlags);
+    const labelled =
+        children.filter(([, kind]) => kind !== "node").length + signature.length > 1;
     for (const [fieldName, kind, at] of children) {
         if (kind === "node") {
             walk(field(id, at), depth + 1);
@@ -406,6 +431,10 @@ function walk(id, depth = 0) {
         if (labelled) emit(pad + `  ${fieldName}:`);
         if (kind === "node?") walk(field(id, at), childDepth);
         else walkList(id, at, childDepth);
+    }
+    for (const [fieldName, child] of signature) {
+        if (labelled) emit(pad + `  ${fieldName}:`);
+        walk(child, labelled ? depth + 2 : depth + 1);
     }
 }
 try {

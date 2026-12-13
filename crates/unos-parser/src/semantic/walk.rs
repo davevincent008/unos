@@ -252,10 +252,12 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       Some(ScopeKind::Program) if self.module => Role::Lexical,
       Some(ScopeKind::Program | ScopeKind::FunctionBody | ScopeKind::StaticBlock) => Role::Var,
       _ => Role::BlockFunction {
-        annex_b: flags == FunctionFlags::NONE && !self.strict(),
+        annex_b: flags.is_plain() && !self.strict(),
       },
     }
   }
+  /// 函数的 TypeScript 签名部分（`Ast::function_signature`）目前不会出现：解析器在阶段四才产生
+  /// 它们，届时类型参数与返回类型要在这里随参数一起访问。
   fn function(&mut self, id: NodeId, kind: ScopeKind, parameters: NodeRange, body: Body) {
     let strict = self.strict()
       || match body {

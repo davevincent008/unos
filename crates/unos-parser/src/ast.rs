@@ -594,13 +594,31 @@ macro_rules! bit_flags {
 }
 
 bit_flags! {
-  /// 函数的布尔修饰符。
+  /// 函数的布尔修饰符，以及 TypeScript 签名部分是否存在。
+  ///
+  /// FunctionDeclaration、FunctionExpression 的载荷已用满 [`NodeData`] 的 24 字节，类型参数与
+  /// 返回类型不另占字段：[`Self::TYPE_PARAMETERS`]、[`Self::RETURN_TYPE`] 置位时，对应的
+  /// `NodeId` 依次（类型参数在前）存放在 extras 中紧挨参数列表之前的位置，见
+  /// [`Ast::function_signature`]。JavaScript 的函数两位都不置位，不多占节点、字或 extras。
   pub struct FunctionFlags {
     /// `async` 函数或 async 箭头函数。
     ASYNC = 1 => "async",
     /// generator：`function*`、`async function*` 与 generator 方法（ES2026 §15.5、§15.6）。
     GENERATOR = 2 => "generator",
+    /// TypeScript 类型参数 `<T>`：extras 中参数列表之前有它的节点。
+    TYPE_PARAMETERS = 4 => "type_parameters",
+    /// TypeScript 返回类型 `: T`：extras 中参数列表之前有它的节点。
+    RETURN_TYPE = 8 => "return_type",
   }
+}
+
+/// 函数的 TypeScript 签名部分，由 [`Ast::function_signature`] 取回。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FunctionSignature {
+  /// 类型参数 `<T, U>` 的节点。
+  pub type_parameters: Option<NodeId>,
+  /// 返回类型注解 `: T` 中的类型节点。
+  pub return_type: Option<NodeId>,
 }
 
 impl FunctionFlags {
@@ -616,6 +634,14 @@ impl FunctionFlags {
   #[must_use]
   pub const fn is_generator(self) -> bool {
     self.contains(Self::GENERATOR)
+  }
+
+  /// 普通函数：既不是 `async` 也不是 generator。签名位（[`Self::TYPE_PARAMETERS`]、
+  /// [`Self::RETURN_TYPE`]）不影响结果，所以不要用 `== FunctionFlags::NONE` 判断。
+  #[inline]
+  #[must_use]
+  pub const fn is_plain(self) -> bool {
+    !self.is_async() && !self.is_generator()
   }
 }
 
@@ -927,6 +953,82 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   pub fn children(&self, range: NodeRange) -> &[NodeId] {
     let s = range.start as usize;
     &self.extras[s..s + range.len as usize]
+  }
+
+  /// 函数节点（FunctionDeclaration、FunctionExpression、ArrowFunctionExpression）的 TypeScript
+  /// 签名部分；其他节点返回 `None`。
+  ///
+  /// 签名节点存放在 extras 中参数列表之前，由 [`FunctionFlags`] 的
+  /// [`TYPE_PARAMETERS`](FunctionFlags::TYPE_PARAMETERS) 与
+  /// [`RETURN_TYPE`](FunctionFlags::RETURN_TYPE) 标出：两位都置位时依次是
+  /// `[type_parameters, return_type, 参数…]`。
+  ///
+  /// # Panics
+  ///
+  /// `id` 不属于这棵 AST 时 panic。
+  #[must_use]
+  pub fn function_signature(&self, id: NodeId) -> Option<FunctionSignature> {
+    let (parameters, flags) = match self.data(id) {
+      NodeData::FunctionDeclaration {
+        parameters, flags, ..
+      }
+      | NodeData::FunctionExpression {
+        parameters, flags, ..
+      }
+      | NodeData::ArrowFunctionExpression {
+        parameters, flags, ..
+      } => (parameters, flags),
+      _ => return None,
+    };
+    Some(self.signature_before(parameters, flags))
+  }
+
+  /// 读取参数列表 `parameters` 之前、由 `flags` 标出的签名节点。
+  pub(crate) fn signature_before(
+    &self,
+    parameters: NodeRange,
+    flags: FunctionFlags,
+  ) -> FunctionSignature {
+    let mut at = parameters.start as usize;
+    let mut take = |present: bool| {
+      present.then(|| {
+        at -= 1;
+        self.extras[at]
+      })
+    };
+    // 从参数列表往前读：紧挨着的是返回类型，再往前是类型参数。
+    let return_type = take(flags.contains(FunctionFlags::RETURN_TYPE));
+    let type_parameters = take(flags.contains(FunctionFlags::TYPE_PARAMETERS));
+    FunctionSignature {
+      type_parameters,
+      return_type,
+    }
+  }
+
+  /// 追加函数的参数列表，签名节点放在它之前（布局见 [`Self::function_signature`]）。返回参数
+  /// 列表，以及要并入函数节点 `flags` 的签名位。与 [`Self::add_children`] 一样，列表须已完整。
+  #[cfg_attr(
+    not(test),
+    expect(
+      dead_code,
+      reason = "first caller: TypeScript type parameters and return types (stage four)"
+    )
+  )]
+  pub(crate) fn add_function_parameters(
+    &mut self,
+    signature: FunctionSignature,
+    parameters: &[NodeId],
+  ) -> (NodeRange, FunctionFlags) {
+    let mut flags = FunctionFlags::NONE;
+    if let Some(id) = signature.type_parameters {
+      self.extras.push(id);
+      flags = flags.with(FunctionFlags::TYPE_PARAMETERS);
+    }
+    if let Some(id) = signature.return_type {
+      self.extras.push(id);
+      flags = flags.with(FunctionFlags::RETURN_TYPE);
+    }
+    (self.add_children(parameters), flags)
   }
 
   /// 添加节点数据、节点span信息

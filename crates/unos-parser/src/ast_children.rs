@@ -96,6 +96,10 @@ macro_rules! define_children {
       /// 按字段声明顺序（与 wire payload、调试树相同）的逆序把直接子节点交给 `sink`：`NodeId`
       /// 字段、有值的 `Option<NodeId>` 字段各调用一次 [`ChildSink::node`]，`NodeRange` 字段调用
       /// 一次 [`ChildSink::list`]。逆序便于压入工作栈后按源码顺序出栈。
+      ///
+      /// 函数节点的 TypeScript 签名部分不是清单中的字段，不经这里给出，取用
+      /// [`Ast::function_signature`](crate::ast::Ast::function_signature)；语义遍历为函数手写
+      /// 分支，不调用这里。
       #[inline]
       pub(crate) fn children_rev(self, sink: &mut impl ChildSink) {
         match self {

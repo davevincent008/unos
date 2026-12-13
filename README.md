@@ -225,7 +225,7 @@ The original source is supplied separately. Text payloads use `[origin, start, b
 | 40 | `ForStatement` | `[init_id, test_id, update_id, body_id]` with `0xFFFFFFFF` for an absent part; `init_id` is a `VariableDeclaration` or an expression |
 | 41 | `ForInStatement` | `[left_id, right_id, body_id]`; `left_id` is a `VariableDeclaration` with one declarator and no initializer, or an assignment target |
 | 42 | `ForOfStatement` | `[left_id, right_id, body_id, is_await]`; `left_id` is as for `ForInStatement`; `is_await` is `1` for `for await` and `0` otherwise |
-| 43 | `FunctionExpression` | `[name_id, parameters_start, parameters_count, body_start, body_count, flags]` with `0xFFFFFFFF` for an anonymous function; `flags` is a bit mask with `1 = async` and `2 = generator` |
+| 43 | `FunctionExpression` | `[name_id, parameters_start, parameters_count, body_start, body_count, flags]` with `0xFFFFFFFF` for an anonymous function; `flags` is a bit mask with `1 = async`, `2 = generator`, `4 = type_parameters`, and `8 = return_type`; when `4` or `8` is set, the TypeScript type-parameter and return-type node IDs sit in extras just before the parameters (type parameters first). The bits are set only by TypeScript syntax that is still pending, so JavaScript functions never have them |
 | 44 | `ArrowFunctionExpression` | `[parameters_start, parameters_count, body_id, flags]`; `body_id` is a `BlockStatement` for a `{ … }` body and the expression otherwise; `flags` is as for `FunctionExpression` |
 | 45 | `ArrayExpression` | `[elements_start, elements_count]`; a hole is an `Elision` |
 | 46 | `ObjectExpression` | `[properties_start, properties_count]`; each property is a `Property` or `SpreadElement` |

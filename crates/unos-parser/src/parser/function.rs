@@ -129,7 +129,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       };
       self.state.scope_rules |= lexical;
       let annex_b = matches!(body_kind, BodyKind::Block | BodyKind::CaseClause)
-        && flags == FunctionFlags::NONE
+        && flags.is_plain()
         && !self.strict();
       self.declare_function(name, lexical, annex_b);
       Some(name)

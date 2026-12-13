@@ -25,7 +25,7 @@
 
 - [x] 回溯检查点：`parser/checkpoint.rs` 的 `Checkpoint`（lexer 游标、`State` 整份复制、`Ast` 各数组与 `Scratch` 各栈的长度及栈外标量）与 `Parser::try_parse`，O(1) 回滚，失败路径不分配，嵌套试探限一层。测试钩子在每个语句列表项前试探并回退或保留，与不试探的解析逐字节一致（含 Test262 `language`、`annexB` 的 50402 次解析，`--ignored speculation_over_test262`）；深层嵌套下试探次数与层数成正比。第一个调用方是阶段四的泛型箭头
 - [x] `ParseError` 体积：由 40 字节降到 16 字节且为 `Copy`（`offset` 改为 `u32`，13 种带名称的诊断不再保存 `String`，名称由 `ParseError::name(source)` 按偏移重新扫描惰性取回），`Result<NodeId, ParseError>` 也是 16 字节；失败路径不再堆分配，解析 Ir −0.39%
-- [ ] AST 布局：`FunctionDeclaration` 载荷已用满 `NodeData` 的 24 字节（async、generator 已打包进 `FunctionFlags`）；类型参数、返回类型需改用子节点或 extras，布尔修饰符（`readonly`、`declare`、`abstract`、`override` 等）追加到位标志（class 成员沿用 `ClassElementFlags`），保持 `size_of::<NodeData>() <= 24` 与 wire 6 个 payload 字限制；更多节点支持可选子节点（`Option<NodeId>` 已借 `NonZeroU32` 压缩为 4 字节）
+- [x] AST 布局：`FunctionDeclaration`/`FunctionExpression` 的载荷已用满 24 字节，TypeScript 类型参数与返回类型不另占字段：`FunctionFlags` 的 `TYPE_PARAMETERS`（4）、`RETURN_TYPE`（8）置位时，节点 ID 依次存放在 extras 中紧挨参数列表之前（`Ast::add_function_parameters` 写入，`Ast::function_signature` 读取，三种函数节点相同）；JavaScript 不多占节点、字或 extras，wire 只多两个位名。调试树与 `js/read.mjs` 在布局字段之后打印签名节点。判断“普通函数”改用 `FunctionFlags::is_plain`，不再与 `NONE` 比较。TS 的布尔修饰符随各自语法追加到 `FunctionFlags`/`ClassElementFlags`，放不下的可选部分照此放在 extras 前缀或子节点；保持 `size_of::<NodeData>() <= 24` 与 wire 6 个 payload 字限制
 - [x] 由 `nodes!` 节点清单生成子节点遍历：`ast_children.rs` 生成 `NodeData::children_rev`（按字段声明顺序的逆序交给 `ChildSink`，字段类型经 `ChildField` 分派），`semantic/walk.rs` 只为作用域与名称角色手写分支，其余 23 种节点与数组/对象（含模式）走生成遍历；debug 构建断言字段顺序即源码顺序。`visit` 仍是穷尽 `match`，新节点须决定归属
 - [x] 嵌套深度覆盖函数与箭头函数：每个函数边界（声明、表达式、方法、访问器、箭头函数的 `{ … }` 体）在 `Parser::function_context` 计一层，嵌套函数声明不再耗尽线程栈（块、语句、数组、对象、绑定模式、类与模板替换已计入；类型与 JSX 随后续阶段计入）
 - [x] 惰性诊断位置换算：非热路径按需将 UTF-8 字节偏移换算为行列号与 UTF-16 偏移（`position` 模块：单次换算用 `ParseError::location`，多次换算用 `LineIndex`；`Location` 的行号从 1 起，列号从 0 起，列号与偏移按 UTF-16 码元计）
@@ -59,7 +59,7 @@
 ## 阶段四：TypeScript
 
 - [ ] TS 官方用例运行器（用 Rust，沿用现有 Cargo 工作流）：按 `@filename` 扩展名与 `@` 选项选模式，解析 `.errors.txt` 过滤语法类诊断并统计通过率。放在本阶段最前面，用来度量进度
-- [ ] 类型注解：变量（含 `using`/`await using`）、参数、返回值、类字段、确定赋值断言 `prop!: T`；可选参数、`this` 参数、参数属性修饰符、函数/方法/构造重载签名；带类型注解的 catch 参数
+- [ ] 类型注解：类型参数与返回类型经 `Ast::add_function_parameters` 写入（2.2 的布局），`semantic/walk.rs` 的 `function` 随参数一起访问它们；变量（含 `using`/`await using`）、参数、返回值、类字段、确定赋值断言 `prop!: T`；可选参数、`this` 参数、参数属性修饰符、函数/方法/构造重载签名；带类型注解的 catch 参数
 - [ ] 基础类型：其余关键字（`any`、`unknown`、`never`、`void`、`undefined`、`null`、`symbol`、`bigint`、`object`、`intrinsic`）、`this` 类型、字面量（含负数 `-1` 与 BigInt `-1n`）、类型引用、限定名、数组、元组（含命名元素、可选元素 `?`、`...` rest）、联合与交叉（含前导 `|`/`&`）、括号
 - [ ] 复合类型：函数/构造（含泛型与 `abstract new`）、对象类型、`keyof`、`typeof`（含 `typeof import(...)` 与带类型实参的 `typeof a<T>`）、`unique`、`readonly`、索引访问、条件与 `infer`（含 `infer X extends Y`）、映射类型（`+`/`-` 修饰符与 `as` 键重映射）、模板字面量类型、`import()`（含 import attributes）、类型谓词与 `asserts`、JSDoc 兼容类型文法及 `.ts` 中的拒绝诊断（如 TS8020）
 - [ ] parser 驱动的重扫描：类型中 `<<` / `<<=` 与 `??`（JSDoc `?`）的拆分

@@ -329,6 +329,69 @@ fn javascript_reads_return_without_argument() {
 }
 
 #[test]
+fn javascript_reads_function_signature_nodes_before_the_parameters() {
+  // 签名节点不是布局字段：FunctionFlags 的两位置位时，它们在 extras 中紧挨参数列表之前，
+  // 读取端接在布局字段之后打印（见 tests::function_signature）。
+  use super::function_signature::{SOURCE as SIGNATURE_SOURCE, build};
+  let expected = |signature: &str| {
+    format!(
+      concat!(
+        "Program\n",
+        "  FunctionDeclaration({})\n",
+        "    name:\n",
+        "      Identifier(\"f\")\n",
+        "    parameters:\n",
+        "      Identifier(\"a\")\n",
+        "    body:\n",
+        "{}",
+      ),
+      signature.lines().next().unwrap(),
+      signature
+        .lines()
+        .skip(1)
+        .map(|line| format!("{line}\n"))
+        .collect::<String>(),
+    )
+  };
+  for (type_parameters, return_type, signature) in [
+    (false, false, "async"),
+    (
+      true,
+      false,
+      "async | type_parameters\n    type_parameters:\n      KeywordType(number)",
+    ),
+    (
+      false,
+      true,
+      "async | return_type\n    return_type:\n      KeywordType(string)",
+    ),
+    (
+      true,
+      true,
+      concat!(
+        "async | type_parameters | return_type\n",
+        "    type_parameters:\n      KeywordType(number)\n",
+        "    return_type:\n      KeywordType(string)",
+      ),
+    ),
+  ] {
+    let arena = Bump::new();
+    let (ast, _) = build(&arena, type_parameters, return_type);
+    let output =
+      TempDir::new().run_reader_with_source(&ast.to_wire_bytes().unwrap(), SIGNATURE_SOURCE);
+    assert!(
+      output.status.success(),
+      "{}",
+      String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+      String::from_utf8(output.stdout).unwrap(),
+      expected(signature)
+    );
+  }
+}
+
+#[test]
 fn javascript_reads_multiple_declarators_with_optional_initializers() {
   let source = "var x, y = 1.5e-1;";
   let arena = Bump::new();

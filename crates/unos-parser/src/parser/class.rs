@@ -355,7 +355,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           kind = MethodKind::Constructor;
         }
       } else if !is_static {
-        if shape != MethodShape::Method || function_flags != FunctionFlags::NONE {
+        if shape != MethodShape::Method || !function_flags.is_plain() {
           return Err(self.error_at(key, ParseErrorKind::InvalidConstructor));
         }
         if body.constructor_seen {
