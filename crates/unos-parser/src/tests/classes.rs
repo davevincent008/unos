@@ -4,6 +4,7 @@
 //! 按同样的结构解析，共享语法两种模式共用同一组用例；只由 checker 普通诊断报告的规则在
 //! TypeScript 模式下接受，各用例注明出处。
 
+use super::assert_javascript_early_errors;
 use super::expressions::{assert_shapes_with_options, shape};
 use crate::ast::{ClassElementFlags, MethodKind, NodeData, Span};
 use crate::semantic::{self, AnalyzeOptions, BindingResolution, ScopeKind};
@@ -66,6 +67,8 @@ fn reserved(_: &str) -> ParseErrorKind {
 
 #[test]
 fn class_declarations() {
+  // ES2026 §15.7 ClassDeclaration：§15.7 ClassTail 由可省略的 §15.7 ClassHeritage 与
+  // §15.7 ClassBody 组成。
   for language in BOTH {
     let source = "class A extends B.c { m() {} } class D {}";
     let arena = Bump::new();
@@ -110,7 +113,9 @@ fn class_declarations() {
 
 #[test]
 fn class_expressions_and_elements() {
-  // ES2026 §15.7 ClassExpression、ClassElement、MethodDefinition（§15.4）与 FieldDefinition。
+  // ES2026 §15.7 ClassExpression；§15.7 ClassElementList 中的 §15.7 ClassElement 是 MethodDefinition
+  // （§15.4）、§15.7 FieldDefinition、static 形式或空的 `;`。§15.7 ClassElementName 可以是标识符、
+  // 字符串、数字或计算属性名；setter 的参数是 §15.4 PropertySetParameterList。
   for language in BOTH {
     assert_shapes_with_options(
       &[
@@ -891,4 +896,165 @@ fn class_nesting_counts_one_level() {
   // 语句列表里的 class 声明计一层，方法体的语句列表不计层，`return` 的表达式计一层。
   assert_accepts("class C { m() { return 1; } }", options);
   assert!(parse_with_options("class C { m() { return ((1)); } }", &arena, options).is_err());
+}
+
+#[test]
+fn class_definition_early_errors() {
+  // ES2026 §15.7.1：ClassTail、ClassBody、ClassElement、FieldDefinition、ClassElementName 与
+  // ClassStaticBlockBody 的早期错误，逐条一例。EE#1 是“没有 ClassHeritage 时 constructor 不能
+  // HasDirectSuper”，其算法的三步计为 §15.7.1 EE#2、§15.7.1 EE#3、§15.7.1 EE#4，由同一例覆盖。
+  // EE#7、EE#8 是非 static 方法，EE#9、EE#10 是 static 方法，EE#11 是非 static 字段，EE#12 是
+  // static 字段。对照：有 ClassHeritage 时可以 `super()`；getter 与 setter 可以共用私有名；
+  // static 方法可以叫 `constructor`，非 static 字段可以叫 `prototype`；普通函数中的 `arguments`
+  // 不属于字段初始值。
+  use ParseErrorKind::{
+    ArgumentsInClassInitializer, AwaitInStaticBlock, ClassFieldNamedConstructor,
+    DuplicateConstructor, DuplicateLabel, DuplicatePrivateName, InvalidConstructor,
+    PrivateConstructorName, Redeclaration, StaticPrototype, SuperCallNotAllowed,
+    UndefinedBreakTarget, UndefinedContinueTarget,
+  };
+  let cases = [
+    // §15.7.1 EE#1
+    (
+      "class C { constructor() { super(); } }",
+      "super",
+      SuperCallNotAllowed,
+    ),
+    // §15.7.1 EE#5
+    (
+      "class C { constructor() {} constructor() {} }",
+      "constructor() {} }",
+      DuplicateConstructor,
+    ),
+    // §15.7.1 EE#6
+    ("class C { #a; #a; }", "#a; }", DuplicatePrivateName),
+    // §15.7.1 EE#7
+    (
+      "class C extends B { m() { super(); } }",
+      "super",
+      SuperCallNotAllowed,
+    ),
+    // §15.7.1 EE#8
+    (
+      "class C { get constructor() {} }",
+      "constructor",
+      InvalidConstructor,
+    ),
+    // §15.7.1 EE#8
+    (
+      "class C { *constructor() {} }",
+      "constructor",
+      InvalidConstructor,
+    ),
+    // §15.7.1 EE#8
+    (
+      "class C { async constructor() {} }",
+      "constructor",
+      InvalidConstructor,
+    ),
+    // §15.7.1 EE#9
+    (
+      "class C extends B { static m() { super(); } }",
+      "super",
+      SuperCallNotAllowed,
+    ),
+    // §15.7.1 EE#10
+    (
+      "class C { static prototype() {} }",
+      "prototype",
+      StaticPrototype,
+    ),
+    // §15.7.1 EE#11
+    (
+      "class C { constructor; }",
+      "constructor",
+      ClassFieldNamedConstructor,
+    ),
+    // §15.7.1 EE#11
+    (
+      "class C { 'constructor' = 1; }",
+      "'constructor'",
+      ClassFieldNamedConstructor,
+    ),
+    // §15.7.1 EE#12
+    (
+      "class C { static prototype; }",
+      "prototype",
+      StaticPrototype,
+    ),
+    // §15.7.1 EE#12
+    (
+      "class C { static constructor = 1; }",
+      "constructor",
+      ClassFieldNamedConstructor,
+    ),
+    // §15.7.1 EE#13
+    (
+      "class C { x = arguments; }",
+      "arguments",
+      ArgumentsInClassInitializer,
+    ),
+    // §15.7.1 EE#14
+    (
+      "class C extends B { x = super(); }",
+      "super",
+      SuperCallNotAllowed,
+    ),
+    // §15.7.1 EE#15
+    (
+      "class C { #constructor; }",
+      "#constructor",
+      PrivateConstructorName,
+    ),
+    // §15.7.1 EE#16
+    (
+      "class C { static { let a; let a; } }",
+      "a; } }",
+      Redeclaration,
+    ),
+    // §15.7.1 EE#17
+    (
+      "class C { static { let a; var a; } }",
+      "a; } }",
+      Redeclaration,
+    ),
+    // §15.7.1 EE#18
+    ("class C { static { a: a: ; } }", "a: ;", DuplicateLabel),
+    // §15.7.1 EE#19
+    (
+      "a: { class C { static { break a; } } }",
+      "break",
+      UndefinedBreakTarget,
+    ),
+    // §15.7.1 EE#20
+    (
+      "x: while (y) { class C { static { continue x; } } }",
+      "continue",
+      UndefinedContinueTarget,
+    ),
+    // §15.7.1 EE#21
+    (
+      "class C { static { arguments; } }",
+      "arguments",
+      ArgumentsInClassInitializer,
+    ),
+    // §15.7.1 EE#22
+    (
+      "class C extends B { static { super(); } }",
+      "super",
+      SuperCallNotAllowed,
+    ),
+    // §15.7.1 EE#23
+    ("class C { static { await; } }", "await", AwaitInStaticBlock),
+  ];
+  assert_javascript_early_errors(
+    &cases,
+    &[
+      "class C extends B { constructor() { super(); } }",
+      "class C { get #a() {} set #a(v) {} }",
+      "class C { static constructor() {} prototype; }",
+      "class C { x = function () { return arguments; }; }",
+      "class C { static { function f() { arguments; } } }",
+    ],
+  );
 }

@@ -4,6 +4,7 @@
 //! `parseYieldExpression`，`grammarchecks.go` 的 `checkGrammarYieldExpression`）按同样的结构
 //! 解析，共享语法两种模式共用同一组用例。
 
+use super::assert_javascript_early_errors;
 use super::expressions::{assert_shapes_with_options, shape};
 use crate::ast::{FunctionFlags, NodeData, Span};
 use crate::{Language, ParseErrorKind, ParseOptions, SourceType, parse_with_options};
@@ -87,6 +88,9 @@ fn assert_yield_shapes(cases: &[(&str, &str)], options: ParseOptions) {
 
 #[test]
 fn generator_functions() {
+  // ES2026 §15.5 GeneratorDeclaration 与 §15.6 AsyncGeneratorDeclaration；§15.5 GeneratorExpression、
+  // §15.6 AsyncGeneratorExpression、§15.5 GeneratorMethod 与 §15.6 AsyncGeneratorMethod。体
+  // （§15.5 GeneratorBody、§15.6 AsyncGeneratorBody）按语句数显示。
   for language in BOTH {
     for options in [script(language), module(language)] {
       let source = "function* g(a) { yield a; } async function* h() { yield await a; }";
@@ -134,6 +138,7 @@ fn generator_functions() {
 
 #[test]
 fn yield_is_an_assignment_expression() {
+  // ES2026 §15.5 YieldExpression 是 AssignmentExpression：`yield`、`yield x` 与 `yield* x`。
   for language in BOTH {
     assert_yield_shapes(
       &[
@@ -307,4 +312,177 @@ fn generator_method_errors() {
       script(language),
     );
   }
+}
+
+#[test]
+fn generator_early_errors() {
+  // ES2026 §15.5.1：GeneratorMethod、GeneratorDeclaration 与 GeneratorExpression 的早期错误，逐条一例。
+  // 对照：非严格代码中可以重名、可以叫 `eval`。
+  use ParseErrorKind::{
+    DuplicateParameter, Redeclaration, RestrictedBindingIdentifier, SuperCallNotAllowed,
+    SuperPropertyNotAllowed, UseStrictWithNonSimpleParameters, YieldInParameters,
+  };
+  let cases = [
+    // §15.5.1 EE#1
+    ("x = { *g() { super(); } };", "super", SuperCallNotAllowed),
+    // §15.5.1 EE#2
+    ("x = { *g(a = yield) {} };", "yield", YieldInParameters),
+    // §15.5.1 EE#3
+    (
+      r#"x = { *g(a = 1) { "use strict"; } };"#,
+      r#""use strict""#,
+      UseStrictWithNonSimpleParameters,
+    ),
+    // §15.5.1 EE#4
+    ("x = { *g(a) { let a; } };", "a; }", Redeclaration),
+    // §15.5.1 EE#5
+    (
+      r#"function* g(a, a) { "use strict"; }"#,
+      "a) {",
+      DuplicateParameter,
+    ),
+    // §15.5.1 EE#6
+    (
+      r#"function* eval() { "use strict"; }"#,
+      "eval",
+      RestrictedBindingIdentifier,
+    ),
+    // §15.5.1 EE#7
+    (
+      r#"function* g(a = 1) { "use strict"; }"#,
+      r#""use strict""#,
+      UseStrictWithNonSimpleParameters,
+    ),
+    // §15.5.1 EE#8
+    ("function* g(a) { let a; }", "a; }", Redeclaration),
+    // §15.5.1 EE#9
+    ("function* g(a = yield) {}", "yield", YieldInParameters),
+    // §15.5.1 EE#10
+    (
+      "function* g(a = super.x) {}",
+      "super",
+      SuperPropertyNotAllowed,
+    ),
+    // §15.5.1 EE#11
+    (
+      "function* g() { super.x; }",
+      "super",
+      SuperPropertyNotAllowed,
+    ),
+    // §15.5.1 EE#12
+    ("function* g(a = super()) {}", "super", SuperCallNotAllowed),
+    // §15.5.1 EE#13
+    ("function* g() { super(); }", "super", SuperCallNotAllowed),
+  ];
+  assert_javascript_early_errors(
+    &cases,
+    &[
+      "function* g(a, a) {}",
+      "function* eval() {}",
+      "function* g(a) { var a; }",
+    ],
+  );
+}
+
+#[test]
+fn async_generator_early_errors() {
+  // ES2026 §15.6.1：AsyncGeneratorMethod、AsyncGeneratorDeclaration 与 AsyncGeneratorExpression 的
+  // 早期错误，逐条一例。对照：非严格代码中可以重名、可以叫 `eval`。
+  use ParseErrorKind::{
+    AwaitInParameters, DuplicateParameter, Redeclaration, RestrictedBindingIdentifier,
+    SuperCallNotAllowed, SuperPropertyNotAllowed, UseStrictWithNonSimpleParameters,
+    YieldInParameters,
+  };
+  let cases = [
+    // §15.6.1 EE#1
+    (
+      "x = { async *g() { super(); } };",
+      "super",
+      SuperCallNotAllowed,
+    ),
+    // §15.6.1 EE#2
+    (
+      "x = { async *g(a = yield) {} };",
+      "yield",
+      YieldInParameters,
+    ),
+    // §15.6.1 EE#3
+    (
+      "x = { async *g(a = await 1) {} };",
+      "await",
+      AwaitInParameters,
+    ),
+    // §15.6.1 EE#4
+    (
+      r#"x = { async *g(a = 1) { "use strict"; } };"#,
+      r#""use strict""#,
+      UseStrictWithNonSimpleParameters,
+    ),
+    // §15.6.1 EE#5
+    ("x = { async *g(a) { let a; } };", "a; }", Redeclaration),
+    // §15.6.1 EE#6
+    (
+      r#"async function* g(a, a) { "use strict"; }"#,
+      "a) {",
+      DuplicateParameter,
+    ),
+    // §15.6.1 EE#7
+    (
+      r#"async function* eval() { "use strict"; }"#,
+      "eval",
+      RestrictedBindingIdentifier,
+    ),
+    // §15.6.1 EE#8
+    (
+      r#"async function* g(a = 1) { "use strict"; }"#,
+      r#""use strict""#,
+      UseStrictWithNonSimpleParameters,
+    ),
+    // §15.6.1 EE#9
+    ("async function* g(a) { let a; }", "a; }", Redeclaration),
+    // §15.6.1 EE#10
+    (
+      "async function* g(a = yield) {}",
+      "yield",
+      YieldInParameters,
+    ),
+    // §15.6.1 EE#11
+    (
+      "async function* g(a = await 1) {}",
+      "await",
+      AwaitInParameters,
+    ),
+    // §15.6.1 EE#12
+    (
+      "async function* g(a = super.x) {}",
+      "super",
+      SuperPropertyNotAllowed,
+    ),
+    // §15.6.1 EE#13
+    (
+      "async function* g() { super.x; }",
+      "super",
+      SuperPropertyNotAllowed,
+    ),
+    // §15.6.1 EE#14
+    (
+      "async function* g(a = super()) {}",
+      "super",
+      SuperCallNotAllowed,
+    ),
+    // §15.6.1 EE#15
+    (
+      "async function* g() { super(); }",
+      "super",
+      SuperCallNotAllowed,
+    ),
+  ];
+  assert_javascript_early_errors(
+    &cases,
+    &[
+      "async function* g(a, a) {}",
+      "async function* eval() {}",
+      "async function* g(a) { var a; }",
+    ],
+  );
 }

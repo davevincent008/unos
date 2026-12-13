@@ -52,6 +52,7 @@ fn reserved(_: &str) -> ParseErrorKind {
 
 #[test]
 fn static_blocks() {
+  // ES2026 §15.7 ClassStaticBlockBody 与 §15.7 ClassStaticBlockStatementList（数字是语句数）。
   for language in BOTH {
     assert_shapes_with_options(
       &[

@@ -7,6 +7,7 @@
 //! `tryParseAsyncSimpleArrowFunctionExpression` 与 `parseFunctionExpression` 对这些输入给出相同的
 //! 语法结构，两种模式共用用例；TS 专有的注解与修饰符见 typescript.rs 与 assignments.rs。
 
+use super::assert_javascript_early_errors;
 use super::expressions::{PREFIX, assert_shapes_with_options};
 use crate::ast::NodeData;
 use crate::{
@@ -69,8 +70,9 @@ fn unexpected(expected: TokenKind, found: TokenKind) -> ParseErrorKind {
 
 #[test]
 fn arrow_functions() {
-  // ES2026 §15.3：ArrowParameters 是单个 BindingIdentifier 或带括号的参数列表；ConciseBody 是
-  // `{ FunctionBody }` 或 ExpressionBody（AssignmentExpression，会吞掉条件、赋值和其后的箭头）。
+  // ES2026 §15.3 ArrowParameters 是单个 BindingIdentifier 或带括号的 §15.3 ArrowFormalParameters；
+  // §15.3 ConciseBody 是 `{ FunctionBody }` 或 §15.3 ExpressionBody（AssignmentExpression，会吞掉
+  // 条件、赋值和其后的箭头）。
   for language in BOTH {
     assert_shapes_with_options(
       &[
@@ -100,8 +102,8 @@ fn arrow_functions() {
 
 #[test]
 fn async_arrow_functions() {
-  // ES2026 §15.9：`async [no LineTerminator here] AsyncArrowBindingIdentifier` 与
-  // CoverCallExpressionAndAsyncArrowHead。不是 `=>` 时 `async (…)` 仍是调用，`async` 仍是标识符。
+  // ES2026 §15.9：`async [no LineTerminator here]` §15.9 AsyncArrowBindingIdentifier 与
+  // CoverCallExpressionAndAsyncArrowHead 覆盖的 §15.9 AsyncArrowHead。不是 `=>` 时 `async (…)` 仍是调用，`async` 仍是标识符。
   for language in BOTH {
     assert_shapes_with_options(
       &[
@@ -136,7 +138,8 @@ fn async_arrow_functions() {
 #[test]
 fn function_expressions() {
   // ES2026 §15.2 FunctionExpression 与 §15.8 AsyncFunctionExpression 是 PrimaryExpression
-  // （§13.2），可以作运算符和成员访问的操作数。
+  // （§13.2），可以作运算符和成员访问的操作数。`{n}` 是 §15.2 FunctionBody 中
+  // §15.2 FunctionStatementList 的语句数。
   for language in BOTH {
     assert_shapes_with_options(
       &[
@@ -549,4 +552,339 @@ fn function_bodies_count_nesting_depth() {
     parse_error(&source, javascript_module()).kind,
     too_deep(DEFAULT_MAX_NESTING_DEPTH)
   );
+}
+
+#[test]
+fn parameter_list_early_errors() {
+  // ES2026 §15.1.1：UniqueFormalParameters 不能重名；非简单参数列表即使在非严格代码中也不能重名。
+  // 对照：非严格代码中的简单参数列表可以重名。
+  use ParseErrorKind::DuplicateParameter;
+  let cases = [
+    // §15.1.1 EE#1
+    ("x = { m(a, a) {} };", "a) {", DuplicateParameter),
+    // §15.1.1 EE#2
+    ("function f(a, [a]) {}", "a]", DuplicateParameter),
+    // §15.1.1 EE#2
+    ("function f(a, a = 1) {}", "a = 1", DuplicateParameter),
+    // §15.1.1 EE#2
+    ("function f(a, ...a) {}", "a) {", DuplicateParameter),
+  ];
+  assert_javascript_early_errors(&cases, &["function f(a, a) {}"]);
+}
+
+#[test]
+fn function_definition_early_errors() {
+  // ES2026 §15.2.1：FunctionDeclaration、FunctionExpression 与 FunctionBody 的早期错误，逐条一例。
+  // 对照：没有 `"use strict"` 时参数可以重名、函数可以叫 `eval`；var 名可以与参数同名。
+  use ParseErrorKind::{
+    DuplicateLabel, DuplicateParameter, Redeclaration, RestrictedBindingIdentifier,
+    SuperCallNotAllowed, SuperPropertyNotAllowed, UndefinedBreakTarget, UndefinedContinueTarget,
+    UseStrictWithNonSimpleParameters,
+  };
+  let cases = [
+    // §15.2.1 EE#1
+    (
+      r#"function f(a, a) { "use strict"; }"#,
+      "a) {",
+      DuplicateParameter,
+    ),
+    // §15.2.1 EE#2
+    (
+      r#"function eval() { "use strict"; }"#,
+      "eval",
+      RestrictedBindingIdentifier,
+    ),
+    // §15.2.1 EE#2
+    (
+      r#"var f = function arguments() { "use strict"; };"#,
+      "arguments",
+      RestrictedBindingIdentifier,
+    ),
+    // §15.2.1 EE#3
+    (
+      r#"function f(a = 1) { "use strict"; }"#,
+      r#""use strict""#,
+      UseStrictWithNonSimpleParameters,
+    ),
+    // §15.2.1 EE#4
+    ("function f(a) { let a; }", "a; }", Redeclaration),
+    // §15.2.1 EE#5
+    (
+      "function f(a = super.x) {}",
+      "super",
+      SuperPropertyNotAllowed,
+    ),
+    // §15.2.1 EE#6
+    (
+      "function f() { super.x; }",
+      "super",
+      SuperPropertyNotAllowed,
+    ),
+    // §15.2.1 EE#7
+    ("function f(a = super()) {}", "super", SuperCallNotAllowed),
+    // §15.2.1 EE#8
+    ("function f() { super(); }", "super", SuperCallNotAllowed),
+    // §15.2.1 EE#9
+    ("function f() { let a; let a; }", "a; }", Redeclaration),
+    // §15.2.1 EE#10
+    ("function f() { let a; var a; }", "a; }", Redeclaration),
+    // §15.2.1 EE#11
+    ("function f() { a: a: ; }", "a: ;", DuplicateLabel),
+    // §15.2.1 EE#12
+    (
+      "a: { function f() { break a; } }",
+      "break",
+      UndefinedBreakTarget,
+    ),
+    // §15.2.1 EE#13
+    (
+      "a: while (x) { function f() { continue a; } }",
+      "continue",
+      UndefinedContinueTarget,
+    ),
+  ];
+  assert_javascript_early_errors(
+    &cases,
+    &[
+      "function f(a, a) {}",
+      "function eval() {}",
+      "function f(a) { var a; }",
+      r#"function f(a = 1) { "a"; }"#,
+      "a: { function f() { b: { break b; } } }",
+    ],
+  );
+}
+
+#[test]
+fn arrow_function_early_errors() {
+  // ES2026 §15.3.1：ArrowFunction 与 ArrowParameters 的早期错误，逐条一例。EE#5 的位置是不能
+  // 改写为参数的括号内表达式。对照：参数可以与 var 名同名；外层不在 `[Yield]`/`[Await]` 中时
+  // `yield`、`await` 是标识符。
+  use ParseErrorKind::{
+    AwaitInParameters, InvalidArrowParameter, Redeclaration, UseStrictWithNonSimpleParameters,
+    YieldInParameters,
+  };
+  let cases = [
+    // §15.3.1 EE#1
+    (
+      "function* g() { (a = yield) => 1; }",
+      "yield",
+      YieldInParameters,
+    ),
+    // §15.3.1 EE#2
+    (
+      "async function f() { (a = await 1) => 1; }",
+      "await",
+      AwaitInParameters,
+    ),
+    // §15.3.1 EE#3
+    (
+      r#"(a = 1) => { "use strict"; };"#,
+      r#""use strict""#,
+      UseStrictWithNonSimpleParameters,
+    ),
+    // §15.3.1 EE#4
+    ("(a) => { let a; };", "a; }", Redeclaration),
+    // §15.3.1 EE#5
+    ("(a + b) => 1;", "a + b", InvalidArrowParameter),
+    // §15.3.1 EE#5
+    ("(1) => 1;", "1", InvalidArrowParameter),
+  ];
+  assert_javascript_early_errors(
+    &cases,
+    &[
+      "(a) => { var a; };",
+      "(a = yield) => 1;",
+      "(a = await) => 1;",
+    ],
+  );
+}
+
+#[test]
+fn method_definition_early_errors() {
+  // ES2026 §15.4.1：MethodDefinition（含 setter 的 PropertySetParameterList）的早期错误，逐条一例。
+  use ParseErrorKind::{DuplicateParameter, Redeclaration, UseStrictWithNonSimpleParameters};
+  let cases = [
+    // §15.4.1 EE#1
+    (
+      r#"x = { m(a = 1) { "use strict"; } };"#,
+      r#""use strict""#,
+      UseStrictWithNonSimpleParameters,
+    ),
+    // §15.4.1 EE#2
+    ("x = { m(a) { let a; } };", "a; }", Redeclaration),
+    // §15.4.1 EE#3
+    ("x = { set s([a, a]) {} };", "a])", DuplicateParameter),
+    // §15.4.1 EE#4
+    (
+      r#"x = { set s(a = 1) { "use strict"; } };"#,
+      r#""use strict""#,
+      UseStrictWithNonSimpleParameters,
+    ),
+    // §15.4.1 EE#5
+    ("x = { set s(a) { let a; } };", "a; }", Redeclaration),
+  ];
+  assert_javascript_early_errors(&cases, &["x = { m(a) { var a; }, set s(a) { var a; } };"]);
+}
+
+#[test]
+fn async_function_early_errors() {
+  // ES2026 §15.8.1：AsyncMethod、AsyncFunctionDeclaration 与 AsyncFunctionExpression 的早期错误，
+  // 逐条一例。对照：非严格代码中可以重名、可以叫 `eval`。
+  use ParseErrorKind::{
+    AwaitInParameters, DuplicateParameter, Redeclaration, RestrictedBindingIdentifier,
+    SuperCallNotAllowed, SuperPropertyNotAllowed, UseStrictWithNonSimpleParameters,
+  };
+  let cases = [
+    // §15.8.1 EE#1
+    (
+      r#"x = { async m(a = 1) { "use strict"; } };"#,
+      r#""use strict""#,
+      UseStrictWithNonSimpleParameters,
+    ),
+    // §15.8.1 EE#2
+    (
+      "x = { async m() { super(); } };",
+      "super",
+      SuperCallNotAllowed,
+    ),
+    // §15.8.1 EE#3
+    (
+      "x = { async m(a = await 1) {} };",
+      "await",
+      AwaitInParameters,
+    ),
+    // §15.8.1 EE#4
+    ("x = { async m(a) { let a; } };", "a; }", Redeclaration),
+    // §15.8.1 EE#5
+    (
+      r#"async function f(a = 1) { "use strict"; }"#,
+      r#""use strict""#,
+      UseStrictWithNonSimpleParameters,
+    ),
+    // §15.8.1 EE#6
+    (
+      "async function f(a = await 1) {}",
+      "await",
+      AwaitInParameters,
+    ),
+    // §15.8.1 EE#7
+    (
+      r#"async function f(a, a) { "use strict"; }"#,
+      "a) {",
+      DuplicateParameter,
+    ),
+    // §15.8.1 EE#8
+    (
+      r#"async function eval() { "use strict"; }"#,
+      "eval",
+      RestrictedBindingIdentifier,
+    ),
+    // §15.8.1 EE#9
+    ("async function f(a) { let a; }", "a; }", Redeclaration),
+    // §15.8.1 EE#10
+    (
+      "async function f(a = super.x) {}",
+      "super",
+      SuperPropertyNotAllowed,
+    ),
+    // §15.8.1 EE#11
+    (
+      "async function f() { super.x; }",
+      "super",
+      SuperPropertyNotAllowed,
+    ),
+    // §15.8.1 EE#12
+    (
+      "async function f(a = super()) {}",
+      "super",
+      SuperCallNotAllowed,
+    ),
+    // §15.8.1 EE#13
+    (
+      "async function f() { super(); }",
+      "super",
+      SuperCallNotAllowed,
+    ),
+  ];
+  assert_javascript_early_errors(
+    &cases,
+    &[
+      "async function f(a, a) {}",
+      "async function eval() {}",
+      "async function f(a) { var a; }",
+    ],
+  );
+}
+
+#[test]
+fn async_arrow_function_early_errors() {
+  // ES2026 §15.9.1：AsyncArrowFunction 的早期错误，逐条一例。EE#2 的位置是不能改写为参数的
+  // 实参。对照：不跟 `=>` 时 `async (a + b)` 是调用。
+  use ParseErrorKind::{
+    AwaitInParameters, InvalidArrowParameter, Redeclaration, UseStrictWithNonSimpleParameters,
+    YieldInParameters,
+  };
+  let cases = [
+    // §15.9.1 EE#1
+    ("async a => { let a; };", "a; }", Redeclaration),
+    // §15.9.1 EE#2
+    ("async (a + b) => 1;", "a + b", InvalidArrowParameter),
+    // §15.9.1 EE#2
+    ("async (1) => 1;", "1", InvalidArrowParameter),
+    // §15.9.1 EE#3
+    (
+      "function* g() { async (a = yield) => 1; }",
+      "yield",
+      YieldInParameters,
+    ),
+    // §15.9.1 EE#4
+    (
+      "async function f() { async (a = await 1) => 1; }",
+      "await 1)",
+      AwaitInParameters,
+    ),
+    // §15.9.1 EE#5
+    ("async (a) => { let a; };", "a; }", Redeclaration),
+    // §15.9.1 EE#6
+    (
+      r#"async (a = 1) => { "use strict"; };"#,
+      r#""use strict""#,
+      UseStrictWithNonSimpleParameters,
+    ),
+  ];
+  assert_javascript_early_errors(
+    &cases,
+    &[
+      "async (a + b);",
+      "async a => { var a; };",
+      "async (a) => { var a; };",
+    ],
+  );
+}
+
+#[test]
+fn formal_parameter_shapes() {
+  // ES2026 §15.1 FormalParameterList 由 §15.1 FormalParameter（BindingElement：名称、模式、默认值）
+  // 组成，最后可以是 §15.1 FunctionRestParameter；方法的参数是 §15.1 UniqueFormalParameters。
+  for language in [Language::JavaScript, Language::TypeScript] {
+    assert_shapes_with_options(
+      &[
+        (
+          "function (a, [b], c = 1) {}",
+          "(function (a (array-pattern b) (default c 1)) {0})",
+        ),
+        ("function (a, ...b) {}", "(function (a (rest b)) {0})"),
+        (
+          "function (...[a]) {}",
+          "(function ((rest (array-pattern a))) {0})",
+        ),
+        (
+          "{ m(a, { b }, ...c) {} }",
+          "{(method m (function (a (object-pattern (shorthand b)) (rest c)) {0}))}",
+        ),
+      ],
+      options(language),
+    );
+  }
 }

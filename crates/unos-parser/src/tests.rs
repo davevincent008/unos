@@ -51,7 +51,7 @@ mod wire;
 mod with_statement;
 
 use crate::ast::{Ast, NodeData, NodeId, VariableKind};
-use crate::{Language, ParseError, ParseOptions, parse_with_options};
+use crate::{Language, ParseError, ParseErrorKind, ParseOptions, parse_with_options};
 use bumpalo::Bump;
 
 fn parse_js<'src, 'arena>(
@@ -77,6 +77,36 @@ fn assert_error_name(source: &str, options: ParseOptions, name: &str) {
     Some(name),
     "{source:?}: {error:?}"
   );
+}
+
+/// 早期错误表：每行是源码、诊断所在处的子串（取第一次出现）与诊断种类，按 JavaScript 非严格
+/// Script 解析，诊断必须是语法错误。`accepted` 中的源码是去掉触发条件后的对照，必须被接受。
+#[track_caller]
+fn assert_javascript_early_errors(cases: &[(&str, &str, ParseErrorKind)], accepted: &[&str]) {
+  let options = ParseOptions {
+    language: Language::JavaScript,
+    ..ParseOptions::default()
+  };
+  for &(source, needle, kind) in cases {
+    let arena = Bump::new();
+    let Err(error) = parse_with_options(source, &arena, options) else {
+      panic!("accepted {source:?}");
+    };
+    let offset = source
+      .find(needle)
+      .unwrap_or_else(|| panic!("{needle:?} not in {source:?}"));
+    assert_eq!(
+      (error.offset as usize, error.kind),
+      (offset, kind),
+      "{source:?}"
+    );
+    assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+  }
+  for source in accepted {
+    let arena = Bump::new();
+    parse_with_options(source, &arena, options)
+      .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+  }
 }
 
 fn only_var_declarator(ast: &Ast<'_, '_>, statement: NodeId) -> (NodeId, Option<NodeId>) {
