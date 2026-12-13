@@ -57,7 +57,11 @@ fn rejects(cases: &[(&str, usize, RegExpError)]) {
 
 #[test]
 fn terms_and_quantifiers() {
-  // §22.2.1 Term、Quantifier；量词的数值按任意精度比较。
+  // §22.2.1 Term；量词的数值按任意精度比较。§22.2.1 Pattern 是 §22.2.1 Disjunction，由 `|` 分隔的
+  // §22.2.1 Alternative 组成（可以为空）；§22.2.1 Assertion 是 `^`、`$`、`\b`、`\B` 与四种环视；
+  // §22.2.1 Quantifier 是 §22.2.1 QuantifierPrefix 加可选的 `?`。Unicode 模式的用例按 §22.2.1 Atom
+  // 解析（非 Unicode 模式由 Annex B.1.2 ExtendedAtom 替换）：§22.2.1 PatternCharacter 是除
+  // §22.2.1 SyntaxCharacter 以外的字符，`.`、分组与字符类也是 Atom。
   accepts(&[
     "/a*b+c?d*?e+?f??/",
     "/a{2}b{2,}c{2,3}d{2,3}?/u",
@@ -82,6 +86,7 @@ fn terms_and_quantifiers() {
     ("/\\b+/", 3, E::NothingToRepeat),
     ("/(?<=a)?/", 7, E::NothingToRepeat),
     ("/(?=a)+/u", 6, E::NothingToRepeat),
+    // §22.2.1.1 EE#3：`{m,n}` 中 m 大于 n。
     ("/a{2,1}/", 3, E::QuantifierOutOfOrder),
     (
       "/a{100000000000000000001,100000000000000000000}/u",
@@ -133,8 +138,12 @@ fn annex_b_extended_atoms() {
 
 #[test]
 fn character_escapes() {
-  // §22.2.1 CharacterEscape；Unicode 模式只接受 SyntaxCharacter 与 `/` 的 IdentityEscape。
+  // §22.2.1 CharacterEscape；Unicode 模式只接受 SyntaxCharacter 与 `/` 的 §22.2.1 IdentityEscape。
+  // `\` 之后是 §22.2.1 AtomEscape：§22.2.1 ControlEscape（`\f\n\r\t\v`）、`\c` 控制字母、`\0`、`\x`、
+  // §22.2.1 RegExpUnicodeEscapeSequence（`\u{…}`、§22.2.1 HexLeadSurrogate 加 §22.2.1 HexTrailSurrogate
+  // 的代理对、§22.2.1 HexNonSurrogate 如 `\u0041`）与 §22.2.1 CharacterClassEscape（`\d\D\s\S\w\W`）。
   accepts(&[
+    "/\\d\\D\\s\\S\\w\\W/u",
     "/\\f\\n\\r\\t\\v\\cA\\cz\\0\\x41\\u0041/",
     "/\\^\\$\\\\\\.\\*\\+\\?\\(\\)\\[\\]\\{\\}\\|\\//u",
     "/\\u{1F600}\\u{0}\\u{10FFFF}/u",
@@ -159,7 +168,8 @@ fn character_escapes() {
 
 #[test]
 fn backreferences() {
-  // §22.2.1.1：Unicode 模式的 DecimalEscape 不能超过捕获分组数，分组可以在引用之后。
+  // §22.2.1 DecimalEscape；§22.2.1.1 EE#10：Unicode 模式的 DecimalEscape 不能超过捕获分组数，
+  // 分组可以在引用之后。
   accepts(&[
     "/(a)\\1/u",
     "/\\1(a)/u",
@@ -178,7 +188,11 @@ fn backreferences() {
 fn named_groups_and_references() {
   // §22.2.1 GroupSpecifier、`\k` GroupName；§22.2.3.4 ParsePattern：非 Unicode 模式只有 pattern 含
   // GroupName 时才按 [+NamedCaptureGroups] 解析，否则 `\k` 是 IdentityEscape。
+  // §22.2.1 GroupName 是 `<` §22.2.1 RegExpIdentifierName `>`，由 §22.2.1 RegExpIdentifierStart 与
+  // §22.2.1 RegExpIdentifierPart 组成：字符本身、`\` RegExpUnicodeEscapeSequence，或非 Unicode 模式中
+  // 字面星芒字符的 §22.2.1 UnicodeLeadSurrogate 加 §22.2.1 UnicodeTrailSurrogate。
   accepts(&[
+    "/(?<𝓑>x)\\k<𝓑>/",
     "/(?<a>x)\\k<a>/",
     "/\\k<a>(?<a>x)/",
     "/(?<$>x)(?<_1>y)(?<π>z)/u",
@@ -196,8 +210,18 @@ fn named_groups_and_references() {
     ("/(?<1>x)/", 4, E::GroupNameExpected),
     ("/(?<a-b>x)/", 5, E::ExpectedCharacter { character: '>' }),
     ("/(?<a/", 5, E::ExpectedCharacter { character: '>' }),
+    // §22.2.1.1 EE#15、§22.2.1.1 EE#17：转义值不是 IdentifierStartChar / IdentifierPartChar；
+    // §22.2.1.1 EE#16、§22.2.1.1 EE#18：非 Unicode 模式的字面代理对不是 ID_Start / ID_Continue。
     ("/(?<\\u0030>x)/", 4, E::GroupNameExpected),
+    (
+      "/(?<a\\u002D>x)/",
+      5,
+      E::ExpectedCharacter { character: '>' },
+    ),
+    ("/(?<😀>x)/", 4, E::GroupNameExpected),
+    ("/(?<a😀>x)/", 5, E::ExpectedCharacter { character: '>' }),
     ("/(?<\\ud835>x)/u", 4, E::GroupNameExpected),
+    // §22.2.1.1 EE#9：`\k<…>` 没有同名分组。
     ("/(?<a>x)\\k<b>/", 11, E::UnknownGroupName),
     ("/(?<a>x)\\k/", 8, E::InvalidNamedReference),
     ("/(?<a>x)[\\k]/", 9, E::InvalidNamedReference),
@@ -212,7 +236,7 @@ fn named_groups_and_references() {
 
 #[test]
 fn duplicate_named_groups() {
-  // §22.2.1.1 MightBothParticipate（ES2025 duplicate named groups）：同名分组必须位于同一个
+  // §22.2.1.1 EE#2 与 MightBothParticipate（ES2025 duplicate named groups）：同名分组必须位于同一个
   // Disjunction 的不同 Alternative 中。名称按解码后的值比较。
   accepts(&[
     "/(?<a>x)|(?<a>y)/",
@@ -234,12 +258,17 @@ fn duplicate_named_groups() {
 
 #[test]
 fn modifiers() {
-  // §22.2.1 `(?` RegularExpressionModifiers (`-` RegularExpressionModifiers)? `:`（ES2025）。
+  // §22.2.1 `(?` RegularExpressionModifiers (`-` RegularExpressionModifiers)? `:`（ES2025）：
+  // §22.2.1 RegularExpressionModifiers 是零个或多个 §22.2.1 RegularExpressionModifier（`i`、`m`、`s`）。
+  // 早期错误：§22.2.1.1 EE#4 单段重复；§22.2.1.1 EE#5 两段皆空；§22.2.1.1 EE#6 第一段重复；
+  // §22.2.1.1 EE#7 第二段重复；§22.2.1.1 EE#8 两段相交。
   accepts(&["/(?i:a)(?ms:b)(?-i:c)(?i-ms:d)(?:e)/", "/(?ims-:a)/u"]);
   use RegExpError as E;
   rejects(&[
     ("/(?ii:a)/", 4, E::DuplicateModifier),
     ("/(?i-i:a)/", 5, E::DuplicateModifier),
+    ("/(?ii-m:a)/", 4, E::DuplicateModifier),
+    ("/(?i-mm:a)/", 6, E::DuplicateModifier),
     ("/(?-:a)/", 3, E::EmptyModifiers),
     ("/(?g:a)/", 3, E::InvalidModifier),
     ("/(?i)/", 4, E::ExpectedCharacter { character: ':' }),
@@ -253,7 +282,10 @@ fn class_ranges() {
   // Annex B.1.2.1 允许类转义作端点、B.1.2 ClassControlLetter。第一个范围
   // （NonemptyClassRanges）对应 §B.1.2.1 EE#2 与 §B.1.2.1 EE#3，其后的范围
   // （NonemptyClassRangesNoDash）对应 §B.1.2.1 EE#4 与 §B.1.2.1 EE#5：类转义作端点只在
-  // UnicodeMode 中是错误，乱序范围在两种模式中都是错误。
+  // UnicodeMode 中是错误，乱序范围在两种模式中都是错误。Unicode 模式即 §22.2.1.1 EE#11、
+  // §22.2.1.1 EE#12、§22.2.1.1 EE#13 与 §22.2.1.1 EE#14。§22.2.1 CharacterClass 包含 §22.2.1 ClassContents，其中
+  // §22.2.1 NonemptyClassRanges 与 §22.2.1 NonemptyClassRangesNoDash 由 §22.2.1 ClassAtom、
+  // §22.2.1 ClassAtomNoDash 组成；`\b`、`\-` 是 Unicode 模式的 §22.2.1 ClassEscape。
   accepts(&[
     "/[a-z0-9_-]/",
     "/[-a]/",
@@ -294,7 +326,13 @@ fn class_ranges() {
 #[test]
 fn unicode_sets_mode() {
   // §22.2.1 ClassSetExpression（v 模式）：并集、交集、差集与嵌套类，`\q{…}`，保留双标点，
-  // MayContainStrings 早期错误。
+  // MayContainStrings 早期错误。§22.2.1 ClassUnion、§22.2.1 ClassIntersection、§22.2.1 ClassSubtraction
+  // 的项是 §22.2.1 ClassSetRange 或 §22.2.1 ClassSetOperand（§22.2.1 NestedClass、
+  // §22.2.1 ClassStringDisjunction、§22.2.1 ClassSetCharacter）；`\q{…}` 是
+  // §22.2.1 ClassStringDisjunctionContents，由 `|` 分隔的 §22.2.1 ClassString 组成，非空时是
+  // §22.2.1 NonEmptyClassString。§22.2.1 ClassSetReservedDoublePunctuator 与
+  // §22.2.1 ClassSetSyntaxCharacter 不能直接出现，§22.2.1 ClassSetReservedPunctuator 可以转义。
+  // 早期错误：§22.2.1.1 EE#24 `[^…]`、§22.2.1.1 EE#25 嵌套的 `[^…]`、§22.2.1.1 EE#26 乱序范围。
   accepts(&[
     "/[[a-z]&&[aeiou]]/v",
     "/[\\w--\\d]/v",
@@ -363,6 +401,12 @@ fn unicode_sets_mode() {
 #[test]
 fn property_escapes() {
   // §22.2.2.9 表 64～66 与 Unicode 18.0.0 PropertyValueAliases.txt；名称逐字匹配。
+  // §22.2.1 UnicodePropertyValueExpression 是 §22.2.1 UnicodePropertyName `=` §22.2.1 UnicodePropertyValue
+  // 或 §22.2.1 LoneUnicodePropertyNameOrValue；名称由 §22.2.1 UnicodePropertyNameCharacters
+  // （§22.2.1 UnicodePropertyNameCharacter）组成，值由 §22.2.1 UnicodePropertyValueCharacters
+  // （§22.2.1 UnicodePropertyValueCharacter）组成。早期错误：§22.2.1.1 EE#19 未知属性名、
+  // §22.2.1.1 EE#20 未知属性值、§22.2.1.1 EE#21 未知单独名称、§22.2.1.1 EE#22 非 v 模式的字符串属性、
+  // §22.2.1.1 EE#23 `\P{…}` 含字符串。
   accepts(&[
     "/\\p{L}\\p{Letter}\\p{Lu}\\p{digit}\\p{punct}\\P{Cn}/u",
     "/\\p{gc=Lu}\\p{General_Category=Uppercase_Letter}/u",
@@ -426,6 +470,17 @@ fn typescript_rejects_annex_b_escapes() {
   rejects_in(Language::TypeScript, cases);
   // 不完整的 `\c`、`\k`、`\p` 与其他 IdentityEscape，tsc 同样接受。
   accepts(&["/\\c/", "/\\k/", "/\\p/", "/\\a\\-/", "/(a)\\1/"]);
+}
+
+#[test]
+fn capturing_group_count_limit_is_unreachable() {
+  // ES2026 §22.2.1.1 EE#1：CountLeftCapturingParensWithin(Pattern) ≥ 2^32 − 1 是语法错误。每个捕获
+  // 分组至少 `()` 2 个字节，再加两端的 `/`；这样的源码超过 `u32::MAX` 字节，`parse_source` 在扫描
+  // 任何 token 之前就报 SourceTooLarge，因此这条规则无法单独触发。
+  const MIN_GROUP: u64 = "()".len() as u64;
+  const GROUPS: u64 = (1 << 32) - 1;
+  let shortest_source = GROUPS * MIN_GROUP + "//".len() as u64;
+  assert!(shortest_source > u64::from(u32::MAX));
 }
 
 fn accepts_in_javascript(literal: &str) {
