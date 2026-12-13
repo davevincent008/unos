@@ -55,6 +55,11 @@ fn unicode_values_sources_and_spans() {
     ("é", "é"),
     (r"e\u0301", "e\u{0301}"),
     (r"\u{000000000061}", "a"),
+    // 转义之间、首尾的原文整段拷贝；相邻转义之间没有原文。
+    (r"ab中c\u{64}", "ab中cd"),
+    (r"\u0061bc\u0064", "abcd"),
+    (r"\u0061\u0062", "ab"),
+    (r"a\u0062中", "ab中"),
   ] {
     let prefix = "/*中文*/ var ";
     let source = format!("{prefix}{raw} = 1;");

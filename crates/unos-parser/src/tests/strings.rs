@@ -193,6 +193,86 @@ fn rejects_malformed_string_literals() {
   }
 }
 
+#[test]
+fn string_bodies_stop_only_on_their_own_delimiters() {
+  // ES2026 §12.9.4 StringLiteral：DoubleStringCharacter、SingleStringCharacter 排除各自的引号、
+  // `\`、LF、CR；另一种引号、LS、PS 与其他非 ASCII 字符都是字符串内容。lexer 用 `position`
+  // 整段跳过主体，停止字节落在主体的不同位置时都要命中。
+  let filler = |len: usize| "x".repeat(len);
+  for len in [0, 1, 15, 16, 17, 31, 32, 33] {
+    for quote in ['\'', '"'] {
+      let other = if quote == '\'' { '"' } else { '\'' };
+      let body = format!(
+        "{}{other}\u{2014}\u{2028}\u{2029}中{}",
+        filler(len),
+        filler(len)
+      );
+      let literal = format!("{quote}{body}{quote}");
+      let source = format!("{RETURN_PREFIX}{literal}; }}");
+      parse_both(&source, |language, result| {
+        let ast = result.unwrap_or_else(|error| panic!("{language:?} {literal:?}: {error}"));
+        let text = returned_string(&ast);
+        assert!(matches!(text, StringRef::Source(_)), "{literal:?}");
+        assert_eq!(
+          ast.string_value(text),
+          body.as_str(),
+          "{language:?} {literal:?}"
+        );
+      });
+
+      // 转义前后都是长原文：转义之后继续整段跳过，解码时两侧原文整段拷贝。
+      let literal = format!("{quote}{}\\n{}\\{quote}{quote}", filler(len), filler(len));
+      let source = format!("{RETURN_PREFIX}{literal}; }}");
+      let expected = format!("{}\n{}{quote}", filler(len), filler(len));
+      parse_both(&source, |language, result| {
+        let ast = result.unwrap_or_else(|error| panic!("{language:?} {literal:?}: {error}"));
+        assert_eq!(
+          ast.string_value(returned_string(&ast)),
+          expected.as_str(),
+          "{language:?} {literal:?}"
+        );
+      });
+
+      // 错误位置逐字节核对：未闭合时指向源码末尾，换行指向 LF、CR 本身，转义指向反斜杠。
+      let cases = [
+        (
+          format!("{quote}{}", filler(len)),
+          1 + len,
+          ParseErrorKind::UnterminatedString,
+        ),
+        (
+          format!("{quote}{}\n{quote}; }}", filler(len)),
+          1 + len,
+          ParseErrorKind::NewlineInStringLiteral,
+        ),
+        (
+          format!("{quote}{}\r{quote}; }}", filler(len)),
+          1 + len,
+          ParseErrorKind::NewlineInStringLiteral,
+        ),
+        (
+          format!("{quote}{}\\x0G{quote}; }}", filler(len)),
+          1 + len,
+          ParseErrorKind::InvalidHexEscape,
+        ),
+      ];
+      for (tail, relative_offset, expected_kind) in cases {
+        let source = format!("{RETURN_PREFIX}{tail}");
+        parse_both(&source, |language, result| {
+          let Err(error) = result else {
+            panic!("{language:?}: expected a parse error for {tail:?}");
+          };
+          assert_eq!(
+            (error.offset as usize, &error.kind),
+            (RETURN_PREFIX.len() + relative_offset, &expected_kind),
+            "{language:?} {tail:?}"
+          );
+        });
+      }
+    }
+  }
+}
+
 /// `return` 语句中的字符串字面量。
 fn returned_string(ast: &Ast<'_, '_>) -> StringRef {
   let NodeData::Program { statements } = ast.data(ast.root()) else {
