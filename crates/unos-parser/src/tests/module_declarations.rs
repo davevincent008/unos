@@ -219,7 +219,10 @@ fn assert_unsupported(source: &str, options: ParseOptions) {
 
 #[test]
 fn import_clause_forms() {
-  // ES2026 §16.2.2 ImportDeclaration 与 ImportClause 的全部产生式。
+  // ES2026 §16.2.2 ImportDeclaration 与 ImportClause 的全部产生式：§16.2.2 ImportClause 由
+  // §16.2.2 ImportedDefaultBinding、§16.2.2 NameSpaceImport 与 §16.2.2 NamedImports 组合而成；
+  // §16.2.2 NamedImports 的 §16.2.2 ImportsList 由 §16.2.2 ImportSpecifier 组成，本地名是
+  // §16.2.2 ImportedBinding；§16.2.2 FromClause 之后是 §16.2.2 ModuleSpecifier。
   assert_shape("import 'm';", "(import [] \"m\")");
   assert_shape("import {} from 'm';", "(import [] \"m\")");
   assert_shape("import a from 'm';", "(import [(default a)] \"m\")");
@@ -233,8 +236,8 @@ fn import_clause_forms() {
     "(import [(default a) (b)] \"m\")",
   );
   assert_shape("import a, {} from 'm';", "(import [(default a)] \"m\")");
-  // ImportsList 允许尾逗号；`as` 之前是 ModuleExportName：IdentifierName（可以是保留字）或
-  // StringLiteral（ES2026 §16.2.3，ES2022 起）。
+  // ImportsList 允许尾逗号；`as` 之前是 §16.2 ModuleExportName：IdentifierName（可以是保留字）
+  // 或 StringLiteral（ES2026 §16.2.3，ES2022 起）。
   assert_shape(
     "import { a, b as c, if as d, 'e f' as g, } from 'm';",
     "(import [(a) (b as c) (if as d) (\"e f\" as g)] \"m\")",
@@ -276,8 +279,8 @@ fn contextual_words_as_names() {
 
 #[test]
 fn import_attributes() {
-  // ES2026 §16.2.2 WithClause：AttributeKey 是 IdentifierName 或 StringLiteral，值是 StringLiteral，
-  // 允许尾逗号；`with {}` 也生成 WithClause。
+  // ES2026 §16.2.2 WithClause：§16.2.2 WithEntries 中的 §16.2.2 AttributeKey 是 IdentifierName 或
+  // StringLiteral，值是 StringLiteral，允许尾逗号；`with {}` 也生成 WithClause。
   assert_shape(
     "import a from 'm' with { type: 'json' };",
     "(import [(default a)] \"m\" {type: \"json\"})",
@@ -739,7 +742,9 @@ fn assert_both_paths_agree(source: &str) {
 
 #[test]
 fn export_forms() {
-  // ES2026 §16.2.3 ExportDeclaration 的全部产生式。
+  // ES2026 §16.2.3 ExportDeclaration 的全部产生式：§16.2.3 ExportFromClause（`*`、`* as`、
+  // §16.2.3 NamedExports），§16.2.3 NamedExports 的 §16.2.3 ExportsList 由 §16.2.3 ExportSpecifier
+  // 组成。
   assert_shape("export * from 'm';", "(export * \"m\")");
   assert_shape("export * as ns from 'm';", "(export * as ns \"m\")");
   assert_shape("export * as 'a b' from 'm';", "(export * as \"a b\" \"m\")");
@@ -1225,4 +1230,105 @@ fn typescript_export_forms() {
   for source in ["var type; export { type };", "var as; export { as as as };"] {
     assert_accepts(source, module(Language::JavaScript));
   }
+}
+
+#[test]
+fn module_early_errors() {
+  // ES2026 §16.2.1.1（ModuleBody 与 ModuleExportName）、§16.2.2.1（ImportDeclaration 与 WithClause）
+  // 与 §16.2.3.1（`export NamedExports ;`）的早期错误，逐条一例，按 JavaScript Module 解析。对照：
+  // 同一绑定可以用不同名称导出；良构的字符串导出名；带 `from` 时本地名可以是字符串或保留字；
+  // 导出名（`as` 之后）可以是保留字。
+  use ParseErrorKind::{
+    DuplicateExport, DuplicateImportAttribute, DuplicateLabel, IllFormedModuleExportName,
+    NewTargetOutsideFunction, PrivateNameOutsideClass, Redeclaration, ReservedWordAsIdentifier,
+    StringLocalExport, SuperPropertyNotAllowed, UndeclaredExport, UndefinedBreakTarget,
+    UndefinedContinueTarget,
+  };
+  let cases = [
+    // §16.2.1.1 EE#1
+    ("let a; let a = 1;", "a = 1", Redeclaration),
+    // §16.2.1.1 EE#1
+    ("function a() {} let a;", "a;", Redeclaration),
+    // §16.2.1.1 EE#2
+    ("let a; var a = 1;", "a = 1", Redeclaration),
+    // §16.2.1.1 EE#3
+    (
+      "export var a; export { b as a }; var b;",
+      "a }",
+      DuplicateExport,
+    ),
+    // §16.2.1.1 EE#3
+    (
+      "export default 1; export default 2;",
+      "export default 2",
+      DuplicateExport,
+    ),
+    // §16.2.1.1 EE#4
+    ("export { a };", "a", UndeclaredExport),
+    // §16.2.1.1 EE#5
+    ("super.x;", "super", SuperPropertyNotAllowed),
+    // §16.2.1.1 EE#6
+    ("new.target;", "new", NewTargetOutsideFunction),
+    // §16.2.1.1 EE#7
+    ("a: a: ;", "a: ;", DuplicateLabel),
+    // §16.2.1.1 EE#8
+    ("break a;", "break", UndefinedBreakTarget),
+    // §16.2.1.1 EE#9
+    ("a: { continue a; }", "continue", UndefinedContinueTarget),
+    // §16.2.1.1 EE#10
+    ("this.#x;", "#x", PrivateNameOutsideClass),
+    // §16.2.1.1 EE#11
+    (
+      r#"export { a as "\uD800" }; var a;"#,
+      r#""\uD800""#,
+      IllFormedModuleExportName,
+    ),
+    // §16.2.1.1 EE#11
+    (
+      r#"export * as "\uDC00" from "m";"#,
+      r#""\uDC00""#,
+      IllFormedModuleExportName,
+    ),
+    // §16.2.2.1 EE#1
+    (r#"import { a, b as a } from "m";"#, "a }", Redeclaration),
+    // §16.2.2.1 EE#1
+    (r#"import a, * as a from "m";"#, "a from", Redeclaration),
+    // §16.2.2.1 EE#2
+    (
+      r#"import a from "m" with { type: "json", type: "css" };"#,
+      r#"type: "css""#,
+      DuplicateImportAttribute,
+    ),
+    // §16.2.2.1 EE#2
+    (
+      r#"import a from "m" with { type: "json", "type": "css" };"#,
+      r#""type": "css""#,
+      DuplicateImportAttribute,
+    ),
+    // §16.2.3.1 EE#1
+    (r#"export { "a" };"#, r#""a""#, StringLocalExport),
+    // §16.2.3.1 EE#1
+    (r#"export { "a" as b };"#, r#""a""#, StringLocalExport),
+    // §16.2.3.1 EE#2
+    ("export { if };", "if", ReservedWordAsIdentifier),
+    // §16.2.3.1 EE#2
+    (
+      "export { implements as b };",
+      "implements",
+      ReservedWordAsIdentifier,
+    ),
+  ];
+  super::assert_early_errors_with(
+    module(Language::JavaScript),
+    &cases,
+    &[
+      "export { a as b, a as c }; var a;",
+      r#"export { a as "\uD83D\uDE00" }; var a;"#,
+      r#"import a, { b } from "m";"#,
+      r#"import a from "m" with { type: "json", other: "x" };"#,
+      r#"export { "a" } from "m";"#,
+      r#"export { if } from "m";"#,
+      "export { a as if }; var a;",
+    ],
+  );
 }

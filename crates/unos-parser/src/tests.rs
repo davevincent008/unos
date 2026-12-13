@@ -87,6 +87,16 @@ fn assert_javascript_early_errors(cases: &[(&str, &str, ParseErrorKind)], accept
     language: Language::JavaScript,
     ..ParseOptions::default()
   };
+  assert_early_errors_with(options, cases, accepted);
+}
+
+/// 同 [`assert_javascript_early_errors`]，按给定的选项解析。
+#[track_caller]
+fn assert_early_errors_with(
+  options: ParseOptions,
+  cases: &[(&str, &str, ParseErrorKind)],
+  accepted: &[&str],
+) {
   for &(source, needle, kind) in cases {
     let arena = Bump::new();
     let Err(error) = parse_with_options(source, &arena, options) else {

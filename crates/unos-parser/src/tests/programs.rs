@@ -1,5 +1,7 @@
 use crate::ast::{FunctionFlags, NodeData, Span, UpdateOp, VariableKind};
-use crate::parser::{Language, ParseErrorKind, ParseOptions, parse, parse_with_options};
+use crate::parser::{
+  Language, ParseErrorKind, ParseOptions, SourceType, parse, parse_with_options,
+};
 use bumpalo::Bump;
 
 #[test]
@@ -359,4 +361,89 @@ fn parses_return_without_argument_in_both_modes() {
       ]
     );
   }
+}
+
+#[test]
+fn script_and_module_bodies() {
+  // ES2026 §16.1 Script 的 §16.1 ScriptBody 可以省略；§16.2 Module 的 §16.2 ModuleBody 同样可以
+  // 省略，§16.2 ModuleItemList 中的 §16.2 ModuleItem 是 ImportDeclaration、ExportDeclaration 或
+  // StatementListItem。两者都按源码顺序成为 Program 的语句。
+  for (source, source_type, items) in [
+    ("", SourceType::Script, &[][..]),
+    ("", SourceType::Module, &[][..]),
+    (
+      "var a; function f() {}",
+      SourceType::Script,
+      &["var a;", "function f() {}"][..],
+    ),
+    (
+      "import a from 'm'; export { b }; let b;",
+      SourceType::Module,
+      &["import a from 'm';", "export { b };", "let b;"][..],
+    ),
+  ] {
+    let options = ParseOptions {
+      language: Language::JavaScript,
+      source_type,
+      ..ParseOptions::default()
+    };
+    let arena = Bump::new();
+    let ast = parse_with_options(source, &arena, options)
+      .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+    let NodeData::Program { statements } = ast.data(ast.root()) else {
+      panic!("program expected");
+    };
+    let texts: Vec<_> = ast
+      .children(statements)
+      .iter()
+      .map(|&id| ast.source_text(ast.span(id)))
+      .collect();
+    assert_eq!(texts, items, "{source:?}");
+  }
+}
+
+#[test]
+fn script_early_errors() {
+  // ES2026 §16.1.1：Script 与 ScriptBody 的早期错误，逐条一例。EE#3、EE#4、EE#8 中“直接 eval
+  // 的代码除外”不适用：解析器没有 eval 代码这一目标。对照：块中的同名词法声明、重复的 var、
+  // 函数中的 `new.target`、有目标的跳转、并列的同名标签与 class 中声明的私有名都合法。
+  use ParseErrorKind::{
+    DuplicateLabel, NewTargetOutsideFunction, PrivateNameOutsideClass, Redeclaration,
+    SuperCallNotAllowed, SuperPropertyNotAllowed, UndefinedBreakTarget, UndefinedContinueTarget,
+  };
+  let cases = [
+    // §16.1.1 EE#1
+    ("let a; let a = 1;", "a = 1", Redeclaration),
+    // §16.1.1 EE#1
+    ("let a; class a {}", "a {}", Redeclaration),
+    // §16.1.1 EE#2
+    ("let a; var a = 1;", "a = 1", Redeclaration),
+    // §16.1.1 EE#2
+    ("var a; { let b; } const a = 1;", "a = 1", Redeclaration),
+    // §16.1.1 EE#3
+    ("super.x;", "super", SuperPropertyNotAllowed),
+    // §16.1.1 EE#3
+    ("super();", "super", SuperCallNotAllowed),
+    // §16.1.1 EE#4
+    ("new.target;", "new", NewTargetOutsideFunction),
+    // §16.1.1 EE#5
+    ("a: a: ;", "a: ;", DuplicateLabel),
+    // §16.1.1 EE#6
+    ("break a;", "break", UndefinedBreakTarget),
+    // §16.1.1 EE#7
+    ("a: { continue a; }", "continue", UndefinedContinueTarget),
+    // §16.1.1 EE#8
+    ("this.#x;", "#x", PrivateNameOutsideClass),
+  ];
+  super::assert_javascript_early_errors(
+    &cases,
+    &[
+      "let a; { let a; }",
+      "var a; var a;",
+      "function f() { new.target; }",
+      "a: { break a; }",
+      "a: ; a: ;",
+      "class C { #x; m() { this.#x; } }",
+    ],
+  );
 }
