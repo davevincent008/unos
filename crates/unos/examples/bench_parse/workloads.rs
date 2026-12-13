@@ -25,6 +25,16 @@ pub fn build_workloads() -> Vec<Workload> {
     "{short_comments}//{long_comment_body}\n/*{long_comment_body}*/\n/*\n{long_comment_body}*/\n"
   )
   .repeat(64);
+  let long_ascii = "The quick brown fox jumps over the lazy dog; ".repeat(6);
+  let long_cjk = "长字符串主体按块跳过，非 ASCII 字节不必解码。".repeat(6);
+  let long_digits = "1234567890".repeat(4);
+  let long_name = "abcdefghij".repeat(6);
+  let long_literals = format!(
+    "var a = '{long_ascii}', b = \"{long_ascii}\", c = '{long_cjk}';\n\
+     var d = '{long_ascii}\\n{long_ascii}', \\u0061{long_name} = {long_digits} + 0x{long_digits};\n\
+     var e = {long_digits}.{long_digits} + 1_{long_digits};\n"
+  )
+  .repeat(1_000);
   let functions_asi = "function f(a, b, c) { return a }\n".repeat(20_000);
   // Module 是严格模式代码，会对每个函数检查参数重名；Script 不检查，用作对照。函数名各不相同：
   // Module 顶层的函数声明是词法声明，同名会报 `Redeclaration`（ES2026 §16.2.1.1）。
@@ -329,6 +339,13 @@ pub fn build_workloads() -> Vec<Workload> {
       // 十进制整数、小数、指数、十六进制与数字分隔符；含分隔符时取值需先去掉 `_`。
       name: "numbers-js",
       source: "var a = 12345 + 3.14159 + 6.02e23 + 0xFF_FF + 1_000_000 + .5;\n".repeat(20_000),
+      options: javascript,
+    },
+    // 长字面量：字符串主体与数字主体的整段跳过，以及含转义的长字符串、长标识符按无转义区间
+    // 整段拷贝解码。现有场景的字面量只有十几个字节，看不出按块扫描的收益。
+    Workload {
+      name: "long-literals-js",
+      source: long_literals,
       options: javascript,
     },
     // JavaScript 模式记录声明名，并在含词法声明的块和函数体结束时查重；块内的 var 名上传到
