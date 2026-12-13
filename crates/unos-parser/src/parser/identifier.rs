@@ -322,19 +322,22 @@ pub(super) fn decoded_name_is(raw: &str, word: &str) -> bool {
 
 /// 把含转义的 IdentifierName 原文解码后追加到 `out`。
 ///
-/// 只接收 lexer 已验证过的原文：转义在扫描 token 时已经校验，这里不会再失败。
+/// 只接收 lexer 已验证过的原文：转义在扫描 token 时已经校验，这里不会再失败。两个转义之间的
+/// 原文按整段拷贝。
 #[inline(never)]
 pub(super) fn decode_identifier_into(raw: &str, out: &mut ArenaString<'_>) {
+  let bytes = raw.as_bytes();
   let mut cursor = 0;
-  while let Some(ch) = raw[cursor..].chars().next() {
-    if ch == '\\' {
-      out.push(
-        read_unicode_escape(raw, &mut cursor).expect("the lexer validated identifier escapes"),
-      );
-    } else {
-      out.push(ch);
-      cursor += ch.len_utf8();
+  while let Some(relative) = bytes[cursor..].iter().position(|&byte| byte == b'\\') {
+    if relative > 0 {
+      out.push_str(&raw[cursor..cursor + relative]);
     }
+    cursor += relative;
+    out
+      .push(read_unicode_escape(raw, &mut cursor).expect("the lexer validated identifier escapes"));
+  }
+  if cursor < raw.len() {
+    out.push_str(&raw[cursor..]);
   }
 }
 

@@ -8,6 +8,8 @@
 //!   `cargo run --release --locked -p unos --example bench_parse -- --once=parse`
 //!   `cargo run --release --locked -p unos --example bench_parse -- --once=wire`
 //!   `cargo run --release --locked -p unos --example bench_parse -- --once=noop`
+//!
+//! `--workload <名称>` 只运行指定场景（可重复），用于逐场景比较 Callgrind `Ir`。
 
 use bumpalo::Bump;
 use std::env;
@@ -34,6 +36,8 @@ struct Config {
   mode: Mode,
   warmups: usize,
   samples: usize,
+  /// 只运行这些场景；为空时运行全部。
+  only: Vec<String>,
 }
 
 fn parse_usize_arg(flag: &str, raw: Option<String>) -> Result<usize, String> {
@@ -47,6 +51,7 @@ fn parse_args() -> Result<Config, String> {
   let mut mode = Mode::Human;
   let mut warmups = DEFAULT_WARMUPS;
   let mut samples = DEFAULT_SAMPLES;
+  let mut only = Vec::new();
   let mut args = env::args().skip(1);
 
   while let Some(arg) = args.next() {
@@ -63,6 +68,7 @@ fn parse_args() -> Result<Config, String> {
           return Err("--samples must be at least 1".to_owned());
         }
       }
+      "--workload" => only.push(args.next().ok_or("missing value for --workload")?),
       other => return Err(format!("unknown argument: {other}")),
     }
   }
@@ -71,6 +77,7 @@ fn parse_args() -> Result<Config, String> {
     mode,
     warmups,
     samples,
+    only,
   })
 }
 
@@ -243,7 +250,18 @@ fn main() -> ExitCode {
     eprintln!("warning: run this benchmark with --release");
   }
 
-  let workloads = build_workloads();
+  let mut workloads = build_workloads();
+  if !config.only.is_empty() {
+    if let Some(unknown) = config
+      .only
+      .iter()
+      .find(|name| !workloads.iter().any(|w| w.name == name.as_str()))
+    {
+      eprintln!("error: unknown workload: {unknown}");
+      return ExitCode::FAILURE;
+    }
+    workloads.retain(|w| config.only.iter().any(|name| name == w.name));
+  }
   match config.mode {
     Mode::OnceParse => {
       unos_ci_bench_gate_parse(&workloads);

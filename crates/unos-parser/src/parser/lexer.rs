@@ -107,8 +107,12 @@ const ID_PART: u8 = 1;
 const LINE_END_CANDIDATE: u8 = 2;
 /// 字节分类位：`*`，块注释据此检查 `*/`。
 const STAR: u8 = 4;
+/// 字节分类位：单引号字符串主体的停止字节（`'`、`\\`、`\n`、`\r`）。
+const SINGLE_QUOTE_STOP: u8 = 8;
+/// 字节分类位：双引号字符串主体的停止字节（`"`、`\\`、`\n`、`\r`）。
+const DOUBLE_QUOTE_STOP: u8 = 16;
 
-/// ASCII 标识符尾部和注释扫描共用的 256 项字节分类表，热循环里一次查表代替多次比较。
+/// ASCII 标识符尾部、注释与字符串主体扫描共用的 256 项字节分类表，热循环里一次查表代替多次比较。
 ///
 /// 不变式：`>= 0x80` 的字节中只有 `0xE2` 非零，且只带 [`LINE_END_CANDIDATE`]。
 /// 非 ASCII 字节都不带 [`ID_PART`]，`scan_ascii_identifier` 依靠这一点落入 UTF-8 慢路径。
@@ -125,6 +129,11 @@ static BYTE_CLASS: [u8; 256] = {
   table[b'\r' as usize] = LINE_END_CANDIDATE;
   table[0xE2] = LINE_END_CANDIDATE;
   table[b'*' as usize] = STAR;
+  table[b'\'' as usize] = SINGLE_QUOTE_STOP;
+  table[b'"' as usize] = DOUBLE_QUOTE_STOP;
+  table[b'\\' as usize] = SINGLE_QUOTE_STOP | DOUBLE_QUOTE_STOP;
+  table[b'\n' as usize] |= SINGLE_QUOTE_STOP | DOUBLE_QUOTE_STOP;
+  table[b'\r' as usize] |= SINGLE_QUOTE_STOP | DOUBLE_QUOTE_STOP;
   table
 };
 
@@ -517,6 +526,10 @@ impl<'src> Lexer<'src> {
   /// `after_digit` 表示游标前一个字节是否属于同一段的数字。`_` 只能夹在两位数字之间
   /// （ES2026 §12.9.3），否则在这个 `_` 处报错，对应 tsc `scanner.go` `scanNumberFragment`
   /// 的 TS6188、TS6189。
+  ///
+  /// 保持逐字节循环。试过在每段开头和每个 `_` 之后按 8 字节 `as_chunks` 整块跳过数字：逐场景
+  /// Callgrind 中 numbers-js +12.8%（字面量大多只有几位，每次都多一轮失败的块判断），
+  /// long-literals-js 只多降 2 个百分点，所以没有采用。
   #[inline]
   fn scan_digits(
     &mut self,
@@ -570,27 +583,49 @@ impl<'src> Lexer<'src> {
 
   /// 在返回 token 前校验全部转义，使错误按源码顺序报告；返回是否含有转义。
   ///
-  /// 按字节扫描：非 ASCII 字节不可能等于引号、反斜杠或 CR/LF，逐字节跳过即可，
-  /// 不必解码（LS、PS 在字符串中合法，ES2026 §12.9.4）。
+  /// 按字节扫描：非 ASCII 字节不可能等于引号、反斜杠或 CR/LF，不必解码（LS、PS 在字符串中
+  /// 合法，ES2026 §12.9.4）。用 `position` 加 [`BYTE_CLASS`] 查表整段跳过，只在停止字节上细看。
+  ///
+  /// 逐场景 Callgrind（相对逐字节 `match`）：本实现 long-literals-js −23.1%、strings-js −4.7%、
+  /// surrogates-js +0.5%。试过的另外三种都更差：先按 16 字节 `as_chunks` 比较整块跳过再逐字节
+  /// 处理，long-literals-js −36.4%，但 strings-js +0.7%、surrogates-js +3.1%（每个转义后都重新
+  /// 进入块循环）；逐字节扫满 16 字节才改走块循环，strings-js +3.9%；只在开头整块跳过一次、
+  /// 其后用本实现，long-literals-js −34.7%、strings-js −3.4%，surrogates-js +2.0%。真实代码中
+  /// 的字符串多数很短，所以选了短字符串最快的这一种。
   fn scan_string(&mut self, quote: u8) -> Result<bool, ParseError> {
     let bytes = self.source.as_bytes();
     let mut contains_escape = false;
+    let mut at = self.cursor;
+    let stop = if quote == b'\'' {
+      SINGLE_QUOTE_STOP
+    } else {
+      DOUBLE_QUOTE_STOP
+    };
 
-    while let Some(&byte) = bytes.get(self.cursor) {
-      match byte {
+    while let Some(offset) = bytes[at..]
+      .iter()
+      .position(|&byte| BYTE_CLASS[usize::from(byte)] & stop != 0)
+    {
+      at += offset;
+      match bytes[at] {
         b'\\' => {
+          self.cursor = at;
           read_string_escape(self.source, &mut self.cursor)?;
+          at = self.cursor;
           contains_escape = true;
         }
-        b'\n' | b'\r' => return Err(self.err(ParseErrorKind::NewlineInStringLiteral)),
-        _ if byte == quote => {
-          self.cursor += 1;
+        b'\n' | b'\r' => {
+          self.cursor = at;
+          return Err(self.err(ParseErrorKind::NewlineInStringLiteral));
+        }
+        _ => {
+          self.cursor = at + 1;
           return Ok(contains_escape);
         }
-        _ => self.cursor += 1,
       }
     }
 
+    self.cursor = bytes.len();
     Err(self.err(ParseErrorKind::UnterminatedString))
   }
 
