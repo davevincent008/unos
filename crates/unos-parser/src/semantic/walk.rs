@@ -1,5 +1,6 @@
 use super::model::{Builder, ScopeKind, Semantic};
 use crate::ast::{Ast, FunctionFlags, NodeData, NodeId, NodeRange, VariableKind};
+use crate::ast_children::ChildSink;
 use crate::parser::scope::{Declarations, ScopeMark};
 use crate::{ParseError, SourceType, syntax::Parsed};
 
@@ -38,6 +39,27 @@ struct Frame {
   catch_name: Option<NodeId>,
   /// 作用域中的代码是否为严格模式代码，只用于 Annex B.3.2.4 的块级函数重名放宽。
   strict: bool,
+}
+
+/// 把子节点以同一名称角色压入工作栈，见 `Walk::children`。
+struct Push<'a, 'tree, 'src, 'arena> {
+  ast: &'tree Ast<'src, 'arena>,
+  todo: &'a mut Vec<Event<'tree>>,
+  role: Role,
+}
+
+impl ChildSink for Push<'_, '_, '_, '_> {
+  #[inline(always)]
+  fn node(&mut self, id: NodeId) {
+    self.todo.push(Event::Node(id, self.role));
+  }
+  #[inline(always)]
+  fn list(&mut self, range: NodeRange) {
+    let items = self.ast.children(range);
+    if !items.is_empty() {
+      self.todo.push(Event::List(items, self.role));
+    }
+  }
 }
 
 struct Walk<'tree, 'src, 'arena, const CHECK: bool, const MODEL: bool> {
@@ -105,6 +127,33 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
   }
   fn list(&mut self, r: NodeRange, role: Role) {
     self.todo.push(Event::List(self.ast.children(r), role));
+  }
+  /// 按源码顺序访问 `data` 的全部直接子节点，名称角色都是 `role`。子节点由节点清单生成的
+  /// `NodeData::children_rev` 逆序给出，压栈后按源码顺序出栈；只用于子节点中没有非引用名称
+  /// （属性名、标签、导出名等）、也不建立作用域的节点。
+  fn children(&mut self, data: NodeData, role: Role) {
+    #[cfg(debug_assertions)]
+    let start = self.todo.len();
+    data.children_rev(&mut Push {
+      ast: self.ast,
+      todo: &mut self.todo,
+      role,
+    });
+    // 字段声明顺序须是源码顺序：入栈的子节点起点应不增。
+    #[cfg(debug_assertions)]
+    {
+      let first = |event: &Event<'_>| match *event {
+        Event::Node(id, _) => self.ast.span(id).start,
+        Event::List(items, _) => self.ast.span(items[0]).start,
+        _ => unreachable!("only children are pushed here"),
+      };
+      assert!(
+        self.todo[start..]
+          .windows(2)
+          .all(|pair| first(&pair[0]) >= first(&pair[1])),
+        "{data:?} 的字段声明顺序不是源码顺序，不能用生成的子节点遍历"
+      );
+    }
   }
   /// 当前作用域是否为严格模式代码。
   fn strict(&self) -> bool {
@@ -267,7 +316,8 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
   // 按语法位置区分名称角色。工作栈逆序入栈，访问顺序与源码一致。
   fn visit(&mut self, id: NodeId, role: Role) {
     use NodeData::*;
-    match self.ast.data(id) {
+    let data = self.ast.data(id);
+    match data {
       Program { statements } => {
         let strict = self.module || self.has_use_strict(statements);
         self.enter(id, ScopeKind::Program, None, strict);
@@ -356,15 +406,6 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         self.list(consequent, Role::Use);
         self.optional(test);
       }
-      TryStatement {
-        block,
-        handler,
-        finalizer,
-      } => {
-        self.optional(finalizer);
-        self.optional(handler);
-        self.node(block);
-      }
       CatchClause {
         param: Some(param),
         body,
@@ -387,7 +428,6 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           },
         ));
       }
-      CatchClause { param: None, body } => self.node(body),
       WithStatement { object, body } => {
         self.todo.push(Event::Exit);
         self.node(body);
@@ -465,47 +505,35 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           self.declarations.note_export();
         }
       }
-      ExpressionStatement { expression }
-      | ParenthesizedExpression { expression }
-      | ChainExpression { expression }
-      | NonNullExpression { expression } => self.node(expression),
-      ReturnStatement { argument } | YieldExpression { argument, .. } => self.optional(argument),
-      UnaryExpression { argument, .. }
-      | UpdateExpression { argument, .. }
-      | AwaitExpression { argument }
-      | ThrowStatement { argument }
-      | SpreadElement { argument } => self.node(argument),
-      BinaryExpression { left, right, .. } | AssignmentExpression { left, right, .. } => {
-        self.node(right);
-        self.node(left);
-      }
-      ComputedMemberExpression {
-        object, property, ..
-      } => {
-        self.node(property);
-        self.node(object);
-      }
+      // 子节点都按引用访问、也不建立作用域的节点，由节点清单生成字段遍历。
+      ExpressionStatement { .. }
+      | ParenthesizedExpression { .. }
+      | ChainExpression { .. }
+      | NonNullExpression { .. }
+      | ReturnStatement { .. }
+      | YieldExpression { .. }
+      | UnaryExpression { .. }
+      | UpdateExpression { .. }
+      | AwaitExpression { .. }
+      | ThrowStatement { .. }
+      | SpreadElement { .. }
+      | BinaryExpression { .. }
+      | AssignmentExpression { .. }
+      | ComputedMemberExpression { .. }
+      | ImportExpression { .. }
+      | CallExpression { .. }
+      | NewExpression { .. }
+      | ConditionalExpression { .. }
+      | WhileStatement { .. }
+      | DoWhileStatement { .. }
+      | SequenceExpression { .. }
+      | TaggedTemplateExpression { .. }
+      | TryStatement { .. }
+      | CatchClause { param: None, .. } => self.children(data, Role::Use),
+      // 属性名不是引用。
       StaticMemberExpression { object, .. } => self.node(object),
-      ImportExpression { source, options } => {
-        self.optional(options);
-        self.node(source);
-      }
-      CallExpression {
-        callee, arguments, ..
-      }
-      | NewExpression { callee, arguments } => {
-        self.list(arguments, Role::Use);
-        self.node(callee);
-      }
-      ConditionalExpression {
-        test,
-        consequent,
-        alternate,
-      } => {
-        self.node(alternate);
-        self.node(consequent);
-        self.node(test);
-      }
+      // 只有替换表达式含引用；quasis 与 expressions 分列，字段顺序也不是源码顺序。
+      TemplateLiteral { expressions, .. } => self.list(expressions, Role::Use),
       IfStatement {
         test,
         consequent,
@@ -517,18 +545,14 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         self.if_clause(consequent);
         self.node(test);
       }
-      WhileStatement { test, body } => {
-        self.node(body);
-        self.node(test);
-      }
-      DoWhileStatement { body, test } => {
-        self.node(test);
-        self.node(body);
-      }
+      // 标签不是引用。
       LabeledStatement { body, .. } => self.node(body),
-      ArrayExpression { elements } | ArrayPattern { elements } => self.list(elements, role),
-      ObjectExpression { properties } | ObjectPattern { properties } => self.list(properties, role),
-      RestElement { argument } => self.todo.push(Event::Node(argument, role)),
+      // 数组与对象（含解构模式）把所在位置的名称角色传给元素。
+      ArrayExpression { .. }
+      | ArrayPattern { .. }
+      | ObjectExpression { .. }
+      | ObjectPattern { .. }
+      | RestElement { .. } => self.children(data, role),
       AssignmentPattern { left, right } => {
         if MODEL && role == Role::Parameter {
           self.model.parameter_expression();
@@ -536,6 +560,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         self.node(right);
         self.todo.push(Event::Node(left, role));
       }
+      // 非计算键不是引用；值沿用所在位置的名称角色。
       Property {
         key,
         value,
@@ -549,13 +574,6 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           }
           self.node(key);
         }
-      }
-      SequenceExpression { expressions } | TemplateLiteral { expressions, .. } => {
-        self.list(expressions, Role::Use)
-      }
-      TaggedTemplateExpression { tag, quasi } => {
-        self.node(quasi);
-        self.node(tag);
       }
       StringLiteral { .. }
       | TemplateElement { .. }

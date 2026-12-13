@@ -22,6 +22,7 @@
 //! ```
 
 pub mod ast;
+mod ast_children;
 mod ast_tree;
 mod nodes;
 mod parser;
