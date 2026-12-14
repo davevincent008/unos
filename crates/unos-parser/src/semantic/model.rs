@@ -323,9 +323,9 @@ impl<'tree> Builder<'tree> {
       }
     }
     self.model.name_by_node = vec![u32::MAX; ast.node_count()];
-    for (i, name) in self.model.names.iter().enumerate() {
-      self.model.name_by_node[name.node.index() as usize] =
-        u32::try_from(i).expect("at most one name per AST node");
+    // 每个名称占一个 AST 节点，节点编号是 u32，所以名称下标也在 u32 以内。
+    for (name, i) in self.model.names.iter().zip(0u32..) {
+      self.model.name_by_node[name.node.index() as usize] = i;
     }
     self.model
   }
