@@ -238,6 +238,131 @@ fn annex_b_if_clause_functions_bind_in_their_own_block() {
   assert_eq!(f[3].resolution, BindingResolution::Declaration(f[0].node));
 }
 
+/// ES2026 §10.2.11 FunctionDeclarationInstantiation：没有形参表达式时，`parameterBindings` 已含
+/// 隐式的 `arguments`，同名的 var 不新建绑定；形参、函数声明或词法声明同名时不建 arguments 对象。
+/// 有形参表达式时，函数体的 var 在单独的环境中另建绑定，只有初值取自 arguments 对象。
+#[test]
+fn var_arguments_shares_the_implicit_binding() {
+  #[derive(Clone, Copy, Debug)]
+  enum Expected {
+    /// 绑定到第 n 处 `arguments` 的声明。
+    At(usize),
+    /// 绑定到从该字节偏移开始的函数的隐式 `arguments`。
+    Implicit(usize),
+    With,
+  }
+  use Expected::{At, Implicit, With};
+  let cases: &[(&str, &[Expected])] = &[
+    // 共用隐式绑定，声明自身也不例外。
+    (
+      "function f() { arguments; var arguments; arguments; }",
+      &[Implicit(0); 3],
+    ),
+    (
+      "function f(a) { var arguments = 1; var arguments; }",
+      &[Implicit(0); 2],
+    ),
+    (
+      "function f() { { var arguments; } () => arguments; }",
+      &[Implicit(0); 2],
+    ),
+    (
+      "function f() { for (var arguments of x) arguments; }",
+      &[Implicit(0); 2],
+    ),
+    (
+      "function f() { var { a: [arguments] } = x; arguments; }",
+      &[Implicit(0); 2],
+    ),
+    (
+      r"function f() { var argum\u0065nts; arguments; }",
+      &[Implicit(0); 2],
+    ),
+    (
+      "(function arguments() { var arguments; arguments; });",
+      &[At(0), Implicit(1), Implicit(1)],
+    ),
+    (
+      "({ m() { var arguments; arguments; } });",
+      &[Implicit(4); 2],
+    ),
+    // 外层的同名声明被遮蔽，离开函数后恢复。
+    (
+      "var arguments; function f() { var arguments; arguments; } arguments;",
+      &[At(0), Implicit(15), Implicit(15), At(0)],
+    ),
+    (
+      "function f() { var arguments; function g() { var arguments; } arguments; }",
+      &[Implicit(0), Implicit(30), Implicit(0)],
+    ),
+    // 不建 arguments 对象，或不是同一绑定。
+    ("var arguments; arguments;", &[At(0); 2]),
+    (
+      "function f(arguments) { var arguments; arguments; }",
+      &[At(0); 3],
+    ),
+    ("function f([arguments]) { var arguments; }", &[At(0); 2]),
+    (
+      "function f() { function arguments() {} var arguments; arguments; }",
+      &[At(0); 3],
+    ),
+    (
+      "function f() { var arguments; function arguments() {} arguments; }",
+      &[At(0); 3],
+    ),
+    ("function f() { let arguments; arguments; }", &[At(0); 2]),
+    (
+      "function f() { arguments; () => { var arguments; arguments; }; }",
+      &[Implicit(0), At(1), At(1)],
+    ),
+    (
+      "function f() { var arguments; { let arguments; arguments; } arguments; }",
+      &[Implicit(0), At(1), At(1), Implicit(0)],
+    ),
+    // 有形参表达式。
+    (
+      "function f(a = arguments) { var arguments; arguments; }",
+      &[Implicit(0), At(1), At(1)],
+    ),
+    (
+      "function f(a = arguments) { function arguments() {} arguments; }",
+      &[Implicit(0), At(1), At(1)],
+    ),
+    // `with` 只影响引用。
+    (
+      "function f() { with (o) { var arguments; arguments; } arguments; }",
+      &[Implicit(0), With, Implicit(0)],
+    ),
+  ];
+  for (src, expected) in cases {
+    let arena = Bump::new();
+    let tree = syntax::parse(src, &arena, js()).unwrap();
+    let model = semantic::analyze(&tree, AnalyzeOptions { check: true }).unwrap();
+    let mut names: Vec<_> = model
+      .names()
+      .iter()
+      .filter(|n| tree.ast().identifier_name(n.node) == "arguments")
+      .collect();
+    names.sort_by_key(|n| tree.ast().span(n.node).start);
+    assert_eq!(names.len(), expected.len(), "{src}");
+    for (i, (name, &expected)) in names.iter().zip(*expected).enumerate() {
+      let matches = match (name.resolution, expected) {
+        (BindingResolution::Declaration(node), At(n)) => node == names[n].node,
+        (BindingResolution::ImplicitArguments(owner), Implicit(start)) => {
+          tree.ast().span(owner).start as usize == start
+        }
+        (BindingResolution::DynamicWith, With) => true,
+        _ => false,
+      };
+      assert!(
+        matches,
+        "{src}: 第 {i} 处应为 {expected:?}，实为 {:?}",
+        name.resolution
+      );
+    }
+  }
+}
+
 #[test]
 fn value_and_type_names_are_distinct() {
   let arena = Bump::new();

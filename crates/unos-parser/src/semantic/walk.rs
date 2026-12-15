@@ -8,6 +8,9 @@ use crate::{ParseError, SourceType, syntax::Parsed};
 pub(super) enum Role {
   Use,
   Var,
+  /// Script 顶层、函数体与 `static {}` 块中的函数声明：与 `Var` 一样是 var 名，但名为
+  /// `arguments` 时函数不再有隐式的 arguments 对象。
+  Function,
   Lexical,
   /// 块、`case` 子句或 catch 块中的函数声明，见 `Walk::function_role`。
   BlockFunction {
@@ -236,7 +239,9 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       match role {
         Role::Lexical => self.declarations.declare(self.ast, id, true, false),
         Role::BlockFunction { annex_b } => self.declarations.declare(self.ast, id, true, annex_b),
-        Role::Var | Role::Parameter => self.declarations.declare(self.ast, id, false, false),
+        Role::Var | Role::Function | Role::Parameter => {
+          self.declarations.declare(self.ast, id, false, false)
+        }
         _ => {}
       }
     }
@@ -250,7 +255,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
   fn function_role(&self, flags: FunctionFlags) -> Role {
     match self.scopes.last().map(|frame| frame.kind) {
       Some(ScopeKind::Program) if self.module => Role::Lexical,
-      Some(ScopeKind::Program | ScopeKind::FunctionBody | ScopeKind::StaticBlock) => Role::Var,
+      Some(ScopeKind::Program | ScopeKind::FunctionBody | ScopeKind::StaticBlock) => Role::Function,
       _ => Role::BlockFunction {
         annex_b: flags.is_plain() && !self.strict(),
       },

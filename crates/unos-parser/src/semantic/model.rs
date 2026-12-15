@@ -66,6 +66,8 @@ pub enum NameSpace {
 #[non_exhaustive]
 pub enum BindingResolution {
   Declaration(NodeId),
+  /// 该函数隐式的 `arguments` 绑定。函数没有形参表达式，也没有同名的形参、函数声明或词法声明时，
+  /// `var arguments` 不另建绑定，声明自身与引用都是这个结果（ES2026 §10.2.11）。
   ImplicitArguments(NodeId),
   Unresolved,
   DynamicWith,
@@ -79,6 +81,8 @@ pub struct Name {
   /// 声明实际绑定的作用域，或引用发生的作用域。
   pub scope: ScopeId,
   pub space: NameSpace,
+  /// 是否为声明。声明的 `resolution` 通常是同一绑定中最早的声明，`var arguments` 的例外见
+  /// [`BindingResolution::ImplicitArguments`]。
   pub is_declaration: bool,
   pub resolution: BindingResolution,
 }
@@ -122,6 +126,8 @@ struct ScopeState {
   arguments: Option<ScopeId>,
   with_scope: Option<ScopeId>,
   parameter_expressions: bool,
+  /// 有名为 `arguments` 的形参或函数声明，`var arguments` 因而不与隐式绑定共用。
+  own_arguments: bool,
   first: Option<usize>,
 }
 
@@ -215,6 +221,7 @@ impl<'tree> Builder<'tree> {
         parent.and_then(|p| p.with_scope)
       },
       parameter_expressions: false,
+      own_arguments: false,
       first: None,
     });
     self.model.scopes.push(Scope {
@@ -235,10 +242,21 @@ impl<'tree> Builder<'tree> {
   }
   pub fn name(&mut self, node: NodeId, role: super::walk::Role, text: &'tree str) {
     use super::walk::Role;
-    let scope = if role == Role::Var {
-      self.states[self.current().index()].var_scope
-    } else {
-      self.current()
+    let current = self.current();
+    let scope = match role {
+      Role::Var => self.states[current.index()].var_scope,
+      Role::Function | Role::Parameter => {
+        let scope = if role == Role::Function {
+          self.states[current.index()].var_scope
+        } else {
+          current
+        };
+        if text == "arguments" {
+          self.states[scope.index()].own_arguments = true;
+        }
+        scope
+      }
+      _ => current,
     };
     let space = if role == Role::Type {
       NameSpace::Type
@@ -264,10 +282,12 @@ impl<'tree> Builder<'tree> {
   }
   pub fn finish(mut self, ast: &Ast<'_, '_>) -> Semantic {
     let mut visible = vec![None; self.spellings.len()];
+    // 文件中没有出现 `arguments` 时取不存在的下标，循环中只需比较一次整数。
     let arguments = self
       .spellings
       .get(&SpellingKey::new(NameSpace::Value, "arguments"))
-      .copied();
+      .copied()
+      .unwrap_or(usize::MAX);
     let mut restore: Vec<(usize, Option<(ScopeId, NodeId)>)> = Vec::new();
     let mut open: Vec<(usize, usize)> = Vec::new();
     // 作用域按前序连续存放。先安装本层声明再解析引用，子作用域退出时按水位恢复外层绑定。
@@ -295,14 +315,21 @@ impl<'tree> Builder<'tree> {
         }
         index = occ.next;
       }
+      // 本层只有 `var arguments` 时，它就是隐式绑定，不遮蔽也不另建；外层绑定仍由 `restore` 恢复。
+      if let Some(binding) = visible.get_mut(arguments)
+        && binding.is_some_and(|(id, _)| id.index() == i && scope.arguments == Some(id))
+        && !scope.own_arguments
+      {
+        *binding = None;
+      }
       index = scope.first;
       while let Some(j) = index {
         let occ = &self.occurrences[j];
         let name = &mut self.model.names[j];
         let mut target =
           visible[occ.spelling].map(|(id, node)| (id, BindingResolution::Declaration(node)));
-        if !name.is_declaration
-          && Some(occ.spelling) == arguments
+        // 声明绑定在本层或更内层，只有上面清除的 `var arguments` 会在这里取得隐式绑定。
+        if occ.spelling == arguments
           && let Some(args) = scope.arguments
           && target.is_none_or(|(id, _)| id < args)
         {

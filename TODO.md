@@ -41,7 +41,7 @@
 ### 2.4 语义模型与开放问题
 
 - [ ] 符号表：`SymbolId`、引用的读写区分、声明到引用的反向索引、文件内未绑定名称列表。在 `semantic` API 稳定前定下形态
-- [ ] `var arguments`（无同名形参）的初值仍是 arguments 对象，当前模型解析为 `Declaration`，需对照 ES2026 §10.2.11 FunctionDeclarationInstantiation 再定
+- [x] `var arguments`：对照 ES2026 §10.2.11 FunctionDeclarationInstantiation，没有形参表达式、也没有同名形参或函数声明时，它与隐式 `arguments` 是同一绑定，声明与引用都解析为 `ImplicitArguments`；有形参表达式时函数体另建绑定（仅初值相同），仍为 `Declaration`
 - [ ] Annex B.3.2.1–B.3.2.3：非严格代码中块级函数（含 B.3.3 `if` 子句中的函数）在不与词法声明冲突时另有函数作用域或全局的 var 绑定；当前模型只在块作用域中绑定，块外的同名引用解析为外层声明或 `Unresolved`
 - [ ] 待核对：class 字段初始值是 `Initializer[+In, ?Yield, ?Await]`，§15.7.1 没有限制其中 AwaitExpression、YieldExpression 的条文，Test262 `2e58f87d` 也没有相应用例；tsc 的 `parsePropertyDeclaration` 则在 `[~Yield, ~Await]` 中解析初始值。目前报 `Unsupported(AwaitOrYieldInClassField)`，待确认规范意图
 
