@@ -526,7 +526,10 @@ impl<'tree> Builder<'tree> {
     } else {
       NameSpace::Value
     };
-    let count = u32::try_from(self.spellings.len()).expect("spelling count fits u32");
+    // 每个拼写至少有一处名称，每个名称占一个 AST 节点，节点编号是 u32，所以拼写编号也在 u32
+    // 以内。不用 `u32::try_from`：它的检查每次出现都要执行，约占本函数的 3%。
+    #[expect(clippy::cast_possible_truncation, reason = "拼写数不超过节点数")]
+    let count = self.spellings.len() as u32;
     let spelling = *self
       .spellings
       .entry(SpellingKey::new(space, text))
