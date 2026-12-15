@@ -442,6 +442,16 @@ pub(super) struct Builder<'tree> {
 }
 
 impl<'tree> Builder<'tree> {
+  /// 按节点数预留各数组：每个名称、作用域都对应不同的节点，节点数是它们的上界。多数文件的名称
+  /// 与作用域远少于节点，未写入的容量不占物理页；[`Self::finish`] 把保留的数组收缩到实际长度。
+  pub fn new(nodes: usize) -> Self {
+    let mut builder = Self::default();
+    builder.model.names.reserve_exact(nodes);
+    builder.occurrences.reserve_exact(nodes);
+    builder.model.scopes.reserve_exact(nodes);
+    builder.states.reserve_exact(nodes);
+    builder
+  }
   fn current(&self) -> ScopeId {
     self.current.expect("walk is inside the program scope")
   }
@@ -653,6 +663,8 @@ impl<'tree> Builder<'tree> {
       .spellings
       .get(&SpellingKey::new(NameSpace::Value, "arguments"))
       .map_or(usize::MAX, |&spelling| spelling as usize);
+    // 每个绑定都由一处名称建立（隐式 `arguments` 由首次引用建立），名称数是上界。
+    self.model.symbols.reserve_exact(self.model.names.len());
     let hoisted = self.hoisted_functions(ast, arguments);
     if hoisted.is_empty() {
       self.resolve::<false>(arguments, hoisted);
@@ -668,6 +680,9 @@ impl<'tree> Builder<'tree> {
       .model
       .implicit_writes
       .sort_unstable_by_key(|&(_, name)| name);
+    self.model.names.shrink_to_fit();
+    self.model.scopes.shrink_to_fit();
+    self.model.symbols.shrink_to_fit();
     self.model.name_by_node = vec![u32::MAX; ast.node_count()];
     // 每个名称占一个 AST 节点，节点编号是 u32，所以名称下标也在 u32 以内。
     for (name, i) in self.model.names.iter().zip(0u32..) {
