@@ -1,5 +1,5 @@
 use super::walk::Role;
-use crate::ast::{Ast, NodeData, NodeId};
+use crate::ast::{Ast, NodeId};
 use crate::parser::names::name_hash;
 use std::{
   collections::HashMap,
@@ -578,7 +578,9 @@ impl<'tree> Builder<'tree> {
   /// 条件是换成同名 var 语句后没有早期错误，且形参不含这个名称，即从所在块到 var 作用域之间没有
   /// 同名声明；简单 catch 参数除外（B.3.4）。var 作用域中已有的同名 var 或函数声明是共用的绑定，
   /// 同名的形参或词法声明则使条件不成立。
-  fn hoisted_functions(&mut self, ast: &Ast<'_, '_>, arguments: usize) -> Vec<(ScopeId, usize)> {
+  ///
+  /// 只有与候选函数同名的声明影响结果，所以只把它们按作用域归拢，不再遍历全部作用域与名称。
+  fn hoisted_functions(&mut self, arguments: usize) -> Vec<(ScopeId, usize)> {
     let mut hoisted = Vec::new();
     if self.block_functions.is_empty() {
       return hoisted;
@@ -587,19 +589,35 @@ impl<'tree> Builder<'tree> {
     let key = |&j: &usize| (self.model.names[j].scope, self.occurrences[j].spelling);
     candidates.sort_unstable_by_key(key);
     // 同一块中重名时，换掉其中一个仍与另一个冲突（§14.2.1 EE#2、§14.12.1 EE#2）。
-    let mut candidates = candidates
+    let mut relevant = vec![false; self.spellings.len()];
+    let candidates: Vec<usize> = candidates
       .chunk_by(|a, b| key(a) == key(b))
       .filter_map(|group| match *group {
         [j] => Some(j),
         _ => None,
       })
-      .peekable();
+      .inspect(|&j| relevant[self.occurrences[j].spelling()] = true)
+      .collect();
+    let mut candidates = candidates.into_iter().peekable();
+    let mut declarations: Vec<(ScopeId, usize)> = self
+      .occurrences
+      .iter()
+      .enumerate()
+      .filter(|(_, occ)| {
+        relevant[occ.spelling()] && !matches!(occ.role, Role::Use(_) | Role::CatchName)
+      })
+      .map(|(j, _)| (self.model.names[j].scope, j))
+      .collect();
+    declarations.sort_unstable();
     // 绑定的值表示它只由 var 或函数声明产生，可与块级函数共用。
     let mut visible = Visible::new(self.spellings.len());
-    for (i, scope) in self.states.iter().enumerate() {
-      visible.enter(i, scope.end);
+    // 候选函数自身也是声明，所以这里包含它们所在的全部作用域。
+    for group in declarations.chunk_by(|(a, _), (b, _)| a == b) {
+      let id = group[0].0;
+      let scope = &self.states[id.index()];
+      visible.enter(id.index(), scope.end);
       // 先于本层声明检查，所以看到的是块外的绑定。
-      while let Some(j) = candidates.next_if(|&j| self.model.names[j].scope.index() == i) {
+      while let Some(j) = candidates.next_if(|&j| self.model.names[j].scope == id) {
         let var_scope = scope.var_scope;
         let outermost = self.parameter_scope(var_scope);
         let spelling = self.occurrences[j].spelling();
@@ -622,30 +640,19 @@ impl<'tree> Builder<'tree> {
           hoisted.push((var_scope, j));
         }
       }
-      let Scope { owner, .. } = self.model.scopes[i];
-      let catch_name = match ast.data(owner) {
-        NodeData::CatchClause {
-          param: Some(param), ..
-        } if matches!(ast.data(param), NodeData::Identifier { .. }) => Some(param),
-        _ => None,
-      };
-      let mut index = scope.first;
-      while let Some(j) = index {
-        let name = &self.model.names[j];
+      // 各声明的条件取“与”，与处理顺序无关。
+      for &(_, j) in group {
         let occ = &self.occurrences[j];
-        if name.is_declaration && Some(name.node) != catch_name {
-          // 函数体单独的 var 作用域中，与形参同名的 var 仍使名称属于形参名。
-          let shared = matches!(occ.role, Role::Var { .. } | Role::Function)
-            && visible.bindings[occ.spelling()].is_none_or(|(id, shared)| {
-              if id == name.scope {
-                shared
-              } else {
-                id != self.parameter_scope(name.scope)
-              }
-            });
-          visible.bind(occ.spelling(), name.scope, shared);
-        }
-        index = occ.next;
+        // 函数体单独的 var 作用域中，与形参同名的 var 仍使名称属于形参名。
+        let shared = matches!(occ.role, Role::Var { .. } | Role::Function)
+          && visible.bindings[occ.spelling()].is_none_or(|(bound, shared)| {
+            if bound == id {
+              shared
+            } else {
+              bound != self.parameter_scope(id)
+            }
+          });
+        visible.bind(occ.spelling(), id, shared);
       }
     }
     hoisted.sort_unstable();
@@ -668,7 +675,7 @@ impl<'tree> Builder<'tree> {
       .map_or(usize::MAX, |&spelling| spelling as usize);
     // 每个绑定都由一处名称建立（隐式 `arguments` 由首次引用建立），名称数是上界。
     self.model.symbols.reserve_exact(self.model.names.len());
-    let hoisted = self.hoisted_functions(ast, arguments);
+    let hoisted = self.hoisted_functions(arguments);
     if hoisted.is_empty() {
       self.resolve::<false>(arguments, hoisted);
     } else {
