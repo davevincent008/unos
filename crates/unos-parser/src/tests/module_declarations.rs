@@ -9,8 +9,9 @@
 //! （与 `import()` 的第二个实参相同）。
 
 use super::expressions::shape;
+use super::{Binding, binding};
 use crate::ast::{Ast, NodeData, NodeId, NodeRange, Span};
-use crate::semantic::{self, AnalyzeOptions, BindingResolution};
+use crate::semantic::{self, AnalyzeOptions};
 use crate::{
   ContextualKeyword, Language, ParseErrorKind, ParseOptions, SourceType, TokenKind,
   UnsupportedSyntax, parse_with_options, syntax,
@@ -610,33 +611,27 @@ fn import_bindings_resolve_in_the_model() {
         .node
     };
     let reference = |offset: usize| {
-      model
-        .names()
-        .iter()
-        .find(|n| ast.span(n.node).start as usize == offset)
-        .unwrap()
-        .resolution
+      let mut names = model.names().iter();
+      let name = names.find(|n| ast.span(n.node).start as usize == offset);
+      binding(&model, name.unwrap())
     };
     let a = declaration("a,");
     let c = declaration("c,");
     let e = declaration("e }");
     assert_eq!(
       reference(source.rfind("a;").unwrap()),
-      BindingResolution::Declaration(a)
+      Binding::Declaration(a)
     );
     assert_eq!(
       reference(source.rfind("c;").unwrap()),
-      BindingResolution::Declaration(c)
+      Binding::Declaration(c)
     );
     assert_eq!(
       reference(source.rfind("e;").unwrap()),
-      BindingResolution::Declaration(e)
+      Binding::Declaration(e)
     );
     // 导入名 `b` 不是绑定。
-    assert_eq!(
-      reference(source.rfind("b;").unwrap()),
-      BindingResolution::Unresolved
-    );
+    assert_eq!(reference(source.rfind("b;").unwrap()), Binding::Unresolved);
   }
 }
 
@@ -1140,10 +1135,10 @@ fn export_references_resolve_in_the_model() {
         .names()
         .iter()
         .find(|n| ast.span(n.node).start as usize == offset)
-        .map(|n| n.resolution)
+        .map(|n| binding(&model, n))
     };
     let declaration = at(source, "a;");
-    let BindingResolution::Declaration(local) = resolution(at(source, "a as f")).unwrap() else {
+    let Binding::Declaration(local) = resolution(at(source, "a as f")).unwrap() else {
       panic!("`export {{ a as f }}` resolves to `let a`");
     };
     assert_eq!(ast.span(local).start as usize, declaration);
@@ -1153,7 +1148,7 @@ fn export_references_resolve_in_the_model() {
     }
     assert_eq!(
       resolution(source.rfind("d;").unwrap()),
-      Some(BindingResolution::Unresolved)
+      Some(Binding::Unresolved)
     );
   }
 }

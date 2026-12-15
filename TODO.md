@@ -40,9 +40,9 @@
 
 ### 2.4 语义模型与开放问题
 
-- [ ] 符号表：`SymbolId`、引用的读写区分、声明到引用的反向索引、文件内未绑定名称列表。在 `semantic` API 稳定前定下形态
+- [x] 符号表：`BindingResolution` 统一为 `Symbol(SymbolId)`，来源与代表节点在 `Symbol` 中；`Name::access` 区分读写；反向索引 `SymbolIndex` 按需建立；`Semantic::unresolved()` 列出未绑定的引用。块级函数对 var 绑定、catch 块中同名 var 对 catch 参数的写入另由 `implicit_writes()` 给出。声明种类（`let`、`const`、import 等）尚未记录
 - [x] `var arguments`：对照 ES2026 §10.2.11 FunctionDeclarationInstantiation，没有形参表达式、也没有同名形参或函数声明时，它与隐式 `arguments` 是同一绑定，声明与引用都解析为 `ImplicitArguments`；有形参表达式时函数体另建绑定（仅初值相同），仍为 `Declaration`
-- [x] Annex B.3.2 块级函数的 var 绑定（ES2026 已并入 §10.2.11、§16.1.7；含 B.3.3 `if` 子句中的函数）：不冲突时函数或全局作用域另有 var 绑定，块外的引用解析为 `HoistedFunction`，已有同名 var 或函数声明时共用其绑定。按条文，同一块中重名的函数都不提升（V8 会提升）；“directly contained” 没有定义，带标签的函数按提升处理（同 V8）。块级函数声明求值时还会写入 var 绑定，留给符号表的读写区分
+- [x] Annex B.3.2 块级函数的 var 绑定（ES2026 已并入 §10.2.11、§16.1.7；含 B.3.3 `if` 子句中的函数）：不冲突时函数或全局作用域另有 var 绑定，块外的引用解析为 `HoistedFunction`，已有同名 var 或函数声明时共用其绑定。按条文，同一块中重名的函数都不提升（V8 会提升）；“directly contained” 没有定义，带标签的函数按提升处理（同 V8）。块级函数声明求值时对 var 绑定的写入见 `Semantic::implicit_writes`
 - [ ] 待核对：class 字段初始值是 `Initializer[+In, ?Yield, ?Await]`，§15.7.1 没有限制其中 AwaitExpression、YieldExpression 的条文，Test262 `2e58f87d` 也没有相应用例；tsc 的 `parsePropertyDeclaration` 则在 `[~Yield, ~Await]` 中解析初始值。目前报 `Unsupported(AwaitOrYieldInClassField)`，待确认规范意图
 
 常设规则：声明类语法（`using`、TS 声明等）落地时，在 `Parser::scope_rules` 置位并同步 `semantic::scan_scope_rules`；debug 构建中两者不一致会断言失败。

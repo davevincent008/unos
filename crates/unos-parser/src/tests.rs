@@ -52,6 +52,7 @@ mod wire;
 mod with_statement;
 
 use crate::ast::{Ast, NodeData, NodeId, VariableKind};
+use crate::semantic::{BindingResolution, Name, Semantic, SymbolKind};
 use crate::{Language, ParseError, ParseErrorKind, ParseOptions, parse_with_options};
 use bumpalo::Bump;
 
@@ -64,6 +65,31 @@ fn parse_js<'src, 'arena>(
     ..ParseOptions::default()
   };
   parse_with_options(source, arena, options)
+}
+
+/// 名称解析到的绑定，以来源与代表节点表示，便于断言。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Binding {
+  Declaration(NodeId),
+  ImplicitArguments(NodeId),
+  HoistedFunction(NodeId),
+  Unresolved,
+  DynamicWith,
+}
+
+fn binding(model: &Semantic, name: &Name) -> Binding {
+  match name.resolution {
+    BindingResolution::Symbol(id) => {
+      let symbol = model.symbol(id).expect("symbol belongs to this model");
+      match symbol.kind {
+        SymbolKind::Declaration => Binding::Declaration(symbol.node),
+        SymbolKind::ImplicitArguments => Binding::ImplicitArguments(symbol.node),
+        SymbolKind::HoistedFunction => Binding::HoistedFunction(symbol.node),
+      }
+    }
+    BindingResolution::Unresolved => Binding::Unresolved,
+    BindingResolution::DynamicWith => Binding::DynamicWith,
+  }
 }
 
 /// 解析 `source` 必须失败，且诊断涉及的名称（[`ParseError::name`]）是 `name`。

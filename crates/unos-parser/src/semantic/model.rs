@@ -1,3 +1,4 @@
+use super::walk::Role;
 use crate::ast::{Ast, NodeData, NodeId};
 use crate::parser::names::name_hash;
 use std::{
@@ -61,21 +62,82 @@ pub enum NameSpace {
   Type,
 }
 
+/// 一个绑定在 [`Semantic::symbols`] 中的编号。编号相同就是同一个绑定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SymbolId(NonZeroU32);
+
+impl SymbolId {
+  fn new(index: usize) -> Self {
+    // 每个绑定都对应不同的声明，或是有引用的隐式 `arguments`，个数不超过名称数。
+    let encoded = u32::try_from(index + 1).expect("symbol count fits u32");
+    Self(NonZeroU32::new(encoded).expect("symbol count fits u32"))
+  }
+
+  pub const fn index(self) -> usize {
+    (self.0.get() - 1) as usize
+  }
+}
+
+/// 绑定的来源，决定 [`Symbol::node`] 指向什么。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SymbolKind {
+  /// 显式声明，以其中最早的声明的标识符节点表示。
+  Declaration,
+  /// 该函数隐式的 `arguments` 绑定。函数没有形参表达式，也没有同名的形参、函数声明或词法声明时，
+  /// `var arguments` 不另建绑定，声明自身与引用都是这个结果（ES2026 §10.2.11）。
+  ImplicitArguments,
+  /// 非严格代码中的块级函数声明在函数或全局作用域中另有的 var 绑定（Annex B.3.2，ES2026
+  /// §10.2.11、§16.1.7），以其中最早的函数名节点表示。块内的引用绑定到该节点的
+  /// [`Self::Declaration`]，两者是不同的绑定。作用域中已有同名 var 或函数声明时共用其绑定，
+  /// 不另建。
+  HoistedFunction,
+}
+
+/// 文件中的一个绑定。没有引用的隐式 `arguments` 不列出。
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct Symbol {
+  /// 声明的标识符节点；[`SymbolKind::ImplicitArguments`] 是所属的函数节点。
+  pub node: NodeId,
+  pub scope: ScopeId,
+  pub space: NameSpace,
+  pub kind: SymbolKind,
+}
+
 /// 声明及引用只涉及当前文件。with 可能在运行时截获一次名称查找。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BindingResolution {
-  Declaration(NodeId),
-  /// 该函数隐式的 `arguments` 绑定。函数没有形参表达式，也没有同名的形参、函数声明或词法声明时，
-  /// `var arguments` 不另建绑定，声明自身与引用都是这个结果（ES2026 §10.2.11）。
-  ImplicitArguments(NodeId),
-  /// 非严格代码中的块级函数声明在函数或全局作用域中另有的 var 绑定（Annex B.3.2，ES2026
-  /// §10.2.11、§16.1.7），以其中最早的函数名节点表示。块内的引用仍是该节点的
-  /// [`Self::Declaration`]，两者是不同的绑定。作用域中已有同名 var 或函数声明时共用其绑定，
-  /// 结果是那个声明。
-  HoistedFunction(NodeId),
+  Symbol(SymbolId),
   Unresolved,
   DynamicWith,
+}
+
+/// 一处出现对它所解析到的绑定的读写。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+  /// 声明自身没有写入：没有初始值的变量，以及形参、catch 参数、函数、class、import 等。
+  None,
+  /// 包括 `typeof x`、`delete x` 与 `export { x }`。
+  Read,
+  /// `x = …`、解构赋值与 for-in/of 的目标，以及带初始值或位于 for-in/of 头部的变量声明。
+  Write,
+  /// 复合赋值（含 `&&=`、`||=`、`??=`）与 `++`、`--`。
+  ReadWrite,
+}
+
+impl Access {
+  #[inline]
+  #[must_use]
+  pub const fn is_read(self) -> bool {
+    matches!(self, Self::Read | Self::ReadWrite)
+  }
+  #[inline]
+  #[must_use]
+  pub const fn is_write(self) -> bool {
+    matches!(self, Self::Write | Self::ReadWrite)
+  }
 }
 
 /// 一个标识符出现的位置及其在本文件中的绑定。
@@ -86,11 +148,16 @@ pub struct Name {
   /// 声明实际绑定的作用域，或引用发生的作用域。
   pub scope: ScopeId,
   pub space: NameSpace,
-  /// 是否为声明。声明的 `resolution` 通常是同一绑定中最早的声明，`var arguments` 的例外见
-  /// [`BindingResolution::ImplicitArguments`]。
+  /// 是否为声明。声明的 `resolution` 是它所声明的绑定，`var arguments` 可能是隐式绑定，见
+  /// [`SymbolKind::ImplicitArguments`]。
   pub is_declaration: bool,
+  /// 对 `resolution` 所指绑定的读写，另见 [`Semantic::implicit_writes`]。`with` 中的
+  /// `var x = 1` 可能在运行时写入对象的属性，这里仍记为写入 `x`。
+  pub access: Access,
   pub resolution: BindingResolution,
 }
+
+const _: () = assert!(size_of::<Name>() <= 20);
 
 /// 模型中的节点编号只属于传给 `analyze` 的那棵树。
 #[derive(Debug, Default)]
@@ -98,6 +165,9 @@ pub struct Semantic {
   scopes: Vec<Scope>,
   names: Vec<Name>,
   name_by_node: Vec<u32>,
+  symbols: Vec<Symbol>,
+  /// 绑定与写入它的名称在 `names` 中的下标，按下标排序。
+  implicit_writes: Vec<(SymbolId, usize)>,
 }
 
 impl Semantic {
@@ -116,11 +186,117 @@ impl Semantic {
     let idx = *self.name_by_node.get(node.index() as usize)?;
     self.names.get(idx as usize)
   }
+  /// 列出全部绑定，下标即 [`SymbolId::index`]。绑定按作用域前序编号，同一作用域内的次序不作保证；
+  /// 隐式 `arguments` 可能排在内层作用域的绑定之后。
+  pub fn symbols(&self) -> &[Symbol] {
+    &self.symbols
+  }
+  pub fn symbol(&self, id: SymbolId) -> Option<&Symbol> {
+    self.symbols.get(id.index())
+  }
+  /// 文件内没有绑定的引用，通常是全局变量。同一名称每次出现都列出；`with` 中可能取自对象的引用
+  /// 是 [`BindingResolution::DynamicWith`]，不在其中。
+  pub fn unresolved(&self) -> impl Iterator<Item = &Name> {
+    self
+      .names
+      .iter()
+      .filter(|name| name.resolution == BindingResolution::Unresolved)
+  }
+  /// 声明对另一个绑定的写入，按遍历顺序给出被写入的绑定与执行写入的声明：
+  ///
+  /// - 块级函数声明求值时写入函数或全局作用域的同名 var 绑定（Annex B.3.2）；
+  /// - `catch (e) { var e = 1; }` 的初始值写入 catch 参数（Annex B.3.4），这个声明的
+  ///   [`Name::access`] 因而是 [`Access::None`]。
+  pub fn implicit_writes(&self) -> impl Iterator<Item = (SymbolId, &Name)> {
+    self
+      .implicit_writes
+      .iter()
+      .map(|&(symbol, name)| (symbol, &self.names[name]))
+  }
   /// 返回模型保留的索引和记录的缓冲容量（字节）。
   pub fn capacity_bytes(&self) -> usize {
     self.scopes.capacity() * size_of::<Scope>()
       + self.names.capacity() * size_of::<Name>()
       + self.name_by_node.capacity() * size_of::<u32>()
+      + self.symbols.capacity() * size_of::<Symbol>()
+      + self.implicit_writes.capacity() * size_of::<(SymbolId, usize)>()
+  }
+}
+
+/// 从绑定查询它的全部声明与引用。
+///
+/// [`super::analyze`] 不建立它，需要时由 [`Self::new`] 以线性时间建立。
+///
+/// ```
+/// use bumpalo::Bump;
+/// use unos_parser::{ParseOptions, semantic, syntax};
+///
+/// let arena = Bump::new();
+/// let parsed = syntax::parse("let a = 1; a++; a;", &arena, ParseOptions::default())?;
+/// let model = semantic::analyze(&parsed, semantic::AnalyzeOptions::default())?;
+/// let semantic::BindingResolution::Symbol(a) = model.names()[0].resolution else {
+///   unreachable!()
+/// };
+/// let index = semantic::SymbolIndex::new(&model);
+/// assert_eq!(index.names(a).count(), 3);
+/// assert_eq!(index.names(a).filter(|name| name.access.is_write()).count(), 2);
+/// # Ok::<(), unos_parser::ParseError>(())
+/// ```
+#[derive(Debug)]
+pub struct SymbolIndex<'m> {
+  model: &'m Semantic,
+  /// 绑定 `i` 的名称是 `items[starts[i]..starts[i + 1]]`。
+  starts: Vec<usize>,
+  items: Vec<u32>,
+}
+
+impl<'m> SymbolIndex<'m> {
+  #[must_use]
+  pub fn new(model: &'m Semantic) -> Self {
+    // 先在 `i + 2` 处计数，前缀和后 `starts[i + 1]` 是绑定 i 的起点，填充时前移到终点。
+    let mut starts = vec![0; model.symbols.len() + 2];
+    for_each_symbol_name(model, |symbol, _| starts[symbol.index() + 2] += 1);
+    let mut total = 0;
+    for start in &mut starts {
+      total += *start;
+      *start = total;
+    }
+    let mut items = vec![0; total];
+    for_each_symbol_name(model, |symbol, name| {
+      let next = &mut starts[symbol.index() + 1];
+      items[*next] = name;
+      *next += 1;
+    });
+    Self {
+      model,
+      starts,
+      items,
+    }
+  }
+  /// 按遍历顺序列出绑定的声明、引用与隐式写入。`resolution` 不是 `id` 的名称是
+  /// [`Semantic::implicit_writes`] 中的写入，它的 [`Name::access`] 属于另一个绑定。
+  ///
+  /// # Panics
+  /// `id` 来自另一个模型时可能越界。
+  pub fn names(&self, id: SymbolId) -> impl Iterator<Item = &'m Name> {
+    let model = self.model;
+    self.items[self.starts[id.index()]..self.starts[id.index() + 1]]
+      .iter()
+      .map(move |&name| &model.names[name as usize])
+  }
+}
+
+/// 按遍历顺序给出各绑定的名称下标，隐式写入也在其中。
+fn for_each_symbol_name(model: &Semantic, mut f: impl FnMut(SymbolId, u32)) {
+  let mut writes = model.implicit_writes.iter().peekable();
+  // 名称下标在 u32 以内，见 `Builder::finish`。
+  for (i, (name, index)) in model.names.iter().zip(0u32..).enumerate() {
+    if let BindingResolution::Symbol(symbol) = name.resolution {
+      f(symbol, index);
+    }
+    while let Some(&(symbol, _)) = writes.next_if(|&&(_, name)| name == i) {
+      f(symbol, index);
+    }
   }
 }
 
@@ -213,6 +389,13 @@ impl<T: Copy> Visible<T> {
     }
     self.open.push((end, self.restore.len()));
   }
+  /// `spelling` 在作用域 `scope` 自身中的绑定，不含外层的。
+  #[inline(always)]
+  fn bound_in(&self, spelling: usize, scope: ScopeId) -> Option<T> {
+    self.bindings[spelling]
+      .filter(|&(id, _)| id == scope)
+      .map(|(_, value)| value)
+  }
   #[inline(always)]
   fn bind(&mut self, spelling: usize, scope: ScopeId, value: T) {
     let binding = &mut self.bindings[spelling];
@@ -224,8 +407,23 @@ impl<T: Copy> Visible<T> {
 }
 
 struct Occurrence {
-  spelling: usize,
+  spelling: u32,
+  role: Role,
   next: Option<usize>,
+}
+
+impl Occurrence {
+  #[inline(always)]
+  fn spelling(&self) -> usize {
+    self.spelling as usize
+  }
+}
+
+/// 尚未离开的简单 catch 参数。
+struct CatchParameter {
+  scope: ScopeId,
+  spelling: u32,
+  name: usize,
 }
 
 #[derive(Default)]
@@ -234,10 +432,13 @@ pub(super) struct Builder<'tree> {
   current: Option<ScopeId>,
   states: Vec<ScopeState>,
   // 借用 AST 的解码名称。固定散列让同一构建的 Callgrind 指令计数可以复测。
-  spellings: HashMap<SpellingKey<'tree>, usize, BuildHasherDefault<PassThrough>>,
+  spellings: HashMap<SpellingKey<'tree>, u32, BuildHasherDefault<PassThrough>>,
   occurrences: Vec<Occurrence>,
   /// 适用 Annex B.3.2 的块级函数名在 `occurrences` 中的下标。
   block_functions: Vec<usize>,
+  catch_parameters: Vec<CatchParameter>,
+  /// 写入 catch 参数的 var 声明：`(catch 参数, 声明)`，都是 `names` 中的下标。
+  catch_writes: Vec<(usize, usize)>,
 }
 
 impl<'tree> Builder<'tree> {
@@ -280,17 +481,19 @@ impl<'tree> Builder<'tree> {
   pub fn exit(&mut self) {
     let id = self.current();
     self.states[id.index()].end = self.states.len();
+    if self.catch_parameters.last().is_some_and(|p| p.scope == id) {
+      self.catch_parameters.pop();
+    }
     self.current = self.model.scopes[id.index()].parent;
   }
   pub fn parameter_expression(&mut self) {
     let id = self.current();
     self.states[id.index()].parameter_expressions = true;
   }
-  pub fn name(&mut self, node: NodeId, role: super::walk::Role, text: &'tree str) {
-    use super::walk::Role;
+  pub fn name(&mut self, node: NodeId, role: Role, text: &'tree str) {
     let current = self.current();
     let scope = match role {
-      Role::Var => self.states[current.index()].var_scope,
+      Role::Var { .. } => self.states[current.index()].var_scope,
       Role::Function | Role::Parameter => {
         let scope = if role == Role::Function {
           self.states[current.index()].var_scope
@@ -313,7 +516,7 @@ impl<'tree> Builder<'tree> {
     } else {
       NameSpace::Value
     };
-    let count = self.spellings.len();
+    let count = u32::try_from(self.spellings.len()).expect("spelling count fits u32");
     let spelling = *self
       .spellings
       .entry(SpellingKey::new(space, text))
@@ -321,20 +524,47 @@ impl<'tree> Builder<'tree> {
     let next = self.states[scope.index()]
       .first
       .replace(self.occurrences.len());
-    self.occurrences.push(Occurrence { spelling, next });
+    let mut access = role.access();
+    match role {
+      Role::CatchName => self.catch_parameters.push(CatchParameter {
+        scope,
+        spelling,
+        name: self.occurrences.len(),
+      }),
+      // var 声明在 catch 之外，初始值却按名称查找写入 catch 参数（ES2026 §14.3.2.1）。
+      Role::Var { write: true } if !self.catch_parameters.is_empty() => {
+        let target = self.catch_parameters.iter().rev();
+        let target = target
+          .take_while(|p| p.scope > scope)
+          .find(|p| p.spelling == spelling);
+        if let Some(target) = target {
+          self
+            .catch_writes
+            .push((target.name, self.occurrences.len()));
+          access = Access::None;
+        }
+      }
+      _ => {}
+    }
+    self.occurrences.push(Occurrence {
+      spelling,
+      role,
+      next,
+    });
     self.model.names.push(Name {
       node,
       scope,
       space,
-      is_declaration: role != Role::Use,
+      is_declaration: !matches!(role, Role::Use(_)),
+      access,
       resolution: BindingResolution::Unresolved,
     });
   }
-  /// 另有 var 绑定的块级函数：`(var 作用域, occurrences 下标)`，按此排序。
+  /// 求值时写入 var 绑定的块级函数：`(var 作用域, occurrences 下标)`，按此排序。
   ///
   /// 条件是换成同名 var 语句后没有早期错误，且形参不含这个名称，即从所在块到 var 作用域之间没有
-  /// 同名声明；简单 catch 参数除外（B.3.4）。var 作用域自身已有的同名声明或是冲突，或是共用的
-  /// 绑定，都不必新建。
+  /// 同名声明；简单 catch 参数除外（B.3.4）。var 作用域中已有的同名 var 或函数声明是共用的绑定，
+  /// 同名的形参或词法声明则使条件不成立。
   fn hoisted_functions(&mut self, ast: &Ast<'_, '_>, arguments: usize) -> Vec<(ScopeId, usize)> {
     let mut hoisted = Vec::new();
     if self.block_functions.is_empty() {
@@ -351,23 +581,31 @@ impl<'tree> Builder<'tree> {
         _ => None,
       })
       .peekable();
+    // 绑定的值表示它只由 var 或函数声明产生，可与块级函数共用。
     let mut visible = Visible::new(self.spellings.len());
     for (i, scope) in self.states.iter().enumerate() {
       visible.enter(i, scope.end);
       // 先于本层声明检查，所以看到的是块外的绑定。
       while let Some(j) = candidates.next_if(|&j| self.model.names[j].scope.index() == i) {
         let var_scope = scope.var_scope;
-        let Scope { kind, parent, .. } = self.model.scopes[var_scope.index()];
-        // 有形参表达式时 var 作用域是函数体，形参在它的父作用域中。
-        let outermost = match (kind, parent) {
-          (ScopeKind::FunctionBody, Some(parameters)) => parameters,
-          _ => var_scope,
+        let outermost = self.parameter_scope(var_scope);
+        let spelling = self.occurrences[j].spelling();
+        let writes = match visible.bindings[spelling] {
+          // 建有 arguments 对象的函数把 `arguments` 算作形参名。
+          Some((id, shared)) if id == var_scope => {
+            shared
+              && (spelling != arguments
+                || self.states[outermost.index()].arguments != Some(outermost)
+                || (var_scope == outermost && self.states[var_scope.index()].own_arguments))
+          }
+          // 函数代码不为 `arguments` 新建绑定，全局代码没有这个例外。
+          binding => {
+            binding.is_none_or(|(id, _)| id < outermost)
+              && (spelling != arguments
+                || self.model.scopes[var_scope.index()].kind == ScopeKind::Program)
+          }
         };
-        let spelling = self.occurrences[j].spelling;
-        // 函数代码不为 `arguments` 新建绑定，全局代码没有这个例外。
-        if visible.bindings[spelling].is_none_or(|(id, ())| id < outermost)
-          && (spelling != arguments || kind == ScopeKind::Program)
-        {
+        if writes {
           hoisted.push((var_scope, j));
         }
       }
@@ -381,28 +619,55 @@ impl<'tree> Builder<'tree> {
       let mut index = scope.first;
       while let Some(j) = index {
         let name = &self.model.names[j];
+        let occ = &self.occurrences[j];
         if name.is_declaration && Some(name.node) != catch_name {
-          visible.bind(self.occurrences[j].spelling, name.scope, ());
+          // 函数体单独的 var 作用域中，与形参同名的 var 仍使名称属于形参名。
+          let shared = matches!(occ.role, Role::Var { .. } | Role::Function)
+            && visible.bindings[occ.spelling()].is_none_or(|(id, shared)| {
+              if id == name.scope {
+                shared
+              } else {
+                id != self.parameter_scope(name.scope)
+              }
+            });
+          visible.bind(occ.spelling(), name.scope, shared);
         }
-        index = self.occurrences[j].next;
+        index = occ.next;
       }
     }
     hoisted.sort_unstable();
     hoisted
+  }
+  /// var 作用域所属函数的形参所在的作用域：有形参表达式时 var 作用域是函数体，形参在它的父作用域
+  /// 中；其余情形是它自身。
+  fn parameter_scope(&self, var_scope: ScopeId) -> ScopeId {
+    let Scope { kind, parent, .. } = self.model.scopes[var_scope.index()];
+    match (kind, parent) {
+      (ScopeKind::FunctionBody, Some(parameters)) => parameters,
+      _ => var_scope,
+    }
   }
   pub fn finish(mut self, ast: &Ast<'_, '_>) -> Semantic {
     // 文件中没有出现 `arguments` 时取不存在的下标，循环中只需比较一次整数。
     let arguments = self
       .spellings
       .get(&SpellingKey::new(NameSpace::Value, "arguments"))
-      .copied()
-      .unwrap_or(usize::MAX);
+      .map_or(usize::MAX, |&spelling| spelling as usize);
     let hoisted = self.hoisted_functions(ast, arguments);
     if hoisted.is_empty() {
       self.resolve::<false>(arguments, hoisted);
     } else {
       self.resolve::<true>(arguments, hoisted);
     }
+    for &(parameter, name) in &self.catch_writes {
+      if let BindingResolution::Symbol(symbol) = self.model.names[parameter].resolution {
+        self.model.implicit_writes.push((symbol, name));
+      }
+    }
+    self
+      .model
+      .implicit_writes
+      .sort_unstable_by_key(|&(_, name)| name);
     self.model.name_by_node = vec![u32::MAX; ast.node_count()];
     // 每个名称占一个 AST 节点，节点编号是 u32，所以名称下标也在 u32 以内。
     for (name, i) in self.model.names.iter().zip(0u32..) {
@@ -410,12 +675,25 @@ impl<'tree> Builder<'tree> {
     }
     self.model
   }
-  /// 确定每个名称的绑定。`hoisted` 是 [`Self::hoisted_functions`] 的结果，`HOISTED` 表示它非空：
-  /// 提升的 var 绑定另放一张表，没有它们的文件不为此付出代价。
+  /// 建立绑定并确定每个名称的绑定。`hoisted` 是 [`Self::hoisted_functions`] 的结果，`HOISTED`
+  /// 表示它非空：提升的 var 绑定另放一张表，没有它们的文件不为此付出代价。
   fn resolve<const HOISTED: bool>(&mut self, arguments: usize, hoisted: Vec<(ScopeId, usize)>) {
+    let Semantic {
+      scopes,
+      names,
+      symbols,
+      implicit_writes,
+      ..
+    } = &mut self.model;
     let mut hoisted = hoisted.into_iter().peekable();
     let mut hoisted_visible = Visible::new(if HOISTED { self.spellings.len() } else { 0 });
-    let mut visible = Visible::new(self.spellings.len());
+    let mut visible = Visible::<SymbolId>::new(self.spellings.len());
+    // 没有同名 var 的隐式 `arguments` 在首次引用时建立，按函数作用域记录。
+    let mut implicit: Vec<Option<SymbolId>> = if arguments == usize::MAX {
+      Vec::new()
+    } else {
+      vec![None; self.states.len()]
+    };
     // 作用域按前序连续存放。先安装本层声明再解析引用，子作用域退出时按水位恢复外层绑定。
     // 每个名称只入链一次，两次顺序查链即可处理提升与前向引用，无需沿祖先逐层找名称。
     for (i, scope) in self.states.iter().enumerate() {
@@ -423,53 +701,66 @@ impl<'tree> Builder<'tree> {
       let mut index = scope.first;
       while let Some(j) = index {
         let occ = &self.occurrences[j];
-        let name = &self.model.names[j];
+        let name = &names[j];
         if name.is_declaration {
-          // 链中最早出现的声明最后写入，同一绑定的所有声明都指向它。
-          visible.bind(occ.spelling, name.scope, name.node);
+          // 链中最早出现的声明最后写入，绑定以它表示。
+          if let Some(symbol) = visible.bound_in(occ.spelling(), name.scope) {
+            symbols[symbol.index()].node = name.node;
+          } else {
+            let symbol = add_symbol(symbols, name, name.scope, SymbolKind::Declaration);
+            visible.bind(occ.spelling(), name.scope, symbol);
+          }
         }
         index = occ.next;
       }
-      // 本层只有 `var arguments` 时，它就是隐式绑定，不遮蔽也不另建；外层绑定仍由 `restore` 恢复。
-      if let Some(binding) = visible.bindings.get_mut(arguments)
-        && binding.is_some_and(|(id, _)| id.index() == i && scope.arguments == Some(id))
+      // 本层只有 `var arguments` 时，它就是隐式绑定，不另建。
+      if let Some(&Some((id, symbol))) = visible.bindings.get(arguments)
+        && id.index() == i
+        && scope.arguments == Some(id)
         && !scope.own_arguments
       {
-        *binding = None;
+        let binding = &mut symbols[symbol.index()];
+        binding.kind = SymbolKind::ImplicitArguments;
+        binding.node = scopes[i].owner;
       }
       if HOISTED {
         hoisted_visible.enter(i, scope.end);
         // 同名的块级函数按源码顺序排列，只有最早的一个新建绑定；本层已有声明时共用它的绑定。
         while let Some((var_scope, j)) = hoisted.next_if(|(id, _)| id.index() == i) {
-          let spelling = self.occurrences[j].spelling;
-          let is_new =
-            |binding: Option<(ScopeId, NodeId)>| binding.is_none_or(|(id, _)| id != var_scope);
-          if is_new(visible.bindings[spelling]) && is_new(hoisted_visible.bindings[spelling]) {
-            hoisted_visible.bind(spelling, var_scope, self.model.names[j].node);
-          }
+          let spelling = self.occurrences[j].spelling();
+          let shared = visible
+            .bound_in(spelling, var_scope)
+            .or_else(|| hoisted_visible.bound_in(spelling, var_scope));
+          let symbol = shared.unwrap_or_else(|| {
+            let symbol = add_symbol(symbols, &names[j], var_scope, SymbolKind::HoistedFunction);
+            hoisted_visible.bind(spelling, var_scope, symbol);
+            symbol
+          });
+          implicit_writes.push((symbol, j));
         }
       }
       index = scope.first;
       while let Some(j) = index {
         let occ = &self.occurrences[j];
-        let name = &mut self.model.names[j];
-        let mut target = visible.bindings[occ.spelling]
-          .map(|(id, node)| (id, BindingResolution::Declaration(node)));
+        let name = &mut names[j];
+        let mut target = visible.bindings[occ.spelling()];
         if HOISTED
-          && let Some((var_scope, node)) = hoisted_visible.bindings[occ.spelling]
+          && let Some((var_scope, symbol)) = hoisted_visible.bindings[occ.spelling()]
           && target.is_none_or(|(id, _)| id < var_scope)
         {
-          target = Some((var_scope, BindingResolution::HoistedFunction(node)));
+          target = Some((var_scope, symbol));
         }
-        // 声明绑定在本层或更内层，只有上面清除的 `var arguments` 会在这里取得隐式绑定。
-        if occ.spelling == arguments
+        // 声明绑定在本层或更内层，只有引用会在这里取得隐式绑定。
+        if occ.spelling() == arguments
           && let Some(args) = scope.arguments
           && target.is_none_or(|(id, _)| id < args)
         {
-          target = Some((
-            args,
-            BindingResolution::ImplicitArguments(self.model.scopes[args.index()].owner),
-          ));
+          let symbol = *implicit[args.index()].get_or_insert_with(|| {
+            let id = add_symbol(symbols, name, args, SymbolKind::ImplicitArguments);
+            symbols[id.index()].node = scopes[args.index()].owner;
+            id
+          });
+          target = Some((args, symbol));
         }
         name.resolution = if !name.is_declaration
           && let Some(object) = scope.with_scope
@@ -477,10 +768,30 @@ impl<'tree> Builder<'tree> {
         {
           BindingResolution::DynamicWith
         } else {
-          target.map_or(BindingResolution::Unresolved, |(_, binding)| binding)
+          target.map_or(BindingResolution::Unresolved, |(_, symbol)| {
+            BindingResolution::Symbol(symbol)
+          })
         };
         index = occ.next;
       }
     }
   }
+}
+
+/// 以 `name` 为代表节点建立绑定。
+#[inline]
+fn add_symbol(
+  symbols: &mut Vec<Symbol>,
+  name: &Name,
+  scope: ScopeId,
+  kind: SymbolKind,
+) -> SymbolId {
+  let id = SymbolId::new(symbols.len());
+  symbols.push(Symbol {
+    node: name.node,
+    scope,
+    space: name.space,
+    kind,
+  });
+  id
 }

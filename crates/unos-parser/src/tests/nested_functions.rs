@@ -11,10 +11,11 @@
 //! `annexB/language/function-code`。
 //! <https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/block-scope/syntax/redeclaration>
 
+use super::{Binding, binding};
 use crate::ast::{Ast, FunctionFlags, NodeData, NodeId};
 use crate::{
   Language, ParseErrorKind, ParseOptions, SourceType, parse_with_options,
-  semantic::{self, AnalyzeOptions, BindingResolution},
+  semantic::{self, AnalyzeOptions},
   syntax,
 };
 use bumpalo::Bump;
@@ -343,14 +344,11 @@ fn semantic_model_binds_block_functions_in_their_block() {
   let [outer_f, inner_f, f] = occurrences("f")[..] else {
     panic!("expected three occurrences of f")
   };
-  assert_eq!(
-    outer_f.resolution,
-    BindingResolution::HoistedFunction(f.node)
-  );
-  assert_eq!(inner_f.resolution, BindingResolution::Declaration(f.node));
+  assert_eq!(binding(&model, outer_f), Binding::HoistedFunction(f.node));
+  assert_eq!(binding(&model, inner_f), Binding::Declaration(f.node));
   assert_eq!(inner_f.scope, f.scope);
   let [use_h, h] = occurrences("h")[..] else {
     panic!("expected two occurrences of h")
   };
-  assert_eq!(use_h.resolution, BindingResolution::Declaration(h.node));
+  assert_eq!(binding(&model, use_h), Binding::Declaration(h.node));
 }

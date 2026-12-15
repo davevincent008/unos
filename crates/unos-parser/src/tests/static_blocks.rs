@@ -5,6 +5,7 @@
 //! `arguments` 与 `super()` 由 checker 报普通诊断，TypeScript 模式接受。
 
 use super::expressions::assert_shapes_with_options;
+use super::{Binding, binding};
 use crate::ast::{NodeData, Span};
 use crate::semantic::{self, AnalyzeOptions, ScopeKind};
 use crate::{Language, ParseErrorKind, ParseOptions, SourceType, parse_with_options, syntax};
@@ -227,8 +228,8 @@ fn static_blocks_have_their_own_scope() {
     ScopeKind::StaticBlock
   );
   assert_eq!(
-    reference.resolution,
-    semantic::BindingResolution::Declaration(declaration.node)
+    binding(&model, reference),
+    Binding::Declaration(declaration.node)
   );
   // Module 中同样如此；TypeScript 不记录声明名。
   let module = ParseOptions {

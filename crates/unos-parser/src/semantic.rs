@@ -4,7 +4,10 @@ mod model;
 mod walk;
 
 use crate::{Language, ParseError, syntax::Parsed};
-pub use model::{BindingResolution, Name, NameSpace, Scope, ScopeId, ScopeKind, Semantic};
+pub use model::{
+  Access, BindingResolution, Name, NameSpace, Scope, ScopeId, ScopeKind, Semantic, Symbol,
+  SymbolId, SymbolIndex, SymbolKind,
+};
 
 /// 没有词法声明（含 class 声明与块级函数声明）、catch 参数或 Module 函数声明时，所有 var 名都
 /// 可以重名，无需遍历语法树。

@@ -1,17 +1,24 @@
-use super::model::{Builder, ScopeKind, Semantic};
-use crate::ast::{Ast, FunctionFlags, NodeData, NodeId, NodeRange, VariableKind};
+use super::model::{Access, Builder, ScopeKind, Semantic};
+use crate::ast::{AssignmentOp, Ast, FunctionFlags, NodeData, NodeId, NodeRange, VariableKind};
 use crate::ast_children::ChildSink;
 use crate::parser::scope::{Declarations, ScopeMark};
 use crate::{Language, ParseError, SourceType, syntax::Parsed};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Role {
-  Use,
-  Var,
+  /// 引用及其读写方式。解构赋值模式把它传给其中的目标。
+  Use(Access),
+  /// `write` 表示声明带初始值，或位于 for-in/of 头部。
+  Var {
+    write: bool,
+  },
   /// Script 顶层、函数体与 `static {}` 块中的函数声明：与 `Var` 一样是 var 名，但名为
   /// `arguments` 时函数不再有隐式的 arguments 对象。
   Function,
-  Lexical,
+  /// `write` 同 `Var`。函数、class 与 import 等声明自身就确定了值，不算写入。
+  Lexical {
+    write: bool,
+  },
   /// 块、`case` 子句或 catch 块中的函数声明，见 `Walk::function_role`。`annex_b` 表示它是
   /// 非严格代码中的普通函数，适用 Annex B.3.2。
   BlockFunction {
@@ -21,6 +28,23 @@ pub(super) enum Role {
   CatchName,
   LocalName,
   Type,
+}
+
+impl Role {
+  /// 普通引用。
+  const READ: Self = Self::Use(Access::Read);
+  /// 没有初始值的词法声明，以及自身确定值的声明。
+  const LEXICAL: Self = Self::Lexical { write: false };
+
+  /// 这处出现对 [`super::Name::resolution`] 所指绑定的读写。
+  #[inline]
+  pub(super) fn access(self) -> Access {
+    match self {
+      Self::Use(access) => access,
+      Self::Var { write: true } | Self::Lexical { write: true } => Access::Write,
+      _ => Access::None,
+    }
+  }
 }
 
 #[derive(Clone, Copy)]
@@ -86,7 +110,7 @@ pub(super) fn run<const CHECK: bool, const MODEL: bool>(
     module: parsed.options.source_type == SourceType::Module,
     always_strict: parsed.options.source_type == SourceType::Module
       || parsed.options.language == Language::TypeScript,
-    todo: vec![Event::Node(ast.root(), Role::Use)],
+    todo: vec![Event::Node(ast.root(), Role::READ)],
     scopes: Vec::new(),
     declarations: Declarations::default(),
     model: Builder::default(),
@@ -107,9 +131,9 @@ pub(super) fn run<const CHECK: bool, const MODEL: bool>(
         walk.enter(id, ScopeKind::FunctionBody, None, walk.strict());
         walk.todo.push(Event::Exit);
         match body {
-          Body::Statements(range) => walk.list(range, Role::Use),
+          Body::Statements(range) => walk.list(range, Role::READ),
           Body::Arrow(body) => match ast.data(body) {
-            NodeData::BlockStatement { body } => walk.list(body, Role::Use),
+            NodeData::BlockStatement { body } => walk.list(body, Role::READ),
             _ => walk.node(body),
           },
         }
@@ -126,7 +150,7 @@ pub(super) fn run<const CHECK: bool, const MODEL: bool>(
 
 impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MODEL> {
   fn node(&mut self, id: NodeId) {
-    self.todo.push(Event::Node(id, Role::Use));
+    self.todo.push(Event::Node(id, Role::READ));
   }
   fn optional(&mut self, id: Option<NodeId>) {
     if let Some(id) = id {
@@ -242,9 +266,9 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
   fn name(&mut self, id: NodeId, role: Role) {
     if CHECK {
       match role {
-        Role::Lexical => self.declarations.declare(self.ast, id, true, false),
+        Role::Lexical { .. } => self.declarations.declare(self.ast, id, true, false),
         Role::BlockFunction { annex_b } => self.declarations.declare(self.ast, id, true, annex_b),
-        Role::Var | Role::Function | Role::Parameter => {
+        Role::Var { .. } | Role::Function | Role::Parameter => {
           self.declarations.declare(self.ast, id, false, false)
         }
         _ => {}
@@ -259,7 +283,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
   /// catch 块中是词法名（非严格代码中的普通函数声明适用 Annex B.3.2.4 的重名放宽）。
   fn function_role(&self, flags: FunctionFlags) -> Role {
     match self.scopes.last().map(|frame| frame.kind) {
-      Some(ScopeKind::Program) if self.module => Role::Lexical,
+      Some(ScopeKind::Program) if self.module => Role::LEXICAL,
       Some(ScopeKind::Program | ScopeKind::FunctionBody | ScopeKind::StaticBlock) => Role::Function,
       _ => Role::BlockFunction {
         annex_b: flags.is_plain() && !self.strict(),
@@ -297,7 +321,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       self.name(name, Role::LocalName);
     }
     self.todo.push(Event::Exit);
-    self.list(body, Role::Use);
+    self.list(body, Role::READ);
     self.optional(super_class);
   }
   /// `if` 的子句。Annex B.3.3 的函数声明如同独占一个块语句（与 parser 的
@@ -334,7 +358,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         let strict = self.always_strict || self.has_use_strict(statements);
         self.enter(id, ScopeKind::Program, None, strict);
         self.todo.push(Event::Exit);
-        self.list(statements, Role::Use);
+        self.list(statements, Role::READ);
       }
       Identifier { .. } => self.name(id, role),
       FunctionDeclaration {
@@ -364,25 +388,38 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       ArrowFunctionExpression {
         parameters, body, ..
       } => self.function(id, ScopeKind::Arrow, parameters, Body::Arrow(body)),
-      VariableDeclaration { kind, declarations } => self.list(
-        declarations,
-        if kind == VariableKind::Var {
-          Role::Var
-        } else {
-          Role::Lexical
-        },
-      ),
+      VariableDeclaration { kind, declarations } => {
+        // for-in/of 以写入角色访问头部，其中的声明没有初始值也会被写入。
+        let write = role.access().is_write();
+        self.list(
+          declarations,
+          if kind == VariableKind::Var {
+            Role::Var { write }
+          } else {
+            Role::Lexical { write }
+          },
+        );
+      }
       VariableDeclarator {
         binding,
         initializer,
       } => {
         self.optional(initializer);
+        let role = match role {
+          Role::Var { write } => Role::Var {
+            write: write || initializer.is_some(),
+          },
+          Role::Lexical { write } => Role::Lexical {
+            write: write || initializer.is_some(),
+          },
+          _ => unreachable!("a declarator is visited from its declaration"),
+        };
         self.todo.push(Event::Node(binding, role));
       }
       BlockStatement { body } => {
         self.enter(id, ScopeKind::Block, None, self.strict());
         self.todo.push(Event::Exit);
-        self.list(body, Role::Use);
+        self.list(body, Role::READ);
       }
       ForStatement {
         init,
@@ -403,19 +440,19 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         self.for_scope(id, Some(left));
         self.node(body);
         self.node(right);
-        self.node(left);
+        self.todo.push(Event::Node(left, Role::Use(Access::Write)));
       }
       SwitchStatement {
         discriminant,
         cases,
       } => {
         self.todo.push(Event::Exit);
-        self.list(cases, Role::Use);
+        self.list(cases, Role::READ);
         self.todo.push(Event::Enter(id, ScopeKind::Switch));
         self.node(discriminant);
       }
       SwitchCase { test, consequent } => {
-        self.list(consequent, Role::Use);
+        self.list(consequent, Role::READ);
         self.optional(test);
       }
       CatchClause {
@@ -429,14 +466,14 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           unreachable!("catch body is a block")
         };
         self.todo.push(Event::Exit);
-        self.list(statements, Role::Use);
+        self.list(statements, Role::READ);
         self.todo.push(Event::Enter(body, ScopeKind::CatchBody));
         self.todo.push(Event::Node(
           param,
           if simple {
             Role::CatchName
           } else {
-            Role::Lexical
+            Role::LEXICAL
           },
         ));
       }
@@ -452,7 +489,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         body,
       } => {
         if let Some(name) = name {
-          self.name(name, Role::Lexical);
+          self.name(name, Role::LEXICAL);
         }
         self.class(id, None, super_class, body);
       }
@@ -473,7 +510,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       StaticBlock { body } => {
         self.enter(id, ScopeKind::StaticBlock, None, self.strict());
         self.todo.push(Event::Exit);
-        self.list(body, Role::Use);
+        self.list(body, Role::READ);
       }
       PropertyDefinition { key, value, flags } => {
         self.optional(value);
@@ -483,10 +520,10 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       }
       InterfaceDeclaration { name, .. } => self.name(name, Role::Type),
       // 导入的绑定是 Module 顶层的词法名；导入名、模块说明符与 import attributes 都不是引用。
-      ImportDeclaration { specifiers, .. } => self.list(specifiers, Role::Use),
+      ImportDeclaration { specifiers, .. } => self.list(specifiers, Role::READ),
       ImportSpecifier { local, .. }
       | ImportDefaultSpecifier { local }
-      | ImportNamespaceSpecifier { local } => self.name(local, Role::Lexical),
+      | ImportNamespaceSpecifier { local } => self.name(local, Role::LEXICAL),
       // 导出名不是引用；没有 `from` 时 ExportSpecifier 的本地名引用模块中的绑定。
       ExportNamedDeclaration {
         declaration,
@@ -517,20 +554,38 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           self.declarations.note_export();
         }
       }
-      // 子节点都按引用访问、也不建立作用域的节点，由节点清单生成字段遍历。
+      AssignmentExpression {
+        left,
+        right,
+        operator,
+      } => {
+        self.node(right);
+        let access = if operator == AssignmentOp::Assign {
+          Access::Write
+        } else {
+          Access::ReadWrite
+        };
+        self.todo.push(Event::Node(left, Role::Use(access)));
+      }
+      UpdateExpression { argument, .. } => {
+        self
+          .todo
+          .push(Event::Node(argument, Role::Use(Access::ReadWrite)));
+      }
+      // 括号与非空断言中的名称仍是外层的赋值目标：`(x) = 1`、`x! = 1`。
+      ParenthesizedExpression { expression } | NonNullExpression { expression } => {
+        self.todo.push(Event::Node(expression, role));
+      }
+      // 子节点都按读取访问、也不建立作用域的节点，由节点清单生成字段遍历。
       ExpressionStatement { .. }
-      | ParenthesizedExpression { .. }
       | ChainExpression { .. }
-      | NonNullExpression { .. }
       | ReturnStatement { .. }
       | YieldExpression { .. }
       | UnaryExpression { .. }
-      | UpdateExpression { .. }
       | AwaitExpression { .. }
       | ThrowStatement { .. }
       | SpreadElement { .. }
       | BinaryExpression { .. }
-      | AssignmentExpression { .. }
       | ComputedMemberExpression { .. }
       | ImportExpression { .. }
       | CallExpression { .. }
@@ -541,11 +596,11 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       | SequenceExpression { .. }
       | TaggedTemplateExpression { .. }
       | TryStatement { .. }
-      | CatchClause { param: None, .. } => self.children(data, Role::Use),
+      | CatchClause { param: None, .. } => self.children(data, Role::READ),
       // 属性名不是引用。
       StaticMemberExpression { object, .. } => self.node(object),
       // 只有替换表达式含引用；quasis 与 expressions 分列，字段顺序也不是源码顺序。
-      TemplateLiteral { expressions, .. } => self.list(expressions, Role::Use),
+      TemplateLiteral { expressions, .. } => self.list(expressions, Role::READ),
       IfStatement {
         test,
         consequent,

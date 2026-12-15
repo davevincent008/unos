@@ -1,7 +1,8 @@
+use super::{Binding, binding};
 use crate::ast::NodeId;
 use crate::{
   Language, ParseOptions, SourceType, parse_with_options,
-  semantic::{self, AnalyzeOptions, BindingResolution, NameSpace},
+  semantic::{self, AnalyzeOptions, NameSpace},
   syntax,
 };
 use bumpalo::Bump;
@@ -173,8 +174,8 @@ fn resolves_forward_references_shadowing_and_computed_keys() {
   let expected = [1, 1, 3, 3, 3, 3, 1];
   for (n, j) in names.iter().zip(expected) {
     assert_eq!(
-      model.name(n.node).unwrap().resolution,
-      BindingResolution::Declaration(names[j].node)
+      binding(&model, model.name(n.node).unwrap()),
+      Binding::Declaration(names[j].node)
     );
   }
   assert_ne!(names[1].scope, names[3].scope);
@@ -194,26 +195,26 @@ fn separates_parameter_initializers_catch_names_and_dynamic_with() {
   x.sort_by_key(|n| tree.ast().span(n.node).start);
   assert_eq!(x.len(), 7);
   for (i, j) in [(1, 0), (3, 2), (4, 0)] {
-    assert_eq!(x[i].resolution, BindingResolution::Declaration(x[j].node));
+    assert_eq!(binding(&model, x[i]), Binding::Declaration(x[j].node));
   }
-  assert_eq!(x[6].resolution, BindingResolution::DynamicWith);
-  let target = |text: &str| -> Vec<(NodeId, BindingResolution)> {
+  assert_eq!(binding(&model, x[6]), Binding::DynamicWith);
+  let target = |text: &str| -> Vec<(NodeId, Binding)> {
     model
       .names()
       .iter()
       .filter(|n| tree.ast().identifier_name(n.node) == text)
-      .map(|n| (n.node, n.resolution))
+      .map(|n| (n.node, binding(&model, n)))
       .collect()
   };
   let named = target("self");
-  assert_eq!(named[1].1, BindingResolution::Declaration(named[0].0));
+  assert_eq!(named[1].1, Binding::Declaration(named[0].0));
   let y = target("y");
-  assert_eq!(y[1].1, BindingResolution::Declaration(y[0].0));
+  assert_eq!(y[1].1, Binding::Declaration(y[0].0));
   assert!(matches!(
     target("arguments")[0].1,
-    BindingResolution::ImplicitArguments(_)
+    Binding::ImplicitArguments(_)
   ));
-  assert_eq!(target("obj")[0].1, BindingResolution::Unresolved);
+  assert_eq!(target("obj")[0].1, Binding::Unresolved);
 }
 
 /// Annex B.3.2 的 var 绑定：§10.2.11（函数）与 §16.1.7（全局）的 web 兼容步骤。把块级函数声明换成
@@ -363,12 +364,12 @@ fn annex_b_block_functions_have_a_var_binding() {
     assert_eq!(names.len(), expected.len(), "{src}");
     for (i, (found, &expected)) in names.iter().zip(expected).enumerate() {
       let resolution = match expected {
-        At(n) => BindingResolution::Declaration(names[n].node),
-        Hoisted(n) => BindingResolution::HoistedFunction(names[n].node),
-        Free => BindingResolution::Unresolved,
-        With => BindingResolution::DynamicWith,
+        At(n) => Binding::Declaration(names[n].node),
+        Hoisted(n) => Binding::HoistedFunction(names[n].node),
+        Free => Binding::Unresolved,
+        With => Binding::DynamicWith,
       };
-      assert_eq!(found.resolution, resolution, "{src}: 第 {i} 处");
+      assert_eq!(binding(&model, found), resolution, "{src}: 第 {i} 处");
     }
   };
   for (src, expected) in cases {
@@ -397,8 +398,8 @@ fn annex_b_block_functions_have_a_var_binding() {
   let model = semantic::analyze(&tree, AnalyzeOptions::default()).unwrap();
   let outer = model.names().iter().find(|n| !n.is_declaration).unwrap();
   assert!(matches!(
-    outer.resolution,
-    BindingResolution::ImplicitArguments(_)
+    binding(&model, outer),
+    Binding::ImplicitArguments(_)
   ));
 }
 
@@ -420,8 +421,8 @@ fn annex_b_if_clause_functions_bind_in_their_own_block() {
   let block = model.scope(f[1].scope).unwrap();
   assert_eq!(block.kind, semantic::ScopeKind::Block);
   assert_ne!(f[0].scope, f[1].scope);
-  assert_eq!(f[2].resolution, BindingResolution::Declaration(f[1].node));
-  assert_eq!(f[3].resolution, BindingResolution::Declaration(f[0].node));
+  assert_eq!(binding(&model, f[2]), Binding::Declaration(f[1].node));
+  assert_eq!(binding(&model, f[3]), Binding::Declaration(f[0].node));
 }
 
 /// ES2026 §10.2.11 FunctionDeclarationInstantiation：没有形参表达式时，`parameterBindings` 已含
@@ -532,18 +533,18 @@ fn var_arguments_shares_the_implicit_binding() {
     names.sort_by_key(|n| tree.ast().span(n.node).start);
     assert_eq!(names.len(), expected.len(), "{src}");
     for (i, (name, &expected)) in names.iter().zip(*expected).enumerate() {
-      let matches = match (name.resolution, expected) {
-        (BindingResolution::Declaration(node), At(n)) => node == names[n].node,
-        (BindingResolution::ImplicitArguments(owner), Implicit(start)) => {
+      let matches = match (binding(&model, name), expected) {
+        (Binding::Declaration(node), At(n)) => node == names[n].node,
+        (Binding::ImplicitArguments(owner), Implicit(start)) => {
           tree.ast().span(owner).start as usize == start
         }
-        (BindingResolution::DynamicWith, With) => true,
+        (Binding::DynamicWith, With) => true,
         _ => false,
       };
       assert!(
         matches,
         "{src}: 第 {i} 处应为 {expected:?}，实为 {:?}",
-        name.resolution
+        binding(&model, name)
       );
     }
   }
@@ -572,10 +573,7 @@ fn value_and_type_names_are_distinct() {
     .unwrap();
   assert_ne!(ty.node, value.node);
   let reference = model.names().iter().find(|n| !n.is_declaration).unwrap();
-  assert_eq!(
-    reference.resolution,
-    BindingResolution::Declaration(value.node)
-  );
+  assert_eq!(binding(&model, reference), Binding::Declaration(value.node));
 }
 
 #[test]
@@ -698,4 +696,322 @@ fn scope_rules_stays_clear_without_lexical_names() {
   };
   let tree = syntax::parse("function f(){}", &arena, module).unwrap();
   assert!(tree.scope_rules);
+}
+
+/// 名为 `name` 的各处出现，按源码顺序。
+fn occurrences<'m>(
+  tree: &syntax::Parsed<'_, '_>,
+  model: &'m semantic::Semantic,
+  name: &str,
+) -> Vec<&'m semantic::Name> {
+  let ast = tree.ast();
+  let mut found: Vec<_> = model
+    .names()
+    .iter()
+    .filter(|n| ast.identifier_name(n.node) == name)
+    .collect();
+  found.sort_by_key(|n| ast.span(n.node).start);
+  found
+}
+
+/// 赋值目标的写入见 ES2026 §13.15.2、§13.15.5（解构）、§13.4（更新）与 §14.7.5.6（for-in/of），
+/// 声明的写入见 §14.3.1.2 与 §14.3.2.1 的 Initializer。
+#[test]
+fn names_record_reads_and_writes() {
+  use semantic::Access::{None, Read, ReadWrite, Write};
+  let cases: &[(&str, &[semantic::Access])] = &[
+    (
+      "x; typeof x; delete x; f(x); x.p; x[x]; `${x}`;",
+      &[Read; 8],
+    ),
+    ("x = x;", &[Write, Read]),
+    ("(x) = 1; ((x)) += 1;", &[Write, ReadWrite]),
+    ("x += 1; x **= 1; x >>>= 1;", &[ReadWrite; 3]),
+    ("x &&= 1; x ||= 1; x ??= 1;", &[ReadWrite; 3]),
+    ("x++; --x; (x)--;", &[ReadWrite; 3]),
+    // 写入的是属性，对象与计算键只被读取。
+    ("x.p = 1; x[x] += 1; x.p++; [x.p] = y;", &[Read; 5]),
+    ("({ a: x.p, [x]: y } = z);", &[Read; 2]),
+    (
+      "x().p = 1; (y, x).p = 1; y[x = 1] = 1;",
+      &[Read, Read, Write],
+    ),
+    // 解构赋值：目标写入，默认值与计算键读取。
+    ("[x, [x], ...x] = x;", &[Write, Write, Write, Read]),
+    ("[x = x] = y;", &[Write, Read]),
+    (
+      "({ x, a: x, b: { x = x }, ...x } = y);",
+      &[Write, Write, Write, Read, Write],
+    ),
+    ("for (x in x);", &[Write, Read]),
+    ("for ([x = x] of y);", &[Write, Read]),
+    ("for ((x) of y) x;", &[Write, Read]),
+    // 声明：有初始值或位于 for-in/of 头部时写入。
+    ("var x; var x = 1;", &[None, Write]),
+    ("let x;", &[None]),
+    ("let { x = x } = y;", &[Write, Read]),
+    ("const [x, ...[y]] = [];", &[Write]),
+    ("for (var x in y);", &[Write]),
+    ("for (const { x } of y);", &[Write]),
+    ("for (let x; ;);", &[None]),
+    ("for (let x = 0; x < 1; x++);", &[Write, Read, ReadWrite]),
+    // 声明自身确定值的不算写入。
+    ("function x(x) {} function f([x]) {}", &[None; 3]),
+    ("function f(x = x) {}", &[None, Read]),
+    ("class x { [x] = x; }", &[None, Read, Read]),
+    ("(function x() { x = 1; });", &[None, Write]),
+    ("try {} catch (x) { x = 1; }", &[None, Write]),
+    ("try {} catch ([x]) {}", &[None]),
+    ("{ function x() {} }", &[None]),
+  ];
+  let check = |src: &str, options: ParseOptions, expected: &[semantic::Access]| {
+    let arena = Bump::new();
+    let tree = syntax::parse(src, &arena, options).unwrap();
+    let model = semantic::analyze(&tree, AnalyzeOptions::default()).unwrap();
+    let found: Vec<_> = occurrences(&tree, &model, "x")
+      .iter()
+      .map(|n| n.access)
+      .collect();
+    assert_eq!(found, expected, "{src}");
+  };
+  for (src, expected) in cases {
+    check(src, js(), expected);
+  }
+  check(
+    "import x from 'm'; import { x as y } from 'm'; export { x }; export default x;",
+    js().with_source_type(SourceType::Module),
+    &[None, Read, Read],
+  );
+  // TypeScript 的非空断言仍是赋值目标。
+  check(
+    "x! = 1; x!++; x!.p = 1; x!;",
+    ParseOptions::default(),
+    &[Write, ReadWrite, Read, Read],
+  );
+}
+
+/// 声明写入的不是自己声明的绑定：块级函数求值时写入 var 绑定（Annex B.3.2，ES2026 §10.2.11、
+/// §16.1.7），以及 catch 块中与参数同名的 var（Annex B.3.4）。后者见 Test262
+/// `annexB/language/statements/try/catch-redeclared-var-statement-captured.js` 与
+/// `catch-redeclared-for-in-var.js`。
+#[test]
+fn declarations_record_implicit_writes() {
+  use semantic::Access;
+  /// 各项是（执行写入的出现，与被写入的绑定相同的出现），都按源码顺序编号。
+  type Writes = [(usize, usize)];
+  let cases: &[(&str, &str, &Writes)] = &[
+    // 新建的 var 绑定，多个块级函数共用。
+    ("{ function f() {} } f;", "f", &[(0, 1)]),
+    (
+      "{ function f() {} } { function f() {} } f;",
+      "f",
+      &[(0, 2), (1, 2)],
+    ),
+    // 与已有的 var 或函数声明共用。
+    ("var f; { function f() {} }", "f", &[(1, 0)]),
+    ("{ function f() {} } var f;", "f", &[(0, 1)]),
+    ("function f() {} if (a) function f() {}", "f", &[(1, 0)]),
+    (
+      "function g(a = 1) { var f; { function f() {} } }",
+      "f",
+      &[(1, 0)],
+    ),
+    // 写入的是 var 绑定，不是同名的 catch 参数。
+    (
+      "try {} catch (f) { { function f() {} } } f;",
+      "f",
+      &[(1, 2)],
+    ),
+    // 与词法声明或形参同名时只是块中的绑定。
+    ("let f; { function f() {} }", "f", &[]),
+    ("function g(f) { { function f() {} } }", "f", &[]),
+    ("function g(f) { var f; { function f() {} } }", "f", &[]),
+    (
+      "function g(f, a = 1) { var f; { function f() {} } }",
+      "f",
+      &[],
+    ),
+    ("function g() { let f; { function f() {} } }", "f", &[]),
+    ("{ function f() {} function f() {} } var f;", "f", &[]),
+    ("'use strict'; var f; { function f() {} }", "f", &[]),
+    // 建有 arguments 对象时 `arguments` 算作形参名（Test262 annexB/language/function-code/
+    // block-decl-func-skip-arguments.js），箭头函数与全局代码没有它。
+    (
+      "function g() { var arguments; { function arguments() {} } }",
+      "arguments",
+      &[],
+    ),
+    (
+      "function g(a = 1) { var arguments; { function arguments() {} } }",
+      "arguments",
+      &[],
+    ),
+    (
+      "function g() { function arguments() {} { function arguments() {} } }",
+      "arguments",
+      &[(1, 0)],
+    ),
+    (
+      "() => { var arguments; { function arguments() {} } };",
+      "arguments",
+      &[(1, 0)],
+    ),
+    (
+      "var arguments; { function arguments() {} }",
+      "arguments",
+      &[(1, 0)],
+    ),
+    // catch 参数。
+    ("try {} catch (e) { var e = 1; } e;", "e", &[(1, 0)]),
+    ("try {} catch (e) { for (var e in o); }", "e", &[(1, 0)]),
+    ("try {} catch (e) { { var [e] = o; } }", "e", &[(1, 0)]),
+    (
+      "try {} catch (e) { try {} catch (e) { var e = 1; } var e = 2; }",
+      "e",
+      &[(2, 1), (3, 0)],
+    ),
+    (
+      "try {} catch (e) { try {} catch (a) { var e = 1; } }",
+      "e",
+      &[(1, 0)],
+    ),
+    // 没有初始值、在内层函数中或已离开 catch 时不写入参数。
+    ("try {} catch (e) { var e; }", "e", &[]),
+    (
+      "try {} catch (e) { (function () { var e = 1; }); }",
+      "e",
+      &[],
+    ),
+    ("try {} catch (e) {} var e = 1;", "e", &[]),
+  ];
+  for (src, name, expected) in cases {
+    let arena = Bump::new();
+    let tree = syntax::parse(src, &arena, js()).unwrap();
+    let model = semantic::analyze(&tree, AnalyzeOptions::default().with_check(true)).unwrap();
+    let names = occurrences(&tree, &model, name);
+    let found: Vec<_> = model
+      .implicit_writes()
+      .map(|(symbol, name)| (name.node, semantic::BindingResolution::Symbol(symbol)))
+      .collect();
+    let expected: Vec<_> = expected
+      .iter()
+      .map(|&(writer, target)| (names[writer].node, names[target].resolution))
+      .collect();
+    assert_eq!(found, expected, "{src}");
+    // 写入转给另一个绑定的声明，对自己的绑定没有写入。
+    for (_, name) in model.implicit_writes() {
+      assert_eq!(name.access, Access::None, "{src}");
+    }
+  }
+}
+
+#[test]
+fn symbols_identify_bindings() {
+  let arena = Bump::new();
+  let src = "var x; var x; { let x; x; } x; interface x {}";
+  let tree = syntax::parse(src, &arena, ParseOptions::default()).unwrap();
+  let model = semantic::analyze(&tree, AnalyzeOptions::default()).unwrap();
+  let x = occurrences(&tree, &model, "x");
+  // 外层 var、块中的 let 与接口是三个绑定，重复的 var 声明共用一个，以最早的声明表示。
+  assert_eq!(model.symbols().len(), 3);
+  for (i, same) in [(1, 0), (3, 2), (4, 0)] {
+    assert_eq!(x[i].resolution, x[same].resolution);
+  }
+  for (i, other) in [(0, 2), (0, 5), (2, 5)] {
+    assert_ne!(x[i].resolution, x[other].resolution);
+  }
+  for i in [0, 2, 5] {
+    let semantic::BindingResolution::Symbol(id) = x[i].resolution else {
+      panic!("declarations have a symbol")
+    };
+    let symbol = model.symbol(id).unwrap();
+    assert_eq!(symbol.node, x[i].node);
+    assert_eq!(symbol.scope, x[i].scope);
+    assert_eq!(symbol.space, x[i].space);
+  }
+}
+
+/// 隐式 `arguments` 只在有引用时列出，箭头函数中的引用属于外层函数的同一绑定。
+#[test]
+fn implicit_arguments_have_one_symbol_per_function() {
+  let arena = Bump::new();
+  let src =
+    "function f() { () => arguments; arguments; } function g() {} function h() { arguments; }";
+  let tree = syntax::parse(src, &arena, js()).unwrap();
+  let model = semantic::analyze(&tree, AnalyzeOptions::default()).unwrap();
+  let found = occurrences(&tree, &model, "arguments");
+  assert_eq!(found[0].resolution, found[1].resolution);
+  assert_ne!(found[0].resolution, found[2].resolution);
+  let implicit: Vec<_> = model
+    .symbols()
+    .iter()
+    .filter(|symbol| symbol.kind == semantic::SymbolKind::ImplicitArguments)
+    .map(|symbol| {
+      assert_eq!(
+        model.scope(symbol.scope).unwrap().kind,
+        semantic::ScopeKind::Function
+      );
+      tree.ast().span(symbol.node).start as usize
+    })
+    .collect();
+  assert_eq!(implicit, [0, src.find("function h").unwrap()]);
+}
+
+#[test]
+fn unresolved_lists_free_references() {
+  let arena = Bump::new();
+  let src = "a; let b; b; a = c; with (o) { a; d; } typeof e;";
+  let tree = syntax::parse(src, &arena, js()).unwrap();
+  let model = semantic::analyze(&tree, AnalyzeOptions::default()).unwrap();
+  let names: Vec<_> = model
+    .unresolved()
+    .map(|n| tree.ast().identifier_name(n.node))
+    .collect();
+  assert_eq!(names, ["a", "a", "c", "o", "e"]);
+}
+
+/// 反向索引与逐个筛选名称、再并入隐式写入的结果一致。
+#[test]
+fn symbol_index_lists_every_name_of_a_symbol() {
+  let cases = [
+    "",
+    "a;",
+    "x; let x; { x; let x = x; } x++; y;",
+    "function f(a, { b = a }) { arguments; return () => arguments[a] + b; } f(1);",
+    "{ function f() {} f; } { function f() {} } f; var g; { function g() {} }",
+    "try {} catch (e) { var e = 1; e; } e; with (o) { e; }",
+    "class C extends C { static { var C; C; } m() { C; } }",
+  ];
+  for src in cases {
+    let arena = Bump::new();
+    let tree = syntax::parse(src, &arena, js()).unwrap();
+    let model = semantic::analyze(&tree, AnalyzeOptions::default()).unwrap();
+    let index = semantic::SymbolIndex::new(&model);
+    let symbols: std::collections::HashSet<_> = model
+      .names()
+      .iter()
+      .filter_map(|n| match n.resolution {
+        semantic::BindingResolution::Symbol(id) => Some(id),
+        _ => None,
+      })
+      .chain(model.implicit_writes().map(|(id, _)| id))
+      .collect();
+    // 编号稠密，每个绑定至少有一处出现。
+    assert_eq!(symbols.len(), model.symbols().len(), "{src}");
+    for id in symbols {
+      let expected: Vec<_> = model
+        .names()
+        .iter()
+        .filter(|n| {
+          n.resolution == semantic::BindingResolution::Symbol(id)
+            || model
+              .implicit_writes()
+              .any(|(symbol, w)| symbol == id && w.node == n.node)
+        })
+        .map(|n| n.node)
+        .collect();
+      let found: Vec<_> = index.names(id).map(|n| n.node).collect();
+      assert_eq!(found, expected, "{src}");
+    }
+  }
 }

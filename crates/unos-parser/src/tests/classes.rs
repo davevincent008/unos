@@ -6,8 +6,9 @@
 
 use super::assert_javascript_early_errors;
 use super::expressions::{assert_shapes_with_options, shape};
+use super::{Binding, binding};
 use crate::ast::{ClassElementFlags, MethodKind, NodeData, Span};
-use crate::semantic::{self, AnalyzeOptions, BindingResolution, ScopeKind};
+use crate::semantic::{self, AnalyzeOptions, ScopeKind};
 use crate::{
   Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax,
   parse_with_options, syntax,
@@ -456,8 +457,8 @@ fn class_scope_binds_names() {
     panic!("expected two D names");
   };
   assert_eq!(
-    d_reference.resolution,
-    BindingResolution::Declaration(d_declaration.node)
+    binding(&model, &d_reference),
+    Binding::Declaration(d_declaration.node)
   );
   let [e_name, e_inner, e_outer] = names("E")[..] else {
     panic!("expected three E names");
@@ -467,12 +468,9 @@ fn class_scope_binds_names() {
     ScopeKind::Class,
     "the class expression name binds in the class scope"
   );
-  assert_eq!(
-    e_inner.resolution,
-    BindingResolution::Declaration(e_name.node)
-  );
-  assert_eq!(e_outer.resolution, BindingResolution::Unresolved);
-  assert_eq!(names("B")[0].resolution, BindingResolution::Unresolved);
+  assert_eq!(binding(&model, &e_inner), Binding::Declaration(e_name.node));
+  assert_eq!(binding(&model, &e_outer), Binding::Unresolved);
+  assert_eq!(binding(&model, &names("B")[0]), Binding::Unresolved);
 }
 
 #[test]
