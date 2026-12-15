@@ -113,7 +113,11 @@ pub(super) fn run<const CHECK: bool, const MODEL: bool>(
     todo: vec![Event::Node(ast.root(), Role::READ)],
     scopes: Vec::new(),
     declarations: Declarations::default(),
-    model: Builder::default(),
+    model: if MODEL {
+      Builder::new(ast.node_count())
+    } else {
+      Builder::default()
+    },
   };
   while let Some(event) = walk.todo.pop() {
     match event {
