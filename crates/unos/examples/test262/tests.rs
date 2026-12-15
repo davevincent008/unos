@@ -1,8 +1,11 @@
-use super::meta::{Features, Meta, Phase, parse_frontmatter};
+use super::meta::{
+  Features, Meta, Phase, Selection, parse_frontmatter, parse_proposals, proposal_names,
+};
 use super::{
-  Mode, Outcome, Pipeline, Report, Skip, TEST262_COMMIT, Tally, dir_key, gate, run_mode,
+  Mode, Outcome, Pipeline, Report, Run, Skip, TEST262_COMMIT, Tally, dir_key, gate, run_mode,
 };
 use bumpalo::Bump;
+use unos_parser::Proposals;
 
 #[test]
 fn frontmatter_reads_inline_and_block_lists() {
@@ -78,19 +81,43 @@ fn flags_select_modes() {
 fn outcomes_follow_is_syntax_error() {
   let arena = Bump::new();
   assert_eq!(
-    run_mode("x;", Mode::Sloppy, false, Pipeline::Full, &arena),
+    run_mode(
+      "x;",
+      Mode::Sloppy,
+      false,
+      Run::es2026(Pipeline::Full),
+      &arena
+    ),
     Outcome::Pass
   );
   assert_eq!(
-    run_mode("x;", Mode::Module, true, Pipeline::Full, &arena),
+    run_mode(
+      "x;",
+      Mode::Module,
+      true,
+      Run::es2026(Pipeline::Full),
+      &arena
+    ),
     Outcome::WrongAccept
   );
   assert_eq!(
-    run_mode("var 1;", Mode::Sloppy, true, Pipeline::Full, &arena),
+    run_mode(
+      "var 1;",
+      Mode::Sloppy,
+      true,
+      Run::es2026(Pipeline::Full),
+      &arena
+    ),
     Outcome::Pass
   );
   assert!(matches!(
-    run_mode("var 1;", Mode::Sloppy, false, Pipeline::Full, &arena),
+    run_mode(
+      "var 1;",
+      Mode::Sloppy,
+      false,
+      Run::es2026(Pipeline::Full),
+      &arena
+    ),
     Outcome::WrongReject(_)
   ));
 }
@@ -100,12 +127,24 @@ fn staged_pipeline_reports_scope_errors() {
   let arena = Bump::new();
   for pipeline in [Pipeline::Full, Pipeline::Staged] {
     assert_eq!(
-      run_mode("let a; let a;", Mode::Sloppy, true, pipeline, &arena),
+      run_mode(
+        "let a; let a;",
+        Mode::Sloppy,
+        true,
+        Run::es2026(pipeline),
+        &arena
+      ),
       Outcome::Pass,
       "{pipeline:?}"
     );
     assert_eq!(
-      run_mode("{ let a; } let a;", Mode::Module, false, pipeline, &arena),
+      run_mode(
+        "{ let a; } let a;",
+        Mode::Module,
+        false,
+        Run::es2026(pipeline),
+        &arena
+      ),
       Outcome::Pass,
       "{pipeline:?}"
     );
@@ -163,4 +202,64 @@ fn gate_requires_full_pass_at_pinned_commit() {
   let empty = gate(&Report::default(), Some(TEST262_COMMIT));
   assert_eq!(empty.len(), 1);
   assert!(empty[0].contains("没有计入"), "{empty:?}");
+}
+
+#[test]
+fn proposal_runs_count_only_cases_using_selected_proposals() {
+  let text = "## Proposed language features\ndecorators\nimport-defer\nsource-phase-imports\nsource-phase-imports-module-source\n\n## Standard language features\nBigInt\nexplicit-resource-management\n";
+  let features = Features::from_features_txt(text);
+  let meta = |names: &[&str]| Meta {
+    features: names.iter().map(|s| (*s).to_owned()).collect(),
+    ..Meta::default()
+  };
+  let defer = Proposals::IMPORT_DEFER;
+  // ES2026 运行不计任何提案用例。
+  assert_eq!(
+    features.select(&meta(&["BigInt"]), Proposals::NONE),
+    Selection::Counted
+  );
+  assert_eq!(
+    features.select(&meta(&["explicit-resource-management"]), Proposals::NONE),
+    Selection::OutOfScope
+  );
+  // 提案运行：至少用到一个所选提案，其余 feature 在 ES2026 中。
+  assert_eq!(
+    features.select(&meta(&["import-defer", "BigInt"]), defer),
+    Selection::Counted
+  );
+  assert_eq!(
+    features.select(&meta(&["BigInt"]), defer),
+    Selection::Es2026Only
+  );
+  assert_eq!(
+    features.select(&meta(&["import-defer", "decorators"]), defer),
+    Selection::OutOfScope
+  );
+  assert_eq!(
+    features.select(
+      &meta(&["source-phase-imports-module-source"]),
+      Proposals::SOURCE_PHASE_IMPORTS
+    ),
+    Selection::Counted
+  );
+}
+
+#[test]
+fn proposal_lists_parse_feature_names() {
+  assert_eq!(parse_proposals("all"), Ok(Proposals::ALL));
+  assert_eq!(
+    parse_proposals("decorators, import-defer"),
+    Ok(Proposals::DECORATORS.union(Proposals::IMPORT_DEFER))
+  );
+  assert!(parse_proposals("").is_err());
+  assert!(parse_proposals("Temporal").is_err());
+  assert_eq!(
+    proposal_names(Proposals::ALL),
+    [
+      "explicit-resource-management",
+      "decorators",
+      "source-phase-imports",
+      "import-defer"
+    ]
+  );
 }

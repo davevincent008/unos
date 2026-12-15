@@ -1,3 +1,4 @@
+use crate::Proposals;
 use crate::ast::source_offset;
 use crate::ast::{AssignmentOp, NodeData, NodeId, VariableKind};
 use crate::parser::identifier::Contextual;
@@ -55,7 +56,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       _ => None,
     };
-    if kind.is_none() && self.at_using_declaration()? {
+    if kind.is_none() && (self.at_using_declaration()? || self.at_await_using_declaration()?) {
       return Err(self.unsupported_statement());
     }
     let head_start = self.state.current_token.span.start;
@@ -159,11 +160,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ))
   }
 
-  /// TypeScript 中 `for` 头部的 `using x`（显式资源管理，ES2026 未收录）。tsc 用
+  /// `for` 头部的 `using x`（显式资源管理，ES2026 未收录，见
+  /// [`Proposals::EXPLICIT_RESOURCE_MANAGEMENT`]）。tsc 用
   /// `nextTokenIsBindingIdentifierOrStartOfDestructuringOnSameLineDisallowOf` 判断：`using`
-  /// 之后同一行是名称（`of` 除外）、`{` 或 `[`。JavaScript 中 `using` 只是标识符。
+  /// 之后同一行是名称（`of` 除外）、`{` 或 `[`。JavaScript 关闭该提案时 `using` 只是标识符。
   fn at_using_declaration(&self) -> Result<bool, ParseError> {
-    if !self.is_ts() || !self.at_contextual(Contextual::Using) {
+    if !self.at_contextual(Contextual::Using)
+      || !self.allows(Proposals::EXPLICIT_RESOURCE_MANAGEMENT)
+    {
       return Ok(false);
     }
     let next = self.peek_token()?;
@@ -175,6 +179,26 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Ident => next.contextual != Contextual::Of,
       kind => is_name_token(kind),
     })
+  }
+
+  /// `[+Await]` 中 `for` 头部的 `await using x`（[`Proposals::EXPLICIT_RESOURCE_MANAGEMENT`]）：
+  /// 提案的 `await [no LineTerminator here] using [no LineTerminator here] ForBinding`，
+  /// `for (await using of of xs)` 的绑定名也可以是 `of`。tsc：`isAwaitUsingDeclaration`。
+  /// `[~Await]` 中 `await` 是标识符，`for (await using x of xs)` 是语法错误。
+  fn at_await_using_declaration(&self) -> Result<bool, ParseError> {
+    if self.state.current_token.kind != TokenKind::Await
+      || !self.state.context.contains(Context::AWAIT)
+      || !self.allows(Proposals::EXPLICIT_RESOURCE_MANAGEMENT)
+    {
+      return Ok(false);
+    }
+    let mut lexer = self.lexer.clone();
+    let using = lexer.next()?;
+    if using.line_break_before || using.contextual != Contextual::Using {
+      return Ok(false);
+    }
+    let binding = lexer.next()?;
+    Ok(!binding.line_break_before && is_name_token(binding.kind))
   }
 
   /// for-in/of 头部的声明（§14.7.5 `var ForBinding` 与 ForDeclaration）：恰好一个声明符，且不带

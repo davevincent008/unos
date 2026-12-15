@@ -15,6 +15,9 @@
 //! - `--staged`：改用 `syntax::parse` 后接 `semantic::check`，代替一遍完成检查的
 //!   `parse_with_options`。两种管线的接受与拒绝应逐项一致，只有首错可能不同；对比两次运行的
 //!   `--list-failures` 输出可以验证这一点。
+//! - `--proposals <列表>`：提案运行。开启 `ParseOptions::proposals` 中的提案（逗号分隔的
+//!   Test262 feature 名，或 `all`，见 `test262/meta.rs`），只计用到所选提案、其余 feature 都在
+//!   ES2026 中的用例，与 ES2026 运行分别统计，不计入 ES2026 通过率。
 //!
 //! 判定规则见 `AGENTS.md` 的“验收”一节：
 //! - 只计 `test/language`、`test/built-ins` 与 `test/annexB`，跳过 ECMA-402（`intl402`）、
@@ -42,7 +45,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 use unos_parser::{
-  Language, ParseError, ParseOptions, SourceType, parse_with_options, semantic, syntax,
+  Language, ParseError, ParseOptions, Proposals, SourceType, parse_with_options, semantic, syntax,
 };
 
 #[path = "test262/meta.rs"]
@@ -52,7 +55,7 @@ mod meta;
 #[path = "test262/tests.rs"]
 mod tests;
 
-use meta::{Features, Meta, Phase};
+use meta::{Features, Meta, Phase, Selection};
 
 /// `AGENTS.md` 固定的 Test262 基准提交。
 const TEST262_COMMIT: &str = "2e58f87d8350ad51224617a041c6e041d52f8444";
@@ -67,6 +70,8 @@ struct Args {
   require_all: bool,
   timeout: Duration,
   pipeline: Pipeline,
+  /// 提案运行开启的提案；为空时是 ES2026 运行。
+  proposals: Proposals,
 }
 
 /// 从源码到早期错误的解析管线。
@@ -87,6 +92,24 @@ impl Pipeline {
   }
 }
 
+/// 一次运行中每个用例共用的设置。
+#[derive(Clone, Copy, Debug)]
+struct Run {
+  pipeline: Pipeline,
+  proposals: Proposals,
+}
+
+impl Run {
+  /// ES2026 运行。
+  #[cfg(test)]
+  const fn es2026(pipeline: Pipeline) -> Self {
+    Self {
+      pipeline,
+      proposals: Proposals::NONE,
+    }
+  }
+}
+
 fn parse_args() -> Result<Args, String> {
   let mut args = Args {
     dir: PathBuf::from("target/test262"),
@@ -96,6 +119,7 @@ fn parse_args() -> Result<Args, String> {
     require_all: false,
     timeout: Duration::from_secs(10),
     pipeline: Pipeline::Full,
+    proposals: Proposals::NONE,
   };
   let mut iter = env::args().skip(1);
   while let Some(arg) = iter.next() {
@@ -117,6 +141,7 @@ fn parse_args() -> Result<Args, String> {
       "--list-failures" => args.list_failures = true,
       "--require-all" => args.require_all = true,
       "--staged" => args.pipeline = Pipeline::Staged,
+      "--proposals" => args.proposals = meta::parse_proposals(&value("--proposals")?)?,
       other => return Err(format!("未知参数 {other}")),
     }
   }
@@ -202,8 +227,10 @@ enum Record {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Skip {
-  /// `features` 含 ES2026 之外的 feature。
+  /// `features` 含 ES2026（提案运行中还有所选提案）之外的 feature。
   Feature,
+  /// 提案运行中只用 ES2026 feature 的用例，由 ES2026 运行统计。
+  Es2026Only,
   /// 没有 frontmatter（多为被其他用例导入的模块）。
   NoFrontmatter,
   /// 不是合法 UTF-8；Test262 源码都是 UTF-8，出现即说明检出有误。
@@ -255,11 +282,18 @@ fn main() -> ExitCode {
   }
 
   let started = Instant::now();
-  let Some(records) = run_all(&test_root, &cases, &features, args.timeout, args.pipeline) else {
+  let run = Run {
+    pipeline: args.pipeline,
+    proposals: args.proposals,
+  };
+  let Some(records) = run_all(&test_root, &cases, &features, args.timeout, run) else {
     return ExitCode::FAILURE;
   };
   let report = Report::build(&cases, &records, args.depth);
-  print!("{}", report.render(commit.as_deref(), &args.filter));
+  print!(
+    "{}",
+    report.render(commit.as_deref(), &args.filter, args.proposals)
+  );
   let unmet = if args.require_all {
     gate(&report, commit.as_deref())
   } else {
@@ -343,7 +377,7 @@ fn run_all(
   cases: &[String],
   features: &Features,
   timeout: Duration,
-  pipeline: Pipeline,
+  run: Run,
 ) -> Option<Vec<Record>> {
   // 解析 panic 由 catch_unwind 记入结果，不打印默认的 panic 信息
   panic::set_hook(Box::new(|_| {}));
@@ -363,7 +397,7 @@ fn run_all(
           let index = next.fetch_add(1, Ordering::Relaxed);
           let Some(rel) = cases.get(index) else { break };
           *slot.lock().unwrap() = Some((index, Instant::now()));
-          let record = run_case(&root.join(rel), features, pipeline, &mut arena);
+          let record = run_case(&root.join(rel), features, run, &mut arena);
           *slot.lock().unwrap() = None;
           if sender.send((index, record)).is_err() {
             break;
@@ -400,7 +434,7 @@ fn run_all(
   records.into_iter().collect()
 }
 
-fn run_case(path: &Path, features: &Features, pipeline: Pipeline, arena: &mut Bump) -> Record {
+fn run_case(path: &Path, features: &Features, run: Run, arena: &mut Bump) -> Record {
   let Ok(bytes) = fs::read(path) else {
     return Record::Skipped(Skip::NotUtf8);
   };
@@ -410,15 +444,17 @@ fn run_case(path: &Path, features: &Features, pipeline: Pipeline, arena: &mut Bu
   let Some(meta) = meta::parse_frontmatter(&source) else {
     return Record::Skipped(Skip::NoFrontmatter);
   };
-  if features.first_excluded(&meta).is_some() {
-    return Record::Skipped(Skip::Feature);
+  match features.select(&meta, run.proposals) {
+    Selection::Counted => {}
+    Selection::OutOfScope => return Record::Skipped(Skip::Feature),
+    Selection::Es2026Only => return Record::Skipped(Skip::Es2026Only),
   }
   let negative = meta.negative == Some(Phase::Parse);
   let modes = Mode::for_meta(&meta)
     .iter()
     .map(|&mode| {
       arena.reset();
-      (mode, run_mode(&source, mode, negative, pipeline, arena))
+      (mode, run_mode(&source, mode, negative, run, arena))
     })
     .collect();
   Record::Ran {
@@ -428,7 +464,7 @@ fn run_case(path: &Path, features: &Features, pipeline: Pipeline, arena: &mut Bu
   }
 }
 
-fn run_mode(source: &str, mode: Mode, negative: bool, pipeline: Pipeline, arena: &Bump) -> Outcome {
+fn run_mode(source: &str, mode: Mode, negative: bool, run: Run, arena: &Bump) -> Outcome {
   let strict_source;
   let (text, source_type) = match mode {
     Mode::Sloppy => (source, SourceType::Script),
@@ -440,8 +476,11 @@ fn run_mode(source: &str, mode: Mode, negative: bool, pipeline: Pipeline, arena:
   };
   let options = ParseOptions::default()
     .with_language(Language::JavaScript)
-    .with_source_type(source_type);
-  let result = panic::catch_unwind(AssertUnwindSafe(|| pipeline.parse(text, arena, options)));
+    .with_source_type(source_type)
+    .with_proposals(run.proposals);
+  let result = panic::catch_unwind(AssertUnwindSafe(|| {
+    run.pipeline.parse(text, arena, options)
+  }));
   match result {
     Err(payload) => Outcome::Panic(panic_message(payload.as_ref())),
     Ok(Ok(())) if negative => Outcome::WrongAccept,
@@ -570,14 +609,19 @@ impl Report {
     report
   }
 
-  fn render(&self, commit: Option<&str>, filter: &str) -> String {
+  fn render(&self, commit: Option<&str>, filter: &str, proposals: Proposals) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     let commit = commit.map_or("未知提交", |c| &c[..c.len().min(8)]);
     let scope = if filter.is_empty() { "全部" } else { filter };
+    let target = if proposals == Proposals::NONE {
+      "ES2026".to_owned()
+    } else {
+      format!("提案：{}", meta::proposal_names(proposals).join("、"))
+    };
     let _ = writeln!(
       out,
-      "# Test262 {commit}（JavaScript 模式，范围：{scope}）\n"
+      "# Test262 {commit}（JavaScript 模式，{target}，范围：{scope}）\n"
     );
     let _ = writeln!(out, "| 项目 | 通过 | 计入 | 通过率 |\n|---|---:|---:|---:|");
     let row = |out: &mut String, name: &str, t: Tally| {
@@ -596,7 +640,8 @@ impl Report {
       row(&mut out, &format!("模式：{}", mode.label()), *tally);
     }
     let skip_label = |s: &Skip| match s {
-      Skip::Feature => "features 不全在 ES2026",
+      Skip::Feature => "features 不在所选范围",
+      Skip::Es2026Only => "只用 ES2026 feature（由 ES2026 运行统计）",
       Skip::NoFrontmatter => "无 frontmatter",
       Skip::NotUtf8 => "无法读取或非 UTF-8",
     };

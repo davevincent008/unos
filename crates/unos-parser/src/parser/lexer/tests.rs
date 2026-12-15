@@ -435,9 +435,14 @@ fn lexes_dots() {
 }
 
 #[test]
-fn reports_unsupported_token_starts() {
-  // `@` starts TypeScript decorators; ES2026 has no such token.
+fn at_sign_starts_a_token_only_with_decorators() {
+  // `@` 不是 ES2026 §12.8 的 Punctuator；TypeScript 与开启装饰器提案时它开始装饰器，尚未支持。
   let error = Lexer::new("@").next().unwrap_err();
+  assert_eq!(
+    (error.offset as usize, error.kind),
+    (0, ParseErrorKind::InvalidCharacter { character: '@' }),
+  );
+  let error = Lexer::new("@").with_decorators(true).next().unwrap_err();
   assert_eq!(
     (error.offset as usize, error.kind),
     (

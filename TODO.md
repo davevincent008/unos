@@ -51,10 +51,10 @@
 
 解析实现由 JS 与 TS 共用。JS 模式默认仍以 ES2026 为准，报 `Unsupported`；打开提案开关后才接受。Test262 中带这些 feature 的用例单独统计、单独报告，不计入 ES2026 通过率。
 
-- [ ] 提案开关（`ParseOptions`，依赖 2.2 的 API 改造）；Test262 运行器按开关纳入对应 feature
-- [ ] `using` / `await using`（explicit-resource-management，484 例）：语句列表与 `for` 头部（tsc `parseForOrForInOrForOfStatement`），pending 中已有用例
-- [ ] decorators（31 例）：含标点 `@`（`...` 已完成）；TS 的 class 扩展依赖它
-- [ ] phase imports：`import source` / `import defer` 声明，以及 `import.source()` / `import.defer()`（source-phase-imports 362 例，import-defer 252 例）；TS 中目前报 `Unsupported`
+- [x] 提案开关：`ParseOptions::proposals`（`Proposals` 位集，名称同 Test262 feature）。JavaScript 关闭时只按 ES2026 判定，`using x`、`@`、`accessor x`、`import defer`、`import.source(…)` 等报语法错误（此前 `using x` 与 `@` 误报 `Unsupported`）；开启后与 TypeScript 一样报 `Unsupported`。TypeScript 不看开关（tsc main `5b5c3cf2` 无条件解析）。用例见 `tests/proposals.rs`，实现某个提案时把其中的用例迁为正例。Test262 运行器 `--proposals <feature 列表|all>` 只计用到所选提案的用例，单独报告；当前全部提案 304/956，没有误拒
+- [ ] `using` / `await using`（explicit-resource-management，430 例，当前 254 通过）：语句列表与 `for` 头部（tsc `parseForOrForInOrForOfStatement`）
+- [ ] decorators（24 例，当前 2 通过）：`@` 与 `accessor` 字段；TS 的 class 扩展依赖它
+- [ ] phase imports：`import source` / `import defer` 声明，以及 `import.source()` / `import.defer()`（source-phase-imports 251 例，当前 33 通过；import-defer 251 例，当前 15 通过）
 
 ## 阶段四：TypeScript
 

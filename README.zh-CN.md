@@ -18,7 +18,7 @@ crates/
 js/read.mjs     # JavaScript wire 读取器
 ```
 
-`unos-parser` 公开 `ast` 模块，并在 crate 根部导出 `parse`、`parse_with_options`、`Language`、`ParseOptions`、`SourceType`、`ParseError`、`ParseErrorKind`、`UnsupportedSyntax`、`TokenKind`、`LineIndex`、`Location`、`DEFAULT_MAX_NESTING_DEPTH` 和 `DEFAULT_TREE_DEPTH`。例如，`unos` 包可以这样使用解析库：
+`unos-parser` 公开 `ast` 模块，并在 crate 根部导出 `parse`、`parse_with_options`、`Language`、`ParseOptions`、`Proposals`、`SourceType`、`ParseError`、`ParseErrorKind`、`UnsupportedSyntax`、`TokenKind`、`LineIndex`、`Location`、`DEFAULT_MAX_NESTING_DEPTH` 和 `DEFAULT_TREE_DEPTH`。例如，`unos` 包可以这样使用解析库：
 
 ```rust
 use bumpalo::Bump;
@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 源码和 arena 必须在 AST 使用期间保持有效。`Ast::node_count()` 返回节点总数；即使源码为空，解析结果也包含一个 `Program` 根节点。目前两个包都禁止发布到 crates.io。
 
-`parse` 和 `ParseOptions::default()` 默认选择 TypeScript 模式和 Script 目标符号。`ParseOptions` 以后会增加字段，请从 `Default` 开始用 `with_*` 方法设置：向 `parse_with_options` 传入 `ParseOptions::default().with_language(Language::JavaScript)` 使用 JavaScript 模式，再加 `.with_source_type(SourceType::Module)` 按 Module 代码解析。
+`parse` 和 `ParseOptions::default()` 默认选择 TypeScript 模式和 Script 目标符号。`ParseOptions` 以后会增加字段，请从 `Default` 开始用 `with_*` 方法设置：向 `parse_with_options` 传入 `ParseOptions::default().with_language(Language::JavaScript)` 使用 JavaScript 模式，再加 `.with_source_type(SourceType::Module)` 按 Module 代码解析。`.with_proposals(Proposals::DECORATORS)`（或 `EXPLICIT_RESOURCE_MANAGEMENT`、`DECORATORS`、`SOURCE_PHASE_IMPORTS`、`IMPORT_DEFER` 的任意并集，或 `Proposals::ALL`）在 JavaScript 模式开启 ES2026 之后的提案；TypeScript 模式不看开关，因为 tsc 总是解析这些语法。
 
 ### 解析与语义分析
 
@@ -74,7 +74,7 @@ cargo nextest run --workspace --locked --no-tests fail -E 'test(tests::strings::
 cargo nextest run --workspace --locked --no-tests fail -E 'test(parser::lexer::tests::)'
 ```
 
-Nextest 不运行文档测试，需另行执行 `cargo test --workspace --doc --locked`。安装 Bacon 后，`bacon run` 运行演示程序，`bacon test` 调用仓库配置的 nextest 任务，在编辑时自动重跑 workspace 测试。修改热路径前后运行 `cargo run --release --locked -p unos --example bench_parse`，它在固定输入上报告解析耗时、wire 编码耗时和 arena 用量。`cargo run --release --locked -p unos --example bench_ci -- --base HEAD --format commit` 只用确定性指标（Callgrind 指令数和 arena 字节数）对比工作区与基线提交，需要 Valgrind，输出可直接写进提交说明。`cargo run --release --locked -p unos --example test262` 用 JavaScript 模式跑 `target/test262` 下固定提交的 Test262（不存在时打印获取命令），按目录、feature、模式和失败原因汇总通过率；`--filter <目录前缀>` 缩小范围，`--list-failures` 列出未通过用例。解析 panic 或超时时以非零状态退出；加 `--require-all` 后，计入的用例未全部通过或检出不是固定提交时也以非零状态退出，CI 的 `test262` job 用它对一遍检查和 `--staged` 两条管线守住 100%。`cargo run --release --locked -p unos --example rule_coverage` 统计 ECMA-262 每个产生式和每条早期错误有没有带出处的本地测试，并与 Test262 用例的 `esid` 交叉对照；规范页面用 `curl` 下载到 `target/ecma262-2026` 缓存，不进入仓库。`--filter <节号>` 缩小范围，`--list-uncovered` 列出缺少精确标签的单元；测试注释引用了不存在的节号或越界的条目时以非零状态退出。
+Nextest 不运行文档测试，需另行执行 `cargo test --workspace --doc --locked`。安装 Bacon 后，`bacon run` 运行演示程序，`bacon test` 调用仓库配置的 nextest 任务，在编辑时自动重跑 workspace 测试。修改热路径前后运行 `cargo run --release --locked -p unos --example bench_parse`，它在固定输入上报告解析耗时、wire 编码耗时和 arena 用量。`cargo run --release --locked -p unos --example bench_ci -- --base HEAD --format commit` 只用确定性指标（Callgrind 指令数和 arena 字节数）对比工作区与基线提交，需要 Valgrind，输出可直接写进提交说明。`cargo run --release --locked -p unos --example test262` 用 JavaScript 模式跑 `target/test262` 下固定提交的 Test262（不存在时打印获取命令），按目录、feature、模式和失败原因汇总通过率；`--filter <目录前缀>` 缩小范围，`--list-failures` 列出未通过用例。`--proposals <feature 列表>`（逗号分隔的 Test262 feature 名，或 `all`）开启这些提案，只计用到它们的用例，与 ES2026 通过率分开报告。解析 panic 或超时时以非零状态退出；加 `--require-all` 后，计入的用例未全部通过或检出不是固定提交时也以非零状态退出，CI 的 `test262` job 用它对一遍检查和 `--staged` 两条管线守住 100%。`cargo run --release --locked -p unos --example rule_coverage` 统计 ECMA-262 每个产生式和每条早期错误有没有带出处的本地测试，并与 Test262 用例的 `esid` 交叉对照；规范页面用 `curl` 下载到 `target/ecma262-2026` 缓存，不进入仓库。`--filter <节号>` 缩小范围，`--list-uncovered` 列出缺少精确标签的单元；测试注释引用了不存在的节号或越界的条目时以非零状态退出。
 
 ## 开发检查和 CI
 
@@ -141,7 +141,7 @@ Lexer 会将相邻的 `++`、`--` 识别为完整 token。加上空格后，`+ +
 
 `var`、`return`、`throw`、`debugger`、`break`、`continue` 和表达式语句末尾的分号可按 ES2026 §12.10 自动插入：下一个 token 位于换行之后、是 `}` 或源码末尾时，语句在最后一个 token 处结束，节点范围不含插入的分号。换行之后的 `(`、`[`、`.` 作为调用或成员访问延续上一行的表达式，后置更新表达式之后除外，它不能再被延续。换行之后已支持的二元、赋值、条件运算符和 `,` 照常接上一行。TypeScript 模式与 tsc 的 `parseRightSideOfDot` 一致：`.` 之后换行、且下一行的属性名后面在同一行紧跟另一个名称时（如 `a.\nb in c`）报错。`return` 与返回值之间不能换行，注释里的换行也算：`return` 后换行时语句不带返回值，下一行开始新的语句。`break`、`continue` 之后的标签位置同样如此。`throw` 之后换行报告 `LineBreakAfterThrow`，因为表达式不能省略。`do … while (…)` 之后的分号总可省略，同一行也是如此，所以 `do ; while (0) x` 是两条语句。TypeScript 模式与 tsc 一致，换行之后的 `as`、`satisfies` 不作为类型断言。插入分号之后，顶层多出的 `}` 报告语法错误。
 
-ES2026 之后的提案语法与其余 TypeScript 语法待支持。语句开头的 `using`、`await using`，以及 TypeScript 的 `type`、`declare`、`namespace`、`module`、`abstract`、`global` 在同一行接名称时开始声明，报告未支持。顶层 `return` 作为语法错误报告 `ReturnOutsideFunction`。JavaScript 模式可以用来判定 ES2026 源码是否合法；TypeScript 模式只覆盖上述子集，不能作为 TypeScript 合法性验证器使用。
+ES2026 之后的提案语法与其余 TypeScript 语法待支持。提案开关关闭时，JavaScript 模式只按 ES2026 判定，提案语法（`using x`、`@`、`accessor x`、`import defer`、`import.source(…)` 等）报告语法错误；开关开启时，以及在 TypeScript 模式中，这些语法报告 `Unsupported`。语句开头的 `using`、`await using`（开启显式资源管理时），以及 TypeScript 的 `type`、`declare`、`namespace`、`module`、`abstract`、`global` 在同一行接名称时开始声明，报告未支持。顶层 `return` 作为语法错误报告 `ReturnOutsideFunction`。JavaScript 模式可以用来判定 ES2026 源码是否合法；TypeScript 模式只覆盖上述子集，不能作为 TypeScript 合法性验证器使用。
 
 ## 字面量和标识符
 
@@ -272,7 +272,7 @@ tag 编号和 payload 布局以 `crates/unos-parser/src/nodes.rs` 中的节点�
 
 ## 规范验证和待支持项
 
-JavaScript 的首个固定规范基准是 [ECMA-262 第 17 版（ES2026）](https://tc39.es/ecma262/2026/)，标识符的 Unicode 数据基准独立固定为 Unicode 18.0.0。JavaScript 长期范围包括 parser 职责内的全部适用词法规则、Script 和 Module 语法及早期错误。严格与非严格模式分别验证，Annex B 的浏览器兼容规则单独跟踪。JavaScript 模式支持 Script 代码（非严格，或经严格模式指令成为严格）和严格 Module 代码，包括 import/export 声明与全部早期错误。ES2026 之后的提案（如 `using`、decorators、phase import）不在当前基准内，JavaScript 模式报告未支持。
+JavaScript 的首个固定规范基准是 [ECMA-262 第 17 版（ES2026）](https://tc39.es/ecma262/2026/)，标识符的 Unicode 数据基准独立固定为 Unicode 18.0.0。JavaScript 长期范围包括 parser 职责内的全部适用词法规则、Script 和 Module 语法及早期错误。严格与非严格模式分别验证，Annex B 的浏览器兼容规则单独跟踪。JavaScript 模式支持 Script 代码（非严格，或经严格模式指令成为严格）和严格 Module 代码，包括 import/export 声明与全部早期错误。ES2026 之后的提案（如 `using`、decorators、phase import）不在当前基准内：JavaScript 模式默认按语法错误拒绝，开启 `ParseOptions::proposals` 中对应的开关后报告 `Unsupported`，实现后接受。
 
 TypeScript parser 跟随 [microsoft/TypeScript `main`](https://github.com/microsoft/TypeScript/tree/main/tsc) 上的 Go 实现（TypeScript 7 起），语法预期参考[官方手册](https://www.typescriptlang.org/docs/handbook/2/everyday-types.html#interfaces)、`tsc/internal` 源码以及 `tsc/testdata` 中的编译器测试和基线。后续范围包括更多 TypeScript 语法、JSX/TSX 和声明文件。类型检查、类型推断、模块解析和代码生成超出 parser 的验收范围。
 

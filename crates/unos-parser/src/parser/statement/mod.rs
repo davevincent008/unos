@@ -2,6 +2,7 @@ use super::{
   Context, Language, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
   is_name_token,
 };
+use crate::Proposals;
 use crate::ast::{FunctionFlags, NodeData, NodeId, TextRef, VariableKind};
 use crate::parser::expression::legacy_escape_error;
 use crate::parser::identifier::{Contextual, decoded_name_is};
@@ -470,10 +471,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 单独一个未转义的上下文关键字，在同一行后接名称、`{` 或字符串时，在完整语法中开始一个
   /// 声明，报尚未支持而不是语法错误：
-  /// - `using x`、`await using x`：显式资源管理的声明。
+  /// - `using x`、`await using x`：显式资源管理的声明（[`Proposals::EXPLICIT_RESOURCE_MANAGEMENT`]）。
+  ///   `[Await]` 上下文中 `await using` 先解析成以 `using` 为操作数的 AwaitExpression。
+  ///   JavaScript 关闭该提案时按 ES2026 报语法错误：`using` 只是标识符，之后同一行不能再接名称。
   /// - TypeScript 的 `type`、`declare`、`namespace`、`module`、`abstract`、`global`：对应
   ///   `tsc/internal/parser/parser.go` 的 `isStartOfDeclaration`，它们之后的 token 须与关键字
-  ///   位于同一行（`nextTokenIsIdentifierOrKeywordOnSameLine` 等）。
+  ///   位于同一行（`nextTokenIsIdentifierOrKeywordOnSameLine` 等）。TypeScript Script 顶层的
+  ///   `await` 也是标识符，`await using x` 同样报尚未支持。
   ///
   /// 只在出错时调用，不增加成功路径的开销。
   #[cold]
@@ -485,19 +489,29 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     {
       return error;
     }
-    let NodeData::Identifier {
-      text: text @ TextRef::Source(_),
-    } = self.ast.data(expression)
-    else {
-      return error;
+    let word = |id| match self.ast.data(id) {
+      NodeData::Identifier {
+        text: text @ TextRef::Source(_),
+      } => Some(self.ast.text(text)),
+      _ => None,
     };
-    let word = self.ast.text(text);
-    let declaration = matches!(word, "using" | "await")
-      || (self.is_ts()
-        && matches!(
-          word,
-          "type" | "declare" | "namespace" | "module" | "abstract" | "global"
-        ));
+    let using = self.allows(Proposals::EXPLICIT_RESOURCE_MANAGEMENT);
+    let declaration = match word(expression) {
+      Some("using") => using,
+      Some("await") => self.is_ts(),
+      Some(word) => {
+        self.is_ts()
+          && matches!(
+            word,
+            "type" | "declare" | "namespace" | "module" | "abstract" | "global"
+          )
+      }
+      None => {
+        using
+          && matches!(self.ast.data(expression), NodeData::AwaitExpression { argument }
+            if word(argument) == Some("using"))
+      }
+    };
     if declaration {
       // 指向关键字本身，而不是它之后的 token。
       ParseError {

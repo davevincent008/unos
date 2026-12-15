@@ -12,7 +12,10 @@ use std::fmt;
 /// 支持对应语法后，相应变体会被移除：输入改为生成 AST，或报告确定的语法错误。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnsupportedSyntax {
-  /// 以该字符开头的 token 还不能扫描，例如 `...`、`@`、私有名称的 `#`。
+  /// 以该字符开头的 token 还不能扫描：TypeScript 与开启 [`Proposals::DECORATORS`] 的
+  /// JavaScript 中的装饰器 `@`。
+  ///
+  /// [`Proposals::DECORATORS`]: crate::Proposals::DECORATORS
   Character(char),
 
   /// 函数之外尚未支持的语句或声明，例如 `if`、`for`、`class`，以及 TypeScript 的 `type`、
@@ -64,12 +67,17 @@ pub enum UnsupportedSyntax {
   /// `Initializer[+In, ?Yield, ?Await]` 沿用外层的文法参数，§15.7.1 也没有相应的早期错误；
   /// tsc 的 `parsePropertyDeclaration` 则在 `[~Yield, ~Await]` 中解析初始值。规范意图待核对。
   AwaitOrYieldInClassField,
-  /// TypeScript 的 phase import `import.defer(…)`、`import.source(…)`：tsc 在 `module` 为
-  /// esnext 或 preserve 时接受（grammarchecks.go 的 `checkGrammarImportCallExpression`），未进入
-  /// ES2026，JavaScript 模式报语法错误。
+  /// phase import：声明 `import defer * as ns from …`、`import source x from …` 与调用
+  /// `import.defer(…)`、`import.source(…)`。未进入 ES2026，JavaScript 只在开启
+  /// [`Proposals::IMPORT_DEFER`]、[`Proposals::SOURCE_PHASE_IMPORTS`] 时报这一种，否则报语法错误；
+  /// tsc 在 `module` 为 esnext 或 preserve 时接受（grammarchecks.go 的
+  /// `checkGrammarImportCallExpression`）。
+  ///
+  /// [`Proposals::IMPORT_DEFER`]: crate::Proposals::IMPORT_DEFER
+  /// [`Proposals::SOURCE_PHASE_IMPORTS`]: crate::Proposals::SOURCE_PHASE_IMPORTS
   ImportPhase,
-  /// TypeScript 专有的模块语法：`import type`、内联 `type` 修饰符、`import x = …`、phase import
-  /// 声明 `import defer`、`import source`，以及 `export type`、`export =`、`export as namespace`、
+  /// TypeScript 专有的模块语法：`import type`、内联 `type` 修饰符、`import x = …`，
+  /// 以及 `export type`、`export =`、`export as namespace`、
   /// `export import`、`export declare` 等（tsc parser.go 的
   /// `parseImportDeclarationOrImportEqualsDeclaration`、`parseImportOrExportSpecifier`）。
   TypeScriptModuleSyntax,
@@ -256,7 +264,7 @@ impl fmt::Display for UnsupportedSyntax {
       Self::AwaitOrYieldInClassField => f.write_str(
         "'await' and 'yield' expressions in class field initializers are not supported yet",
       ),
-      Self::ImportPhase => f.write_str("'import.defer' and 'import.source' are not supported yet"),
+      Self::ImportPhase => f.write_str("phase imports ('defer', 'source') are not supported yet"),
       Self::TypeScriptModuleSyntax => {
         f.write_str("TypeScript-specific import and export syntax is not supported yet")
       }

@@ -9,8 +9,8 @@ use crate::ast::{NodeData, NodeId, StringRef};
 use crate::parser::identifier::Contextual;
 use crate::parser::names::first_duplicate_name;
 use crate::parser::{
-  Context, ContextualKeyword, Language, NameRole, ParseError, ParseErrorKind, Parser, SourceType,
-  TokenKind, UnsupportedSyntax, is_name_token,
+  Context, ContextualKeyword, Language, NameRole, ParseError, ParseErrorKind, Parser, Proposals,
+  SourceType, TokenKind, UnsupportedSyntax, is_name_token,
 };
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
@@ -58,6 +58,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if is_name_token(self.state.current_token.kind) {
       if self.is_ts() {
         self.reject_ts_import_head()?;
+      } else if self.options.proposals != Proposals::NONE {
+        self.reject_import_phase()?;
       }
       let start = self.state.current_token.span.start;
       let local = self.imported_binding()?;
@@ -92,11 +94,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - 名称后是 `=`：`import x = …`。
   /// - `type` 之后不是 `,`、`from` 时是 `import type …`；`import type from 'm'` 是名为 `type` 的
   ///   默认导入，但 `from` 之后再是 `from` 或 `=` 时仍是 type-only（`import type from from 'm'`）。
-  /// - `defer`、`source` 之后不是 `,` 时是 phase import，`from` 之后紧跟字符串时除外
-  ///   （`shouldParseImportPhaseModifier`）。
+  /// - phase import，见 [`Self::reject_import_phase`]。
   ///
   /// 其余名称照常作默认导入，之后不是 `,` 或 `from` 时由调用方报错。
   fn reject_ts_import_head(&self) -> Result<(), ParseError> {
+    self.reject_import_phase()?;
     let mut lexer = self.lexer.clone();
     let next = lexer.next()?;
     let is_from = |token: crate::parser::Token| {
@@ -113,13 +115,45 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         let after = lexer.next()?;
         is_from(after) || after.kind == TokenKind::Equal
       }
-    } else if self.at_unescaped_word("defer") || self.at_unescaped_word("source") {
-      !is_from(next) || lexer.next()?.kind != TokenKind::String
     } else {
       false
     };
     if ts_only {
       return Err(self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax));
+    }
+    Ok(())
+  }
+
+  /// phase import 声明 `import defer * as ns from …`、`import source x from …` 尚未支持
+  /// （[`Proposals::IMPORT_DEFER`]、[`Proposals::SOURCE_PHASE_IMPORTS`]）。当前 token 是 `import`
+  /// 之后的名称。
+  ///
+  /// 按 tsc parser.go 的 `currentImportPhaseModifier` 与 `shouldParseImportPhaseModifier`：未转义的
+  /// `defer`、`source` 之后不是 `,`、`=`，也不是后接字符串的 `from` 时是 phase 修饰符；
+  /// `import defer from 'm'` 仍是名为 `defer` 的默认导入。JavaScript 关闭对应提案时它们都是
+  /// 普通的默认导入名，之后由调用方按 ES2026 报错。
+  fn reject_import_phase(&self) -> Result<(), ParseError> {
+    let proposal = if self.at_unescaped_word("defer") {
+      Proposals::IMPORT_DEFER
+    } else if self.at_unescaped_word("source") {
+      Proposals::SOURCE_PHASE_IMPORTS
+    } else {
+      return Ok(());
+    };
+    if !self.allows(proposal) {
+      return Ok(());
+    }
+    let mut lexer = self.lexer.clone();
+    let next = lexer.next()?;
+    let phase = match next.kind {
+      TokenKind::Comma | TokenKind::Equal => false,
+      TokenKind::Ident if !next.contains_escape && self.ast.source_text(next.span) == "from" => {
+        lexer.next()?.kind != TokenKind::String
+      }
+      _ => true,
+    };
+    if phase {
+      return Err(self.unsupported(UnsupportedSyntax::ImportPhase));
     }
     Ok(())
   }

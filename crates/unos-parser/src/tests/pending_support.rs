@@ -5,44 +5,14 @@
 //! reported as a syntax error. Move each case to positive syntax/value tests when its
 //! target stage lands.
 
-use super::parse_js;
 use crate::{Language, ParseErrorKind, ParseOptions, UnsupportedSyntax, parse_with_options};
 use bumpalo::Bump;
-
-fn assert_current_error(source: &str, offset: usize, syntax: UnsupportedSyntax) {
-  let arena = Bump::new();
-  let Err(error) = parse_js(source, &arena) else {
-    panic!("pending support changed for {source:?}; promote this case to a positive test");
-  };
-  assert!(
-    !error.kind.is_syntax_error(),
-    "valid input {source:?} reported as a syntax error: {error}"
-  );
-  assert_eq!(
-    (error.offset as usize, error.kind),
-    (offset, ParseErrorKind::Unsupported(syntax)),
-    "{source:?}"
-  );
-}
 
 /// `source` 中第一次出现 `needle` 的字节偏移。
 fn at(source: &str, needle: &str) -> usize {
   source
     .find(needle)
     .unwrap_or_else(|| panic!("{needle:?} not in {source:?}"))
-}
-
-#[test]
-fn statement_forms_next_to_expression_statements() {
-  // Valid statements that share a prefix with an expression statement. Nested and block-level
-  // function declarations are supported, see `nested_functions`.
-  use UnsupportedSyntax::TopLevelStatement;
-  for (source, offset, syntax) in [
-    ("using x = a;", 0, TopLevelStatement),
-    ("await using x = a;", 0, TopLevelStatement),
-  ] {
-    assert_current_error(source, offset, syntax);
-  }
 }
 
 #[test]

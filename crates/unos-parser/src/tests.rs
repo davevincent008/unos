@@ -34,6 +34,7 @@ mod pending_support;
 mod positions;
 mod private_names;
 mod programs;
+mod proposals;
 mod regexp;
 mod regexp_pattern;
 mod relational_and_shift;

@@ -62,14 +62,10 @@ pub(super) struct Lexer<'src> {
   ///
   /// 传统 JavaScript 脚本（Script）里，`<!--` 也可以开始一条**单行注释**，效果和 `//` 类似，到行尾就结束，不需要配对的 `-->`
   html_comments: bool,
-}
 
-/// `ch` 在完整语法中可以开始 token，但当前 lexer 还不能扫描。
-///
-/// 其余字符不能开始任何 token，报告 [`ParseErrorKind::InvalidCharacter`]。`@` 在 ES2026 中
-/// 不是 token，但 TypeScript 用它写装饰器；lexer 不区分语言，统一按尚未支持处理。
-fn starts_unsupported_token(ch: char) -> bool {
-  ch == '@'
+  /// `@` 能否开始 token：TypeScript 与开启装饰器提案的 JavaScript。ES2026 中 `@` 不是 token，
+  /// 报 [`ParseErrorKind::InvalidCharacter`]；可以开始 token 时，装饰器尚未实现，报尚未支持。
+  decorators: bool,
 }
 
 /// parser 驱动的重新扫描：同一段源码在不同位置属于不同的词法目标（ES2026 §12 的
@@ -159,7 +155,14 @@ impl<'src> Lexer<'src> {
       source,
       cursor: 0,
       html_comments: false,
+      decorators: false,
     }
+  }
+
+  /// 设置 `decorators` 字段。
+  pub(super) fn with_decorators(mut self, enabled: bool) -> Self {
+    self.decorators = enabled;
+    self
   }
 
   /// 传统 JavaScript 脚本（Script）里，`<!--` 也可以开始一条 **单行注释** ，效果和 `//` 类似，到行尾就结束，不需要配对的 `-->`
@@ -985,7 +988,7 @@ impl<'src> Lexer<'src> {
           let ch = char::from(byte);
           return Err(ParseError {
             offset: source_offset(start),
-            kind: if starts_unsupported_token(ch) {
+            kind: if ch == '@' && self.decorators {
               ParseErrorKind::Unsupported(UnsupportedSyntax::Character(ch))
             } else {
               ParseErrorKind::InvalidCharacter { character: ch }

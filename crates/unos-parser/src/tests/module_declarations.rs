@@ -687,7 +687,8 @@ fn import_declarations_only_at_the_top_level_of_a_module() {
 #[test]
 fn typescript_only_import_forms_are_pending() {
   // TypeScript 专有的 import 形式（parser.go `parseImportDeclarationOrImportEqualsDeclaration`、
-  // `parseImportOrExportSpecifier`）尚未支持；JavaScript 中都是语法错误。
+  // `parseImportOrExportSpecifier`）尚未支持；JavaScript 中都是语法错误。phase import 见
+  // `proposals`。
   for source in [
     "import type T from 'm';",
     "import type { T } from 'm';",
@@ -699,8 +700,6 @@ fn typescript_only_import_forms_are_pending() {
     "import { type as as T } from 'm';",
     "import x = require('m');",
     "import type x = require('m');",
-    "import defer * as ns from 'm';",
-    "import source s from 'm';",
   ] {
     for options in [module(Language::TypeScript), script(Language::TypeScript)] {
       assert_unsupported(source, options);

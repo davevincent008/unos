@@ -251,7 +251,8 @@ fn import_meta_spelling() {
     shape(&ast, super::expressions::initializer(&ast)),
     "import.meta"
   );
-  // phase import 未进入 ES2026；tsc 在 `module` 为 esnext 时接受，尚未支持。
+  // phase import 未进入 ES2026；tsc 在 `module` 为 esnext 时接受，尚未支持。提案开关见
+  // `proposals`。
   for name in ["defer", "source"] {
     assert_error_with_options(
       module(Language::JavaScript),

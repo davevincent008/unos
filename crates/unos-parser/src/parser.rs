@@ -63,9 +63,66 @@ pub enum SourceType {
   Module,
 }
 
+/// ES2026 之后的语言提案，由 [`ParseOptions::proposals`] 选择；默认都不开启。
+///
+/// 开关只影响 JavaScript 模式：关闭时严格按 ES2026 判定，提案语法是语法错误；开启后提案语法
+/// 不再报语法错误，解析尚未实现的部分报 [`ParseErrorKind::Unsupported`]。TypeScript 模式不看
+/// 开关：tsc `main` 的 parser（`tsc/internal/parser/parser.go`）无条件解析这些语法，见各常量。
+///
+/// 名称与 Test262 `features.txt` 的 feature 一致。
+///
+/// ```
+/// use unos_parser::{ParseOptions, Proposals};
+///
+/// let options = ParseOptions::default()
+///   .with_proposals(Proposals::DECORATORS.union(Proposals::IMPORT_DEFER));
+/// assert!(options.proposals.contains(Proposals::DECORATORS));
+/// assert!(!options.proposals.contains(Proposals::EXPLICIT_RESOURCE_MANAGEMENT));
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Proposals(u8);
+
+impl Proposals {
+  /// 不开启任何提案：JavaScript 模式即 ES2026。
+  pub const NONE: Self = Self(0);
+  /// `using`、`await using` 声明（Test262 `explicit-resource-management`，
+  /// <https://github.com/tc39/proposal-explicit-resource-management>）。tsc：`isUsingDeclaration`。
+  pub const EXPLICIT_RESOURCE_MANAGEMENT: Self = Self(1);
+  /// 装饰器 `@`（Test262 `decorators`，<https://github.com/tc39/proposal-decorators>）。tsc：
+  /// `parseModifiersEx` 的 `allowDecorators`。
+  pub const DECORATORS: Self = Self(1 << 1);
+  /// `import source x from …` 与 `import.source(…)`（Test262 `source-phase-imports`，
+  /// <https://github.com/tc39/proposal-source-phase-imports>）。tsc：
+  /// `currentImportPhaseModifier`、`parseImportMetaPropertyName`。
+  pub const SOURCE_PHASE_IMPORTS: Self = Self(1 << 2);
+  /// `import defer * as ns from …` 与 `import.defer(…)`（Test262 `import-defer`，
+  /// <https://github.com/tc39/proposal-defer-import-eval>）。tsc 同上。
+  pub const IMPORT_DEFER: Self = Self(1 << 3);
+  /// 以上全部。
+  pub const ALL: Self = Self(0b1111);
+
+  /// 两组提案的并集。
+  #[must_use]
+  pub const fn union(self, other: Self) -> Self {
+    Self(self.0 | other.0)
+  }
+
+  /// 去掉 `other` 中的提案。
+  #[must_use]
+  pub const fn difference(self, other: Self) -> Self {
+    Self(self.0 & !other.0)
+  }
+
+  /// 是否包含 `other` 中的全部提案。
+  #[must_use]
+  pub const fn contains(self, other: Self) -> bool {
+    self.0 & other.0 == other.0
+  }
+}
+
 /// 解析配置；[`Default`] 给出 [`parse`] 使用的默认值。
 ///
-/// 以后会增加字段（例如提案开关），crate 外从 [`Default`] 开始用 `with_*` 方法设置。
+/// 以后会增加字段，crate 外从 [`Default`] 开始用 `with_*` 方法设置。
 ///
 /// ```
 /// use unos_parser::{Language, ParseOptions, SourceType};
@@ -94,6 +151,9 @@ pub struct ParseOptions {
 
   /// 目标符号，默认 [`SourceType::Script`]。
   pub source_type: SourceType,
+
+  /// JavaScript 模式开启的 ES2026 之后的提案，默认 [`Proposals::NONE`]。
+  pub proposals: Proposals,
 }
 
 impl Default for ParseOptions {
@@ -102,6 +162,7 @@ impl Default for ParseOptions {
       max_nesting_depth: DEFAULT_MAX_NESTING_DEPTH,
       language: Language::default(),
       source_type: SourceType::default(),
+      proposals: Proposals::NONE,
     }
   }
 }
@@ -125,6 +186,13 @@ impl ParseOptions {
   #[must_use]
   pub const fn with_source_type(mut self, source_type: SourceType) -> Self {
     self.source_type = source_type;
+    self
+  }
+
+  /// 设置 [`Self::proposals`]。
+  #[must_use]
+  pub const fn with_proposals(mut self, proposals: Proposals) -> Self {
+    self.proposals = proposals;
     self
   }
 }
@@ -205,9 +273,14 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   /// 位于源码开头、尚未读入首个 token 的解析器。调用方已检查源码长度不超过 `u32::MAX`。
   fn new(source: &'src str, arena: &'arena Bump, options: ParseOptions) -> Self {
     Self {
-      lexer: Lexer::new(source).with_html_comments(
-        options.language == Language::JavaScript && options.source_type == SourceType::Script,
-      ),
+      lexer: Lexer::new(source)
+        .with_html_comments(
+          options.language == Language::JavaScript && options.source_type == SourceType::Script,
+        )
+        .with_decorators(
+          options.language == Language::TypeScript
+            || options.proposals.contains(Proposals::DECORATORS),
+        ),
       state: State::initial(options),
       ast: Ast::new(source, arena),
       scratch: Scratch::default(),
@@ -473,6 +546,12 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   #[inline]
   fn is_ts(&self) -> bool {
     self.options.language == Language::TypeScript
+  }
+
+  /// 是否解析提案 `proposal` 的语法：TypeScript 总是解析，JavaScript 看 [`ParseOptions::proposals`]。
+  /// 只在遇到提案语法的迹象之后调用，不在常规语法的必经路径上。
+  fn allows(&self, proposal: Proposals) -> bool {
+    self.is_ts() || self.options.proposals.contains(proposal)
   }
 
   /// 加入从 `start` 到最后一个已消费 token 结尾的节点。调用前须已消费节点的全部 token，

@@ -11,6 +11,7 @@ use super::{
   Context, Language, LoneSurrogate, NameRole, ParseError, ParseErrorKind, Parser, TokenKind,
   UnsupportedSyntax, Wtf8Sink, decode_string_into, is_name_token,
 };
+use crate::Proposals;
 use crate::ast::source_offset;
 use crate::ast::{
   AssignmentOp, BinaryOp, FunctionFlags, NodeData, NodeId, Span, StringRef, TextRef, UnaryOp,
@@ -1241,7 +1242,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `import . meta`（ES2026 §13.3.12）。当前 token 是 `.`，`span` 是 `import`。
   ///
   /// - JavaScript：`meta` 必须是未转义的拼写（§5.1.5），只能出现在 Module 中（§13.3.1）。
-  ///   `import.defer`、`import.source` 未进入 ES2026，同样报 [`ParseErrorKind::InvalidImportMeta`]。
+  ///   `import.defer`、`import.source` 未进入 ES2026，同样报 [`ParseErrorKind::InvalidImportMeta`]；
+  ///   开启 [`Proposals::IMPORT_DEFER`]、[`Proposals::SOURCE_PHASE_IMPORTS`] 时未转义的拼写报尚未
+  ///   支持（Script 中也可以出现，同 `import(…)`）。
   /// - TypeScript：grammarchecks.go 的 `checkGrammarMetaProperty` 按解码后的名称要求是 `meta`
   ///   （TS17012）；Script 中也接受，tsc 的模块检测把这样的文件当作模块。phase import
   ///   `import.defer(…)`、`import.source(…)` 尚未支持。
@@ -1261,6 +1264,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
     } else {
       if token.contains_escape || raw != "meta" {
+        let proposal = match raw {
+          "defer" => Proposals::IMPORT_DEFER,
+          "source" => Proposals::SOURCE_PHASE_IMPORTS,
+          _ => Proposals::NONE,
+        };
+        if proposal != Proposals::NONE && !token.contains_escape && self.allows(proposal) {
+          return Err(self.unsupported(UnsupportedSyntax::ImportPhase));
+        }
         return Err(self.error(ParseErrorKind::InvalidImportMeta));
       }
       if !self.state.context.contains(Context::MODULE) {

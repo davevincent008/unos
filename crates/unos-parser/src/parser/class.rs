@@ -18,6 +18,7 @@ use super::{
   BodyKind, Context, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
   is_name_token,
 };
+use crate::Proposals;
 use crate::ast::{ClassElementFlags, FunctionFlags, MethodKind, NodeData, NodeId, NodeRange};
 
 /// [`Parser::class`] 解析的形式：类名是否可以省略、是否声明到所在作用域、生成哪种节点。
@@ -173,8 +174,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// （§15.8 AsyncMethod 的 [no LineTerminator here]），其余没有这个限制。含转义的拼写不是修饰符。
   fn class_element(&mut self, body: &mut ClassBody) -> Result<NodeId, ParseError> {
     let start = self.state.current_token.span.start;
-    if self.is_ts() {
-      self.reject_ts_member_modifier()?;
+    if self.allows(Proposals::DECORATORS) {
+      self.reject_member_modifier()?;
     }
     let mut element_flags = ClassElementFlags::NONE;
     if self.at_unescaped_word("static") {
@@ -185,8 +186,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if Self::starts_property_name(next.kind) || next.kind == TokenKind::Star {
         self.advance()?;
         element_flags = element_flags.with(ClassElementFlags::STATIC);
-        if self.is_ts() {
-          self.reject_ts_member_modifier()?;
+        if self.allows(Proposals::DECORATORS) {
+          self.reject_member_modifier()?;
         }
       }
     }
@@ -468,10 +469,25 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  /// TypeScript：当前 token 是成员修饰符（`public`、`private`、`protected`、`readonly`、
-  /// `abstract`、`override`、`declare`、`accessor`），且同一行紧跟成员名或 `*` 时报尚未支持
-  /// （parser.go 的 `parseModifiers` 与 `nextTokenIsOnSameLineAndCanFollowModifier`）。
-  fn reject_ts_member_modifier(&self) -> Result<(), ParseError> {
+  /// 成员修饰符尚未支持：调用方已确认是 TypeScript，或开启 [`Proposals::DECORATORS`] 的
+  /// JavaScript。
+  ///
+  /// - TypeScript：当前 token 是成员修饰符（`public`、`private`、`protected`、`readonly`、
+  ///   `abstract`、`override`、`declare`、`accessor`），且同一行紧跟成员名或 `*`（parser.go 的
+  ///   `parseModifiers` 与 `nextTokenIsOnSameLineAndCanFollowModifier`）。
+  /// - JavaScript：装饰器提案的 `accessor [no LineTerminator here] ClassElementName
+  ///   Initializer? ;`（<https://github.com/tc39/proposal-decorators>），不接 `*`；换行后的
+  ///   `accessor` 仍是字段名。
+  fn reject_member_modifier(&self) -> Result<(), ParseError> {
+    if !self.is_ts() {
+      if self.at_unescaped_word("accessor") {
+        let next = self.peek_token()?;
+        if !next.line_break_before && Self::starts_property_name(next.kind) {
+          return Err(self.unsupported(UnsupportedSyntax::ClassMember(TokenKind::Ident)));
+        }
+      }
+      return Ok(());
+    }
     let modifier = matches!(
       self.state.current_token.contextual,
       Contextual::Public

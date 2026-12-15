@@ -5,6 +5,7 @@
 //! 与 [`CONTRIBUTING.md`](https://github.com/tc39/test262/blob/2e58f87d8350ad51224617a041c6e041d52f8444/CONTRIBUTING.md)。
 
 use std::collections::BTreeSet;
+use unos_parser::Proposals;
 
 /// `negative.phase`：预期在哪个阶段失败。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +145,32 @@ impl Features {
     Self { es2026 }
   }
 
+  /// 用例在一次运行中是否计入。`proposals` 为空时是 ES2026 运行：`features` 须全在 ES2026 中。
+  /// 否则是提案运行：`features` 须全在 ES2026 或所选提案中，且至少有一个属于所选提案，只用
+  /// ES2026 feature 的用例留给 ES2026 运行，两者分别统计。
+  pub fn select(&self, meta: &Meta, proposals: Proposals) -> Selection {
+    if proposals == Proposals::NONE {
+      return if self.first_excluded(meta).is_some() {
+        Selection::OutOfScope
+      } else {
+        Selection::Counted
+      };
+    }
+    let mut uses_proposal = false;
+    for feature in &meta.features {
+      match proposal_feature(feature) {
+        Some(proposal) if proposals.contains(proposal) => uses_proposal = true,
+        _ if self.es2026.contains(feature) => {}
+        _ => return Selection::OutOfScope,
+      }
+    }
+    if uses_proposal {
+      Selection::Counted
+    } else {
+      Selection::Es2026Only
+    }
+  }
+
   /// 返回第一个不在 ES2026 中的 feature；全部在 ES2026 中时返回 `None`。
   pub fn first_excluded<'m>(&self, meta: &'m Meta) -> Option<&'m str> {
     meta
@@ -152,4 +179,71 @@ impl Features {
       .map(String::as_str)
       .find(|f| !self.es2026.contains(*f))
   }
+}
+
+/// [`Features::select`] 的结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selection {
+  Counted,
+  /// `features` 含 ES2026 与所选提案之外的 feature。
+  OutOfScope,
+  /// 提案运行中只用 ES2026 feature 的用例。
+  Es2026Only,
+}
+
+/// 提案开关对应的 Test262 feature（`features.txt` 的 “Proposed language features” 一节，以及
+/// [`AFTER_ES2026`] 中的 `explicit-resource-management`）。`source-phase-imports-module-source`
+/// 是同一提案的 harness feature：宿主须为特殊说明符 `<module source>` 提供模块源对象。
+const PROPOSAL_FEATURES: &[(&str, Proposals)] = &[
+  (
+    "explicit-resource-management",
+    Proposals::EXPLICIT_RESOURCE_MANAGEMENT,
+  ),
+  ("decorators", Proposals::DECORATORS),
+  ("source-phase-imports", Proposals::SOURCE_PHASE_IMPORTS),
+  (
+    "source-phase-imports-module-source",
+    Proposals::SOURCE_PHASE_IMPORTS,
+  ),
+  ("import-defer", Proposals::IMPORT_DEFER),
+];
+
+/// Test262 feature 对应的提案开关。
+pub fn proposal_feature(feature: &str) -> Option<Proposals> {
+  PROPOSAL_FEATURES
+    .iter()
+    .find(|(name, _)| *name == feature)
+    .map(|&(_, proposal)| proposal)
+}
+
+/// 解析 `--proposals` 的参数：逗号分隔的 Test262 feature 名，或 `all`。
+pub fn parse_proposals(list: &str) -> Result<Proposals, String> {
+  let mut proposals = Proposals::NONE;
+  for name in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+    proposals = proposals.union(if name == "all" {
+      Proposals::ALL
+    } else {
+      proposal_feature(name).ok_or_else(|| {
+        let names: Vec<&str> = PROPOSAL_FEATURES.iter().map(|(name, _)| *name).collect();
+        format!("未知提案 {name}，可选：all、{}", names.join("、"))
+      })?
+    });
+  }
+  if proposals == Proposals::NONE {
+    return Err("--proposals 至少要选一个提案".to_owned());
+  }
+  Ok(proposals)
+}
+
+/// `proposals` 中各提案的 Test262 feature 名，每个提案取第一个。
+pub fn proposal_names(proposals: Proposals) -> Vec<&'static str> {
+  let mut seen = Proposals::NONE;
+  let mut names = Vec::new();
+  for &(name, proposal) in PROPOSAL_FEATURES {
+    if proposals.contains(proposal) && !seen.contains(proposal) {
+      seen = seen.union(proposal);
+      names.push(name);
+    }
+  }
+  names
 }
