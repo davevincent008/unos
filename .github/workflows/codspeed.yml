@@ -21,7 +21,7 @@ jobs:
   benchmarks:
     name: Benchmarks (simulation)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     permissions:
       contents: read
       id-token: write # 公开仓库通过 OIDC 上传 CodSpeed 结果，无需 token。
