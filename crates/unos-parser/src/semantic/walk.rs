@@ -2,7 +2,7 @@ use super::model::{Builder, ScopeKind, Semantic};
 use crate::ast::{Ast, FunctionFlags, NodeData, NodeId, NodeRange, VariableKind};
 use crate::ast_children::ChildSink;
 use crate::parser::scope::{Declarations, ScopeMark};
-use crate::{ParseError, SourceType, syntax::Parsed};
+use crate::{Language, ParseError, SourceType, syntax::Parsed};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Role {
@@ -12,7 +12,8 @@ pub(super) enum Role {
   /// `arguments` 时函数不再有隐式的 arguments 对象。
   Function,
   Lexical,
-  /// 块、`case` 子句或 catch 块中的函数声明，见 `Walk::function_role`。
+  /// 块、`case` 子句或 catch 块中的函数声明，见 `Walk::function_role`。`annex_b` 表示它是
+  /// 非严格代码中的普通函数，适用 Annex B.3.2。
   BlockFunction {
     annex_b: bool,
   },
@@ -40,7 +41,7 @@ struct Frame {
   kind: ScopeKind,
   mark: ScopeMark,
   catch_name: Option<NodeId>,
-  /// 作用域中的代码是否为严格模式代码，只用于 Annex B.3.2.4 的块级函数重名放宽。
+  /// 作用域中的代码是否为严格模式代码，用于 Annex B.3.2 的块级函数：重名放宽与 var 绑定。
   strict: bool,
 }
 
@@ -68,6 +69,8 @@ impl ChildSink for Push<'_, '_, '_, '_> {
 struct Walk<'tree, 'src, 'arena, const CHECK: bool, const MODEL: bool> {
   ast: &'tree Ast<'src, 'arena>,
   module: bool,
+  /// 整个文件都是严格模式代码：Module 与 TypeScript。
+  always_strict: bool,
   todo: Vec<Event<'tree>>,
   scopes: Vec<Frame>,
   declarations: Declarations,
@@ -81,6 +84,8 @@ pub(super) fn run<const CHECK: bool, const MODEL: bool>(
   let mut walk = Walk::<CHECK, MODEL> {
     ast,
     module: parsed.options.source_type == SourceType::Module,
+    always_strict: parsed.options.source_type == SourceType::Module
+      || parsed.options.language == Language::TypeScript,
     todo: vec![Event::Node(ast.root(), Role::Use)],
     scopes: Vec::new(),
     declarations: Declarations::default(),
@@ -326,7 +331,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
     let data = self.ast.data(id);
     match data {
       Program { statements } => {
-        let strict = self.module || self.has_use_strict(statements);
+        let strict = self.always_strict || self.has_use_strict(statements);
         self.enter(id, ScopeKind::Program, None, strict);
         self.todo.push(Event::Exit);
         self.list(statements, Role::Use);

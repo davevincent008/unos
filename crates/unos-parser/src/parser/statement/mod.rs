@@ -283,7 +283,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// Annex B.3.3：`if` 子句中的函数声明如同独占一个块语句的唯一语句项。它有自己的块作用域，
   /// 名称是其中的词法名，因此不会与任何声明冲突；AST 中子句直接是 `FunctionDeclaration`，
-  /// 不生成块节点（semantic 遍历同样为它建立块作用域）。B.3.2.1 的 var 提升属运行时语义。
+  /// 不生成块节点（semantic 遍历同样为它建立块作用域）。B.3.2 另建的 var 绑定由
+  /// semantic 模型表示。
   fn if_clause_function(&mut self) -> Result<NodeId, ParseError> {
     let start = self.state.current_token.span.start;
     let scope = self.enter_scope();

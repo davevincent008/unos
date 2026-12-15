@@ -216,10 +216,196 @@ fn separates_parameter_initializers_catch_names_and_dynamic_with() {
   assert_eq!(target("obj")[0].1, BindingResolution::Unresolved);
 }
 
+/// Annex B.3.2 的 var 绑定：§10.2.11（函数）与 §16.1.7（全局）的 web 兼容步骤。把块级函数声明换成
+/// 同名的 var 语句不会产生早期错误、形参也不含这个名称时，函数或全局作用域另有一个 var 绑定。
+/// B.3.3 的 `if` 子句如同独占一个块。
+#[test]
+fn annex_b_block_functions_have_a_var_binding() {
+  #[derive(Clone, Copy, Debug)]
+  enum Expected {
+    /// 绑定到第 n 处 `f` 的声明。
+    At(usize),
+    /// 绑定到第 n 处 `f` 的块级函数所提升的 var。
+    Hoisted(usize),
+    Free,
+    With,
+  }
+  use Expected::{At, Free, Hoisted, With};
+  let cases: &[(&str, &[Expected])] = &[
+    // 块外的引用（含声明之前）绑定到 var，块内的引用绑定到块作用域。
+    (
+      "f; { f; function f() { f; } f; } f;",
+      &[Hoisted(2), At(2), At(2), At(2), At(2), Hoisted(2)],
+    ),
+    (
+      "function g() { f; { function f() {} } () => f; } f;",
+      &[Hoisted(1), At(1), Hoisted(1), Free],
+    ),
+    (
+      "() => { { function f() {} } f; }; f;",
+      &[At(0), Hoisted(0), Free],
+    ),
+    (
+      "switch (a) { case 1: function f() {} default: f; } f;",
+      &[At(0), At(0), Hoisted(0)],
+    ),
+    (
+      "if (a) function f() {} else function f() {} f;",
+      &[At(0), At(1), Hoisted(0)],
+    ),
+    ("{ a: function f() {} } f;", &[At(0), Hoisted(0)]),
+    (
+      "try { function f() {} } finally {} f;",
+      &[At(0), Hoisted(0)],
+    ),
+    // 多个块共用一个 var 绑定，以最早的声明表示，与作用域编号的先后无关。
+    (
+      "{ function f() {} } { function f() {} } f;",
+      &[At(0), At(1), Hoisted(0)],
+    ),
+    (
+      "{ { function f() {} } } { function f() {} f; } f;",
+      &[At(0), At(1), At(1), Hoisted(0)],
+    ),
+    // 已有 var 名或顶层函数时共用它的绑定。
+    ("{ function f() {} } var f; f;", &[At(0), At(1), At(1)]),
+    (
+      "function f() {} { function f() {} } f;",
+      &[At(0), At(1), At(0)],
+    ),
+    // 与外围的词法声明冲突时不提升，声明在后也一样。
+    ("{ function f() {} } let f; f;", &[At(0), At(1), At(1)]),
+    ("{ { function f() {} } let f; } f;", &[At(0), At(1), Free]),
+    (
+      "for (let f;;) { function f() {} } f;",
+      &[At(0), At(1), Free],
+    ),
+    (
+      "for (let f of x) { { function f() {} } } f;",
+      &[At(0), At(1), Free],
+    ),
+    (
+      "switch (a) { case 1: let f; { function f() {} } } f;",
+      &[At(0), At(1), Free],
+    ),
+    (
+      "function g() { let f; { function f() {} } } f;",
+      &[At(0), At(1), Free],
+    ),
+    // Test262 annexB/language/function-code/block-decl-nested-blocks-with-fun-decl.js：
+    // 内层与外层块中的同名函数冲突，只提升外层。
+    (
+      "{ { function f() {} } function f() {} } f;",
+      &[At(0), At(1), Hoisted(1)],
+    ),
+    // 同一块中的重名函数（B.3.2 放宽 §14.2.1 EE#1）：换掉其中一个，仍与另一个冲突（§14.2.1 EE#2）。
+    (
+      "{ function f() {} function f() {} } f;",
+      &[At(0), At(0), Free],
+    ),
+    // B.3.4：简单 catch 参数允许同名的 var，解构参数不允许；外层的冲突仍然有效。
+    (
+      "try {} catch (f) { { function f() {} } f; } f;",
+      &[At(0), At(1), At(0), Hoisted(1)],
+    ),
+    (
+      "try {} catch ({ f }) { { function f() {} } } f;",
+      &[At(0), At(1), Free],
+    ),
+    (
+      "{ let f; try {} catch (f) { { function f() {} } } } f;",
+      &[At(0), At(1), At(2), Free],
+    ),
+    // 形参同名时不提升，形参中有表达式也一样。
+    (
+      "function g(f) { { function f() {} } f; }",
+      &[At(0), At(1), At(0)],
+    ),
+    (
+      "function g(f = 1) { { function f() {} } f; }",
+      &[At(0), At(1), At(0)],
+    ),
+    // 有形参表达式时 var 在函数体的环境中，形参看不到它。
+    (
+      "function g(a = f) { { function f() {} } f; }",
+      &[Free, At(1), Hoisted(1)],
+    ),
+    // 函数表达式的名称在外层，不冲突。
+    (
+      "(function f() { { function f() {} } f; });",
+      &[At(0), At(1), Hoisted(1)],
+    ),
+    // 内层函数的提升不越过函数边界，外层绑定随后恢复。
+    (
+      "let f; function g() { { function f() {} } f; } f;",
+      &[At(0), At(1), Hoisted(1), At(0)],
+    ),
+    // 只适用于非严格代码中的普通函数声明。
+    ("'use strict'; { function f() {} } f;", &[At(0), Free]),
+    (
+      "function g() { 'use strict'; { function f() {} } f; }",
+      &[At(0), Free],
+    ),
+    ("{ async function f() {} } f;", &[At(0), Free]),
+    ("{ function* f() {} } f;", &[At(0), Free]),
+    ("{ function f() {} } with (o) { f; }", &[At(0), With]),
+  ];
+  let check = |src: &str, options: ParseOptions, name: &str, expected: &[Expected]| {
+    let arena = Bump::new();
+    let tree = syntax::parse(src, &arena, options).unwrap();
+    let model = semantic::analyze(&tree, AnalyzeOptions { check: true }).unwrap();
+    let mut names: Vec<_> = model
+      .names()
+      .iter()
+      .filter(|n| tree.ast().identifier_name(n.node) == name)
+      .collect();
+    names.sort_by_key(|n| tree.ast().span(n.node).start);
+    assert_eq!(names.len(), expected.len(), "{src}");
+    for (i, (found, &expected)) in names.iter().zip(expected).enumerate() {
+      let resolution = match expected {
+        At(n) => BindingResolution::Declaration(names[n].node),
+        Hoisted(n) => BindingResolution::HoistedFunction(names[n].node),
+        Free => BindingResolution::Unresolved,
+        With => BindingResolution::DynamicWith,
+      };
+      assert_eq!(found.resolution, resolution, "{src}: 第 {i} 处");
+    }
+  };
+  for (src, expected) in cases {
+    check(src, js(), "f", expected);
+  }
+  // Module 与 TypeScript 始终严格。
+  let src = "{ function f() {} } f;";
+  check(
+    src,
+    js().with_source_type(SourceType::Module),
+    "f",
+    &[At(0), Free],
+  );
+  check(src, ParseOptions::default(), "f", &[At(0), Free]);
+  // 函数代码不为 `arguments` 新建绑定（Test262 annexB/language/function-code/
+  // block-decl-func-skip-arguments.js），§16.1.7 的全局代码没有这个例外。
+  check(
+    "{ function arguments() {} } arguments;",
+    js(),
+    "arguments",
+    &[At(0), Hoisted(0)],
+  );
+  let arena = Bump::new();
+  let src = "function g(a) { { function arguments() {} } arguments; }";
+  let tree = syntax::parse(src, &arena, js()).unwrap();
+  let model = semantic::analyze(&tree, AnalyzeOptions::default()).unwrap();
+  let outer = model.names().iter().find(|n| !n.is_declaration).unwrap();
+  assert!(matches!(
+    outer.resolution,
+    BindingResolution::ImplicitArguments(_)
+  ));
+}
+
 #[test]
 fn annex_b_if_clause_functions_bind_in_their_own_block() {
-  // Annex B.3.3：`if` 子句中的函数声明如同独占一个块，名称绑定在这个块作用域中。B.3.2.1 的
-  // var 提升属运行时语义，模型尚未表示，所以 `if` 之后的 `f` 仍解析到外层的 `let f`。
+  // Annex B.3.3：`if` 子句中的函数声明如同独占一个块，名称绑定在这个块作用域中。外层的 `let f`
+  // 与 B.3.2 的 var 绑定冲突，所以没有提升，`if` 之后的 `f` 解析到 `let f`。
   let arena = Bump::new();
   let src = "let f; if (a) function f() { f; } f;";
   let tree = syntax::parse(src, &arena, js()).unwrap();

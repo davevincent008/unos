@@ -324,8 +324,8 @@ fn typescript_does_not_check_redeclarations() {
 
 #[test]
 fn semantic_model_binds_block_functions_in_their_block() {
-  // 块级函数绑定在块作用域，函数体内的函数声明绑定在函数的 var 作用域。Annex B.3.2.1 为
-  // 非严格块级函数额外创建的 var 绑定属于运行时语义，模型尚不建立。
+  // 块级函数绑定在块作用域，函数体内的函数声明绑定在函数的 var 作用域。非严格代码的
+  // 块级函数另有 var 绑定（Annex B.3.2），块外的引用解析到它。
   let arena = Bump::new();
   let src = "function g() { f; h; { f; function f() {} } function h() {} }";
   let tree = syntax::parse(src, &arena, script()).unwrap();
@@ -343,7 +343,10 @@ fn semantic_model_binds_block_functions_in_their_block() {
   let [outer_f, inner_f, f] = occurrences("f")[..] else {
     panic!("expected three occurrences of f")
   };
-  assert_eq!(outer_f.resolution, BindingResolution::Unresolved);
+  assert_eq!(
+    outer_f.resolution,
+    BindingResolution::HoistedFunction(f.node)
+  );
   assert_eq!(inner_f.resolution, BindingResolution::Declaration(f.node));
   assert_eq!(inner_f.scope, f.scope);
   let [use_h, h] = occurrences("h")[..] else {
