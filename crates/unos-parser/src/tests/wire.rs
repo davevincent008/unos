@@ -594,3 +594,37 @@ fn readme_wire_tables_list_every_tag() {
     }
   }
 }
+
+// 记录每 56 条、extras 每 511 个字为一块写入；语句数让两者的最后一块恰好写满、差一个或多一个。
+#[test]
+fn encodes_records_extras_and_pool_across_write_blocks() {
+  for statements in [1, 27, 28, 55, 56, 510, 511, 512, 1022, 1023] {
+    // 末尾的两个字符串分别进入 UTF-8 池与 WTF-8 池。
+    let numbers: String = (1..=statements).map(|n| format!("{n};")).collect();
+    let source = format!(r"{numbers}'\x41b';'\uD800'");
+    let arena = Bump::new();
+    let ast = parse(&source, &arena).unwrap();
+    let bytes = ast.to_wire_bytes().unwrap();
+
+    let extras_at = 24 + ast.node_count() * 36;
+    let pool_at = extras_at + ast.extras().len() * 4;
+    assert_eq!(ast.extras().len(), statements + 2);
+    assert_eq!(&bytes[pool_at..], b"Ab\xED\xA0\x80");
+
+    let mut expected = 1.0_f64;
+    for (id, (data, span)) in ast.node_data().iter().zip(ast.node_spans()).enumerate() {
+      let record = &bytes[24 + id * 36..][..36];
+      assert_eq!(read_u32(record, 4), span.start, "node {id}");
+      assert_eq!(read_u32(record, 8), span.end, "node {id}");
+      if matches!(data, NodeData::NumberLiteral { .. }) {
+        assert_eq!(read_u32(record, 0), WireTag::NumberLiteral as u32);
+        assert_eq!(record[12..20], expected.to_le_bytes());
+        assert_eq!(record[20..], [0; 16]);
+        expected += 1.0;
+      }
+    }
+    for (at, node) in ast.extras().iter().enumerate() {
+      assert_eq!(read_u32(&bytes, extras_at + at * 4), node.index());
+    }
+  }
+}

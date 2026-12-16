@@ -21,8 +21,8 @@ mod tests;
 pub(crate) use self::wire_tag::WireTag;
 use crate::ast::{
   AssignmentOp, Ast, BinaryOp, ClassElementFlags, Cooked, CookedText, FunctionFlags,
-  KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, StringRef,
-  TextRef, UnaryOp, UpdateOp, VariableKind,
+  KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, Span,
+  StringRef, TextRef, UnaryOp, UpdateOp, VariableKind,
 };
 use std::collections::TryReserveError;
 use std::error::Error;
@@ -37,6 +37,14 @@ const HEADER_SIZE: usize = 24;
 const PAYLOAD_WORDS: usize = 6;
 const RECORD_WORDS: usize = 3 + PAYLOAD_WORDS;
 const RECORD_SIZE: usize = RECORD_WORDS * size_of::<u32>();
+/// [`Ast::to_wire_bytes`] 每次补零并写入的字节数上限。
+///
+/// 整个缓冲一次补零，输出超出缓存后，每行内存要先后载入两次；逐块补零后立即写入只载入一次。
+/// 取 2 KiB 以下：glibc 的 `memset` 从 2048 字节起改用启动较慢的 `rep stosb`，Callgrind 又把它按
+/// 字节计数。每块 16、32 条记录时补零的调用开销更大。
+const BLOCK_SIZE: usize = 2048 - 1;
+const BLOCK_RECORDS: usize = BLOCK_SIZE / RECORD_SIZE;
+const BLOCK_EXTRAS: usize = BLOCK_SIZE / size_of::<u32>();
 
 /// 输出缓冲里一条记录的 payload 字。字段只通过 [`Payload::put`] 写入逻辑值，
 /// 小端字节序只在这里处理。
@@ -362,6 +370,23 @@ macro_rules! define_encoder {
 
 crate::nodes::for_each_node!(define_encoder);
 
+/// 把一块节点写入已清零的 `out`，节点未使用的 payload 字保持为零。
+///
+/// 不内联：并入 [`Ast::to_wire_bytes`] 的分块循环后，members-js 的编码 Ir 由 7.27M 增至 7.69M。
+#[inline(never)]
+fn encode_records(nodes: &[NodeData], spans: &[Span], out: &mut [u8]) {
+  let (words, _) = out.as_chunks_mut::<4>();
+  let (records, _) = words.as_chunks_mut::<RECORD_WORDS>();
+  debug_assert_eq!(records.len(), nodes.len());
+  debug_assert_eq!(spans.len(), nodes.len());
+  for ((data, &span), record) in nodes.iter().zip(spans).zip(records) {
+    let [tag, start, end, payload @ ..] = record;
+    *tag = (encode_node(data, &mut Payload(payload)) as u32).to_le_bytes();
+    *start = span.start.to_le_bytes();
+    *end = span.end.to_le_bytes();
+  }
+}
+
 impl<'src, 'arena> Ast<'src, 'arena> {
   /// Encodes the AST in the explicit little-endian wire format.
   ///
@@ -375,10 +400,6 @@ impl<'src, 'arena> Ast<'src, 'arena> {
     let pool_bytes = self.pool().len() + self.wtf8_pool().len();
     let layout = WireLayout::new(self.node_count(), self.extras().len(), pool_bytes)?;
     let mut out = allocate_output(layout.byte_len)?;
-    // 一次补零到最终长度，随后各段原地写入：节点未使用的 payload 字因此保持为零。
-    out.resize(layout.byte_len, 0);
-    let (header, body) = out.split_at_mut(HEADER_SIZE);
-    let (body, pool) = body.split_at_mut(body.len() - pool_bytes);
     let header_words = [
       u32::from_le_bytes(MAGIC),
       VERSION,
@@ -387,23 +408,22 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       layout.pool_bytes,
       self.root().index(),
     ];
-    header.copy_from_slice(header_words.map(u32::to_le_bytes).as_flattened());
-    let (words, rest) = body.as_chunks_mut::<4>();
-    debug_assert!(rest.is_empty(), "records and extras are whole words");
-    let (records, extras) = words.split_at_mut(self.node_count() * RECORD_WORDS);
-    let (records, _) = records.as_chunks_mut::<RECORD_WORDS>();
-    debug_assert_eq!(records.len(), self.node_count());
-    debug_assert_eq!(extras.len(), self.extras().len());
-    for ((data, &span), record) in self.node_data().iter().zip(self.node_spans()).zip(records) {
-      let [tag, start, end, payload @ ..] = record;
-      *tag = (encode_node(data, &mut Payload(payload)) as u32).to_le_bytes();
-      *start = span.start.to_le_bytes();
-      *end = span.end.to_le_bytes();
+    out.extend_from_slice(header_words.map(u32::to_le_bytes).as_flattened());
+    // 容量已一次预留，下面的 `resize` 只补零，不会重新分配。
+    let nodes = self.node_data().chunks(BLOCK_RECORDS);
+    for (nodes, spans) in nodes.zip(self.node_spans().chunks(BLOCK_RECORDS)) {
+      let block = out.len();
+      out.resize(block + nodes.len() * RECORD_SIZE, 0);
+      encode_records(nodes, spans, &mut out[block..]);
     }
-    for (dst, node) in extras.iter_mut().zip(self.extras()) {
-      *dst = node.index().to_le_bytes();
+    for nodes in self.extras().chunks(BLOCK_EXTRAS) {
+      let block = out.len();
+      out.resize(block + nodes.len() * size_of::<u32>(), 0);
+      for (dst, node) in out[block..].as_chunks_mut().0.iter_mut().zip(nodes) {
+        *dst = node.index().to_le_bytes();
+      }
     }
-    pool[..self.pool().len()].copy_from_slice(self.pool());
+    out.extend_from_slice(self.pool());
     if !self.wtf8_pool().is_empty() {
       self.write_wtf8_pool(&mut out);
     }
@@ -412,16 +432,15 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   }
 
   /// 写入 WTF-8 池，并给 origin 3 的 `start` 加上 UTF-8 池的长度，使它从池段起点算起（见
-  /// [`StringRef`] 的 [`WireField`] 实现）。`out` 是其余部分已写好的完整输出。
+  /// [`StringRef`] 的 [`WireField`] 实现）。`out` 已写好其余各段，池段在最后。
   ///
   /// 只在含孤立代理项的输入中调用，在节点记录写完之后另行遍历，编码循环因此与不含孤立代理项时
   /// 相同：把这一步并进循环、或让它用到循环之外的值，`bench_parse` 的编码 Ir 都会多出约 2500 万
   /// （445.2M 对 420.9M）。
   #[cold]
   #[inline(never)]
-  fn write_wtf8_pool(&self, out: &mut [u8]) {
-    let wtf8_start = out.len() - self.wtf8_pool().len();
-    out[wtf8_start..].copy_from_slice(self.wtf8_pool());
+  fn write_wtf8_pool(&self, out: &mut Vec<u8>) {
+    out.extend_from_slice(self.wtf8_pool());
     // 池段的字节数已由 WireLayout 检查放得进 u32，UTF-8 部分同样放得下。
     let base = u32::try_from(self.pool().len()).unwrap_or(u32::MAX);
     let records = &mut out[HEADER_SIZE..HEADER_SIZE + self.node_count() * RECORD_SIZE];
