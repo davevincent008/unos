@@ -520,5 +520,14 @@ pub fn build_workloads() -> Vec<Workload> {
       source: exports,
       options: typescript_module,
     },
+    // 真实代码：长标识符、缩进与注释的比例与合成场景不同，后者多是单字母名称。原样取自 three.js
+    // `157f0885b8428b5ffe8f6f7309b2d6f59faa1497` 的 `src/renderers/WebGLRenderer.js`（MIT，许可见
+    // 同目录 `LICENSE`）。Yuku 在 CodSpeed 上跟踪同一提交的同一文件（`native parse
+    // three/WebGLRenderer.js`），可以直接对比。
+    Workload {
+      name: "three-webgl-renderer-mjs",
+      source: include_str!("corpus/three/WebGLRenderer.js").to_owned(),
+      options: module,
+    },
   ]
 }
