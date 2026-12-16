@@ -1,0 +1,2 @@
+# 基准语料须与上游逐字节相同：不转换换行。
+crates/unos/examples/bench_parse/corpus/** -text

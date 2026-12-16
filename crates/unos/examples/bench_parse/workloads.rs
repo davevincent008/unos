@@ -529,5 +529,25 @@ pub fn build_workloads() -> Vec<Workload> {
       source: include_str!("corpus/three/WebGLRenderer.js").to_owned(),
       options: module,
     },
+    // 以下三个是 npm 发布包中的原文件，许可见各自目录，写法互不相同，避免只针对一个文件调优。
+    // react-dom 19.3.1 的 `cjs/react-dom-client.development.js`（MIT）：1.2 MB，严格模式 Script，
+    // ES5 风格的函数与长 `switch`。
+    Workload {
+      name: "react-dom-development-js",
+      source: include_str!("corpus/react-dom/react-dom-client.development.js").to_owned(),
+      options: javascript,
+    },
+    // pdfjs-dist 6.5.438 的 `build/pdf.mjs`（Apache-2.0）：0.9 MB，class、私有成员与 async 密集。
+    Workload {
+      name: "pdfjs-mjs",
+      source: include_str!("corpus/pdfjs/pdf.mjs").to_owned(),
+      options: module,
+    },
+    // d3 7.9.2 的 `dist/d3.min.js`（ISC）：压缩代码，几乎没有空白，名称只有一两个字母。
+    Workload {
+      name: "d3-min-js",
+      source: include_str!("corpus/d3/d3.min.js").to_owned(),
+      options: javascript,
+    },
   ]
 }
