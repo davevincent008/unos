@@ -19,32 +19,62 @@ use crate::ast::{Ast, NodeId};
 /// 同一输入按 Script 解析（不检查重名）约 6.4–6.5 ms，查重开销从约 0.71 ms 降到约 0.35 ms。
 pub(crate) const SHORT_NAME_LIST: usize = 8;
 
-/// name的 64 位哈希（FxHash 的乘法常量）。只用于把同名项排到一起和快速排除不同名，
-/// 冲突由原文比较确认，哈希碰撞不影响结果。
-///
-/// 整个过程遵守同一套固定规则，因此相同名称一定算出相同数字，解析器就可以缓存这个数字，在查重时先用它快速排除不同名
+/// 名称的 64 位散列。只用于把同名项排到一起和快速排除不同名，冲突由原文比较确认，散列碰撞不
+/// 影响结果。
 #[inline]
 pub(crate) fn name_hash(name: &str) -> u64 {
   name_hash_bytes(name.as_bytes())
 }
 
 /// 同 [`name_hash`]，名称以字节给出：含孤立代理项的字符串值（WTF-8）也用它。
+///
+/// 每次混合 8 字节，而不是逐字节。最后不足 8 字节的部分与前面的字节重叠着再读一次（不足 8 字节的
+/// 名称则是首尾各 4 字节），没有按字节的循环；长度参与初值，重叠不会使不同长度的名称混淆。
 #[inline]
 pub(crate) fn name_hash_bytes(name: &[u8]) -> u64 {
-  /// 无袖里乾坤数 Nothing-up-my-sleeve number
-  ///
-  /// 取值约等于 2^{64} / pi（即 64 位无符号整数最大值除以圆周率 pi 取整）
-  ///
-  /// 在乘法哈希中用于将输入数据的比特位尽量均匀地打散
-  const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
-  let mut hash = name.len() as u64;
-  for &byte in name {
-    // rotate_left(5) 把当前的 64 个二进制位循环左移 5 位, 左端移出去的位会绕回右端
-    // ^ 是按位异或 对齐两个数的二进制位，每一位上，相同得 0，不同得 1
-    // wrapping_mul(SEED) 做乘法，只保留结果的低 64 位
-    hash = (hash.rotate_left(5) ^ u64::from(byte)).wrapping_mul(SEED);
+  let length = name.len() as u64;
+  // 短名称最常见，先判断。
+  let word = match *name {
+    [] => 0,
+    [a] => u64::from(a),
+    [a, b] => u64::from(u16::from_le_bytes([a, b])),
+    [a, b, c] => u64::from(u32::from_le_bytes([a, b, c, 0])),
+    [a, b, c, d, ..] => {
+      let first = u64::from(u32::from_le_bytes([a, b, c, d]));
+      if name.len() >= 8 {
+        return hash_long_name(name);
+      }
+      let last = name
+        .last_chunk::<4>()
+        .map_or(0, |&last| u32::from_le_bytes(last));
+      first | u64::from(last) << 32
+    }
+  };
+  mix(length, word)
+}
+
+/// [`name_hash_bytes`] 中不短于 8 字节的名称。单独成函数，使调用方仍能内联短名称的部分。
+#[inline(never)]
+fn hash_long_name(name: &[u8]) -> u64 {
+  let (chunks, rest) = name.as_chunks::<8>();
+  let hash = chunks.iter().fold(name.len() as u64, |hash, &chunk| {
+    mix(hash, u64::from_le_bytes(chunk))
+  });
+  match name.last_chunk::<8>() {
+    Some(&last) if !rest.is_empty() => mix(hash, u64::from_le_bytes(last)),
+    _ => hash,
   }
-  hash
+}
+
+/// 把 `word` 混入 `hash`：128 位乘积的高低两半异或。只取低 64 位时，一块中靠后的字节只影响结果的
+/// 最高几位，末字节不同的名称（`item_10`、`item_11`）在散列表中会挤进同一个桶。
+#[inline]
+#[expect(clippy::cast_possible_truncation, reason = "取乘积的低 64 位")]
+const fn mix(hash: u64, word: u64) -> u64 {
+  // 取值约等于 2^64 / pi。
+  const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+  let product = (hash.rotate_left(5) ^ word) as u128 * SEED as u128;
+  product as u64 ^ (product >> 64) as u64
 }
 
 /// 待查重的一项：名称的散列，以及携带名称的节点（节点编号按源码顺序递增）。
@@ -159,4 +189,45 @@ pub(crate) fn first_duplicate_name<'a>(
     .min_by_key(|id| id.index());
   scratch.truncate(top);
   duplicate
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{name_hash, name_hash_bytes};
+  use std::collections::HashSet;
+
+  // 覆盖各长度分支与 8 字节块的边界：内容相同则散列相同；改动任一字节或长度，散列随之改变。
+  #[test]
+  fn every_byte_and_the_length_affect_the_hash() {
+    for len in 0..=40 {
+      let name = vec![b'a'; len];
+      let hash = name_hash_bytes(&name);
+      assert_eq!(hash, name_hash_bytes(&name.clone()));
+      assert_ne!(hash, name_hash_bytes(&vec![b'a'; len + 1]), "{len}");
+      for at in 0..len {
+        let mut changed = name.clone();
+        changed[at] = b'b';
+        assert_ne!(hash, name_hash_bytes(&changed), "{len} {at}");
+      }
+    }
+  }
+
+  // 名称表先把散列循环左移 26 位，再用低位选桶。编号后缀的名称不能挤进少数几个桶。
+  #[test]
+  fn numbered_names_spread_over_buckets() {
+    for prefix in [
+      "v",
+      "item",
+      "value_",
+      "variable_",
+      "名称",
+      "a_rather_long_prefix_",
+    ] {
+      let buckets: HashSet<u64> = (0..1024)
+        .map(|i| name_hash(&format!("{prefix}{i}")).rotate_left(26) % 2048)
+        .collect();
+      // 随机散列的期望约为 805 个。
+      assert!(buckets.len() > 700, "{prefix}: {}", buckets.len());
+    }
+  }
 }
