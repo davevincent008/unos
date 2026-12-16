@@ -281,6 +281,30 @@ impl<'src> Lexer<'src> {
     }
   }
 
+  /// 换行之后跳过缩进：首字节是空格或 tab 时，按 8 字节跳过与它相同的字节；混用的缩进剩余部分由
+  /// [`Self::next_into`] 的分派循环逐字节处理。
+  ///
+  /// 只在换行之后调用：token 之间多是单个空格，在那里加块判断只会变慢。缩进占 react-dom 开发版
+  /// 源码的 28%、pdf.js 的 16%。
+  #[inline(always)]
+  fn skip_indentation(&mut self) {
+    let bytes = self.source.as_bytes();
+    let mut at = self.cursor;
+    let Some(&fill @ (b' ' | b'\t')) = bytes.get(at) else {
+      return;
+    };
+    let pattern = u64::from(fill) * 0x0101_0101_0101_0101;
+    while let Some(block) = bytes[at..].first_chunk::<8>() {
+      let other = u64::from_le_bytes(*block) ^ pattern;
+      if other != 0 {
+        at += (other.trailing_zeros() / 8) as usize;
+        break;
+      }
+      at += 8;
+    }
+    self.cursor = at;
+  }
+
   /// 跳过单行注释主体，游标停在行终止符（不消费）或源码末尾。
   ///
   /// 行终止符里只有 LS、PS 不是 ASCII，它们的 UTF-8 编码都以 `E2` 开头，所以只需在
@@ -388,11 +412,25 @@ impl<'src> Lexer<'src> {
   /// `#` 之后的 IdentifierName，游标位于 `#` 之后。返回名称是否含转义；`#` 之后不能开始
   /// 标识符时报 `#` 是无效字符。
   ///
-  /// 私有名称很少见，统一走逐字符的慢路径：若复用 `scan_ascii_identifier`，它多一个调用方后
-  /// 不再内联进 `next_into`，解析 Ir 多出约 4%（Callgrind 实测）。
+  /// ASCII 名称在这里单独扫描：若复用 `scan_ascii_identifier`，它多一个调用方后不再内联进
+  /// `next_into`，解析 Ir 多出约 4%（Callgrind 实测）。
   #[inline(never)]
   fn scan_private_name(&mut self, start: usize) -> Result<bool, ParseError> {
     let name_start = start + 1;
+    let bytes = self.source.as_bytes();
+    if let Some(ascii_id_start!()) = bytes.get(name_start) {
+      let mut end = name_start + 1;
+      while let Some(&byte) = bytes.get(end)
+        && BYTE_CLASS[usize::from(byte)] & ID_PART != 0
+      {
+        end += 1;
+      }
+      // 停在非 ASCII 字节或转义上时，从头走慢路径
+      if !matches!(bytes.get(end), Some(b'\\' | 0x80..)) {
+        self.cursor = end;
+        return Ok(false);
+      }
+    }
     let starts_name = match self.peek() {
       Some('\\') => true,
       Some(ch) => is_identifier_start(ch),
@@ -470,6 +508,23 @@ impl<'src> Lexer<'src> {
   /// 调用时游标已越过首字节 `first`：一位十进制数字，或后接十进制数字的 `.`。只在 ASCII
   /// 字节上循环；字面量之后的字符才可能落入 UTF-8 解码（检查是否紧跟 IdentifierStart）。
   fn scan_number(&mut self, first: u8) -> Result<(TokenKind, bool), ParseError> {
+    // 绝大多数数字是普通整数：后面不是小数点、`\`、非 ASCII 字节或 [`ID_PART`]（含 `_`、`e`、`x`、
+    // `n` 与 `0` 之后的数字）时到此结束。否则游标停在首段数字之后，由下面的完整流程继续。
+    if first != b'.' {
+      let bytes = self.source.as_bytes();
+      if first != b'0' {
+        while bytes.get(self.cursor).is_some_and(u8::is_ascii_digit) {
+          self.cursor += 1;
+        }
+      }
+      let continues = bytes.get(self.cursor).is_some_and(|&byte| {
+        byte >= 0x80 || matches!(byte, b'.' | b'\\') || BYTE_CLASS[usize::from(byte)] & ID_PART != 0
+      });
+      if !continues {
+        return Ok((TokenKind::Number, false));
+      }
+    }
+
     let mut has_separator = false;
     // 能否接 BigIntLiteralSuffix：只有非遗留形式的整数可以，`1.5n`、`1e3n`、`01n` 是语法错误
     let mut allows_bigint = true;
@@ -844,6 +899,7 @@ impl<'src> Lexer<'src> {
         b' ' | b'\t' | 0x0B | 0x0C => continue,
         b'\n' | b'\r' => {
           line_break_before = true;
+          self.skip_indentation();
           continue;
         }
         b'#' if start == 0 && self.take_ascii(b'!') => {

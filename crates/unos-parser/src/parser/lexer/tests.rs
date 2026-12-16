@@ -1111,3 +1111,62 @@ fn block_comments_end_at_every_offset_after_a_line_break() {
     }
   }
 }
+
+/// 缩进按 8 字节块跳过（`Lexer::skip_indentation`）：长度跨越块边界、空格与 tab 混用、换行形式
+/// 不同、离源码末尾不足一块时，token 的位置都不变。
+#[test]
+fn indentation_is_skipped_at_every_length() {
+  for newline in ["\n", "\r", "\r\n", "\n\n"] {
+    for len in 0..=20 {
+      let (spaces, tabs) = (" ".repeat(len), "\t".repeat(len));
+      for indent in [
+        spaces.clone(),
+        tabs.clone(),
+        format!("{spaces}\t"),
+        format!("{tabs} "),
+        format!("{spaces}\u{a0}"),
+      ] {
+        for tail in ["", " + abcdefgh"] {
+          let source = format!("{newline}{indent}b{tail}");
+          let start = newline.len() + indent.len();
+          let token = Lexer::new(&source).next().unwrap();
+          assert_eq!(
+            (token.kind, token.span, token.line_break_before),
+            (TokenKind::Ident, Span::new(start, start + 1), true),
+            "{source:?}"
+          );
+        }
+        let source = format!("{newline}{indent}");
+        let token = Lexer::new(&source).next().unwrap();
+        assert_eq!(
+          (token.kind, token.span),
+          (TokenKind::Eof, Span::new(source.len(), source.len())),
+          "{source:?}"
+        );
+      }
+    }
+  }
+}
+
+/// 私有名称的 ASCII 快路径在非 ASCII 字符和转义处改走慢路径（ES2026 §12.7 PrivateIdentifier）。
+#[test]
+fn private_names_leave_the_ascii_path_at_unicode_and_escapes() {
+  for (name, escaped) in [
+    ("#a", false),
+    ("#$_aZ09", false),
+    ("#ab变量", false),
+    ("#变量ab", false),
+    ("#ab\\u0063d", true),
+    ("#\\u0061bc", true),
+  ] {
+    for tail in ["", ".x", " in y", "\u{a0}"] {
+      let source = format!("{name}{tail}");
+      let token = Lexer::new(&source).next().unwrap();
+      assert_eq!(
+        (token.kind, token.span, token.contains_escape),
+        (TokenKind::PrivateName, Span::new(0, name.len()), escaped),
+        "{source:?}"
+      );
+    }
+  }
+}

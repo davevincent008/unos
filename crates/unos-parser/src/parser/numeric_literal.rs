@@ -8,6 +8,9 @@
 /// 十进制含分隔符时，去掉 `_` 后写入复用的 `scratch` 再解析，不产生按 token 的分配。
 pub(super) fn numeric_value(text: &str, has_separator: bool, scratch: &mut String) -> f64 {
   let bytes = text.as_bytes();
+  if let Some(value) = short_integer_value(bytes) {
+    return value;
+  }
   if let [b'0', prefix, digits @ ..] = bytes {
     let bits = match prefix {
       b'x' | b'X' => Some(4),
@@ -39,6 +42,26 @@ pub(super) fn numeric_value(text: &str, has_separator: bool, scratch: &mut Strin
   decimal
     .parse::<f64>()
     .expect("the lexer validated the decimal literal")
+}
+
+/// 不超过 15 位、不以多余的 `0` 开头的十进制整数；其他形式返回 `None`。
+///
+/// 10^15 小于 2^53，`u64` 累加与转换都没有舍入。真实代码中九成以上的数字属于这一类，
+/// 不必经过 `f64::from_str`。
+#[inline]
+fn short_integer_value(bytes: &[u8]) -> Option<f64> {
+  if bytes.len() > 15 || (bytes[0] == b'0' && bytes.len() > 1) {
+    return None;
+  }
+  let mut value: u64 = 0;
+  for &byte in bytes {
+    let digit = byte.wrapping_sub(b'0');
+    if digit > 9 {
+      return None;
+    }
+    value = value * 10 + u64::from(digit);
+  }
+  Some(value as f64)
 }
 
 /// 十六、八、二进制整数的值，`bits` 是每位数字的二进制位数；跳过分隔符。
@@ -148,6 +171,27 @@ mod tests {
       ("08.1_2", 8.12),
     ] {
       assert_eq!(value(text), expected, "{text}");
+    }
+  }
+
+  #[test]
+  fn decimal_integers_agree_with_from_str_around_the_short_path_limit() {
+    // 15 位以内直接累加，更长的整数、小数与指数形式交给 `f64::from_str`，两边取值必须一致。
+    for text in [
+      "0",
+      "7",
+      "10",
+      "4294967296",
+      "999999999999999",
+      "9007199254740993",
+      "99999999999999999999",
+      "1.",
+      ".5",
+      "1e3",
+      "0.1",
+    ] {
+      let expected: f64 = text.parse().unwrap();
+      assert_eq!(value(text).to_bits(), expected.to_bits(), "{text}");
     }
   }
 

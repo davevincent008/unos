@@ -765,6 +765,17 @@ pub struct Ast<'src, 'arena> {
   root: Option<NodeId>,
 }
 
+/// 源码是否像压缩过的代码：正中间的 1 KB 里没有换行，空格不到 1/16。取中间是为了避开文件头的
+/// 许可注释；看空格是为了排除写在一行里的普通代码。
+///
+/// 只影响 [`Ast::new`] 的预留容量，误判不影响结果。
+fn is_probably_minified(source: &[u8]) -> bool {
+  let middle = source.len() / 2;
+  source.get(middle..middle + 1024).is_some_and(|sample| {
+    !sample.contains(&b'\n') && sample.iter().filter(|&&byte| byte == b' ').count() < 64
+  })
+}
+
 impl<'src, 'arena> Ast<'src, 'arena> {
   /// 按源码长度预留节点和子节点列表的容量。
   ///
@@ -776,13 +787,22 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   /// （`var a = b + c * d;` × 20 000）、从 16.8 MB 降到 9.0 MB 和 8.8 MB（转义名称、接口），
   /// 解析耗时变化在 ±1% 的运行波动内。代价是注释多、节点稀疏的源码会多占内存：预留量约为每字节
   /// 源码 8.25 字节（节点数据 24 字节加 Span 8 字节，按每 4 字节一个节点计；再加子节点编号）。
+  ///
+  /// 真实代码每字节约 0.09～0.16 个节点，压缩代码 `d3.min.js` 是 0.39，按上面的估算必定扩容一次。
+  /// 因此像压缩代码的源码每 16 字节预留 7 个节点、2 个子节点编号：`d3-min-js` 的 arena 由 11.8 MB
+  /// 降到 8.8 MB，解析的末级缓存未命中 −43%。
   pub(crate) fn new(source: &'src str, arena: &'arena Bump) -> Self {
-    let nodes = source.len() / 4;
+    let minified = is_probably_minified(source.as_bytes());
+    let (nodes, extras) = if minified {
+      (source.len() / 16 * 7, source.len() / 8)
+    } else {
+      (source.len() / 4, source.len() / 16)
+    };
     Self {
       source,
       node_data: ArenaVec::with_capacity_in(nodes, arena),
       node_spans: ArenaVec::with_capacity_in(nodes, arena),
-      extras: ArenaVec::with_capacity_in(source.len() / 16, arena),
+      extras: ArenaVec::with_capacity_in(extras, arena),
       string_pool: ArenaString::new_in(arena),
       wtf8_pool: ArenaVec::new_in(arena),
       root: None,
