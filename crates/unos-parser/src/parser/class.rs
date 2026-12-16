@@ -89,7 +89,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         } else {
           None
         };
-        if parser.is_ts() && parser.at_unescaped_word("implements") {
+        if parser.is_ts() && parser.at_contextual(Contextual::Implements) {
           return Err(parser.unsupported(UnsupportedSyntax::Implements));
         }
         let body = parser.class_body(super_class.is_some())?;
@@ -120,7 +120,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   fn class_name(&mut self, form: ClassForm) -> Result<Option<NodeId>, ParseError> {
     let kind = self.state.current_token.kind;
     if self.is_ts()
-      && self.at_unescaped_word("implements")
+      && self.at_contextual(Contextual::Implements)
       && is_name_token(self.peek_token()?.kind)
     {
       return Err(self.unsupported(UnsupportedSyntax::Implements));
@@ -178,7 +178,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.reject_member_modifier()?;
     }
     let mut element_flags = ClassElementFlags::NONE;
-    if self.at_unescaped_word("static") {
+    if self.at_contextual(Contextual::Static) {
       let next = self.peek_token()?;
       if next.kind == TokenKind::LBrace {
         return self.class_static_block(start);
@@ -447,9 +447,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     result
   }
 
-  /// 当前 token 是否为不含转义、拼写为 `word` 的标识符。`static`、`implements` 等只在类体中
-  /// 按位置识别的词不放进 lexer 的上下文关键字表：词表每多一项，`Lexer::next_into` 的分类
-  /// `match` 就要多做比较（Callgrind 实测 4 个词使解析 Ir +7.3M），而这里只在类体中比较原文。
+  /// 当前 token 是否为不含转义、拼写为 `word` 的标识符。`declare`、`accessor` 等少见位置
+  /// 才识别的词不放进 lexer 的上下文关键字表：词表每多一项，`Lexer::next_into` 的分类
+  /// `match` 就要多做比较（Callgrind 实测 4 个词使解析 Ir +7.3M），而这里只在这些位置比较原文。
   pub(super) fn at_unescaped_word(&self, word: &str) -> bool {
     let token = self.state.current_token;
     token.kind == TokenKind::Ident

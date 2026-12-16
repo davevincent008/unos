@@ -138,14 +138,18 @@ reserved_words! {
     b"with" => With,
     b"yield" => Yield,
   }
-  // 只放 parser 实际按位置识别的词；新增时在这里加一行，再在使用处匹配 `Contextual`。
+  // 只放 parser 实际按位置识别的词，以及 `validate_strict_name` 限制的全部词（后者使不在表中的
+  // 名称不必校验）；新增时在这里加一行，再在使用处匹配 `Contextual`。
   contextual {
     b"abstract" => Abstract,
+    b"arguments" => Arguments,
     b"as" => As,
     b"asserts" => Asserts,
     b"async" => Async,
     b"boolean" => Boolean,
+    b"eval" => Eval,
     b"get" => Get,
+    b"implements" => Implements,
     b"infer" => Infer,
     b"interface" => Interface,
     b"keyof" => Keyof,
@@ -153,12 +157,14 @@ reserved_words! {
     b"number" => Number,
     b"of" => Of,
     b"override" => Override,
+    b"package" => Package,
     b"private" => Private,
     b"protected" => Protected,
     b"public" => Public,
     b"readonly" => Readonly,
     b"satisfies" => Satisfies,
     b"set" => Set,
+    b"static" => Static,
     b"string" => String,
     b"unique" => Unique,
     b"using" => Using,
@@ -382,30 +388,6 @@ pub(super) fn validate_name(
   Ok(())
 }
 
-/// 校验 lexer 产出的、不含转义的 `Ident` token 的原文，结果与 [`validate_name`] 相同。
-///
-/// lexer 已对这类名称查过关键字表（见 `Lexer::scan_ascii_identifier`）：kind 为 `Ident` 说明原文不是
-/// ReservedWord，`await`、`yield` 也各有自己的 kind，所以这里不再查表。剩下的只有严格模式的限制；
-/// 非严格代码中任何这类名称都合法，直接返回。含转义的名称、关键字 token 和从 AST 节点取回的
-/// 名称仍走 [`validate_name`]。
-///
-/// `name` 只在严格模式下才取：非严格代码的热路径连原文切片都不需要。
-///
-/// 作引用的 `arguments` 总是报错，由调用方在出错路径上用 [`arguments_allowed`] 放行。这里不读
-/// [`Context::NO_ARGUMENTS`]：多读一次上下文会让编译器在 `role` 的早退判断之前合并两个条件，
-/// 每个名称多出约 3 条指令（Callgrind 实测解析 Ir +0.4%）。
-#[inline]
-pub(super) fn validate_unescaped_ident<'a>(
-  name: impl FnOnce() -> &'a str,
-  role: NameRole,
-  context: Context,
-) -> Result<(), ParseErrorKind> {
-  if role == NameRole::IdentifierName || !context.contains(Context::STRICT) {
-    return Ok(());
-  }
-  validate_strict_name(name(), role)
-}
-
 /// 按严格规则重新校验已在非严格规则下通过 [`validate_name`] 的绑定名：只需补上严格模式才有的限制，
 /// 即 `yield`（§13.1.1）与 [`validate_strict_name`] 的各项。用于严格模式指令对函数名与参数的追溯校验。
 pub(super) fn validate_strict_binding(name: &str) -> Result<(), ParseErrorKind> {
@@ -419,12 +401,10 @@ pub(super) fn validate_strict_binding(name: &str) -> Result<(), ParseErrorKind> 
 ///
 /// 作 IdentifierReference 的 `arguments` 总是先报 [`ParseErrorKind::ArgumentsInClassInitializer`]，
 /// 再由 [`arguments_allowed`] 在出错路径上按上下文放行：class 字段初始值与 static 块（ES2026
-/// §15.7.1 ContainsArguments，class 代码总是严格）之外它是合法的引用。不把 `Context` 传进来，
-/// 原因见 [`validate_unescaped_ident`]。
+/// §15.7.1 ContainsArguments，class 代码总是严格）之外它是合法的引用。
 ///
-/// [`validate_strict_binding`] 加了一个冷调用方后，`validate_unescaped_ident` 不再内联它，
-/// 解析 Ir 多出约 1.3M，因此强制内联。
-#[inline(always)]
+/// 这里列出的词都必须在 `reserved_words!` 的 `contextual` 一节中：`Parser::identifier` 不校验
+/// lexer 没有分类的名称。
 fn validate_strict_name(name: &str, role: NameRole) -> Result<(), ParseErrorKind> {
   match name {
     "implements" | "interface" | "let" | "package" | "private" | "protected" | "public"

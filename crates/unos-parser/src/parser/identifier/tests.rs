@@ -132,15 +132,16 @@ fn only_identifiers_and_keywords_are_name_tokens() {
   }
 }
 
-/// `validate_unescaped_ident` 省去关键字查表，对 lexer 会产出 `Ident` 的名称（不在关键字表中）
-/// 必须与 `validate_name` 给出完全相同的结果。
+/// `Parser::identifier` 不校验 lexer 没有分类的 `Ident`：它们在任何上下文、任何用途下都必须合法，
+/// 有限制的名称都必须带分类。
 #[test]
-fn unescaped_ident_validation_matches_validate_name() {
+fn only_classified_names_have_restrictions() {
   let sloppy = Context::default();
   let contexts = [
     sloppy,
     sloppy.with(Context::STRICT),
     Context::STRICT.with(Context::AWAIT).with(Context::MODULE),
+    Context::STRICT.with(Context::NO_ARGUMENTS),
     sloppy.with(Context::AWAIT),
     sloppy.with(Context::YIELD),
     sloppy.with(Context::STRICT).with(Context::YIELD),
@@ -151,8 +152,14 @@ fn unescaped_ident_validation_matches_validate_name() {
     NameRole::TypeBinding,
     NameRole::Reference,
   ];
-  let names = [
-    "a",
+  let restricted = |name: &str| {
+    contexts.iter().any(|&context| {
+      roles
+        .iter()
+        .any(|&role| validate_name(name, role, context).is_err())
+    })
+  };
+  for name in [
     "implements",
     "interface",
     "let",
@@ -163,33 +170,18 @@ fn unescaped_ident_validation_matches_validate_name() {
     "static",
     "eval",
     "arguments",
-    "as",
-    "async",
-    "of",
-    "get",
-    "set",
-    "type",
-    "awaitx",
-    "yields",
-    "lets",
-    "evals",
-  ];
-  for name in names {
+  ] {
+    assert!(restricted(name), "{name}");
+    let (kind, contextual) = classify_word(name.as_bytes());
+    assert_eq!(kind, TokenKind::Ident, "{name}");
+    assert_ne!(contextual, Contextual::None, "{name}");
+  }
+  for name in ["a", "type", "awaitx", "yields", "lets", "evals", "statics"] {
+    assert!(!restricted(name), "{name}");
     assert_eq!(
-      keyword_kind(name.as_bytes()),
-      None,
-      "{name} is a keyword token"
+      classify_word(name.as_bytes()),
+      (TokenKind::Ident, Contextual::None),
+      "{name}"
     );
-    for context in contexts {
-      for role in roles {
-        // `arguments` 引用的放行由调用方在出错路径上做（见 `validate_unescaped_ident`）。
-        assert_eq!(
-          validate_unescaped_ident(|| name, role, context)
-            .or_else(|kind| super::arguments_allowed(kind, context)),
-          validate_name(name, role, context),
-          "{name} {role:?} {context:?}"
-        );
-      }
-    }
   }
 }

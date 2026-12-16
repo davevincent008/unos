@@ -24,11 +24,8 @@ use bumpalo::Bump;
 pub use error::{ParseError, UnsupportedSyntax};
 pub use error_kind::{ContextualKeyword, ParseErrorKind};
 use function::FunctionHead;
-use identifier::{
-  Contextual, NameRole, arguments_allowed, decode_identifier_into, is_name_token, validate_name,
-  validate_unescaped_ident,
-};
-use lexer::{Lexer, Rescan, Token};
+use identifier::{Contextual, NameRole, decode_identifier_into, is_name_token, validate_name};
+use lexer::{LexError, Lexer, Rescan, Token};
 use names::NameKey;
 use pattern::CoverError;
 pub use regexp::RegExpError;
@@ -512,7 +509,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   }
 
   /// 前进到下一个词法token
-  fn advance(&mut self) -> Result<(), ParseError> {
+  fn advance(&mut self) -> Result<(), LexError> {
     self.state.prev_token_end = self.state.current_token.span.end;
     self.lexer.next_into(&mut self.state.current_token)
   }
@@ -626,9 +623,44 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   }
 
   /// 识别标识符
+  ///
+  /// 热路径只看 lexer 给出的分类：不含转义、也不在 [`Contextual`] 词表中的 `Ident` 在任何上下文中
+  /// 都是合法名称，其余交给 [`Self::unusual_name`]。严格代码因此不必为每个名称重新切出原文，再与
+  /// 严格模式的保留词逐个比较。
   fn identifier(&mut self, role: NameRole) -> Result<NodeId, ParseError> {
     let token = self.state.current_token;
+    let text = if token.kind == TokenKind::Ident
+      && !token.contains_escape
+      && token.contextual == Contextual::None
+    {
+      TextRef::Source(token.span)
+    } else {
+      self.unusual_name(role)?
+    };
+    self.advance()?;
+    Ok(self.ast.add_node(NodeData::Identifier { text }, token.span))
+  }
 
+  /// `.` 之后的属性名。`token` 是当前 token，调用方已确认它是名称 token；任何 IdentifierName 都
+  /// 合法，不需要校验，只有含转义与拼写为 `await` 的名称要走慢路径。
+  #[cfg_attr(not(debug_assertions), inline(always))]
+  fn property_name(&mut self, token: Token) -> Result<NodeId, ParseError> {
+    let text = if token.contains_escape || token.kind == TokenKind::Await {
+      self.unusual_name(NameRole::IdentifierName)?
+    } else {
+      TextRef::Source(token.span)
+    };
+    self.advance()?;
+    Ok(self.ast.add_node(NodeData::Identifier { text }, token.span))
+  }
+
+  /// 校验当前 token 能否作 `role` 的名称，返回名称的文本；不消费 token。
+  ///
+  /// 不含转义的名称直接引用源码；含转义的名称先解码进字符串池，再按解码值校验。校验失败时整次
+  /// 解析中止，池里多出的文本不会被使用。
+  #[inline(never)]
+  fn unusual_name(&mut self, role: NameRole) -> Result<TextRef, ParseError> {
+    let token = self.state.current_token;
     if !is_name_token(token.kind) {
       return Err(self.error(ParseErrorKind::UnexpectedToken {
         expected: TokenKind::Ident,
@@ -636,49 +668,23 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
       }));
     }
 
-    // 不含转义的名称直接引用源码；含转义的名称先解码进字符串池，再按解码值校验。
-    // 校验失败时整次解析中止，池里多出的文本不会被使用。lexer 已对不含转义的 `Ident` 查过
-    // 关键字表，校验时不再重查（见 `validate_unescaped_ident`）。
-    //
-    // 作名称的 `await`（含转义写法）若最终位于 async 箭头的参数中就是早期错误，见
-    // `record_await`。记录放在转义与非 `Ident` 两个分支里，不含转义的 `Ident` 不多做比较；
-    // 校验失败时解析中止，多出的记录不会被读取。
-    let (text, checked) = if token.contains_escape {
+    let text = if token.contains_escape {
       let raw = self.ast.source_text(token.span);
-      let text = self
+      self
         .ast
-        .intern_with(|pool| decode_identifier_into(raw, pool));
-      if self.ast.text(text) == "await" {
-        self.record_await(token.span.start);
-      }
-      (
-        text,
-        validate_name(self.ast.text(text), role, self.state.context),
-      )
+        .intern_with(|pool| decode_identifier_into(raw, pool))
     } else {
-      let text = TextRef::Source(token.span);
-      let checked = if token.kind == TokenKind::Ident {
-        let ast = &self.ast;
-        validate_unescaped_ident(|| ast.text(text), role, self.state.context)
-      } else {
-        if token.kind == TokenKind::Await {
-          self.record_await(token.span.start);
-        }
-        validate_name(self.ast.text(text), role, self.state.context)
-      };
-      (text, checked)
+      TextRef::Source(token.span)
     };
-
-    // `arguments` 引用的放行在出错路径上判断，见 `validate_unescaped_ident`。
-    if let Err(kind) = checked {
-      arguments_allowed(kind, self.state.context).map_err(|kind| ParseError {
-        offset: token.span.start,
-        kind,
-      })?;
+    let name = self.ast.text(text);
+    validate_name(name, role, self.state.context).map_err(|kind| ParseError {
+      offset: token.span.start,
+      kind,
+    })?;
+    // 作名称的 `await`（含转义写法）若最终位于 async 箭头的参数中就是早期错误。
+    if name == "await" {
+      self.record_await(token.span.start);
     }
-
-    self.advance()?;
-
-    Ok(self.ast.add_node(NodeData::Identifier { text }, token.span))
+    Ok(text)
   }
 }

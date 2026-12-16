@@ -1090,3 +1090,24 @@ fn common_tokens_and_source_characters() {
     ]
   );
 }
+
+// 换行之后按 16 字节块找 `*`：让 `*/`、单独的 `*` 与源码末尾落在块内的每个位置和块边界两侧。
+#[test]
+fn block_comments_end_at_every_offset_after_a_line_break() {
+  for length in 0..=40 {
+    let padding = "é".repeat(length / 2) + &"-".repeat(length % 2);
+    for star in ["", "*", "* / **"] {
+      let comment = format!("/*\n{padding}{star}{padding}*/");
+      let source = format!("{comment}a");
+      let token = Lexer::new(&source).next().unwrap();
+      assert_eq!(token.kind, TokenKind::Ident, "{source:?}");
+      assert_eq!(token.span.start as usize, comment.len(), "{source:?}");
+      assert!(token.line_break_before, "{source:?}");
+
+      let unterminated = &comment[..comment.len() - 1];
+      let error = Lexer::new(unterminated).next().unwrap_err();
+      assert_eq!(error.kind, ParseErrorKind::UnterminatedBlockComment);
+      assert_eq!(error.offset, 0);
+    }
+  }
+}

@@ -36,6 +36,7 @@ fn run<const CHECK: bool>(source: &str, options: ParseOptions, mode: Speculation
   parser.hooks.speculation = mode;
   let result = parser
     .advance()
+    .map_err(ParseError::from)
     .and_then(|()| parser.program())
     .map(|()| format!("{:?}", parser.ast));
   let (attempts, refused) = (parser.hooks.attempts, parser.hooks.refused);

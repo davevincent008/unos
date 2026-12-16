@@ -32,6 +32,92 @@ const ASSIGNMENT_BINDING_POWER: u8 = 2;
 const SEQUENCE_ITEM_BINDING_POWER: u8 = 1;
 const PREFIX_BINDING_POWER: u8 = 40;
 
+/// `kind` 对应的二元运算符与左、右结合力。
+///
+/// 优先级见 ES2026 §13.6–§13.13 和 TypeScript main `tsc/internal/ast/precedence.go` 的
+/// `GetBinaryOperatorPrecedence`。1、2 留给逗号。
+///
+/// `>=`、`>>`、`>>>` 只有在 [`Parser::binary_expression_rest`] 重新扫描 `>` 之后才会出现。
+#[inline(always)]
+const fn infix_binding_power(kind: TokenKind) -> Option<(BinaryOp, u8, u8)> {
+  Some(match kind {
+    // `??` 的右操作数按 tsc 解析到 `&&` 层，混用由 check_nullish_mixing 拒绝
+    TokenKind::PipePipe => (BinaryOp::LogicalOr, 3, 4),
+    TokenKind::QuestionQuestion => (BinaryOp::NullishCoalesce, 3, 4),
+    TokenKind::AmpersandAmpersand => (BinaryOp::LogicalAnd, 5, 6),
+    TokenKind::Pipe => (BinaryOp::BitwiseOr, 7, 8),
+    TokenKind::Caret => (BinaryOp::BitwiseXor, 9, 10),
+    TokenKind::Ampersand => (BinaryOp::BitwiseAnd, 11, 12),
+    TokenKind::EqualEqual => (BinaryOp::Equal, 13, 14),
+    TokenKind::BangEqual => (BinaryOp::NotEqual, 13, 14),
+    TokenKind::EqualEqualEqual => (BinaryOp::StrictEqual, 13, 14),
+    TokenKind::BangEqualEqual => (BinaryOp::StrictNotEqual, 13, 14),
+    TokenKind::In => (BinaryOp::In, 15, 16),
+    TokenKind::Instanceof => (BinaryOp::Instanceof, 15, 16),
+    // ES2026 §13.10 RelationalExpression 与 §13.9 ShiftExpression
+    TokenKind::Less => (BinaryOp::LessThan, 15, 16),
+    TokenKind::Greater => (BinaryOp::GreaterThan, 15, 16),
+    TokenKind::LessEqual => (BinaryOp::LessThanEqual, 15, 16),
+    TokenKind::GreaterEqual => (BinaryOp::GreaterThanEqual, 15, 16),
+    TokenKind::LessLess => (BinaryOp::LeftShift, 17, 18),
+    TokenKind::GreaterGreater => (BinaryOp::SignedRightShift, 17, 18),
+    TokenKind::GreaterGreaterGreater => (BinaryOp::UnsignedRightShift, 17, 18),
+    TokenKind::Plus => (BinaryOp::Add, 19, 20),
+    TokenKind::Minus => (BinaryOp::Subtract, 19, 20),
+    TokenKind::Star => (BinaryOp::Multiply, 21, 22),
+    TokenKind::Slash => (BinaryOp::Divide, 21, 22),
+    TokenKind::Percent => (BinaryOp::Remainder, 21, 22),
+    TokenKind::StarStar => (BinaryOp::Exponentiate, 23, 23),
+    _ => return None,
+  })
+}
+
+/// 赋值运算符对应的 [`AssignmentOp`]（ES2026 §13.15 AssignmentOperator 与 `&&=`、`||=`、`??=`）。
+#[inline(always)]
+const fn assignment_operator(kind: TokenKind) -> Option<AssignmentOp> {
+  Some(match kind {
+    TokenKind::Equal => AssignmentOp::Assign,
+    TokenKind::PlusEqual => AssignmentOp::Add,
+    TokenKind::MinusEqual => AssignmentOp::Subtract,
+    TokenKind::StarEqual => AssignmentOp::Multiply,
+    TokenKind::SlashEqual => AssignmentOp::Divide,
+    TokenKind::PercentEqual => AssignmentOp::Remainder,
+    TokenKind::StarStarEqual => AssignmentOp::Exponentiate,
+    TokenKind::AmpersandEqual => AssignmentOp::BitwiseAnd,
+    TokenKind::PipeEqual => AssignmentOp::BitwiseOr,
+    TokenKind::CaretEqual => AssignmentOp::BitwiseXor,
+    TokenKind::AmpersandAmpersandEqual => AssignmentOp::LogicalAnd,
+    TokenKind::PipePipeEqual => AssignmentOp::LogicalOr,
+    TokenKind::QuestionQuestionEqual => AssignmentOp::NullishCoalesce,
+    TokenKind::LessLessEqual => AssignmentOp::LeftShift,
+    TokenKind::GreaterGreaterEqual => AssignmentOp::SignedRightShift,
+    TokenKind::GreaterGreaterGreaterEqual => AssignmentOp::UnsignedRightShift,
+    _ => return None,
+  })
+}
+
+/// 操作数之后的 token 能否延续表达式：下限小于返回值时才需要进入
+/// [`Parser::binary_expression_rest`]，否则表达式到此结束。0 表示任何下限都不能延续（`)`、`;` 等）。
+///
+/// 只是 [`infix_binding_power`]、[`assignment_operator`] 等规则的快速否定，编译为一次查表；返回值
+/// 大于下限不代表一定延续（如 `[~In]` 中的 `in`）。
+#[inline(always)]
+const fn continues_below(kind: TokenKind) -> u8 {
+  match kind {
+    TokenKind::Comma => 1,
+    TokenKind::Question | TokenKind::Arrow => ASSIGNMENT_BINDING_POWER + 1,
+    // 可能重新扫描为 `>>`、`>>>`，它们的优先级比 `>` 高；也可能是 `>>=`，交给后面判断。
+    TokenKind::Greater => continues_below(TokenKind::GreaterGreater),
+    // TypeScript 的 `as`、`satisfies` 在任何下限都要报尚未支持。
+    TokenKind::Ident => u8::MAX,
+    _ => match infix_binding_power(kind) {
+      Some((_, left_bp, _)) => left_bp + 1,
+      None if assignment_operator(kind).is_some() => ASSIGNMENT_BINDING_POWER + 1,
+      None => 0,
+    },
+  }
+}
+
 mod arrow;
 mod literal;
 mod template;
@@ -108,68 +194,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.expression_bp(ASSIGNMENT_BINDING_POWER, ExpressionFlags::NONE)
   }
 
-  /// 静态函数，没有动态注册或堆分配
-  ///
-  /// 优先级见 ES2026 §13.6–§13.13 和 TypeScript main `tsc/internal/ast/precedence.go` 的
-  /// `GetBinaryOperatorPrecedence`。1、2 留给逗号。
-  ///
-  /// `>=`、`>>`、`>>>` 只有在 [`Self::binary_expression`] 重新扫描 `>` 之后才会出现。
-  fn infix_binding_power(kind: TokenKind) -> Option<(BinaryOp, u8, u8)> {
-    Some(match kind {
-      // `??` 的右操作数按 tsc 解析到 `&&` 层，混用由 check_nullish_mixing 拒绝
-      TokenKind::PipePipe => (BinaryOp::LogicalOr, 3, 4),
-      TokenKind::QuestionQuestion => (BinaryOp::NullishCoalesce, 3, 4),
-      TokenKind::AmpersandAmpersand => (BinaryOp::LogicalAnd, 5, 6),
-      TokenKind::Pipe => (BinaryOp::BitwiseOr, 7, 8),
-      TokenKind::Caret => (BinaryOp::BitwiseXor, 9, 10),
-      TokenKind::Ampersand => (BinaryOp::BitwiseAnd, 11, 12),
-      TokenKind::EqualEqual => (BinaryOp::Equal, 13, 14),
-      TokenKind::BangEqual => (BinaryOp::NotEqual, 13, 14),
-      TokenKind::EqualEqualEqual => (BinaryOp::StrictEqual, 13, 14),
-      TokenKind::BangEqualEqual => (BinaryOp::StrictNotEqual, 13, 14),
-      TokenKind::In => (BinaryOp::In, 15, 16),
-      TokenKind::Instanceof => (BinaryOp::Instanceof, 15, 16),
-      // ES2026 §13.10 RelationalExpression 与 §13.9 ShiftExpression
-      TokenKind::Less => (BinaryOp::LessThan, 15, 16),
-      TokenKind::Greater => (BinaryOp::GreaterThan, 15, 16),
-      TokenKind::LessEqual => (BinaryOp::LessThanEqual, 15, 16),
-      TokenKind::GreaterEqual => (BinaryOp::GreaterThanEqual, 15, 16),
-      TokenKind::LessLess => (BinaryOp::LeftShift, 17, 18),
-      TokenKind::GreaterGreater => (BinaryOp::SignedRightShift, 17, 18),
-      TokenKind::GreaterGreaterGreater => (BinaryOp::UnsignedRightShift, 17, 18),
-      TokenKind::Plus => (BinaryOp::Add, 19, 20),
-      TokenKind::Minus => (BinaryOp::Subtract, 19, 20),
-      TokenKind::Star => (BinaryOp::Multiply, 21, 22),
-      TokenKind::Slash => (BinaryOp::Divide, 21, 22),
-      TokenKind::Percent => (BinaryOp::Remainder, 21, 22),
-      TokenKind::StarStar => (BinaryOp::Exponentiate, 23, 23),
-      _ => return None,
-    })
-  }
-
-  /// 赋值运算符对应的 [`AssignmentOp`]（ES2026 §13.15 AssignmentOperator 与 `&&=`、`||=`、`??=`）。
-  fn assignment_operator(kind: TokenKind) -> Option<AssignmentOp> {
-    Some(match kind {
-      TokenKind::Equal => AssignmentOp::Assign,
-      TokenKind::PlusEqual => AssignmentOp::Add,
-      TokenKind::MinusEqual => AssignmentOp::Subtract,
-      TokenKind::StarEqual => AssignmentOp::Multiply,
-      TokenKind::SlashEqual => AssignmentOp::Divide,
-      TokenKind::PercentEqual => AssignmentOp::Remainder,
-      TokenKind::StarStarEqual => AssignmentOp::Exponentiate,
-      TokenKind::AmpersandEqual => AssignmentOp::BitwiseAnd,
-      TokenKind::PipeEqual => AssignmentOp::BitwiseOr,
-      TokenKind::CaretEqual => AssignmentOp::BitwiseXor,
-      TokenKind::AmpersandAmpersandEqual => AssignmentOp::LogicalAnd,
-      TokenKind::PipePipeEqual => AssignmentOp::LogicalOr,
-      TokenKind::QuestionQuestionEqual => AssignmentOp::NullishCoalesce,
-      TokenKind::LessLessEqual => AssignmentOp::LeftShift,
-      TokenKind::GreaterGreaterEqual => AssignmentOp::SignedRightShift,
-      TokenKind::GreaterGreaterGreaterEqual => AssignmentOp::UnsignedRightShift,
-      _ => return None,
-    })
-  }
-
   fn expression_bp(&mut self, min_bp: u8, flags: ExpressionFlags) -> Result<NodeId, ParseError> {
     self.with_nesting_depth(|parser| {
       let result = parser.binary_expression(min_bp, flags);
@@ -218,7 +242,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ) -> Result<NodeId, ParseError> {
     // 箭头函数只能出现在 AssignmentExpression 层，见 `arrow` 模块。`prefix` 只有这一个调用点，
     // cover 以外的操作数都从这里进入，热路径的调用层数与没有 cover grammar 时相同。
-    let mut left = 'operand: {
+    let left = 'operand: {
       if min_bp <= ASSIGNMENT_BINDING_POWER {
         match self.cover_operand(flags)? {
           Operand::Complete(expression) => return self.after_arrow(expression, min_bp, flags),
@@ -228,6 +252,23 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       self.prefix(min_bp)?
     };
+    if min_bp >= continues_below(self.state.current_token.kind) {
+      return Ok(left);
+    }
+    self.binary_expression_rest(left, min_bp, flags)
+  }
+
+  /// 操作数 `left` 之后的二元运算链，以及下限允许时的条件、赋值和逗号。
+  ///
+  /// 不内联：多数操作数之后就是 `)`、`,`、`;`，由 [`continues_below`] 判断后直接返回，不必为这里的
+  /// 局部变量保存寄存器。
+  #[inline(never)]
+  fn binary_expression_rest(
+    &mut self,
+    mut left: NodeId,
+    min_bp: u8,
+    flags: ExpressionFlags,
+  ) -> Result<NodeId, ParseError> {
     loop {
       // 运算符位置的 `>` 与紧随的 `>`、`=` 合并（tsc parser.go `parseBinaryExpressionRest` 先调用
       // `reScanGreaterThanToken`）。合并结果也可能是 `>>=`、`>>>=`，由下面的赋值分支处理。
@@ -237,7 +278,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       let kind = self.state.current_token.kind;
       // `[~In]` 中 `in` 不是运算符，二元运算链在它之前结束（见 `Context::DISALLOW_IN`）。
-      let operator = match Self::infix_binding_power(kind) {
+      let operator = match infix_binding_power(kind) {
         Some((BinaryOp::In, ..)) if self.state.context.contains(Context::DISALLOW_IN) => None,
         operator => operator,
       };
@@ -297,6 +338,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           right,
         },
       );
+      if min_bp >= continues_below(self.state.current_token.kind) {
+        break;
+      }
     }
 
     Ok(left)
@@ -313,7 +357,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     flags: ExpressionFlags,
   ) -> Result<NodeId, ParseError> {
     let kind = self.state.current_token.kind;
-    let mut expression = if let Some(operator) = Self::assignment_operator(kind) {
+    let mut expression = if let Some(operator) = assignment_operator(kind) {
       self.assignment(operator, left, flags)?
     } else if kind == TokenKind::Question {
       self.conditional(left, flags)?
@@ -478,7 +522,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Question => false,
       TokenKind::Comma => binary_parent || min_bp < ASSIGNMENT_BINDING_POWER,
       // `a && b ?? c = d` 的左侧不是 LeftHandSideExpression，随后会报语法错误。
-      kind if Self::assignment_operator(kind).is_some() => true,
+      kind if assignment_operator(kind).is_some() => true,
       _ => binary_parent,
     }
   }
@@ -996,7 +1040,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         kind: ParseErrorKind::ExpectedPropertyName,
       });
     }
-    let property = self.identifier(NameRole::IdentifierName)?;
+    let property = self.property_name(token)?;
     Ok(self.finish(
       self.ast.span(object).start,
       NodeData::StaticMemberExpression {

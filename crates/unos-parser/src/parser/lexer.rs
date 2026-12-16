@@ -50,6 +50,29 @@ impl Token {
 // 每个 token 都会按值传递与暂存，保持紧凑的 Copy 布局，不要往 Token 里塞字面量值或堆类型。
 const _: () = assert!(std::mem::size_of::<Token>() <= 16);
 
+/// [`Lexer::next_into`] 的错误：装箱后只占一个指针，`Result<(), LexError>` 经寄存器返回。
+///
+/// rustc 把大于 8 字节的返回值放在内存里，12 字节的 `ParseError` 使每个 token 都要写一次、再读一次
+/// 成功标记。只在出错时分配。
+#[derive(Debug)]
+pub(super) struct LexError(Box<ParseError>);
+
+impl From<ParseError> for LexError {
+  #[cold]
+  #[inline(never)]
+  fn from(error: ParseError) -> Self {
+    Self(Box::new(error))
+  }
+}
+
+impl From<LexError> for ParseError {
+  #[cold]
+  #[inline(never)]
+  fn from(error: LexError) -> Self {
+    *error.0
+  }
+}
+
 #[derive(Clone)]
 pub(super) struct Lexer<'src> {
   /// 源代码字符序列
@@ -147,6 +170,23 @@ enum NonAscii {
 #[inline]
 fn is_ls_or_ps(bytes: &[u8], at: usize) -> bool {
   matches!(bytes.get(at..at + 3), Some([0xE2, 0x80, 0xA8 | 0xA9]))
+}
+
+/// 从 `at` 起整块跳过不含停止字节的 16 字节块，返回第一个可能含停止字节的块的起点；剩余不足一块时
+/// 返回剩余部分的起点。调用方从那里逐字节定位。
+///
+/// `stops` 对整块求或而不提前退出，LLVM 据此用 SSE2、NEON 向量化，不需要 `unsafe`。只适合停止字节
+/// 稀疏、判断只有一次比较的扫描：用于 [`Lexer::skip_line_comment`] 的三个停止字节时，
+/// three-webgl-renderer-mjs 中该函数的 Ir 由 45k 增至 100k。
+#[inline(always)]
+fn skip_blocks(bytes: &[u8], mut at: usize, stops: impl Fn(u8) -> bool) -> usize {
+  while let Some(block) = bytes[at..].first_chunk::<16>() {
+    if block.iter().fold(false, |found, &byte| found | stops(byte)) {
+      break;
+    }
+    at += block.len();
+  }
+  at
 }
 
 impl<'src> Lexer<'src> {
@@ -268,7 +308,7 @@ impl<'src> Lexer<'src> {
 
   /// 从 `/*` 的起点跳过整段注释，返回其中是否有行终止符。
   ///
-  /// 先找行终止符或 `*`；一旦确认有换行，后面只需找 `*/`。
+  /// 先找行终止符或 `*`；一旦确认有换行，后面只需找 `*/`，按 16 字节块跳过。
   ///
   /// 不内联，让 [`Self::next_into`] 的分派循环保持紧凑：本地 `bench_ci` 中改回默认内联策略后，
   /// 解析 Ir 增加 0.34%。
@@ -279,6 +319,9 @@ impl<'src> Lexer<'src> {
     let mut line_break = false;
 
     loop {
+      if line_break {
+        at = skip_blocks(bytes, at, |byte| byte == b'*');
+      }
       let tail = &bytes[at..];
       let next = if line_break {
         tail.iter().position(|&byte| byte == b'*')
@@ -779,7 +822,7 @@ impl<'src> Lexer<'src> {
   ///
   /// 出错时不改动 `*token`。本地 `bench_ci` 中，`Parser::advance` 改用按值返回的
   /// `next` 后解析 Ir 增加约 1.5%，所以热路径保留出参形式。
-  pub(super) fn next_into(&mut self, token: &mut Token) -> Result<(), ParseError> {
+  pub(super) fn next_into(&mut self, token: &mut Token) -> Result<(), LexError> {
     let mut line_break_before = false;
     loop {
       let start = self.cursor;
@@ -994,14 +1037,14 @@ impl<'src> Lexer<'src> {
         }
         _ => {
           let ch = char::from(byte);
-          return Err(ParseError {
+          return Err(LexError::from(ParseError {
             offset: source_offset(start),
             kind: if ch == '@' && self.decorators {
               ParseErrorKind::Unsupported(UnsupportedSyntax::Character(ch))
             } else {
               ParseErrorKind::InvalidCharacter { character: ch }
             },
-          });
+          }));
         }
       };
       *token = Token {

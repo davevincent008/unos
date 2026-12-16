@@ -345,7 +345,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         found: self.state.current_token.kind,
       }));
     }
-    self.advance()
+    Ok(self.advance()?)
   }
 
   /// 顶层语句列表中的 `import`：import 声明，或以 `import(…)`、`import.meta` 开始的表达式语句。

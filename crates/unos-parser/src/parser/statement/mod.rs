@@ -755,7 +755,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   pub(super) fn statement_semicolon(&mut self) -> Result<(), ParseError> {
     let token = self.state.current_token;
     if token.kind == TokenKind::Semi {
-      return self.advance();
+      return Ok(self.advance()?);
     }
     if matches!(token.kind, TokenKind::RBrace | TokenKind::Eof) || token.line_break_before {
       return Ok(());

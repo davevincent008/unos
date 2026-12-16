@@ -96,7 +96,8 @@ pub struct ParseError {
 }
 
 // 每层 `Result<NodeId, ParseError>` 都经由它返回：两者都保持在两个字之内，`Result` 的标签
-// 借用 `ParseErrorKind` 标签的空位，可以经寄存器返回。
+// 借用 `ParseErrorKind` 标签的空位。rustc 只把不超过 8 字节的返回值放进寄存器，所以它仍经内存
+// 返回；每个 token 都要返回一次的 `Lexer::next_into` 因此改用装箱的 `LexError`。
 const _: () = assert!(size_of::<ParseError>() <= 16);
 const _: () = assert!(size_of::<Result<crate::ast::NodeId, ParseError>>() <= 16);
 
