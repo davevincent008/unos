@@ -11,8 +11,8 @@ use crate::ast::source_offset;
 use crate::ast::{FunctionFlags, NodeData, NodeId, NodeRange, VariableKind};
 use crate::parser::identifier::{Contextual, validate_name};
 use crate::parser::{
-  ContextualKeyword, Language, NameRole, ParseError, ParseErrorKind, Parser, SourceType, TokenKind,
-  UnsupportedSyntax,
+  ContextualKeyword, Failed, Language, NameRole, ParseError, ParseErrorKind, Parser, SourceType,
+  TokenKind, UnsupportedSyntax,
 };
 
 /// TypeScript 中 `export` 之后开始 TS 专有声明的上下文关键字（parser.go 的
@@ -35,7 +35,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - `export { … } from …`（可带 WithClause）与 `export { … };`；
   /// - `export` 后接 VariableStatement 或 Declaration；
   /// - `export default` 后接函数声明、class 声明或 AssignmentExpression。
-  pub(super) fn export_declaration(&mut self) -> Result<NodeId, ParseError> {
+  pub(super) fn export_declaration(&mut self) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
     if self.options.language == Language::JavaScript
       && self.options.source_type == SourceType::Script
@@ -66,7 +66,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// `export * from source` 与 `export * as name from source`，当前 token 是 `*`。
-  fn export_all(&mut self, start: u32) -> Result<NodeId, ParseError> {
+  fn export_all(&mut self, start: u32) -> Result<NodeId, Failed> {
     self.advance()?;
     let exported = if self.at_contextual(Contextual::As) {
       self.advance()?;
@@ -89,7 +89,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// `export { ExportsList? ,? }`，后接可选的 `from source with …`，当前 token 是 `{`。
-  fn export_named(&mut self, start: u32) -> Result<NodeId, ParseError> {
+  fn export_named(&mut self, start: u32) -> Result<NodeId, Failed> {
     self.advance()?;
     let top = self.scratch.list.len();
     while self.state.current_token.kind != TokenKind::RBrace {
@@ -125,7 +125,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ExportSpecifier：`ModuleExportName` 或 `ModuleExportName as ModuleExportName`。两侧都按
   /// IdentifierName 解析；本地名是否合法要等看到有没有 `from` 才知道，见
   /// [`Self::check_local_exports`]。
-  fn export_specifier(&mut self) -> Result<NodeId, ParseError> {
+  fn export_specifier(&mut self) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
     if self.is_ts() && self.at_unescaped_word("type") {
       self.reject_ts_type_specifier()?;
@@ -147,7 +147,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - JavaScript：不能是 ReservedWord，也不能是严格模式保留的 `implements`、`interface`、`let`、
   ///   `package`、`private`、`protected`、`public`、`static`；Module 中 `await` 也是保留字。
   ///   tsc 只由 checker 报找不到名称的普通诊断，TypeScript 模式接受。
-  fn check_local_exports(&self, specifiers: NodeRange) -> Result<(), ParseError> {
+  fn check_local_exports(&self, specifiers: NodeRange) -> Result<(), Failed> {
     for &specifier in self.ast.children(specifiers) {
       let NodeData::ExportSpecifier { local, .. } = self.ast.data(specifier) else {
         unreachable!("export lists hold export specifiers")
@@ -163,10 +163,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }
         _ => continue,
       };
-      return Err(ParseError {
+      return Err(self.fail(ParseError {
         offset: source_offset(offset),
         kind,
-      });
+      }));
     }
     Ok(())
   }
@@ -174,7 +174,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `export default …`，当前 token 是 `default`。`function`、`async function`（同一行）与
   /// `class` 开始可以省略名称的声明，其余是以分号结束的 AssignmentExpression（ES2026 §16.2.3 的
   /// 前瞻限制）。
-  fn export_default(&mut self, start: u32) -> Result<NodeId, ParseError> {
+  fn export_default(&mut self, start: u32) -> Result<NodeId, Failed> {
     self.advance()?;
     let token = self.state.current_token;
     let declaration = match token.kind {
@@ -209,7 +209,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// TypeScript：`export default` 之后是 `interface Name` 或 `abstract class`（同一行）。
-  fn at_ts_default_declaration(&self) -> Result<bool, ParseError> {
+  fn at_ts_default_declaration(&self) -> Result<bool, Failed> {
     if self.at_interface_declaration()? {
       return Ok(true);
     }
@@ -222,7 +222,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// `export` 之后的 VariableStatement 或 Declaration（ES2026 §16.2.3），名称按 Module 顶层的
   /// 规则声明：`var` 是 var 名，其余是词法名。TypeScript 中还有接口声明。
-  fn exported_declaration(&mut self) -> Result<NodeId, ParseError> {
+  fn exported_declaration(&mut self) -> Result<NodeId, Failed> {
     let token = self.state.current_token;
     match token.kind {
       TokenKind::Var => self.variable_declaration(VariableKind::Var),
@@ -272,7 +272,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// `export` 之后不能开始导出的 token。
   #[cold]
-  fn unexpected_after_export(&self) -> ParseError {
+  fn unexpected_after_export(&self) -> Failed {
     self.error(ParseErrorKind::UnexpectedToken {
       expected: TokenKind::LBrace,
       found: self.state.current_token.kind,

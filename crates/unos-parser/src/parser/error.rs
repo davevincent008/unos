@@ -95,11 +95,8 @@ pub struct ParseError {
   pub offset: u32,
 }
 
-// 每层 `Result<NodeId, ParseError>` 都经由它返回：两者都保持在两个字之内，`Result` 的标签
-// 借用 `ParseErrorKind` 标签的空位。rustc 只把不超过 8 字节的返回值放进寄存器，所以它仍经内存
-// 返回；每个 token 都要返回一次的 `Lexer::next_into` 因此改用装箱的 `LexError`。
+// 语法函数只返回零大小的标记，见 `parser::failure`；lexer 的子扫描函数、查重与正则校验仍按值返回它。
 const _: () = assert!(size_of::<ParseError>() <= 16);
-const _: () = assert!(size_of::<Result<crate::ast::NodeId, ParseError>>() <= 16);
 
 impl ParseError {
   /// 诊断涉及的名称，按 StringValue 解码（`\u0061` 取回 `a`；私有名称不含 `#`）。

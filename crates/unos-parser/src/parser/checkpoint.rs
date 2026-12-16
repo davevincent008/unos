@@ -13,7 +13,7 @@
 //!   散落在栈外的标量（声明名表的词法计数与 `exports`）随快照一起保存。
 //! - 正则校验与数字解码的缓冲每次使用前清空，不需要保存。
 //!
-//! 失败路径不做堆分配：[`ParseError`] 是 16 字节的 `Copy` 值，丢弃它没有开销。
+//! 失败路径不做堆分配：[`Failed`] 是 16 字节的 `Copy` 值，丢弃它没有开销。
 //!
 //! 第一个调用方是 TypeScript 的泛型箭头；在那之前只有测试使用，非测试构建中按死代码豁免。
 #![cfg_attr(
@@ -23,7 +23,7 @@
 
 use super::private_names::PrivateScope;
 use super::scope::DeclarationsMark;
-use super::{ParseError, Parser, State};
+use super::{Failed, Parser, State};
 use crate::ast::AstMark;
 
 /// 嵌套试探的层数上限。达到上限后 [`Parser::try_parse`] 不再试探、直接返回 `None`，由调用方
@@ -83,7 +83,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 试探范围由调用方限定（例如只到泛型箭头的 `=>`），不要用它包住整条语句或函数体。
   pub(super) fn try_parse<T>(
     &mut self,
-    parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    parse: impl FnOnce(&mut Self) -> Result<T, Failed>,
   ) -> Option<T> {
     if self.state.speculation_depth >= MAX_SPECULATION_DEPTH {
       #[cfg(test)]
@@ -141,7 +141,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   pub(super) fn speculative_statement_list_item(
     &mut self,
     body_kind: super::statement::BodyKind,
-  ) -> Result<crate::ast::NodeId, ParseError> {
+  ) -> Result<crate::ast::NodeId, Failed> {
     match self.hooks.speculation {
       Speculation::Off => {}
       Speculation::Discard => {

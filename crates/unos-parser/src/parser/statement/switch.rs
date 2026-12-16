@@ -1,6 +1,6 @@
 use super::BodyKind;
 use crate::ast::{NodeData, NodeId, NodeRange};
-use crate::parser::{Context, ParseError, ParseErrorKind, Parser, TokenKind};
+use crate::parser::{Context, Failed, ParseErrorKind, Parser, TokenKind};
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ES2026 §14.12 SwitchStatement：`switch ( Expression ) CaseBlock`，CaseBlock 为
@@ -17,7 +17,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// CaseBlock 中不以 `case`、`default` 开头的 token 报 `UnexpectedToken { expected: Case }`
   /// （tsc `parseList(PCSwitchClauses, …)` 的 TS1130）。TypeScript main
   /// `tsc/internal/parser/parser.go` 的 `parseSwitchStatement`、`parseCaseBlock`。
-  pub(super) fn switch_statement(&mut self) -> Result<NodeId, ParseError> {
+  pub(super) fn switch_statement(&mut self) -> Result<NodeId, Failed> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::Switch)?.start;
       let discriminant = parser.parenthesized_condition()?;
@@ -36,7 +36,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// CaseBlock 中 `{` 与 `}` 之间的子句，不消费 `}`。
-  fn case_block(&mut self) -> Result<NodeRange, ParseError> {
+  fn case_block(&mut self) -> Result<NodeRange, Failed> {
     let top = self.scratch.list.len();
     let scope = self.enter_scope();
     let mut has_default = false;
@@ -81,7 +81,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   #[cold]
-  fn duplicate_default_clause(&self) -> ParseError {
+  fn duplicate_default_clause(&self) -> Failed {
     self.error(ParseErrorKind::DuplicateDefaultClause)
   }
 }

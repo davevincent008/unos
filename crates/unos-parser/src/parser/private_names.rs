@@ -16,7 +16,7 @@
 
 use super::names::{NameKey, Named, contains_name, name_groups, name_hash, sort_by_name};
 use super::{
-  ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, decode_identifier_into,
+  Failed, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, decode_identifier_into,
 };
 use crate::ast::{NodeData, NodeId, Span, TextRef};
 
@@ -101,7 +101,7 @@ pub(super) enum PrivateUse {
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 当前 token 是私有名称，读成 PrivateIdentifier 节点。名称不含 `#`，含转义时解码进字符串池；
   /// IdentifierName 可以是保留字（`#if`）。
-  pub(super) fn private_identifier(&mut self) -> Result<NodeId, ParseError> {
+  pub(super) fn private_identifier(&mut self) -> Result<NodeId, Failed> {
     let token = self.state.current_token;
     debug_assert_eq!(token.kind, TokenKind::PrivateName);
     let name = Span {
@@ -154,7 +154,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     name: NodeId,
     kind: PrivateKind,
     is_static: bool,
-  ) -> Result<(), ParseError> {
+  ) -> Result<(), Failed> {
     if self.private_name(name) == "constructor" {
       return Err(self.error_at(name, ParseErrorKind::PrivateConstructorName));
     }
@@ -183,13 +183,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     &mut self,
     name: NodeId,
     usage: PrivateUse,
-  ) -> Result<(), ParseError> {
+  ) -> Result<(), Failed> {
     if self.state.class_depth == 0 {
       return Err(if self.is_ts() && usage == PrivateUse::Member {
-        ParseError {
+        self.fail(ParseError {
           offset: self.ast.span(name).start,
           kind: ParseErrorKind::Unsupported(UnsupportedSyntax::PrivateMemberOutsideClass),
-        }
+        })
       } else {
         self.error_at(name, ParseErrorKind::PrivateNameOutsideClass)
       });
@@ -206,7 +206,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 结束类体：检查本层的重复声明，解析本层的引用；未解析的引用留给外层 class，最外层仍有
   /// 未解析的引用时报错。出错时不截断：解析在第一个错误处结束。
-  pub(super) fn exit_private_scope(&mut self, scope: PrivateScope) -> Result<(), ParseError> {
+  pub(super) fn exit_private_scope(&mut self, scope: PrivateScope) -> Result<(), Failed> {
     self.state.class_depth -= 1;
     if !self.records_private_names() {
       return Ok(());
@@ -229,7 +229,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 本层私有名称不能重复，除非恰好是一个 getter 与一个 setter，且同为 static 或同为非 static
   /// （ES2026 §15.7.1）。有多处冲突时报告源码中最早出现的冲突项。
-  fn check_duplicate_private_names(&mut self, base: usize) -> Result<(), ParseError> {
+  fn check_duplicate_private_names(&mut self, base: usize) -> Result<(), Failed> {
     let declarations = &mut self.scratch.private_names.declarations;
     if declarations.len() - base < 2 {
       return Ok(());
@@ -270,7 +270,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 本层的引用（`references[scope.references..]`）中有同名声明的移出栈，其余按源码顺序压回
   /// `scope.references` 处交给外层。
-  fn resolve_private_references(&mut self, scope: PrivateScope) -> Result<(), ParseError> {
+  fn resolve_private_references(&mut self, scope: PrivateScope) -> Result<(), Failed> {
     let PrivateNames {
       declarations,
       references,

@@ -15,7 +15,7 @@ use super::function::MethodShape;
 use super::identifier::Contextual;
 use super::private_names::PrivateKind;
 use super::{
-  BodyKind, Context, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
+  BodyKind, Context, Failed, NameRole, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
   is_name_token,
 };
 use crate::Proposals;
@@ -43,18 +43,18 @@ struct ClassBody {
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ClassDeclaration（ES2026 §15.7），当前 token 是 `class`。类名是所在作用域的词法声明
   /// （§8.2.4 LexicallyScopedDeclarations 包含 ClassDeclaration）。
-  pub(super) fn class_declaration(&mut self) -> Result<NodeId, ParseError> {
+  pub(super) fn class_declaration(&mut self) -> Result<NodeId, Failed> {
     self.class(ClassForm::Declaration)
   }
 
   /// `export default` 之后的 ClassDeclaration（ES2026 §16.2.3 `ClassDeclaration[+Default]`），
   /// 类名可以省略。
-  pub(super) fn default_export_class(&mut self) -> Result<NodeId, ParseError> {
+  pub(super) fn default_export_class(&mut self) -> Result<NodeId, Failed> {
     self.class(ClassForm::DefaultExport)
   }
 
   /// ClassExpression（ES2026 §15.7），当前 token 是 `class`。类名可以省略，只在 class 内绑定。
-  pub(super) fn class_expression(&mut self) -> Result<NodeId, ParseError> {
+  pub(super) fn class_expression(&mut self) -> Result<NodeId, Failed> {
     self.class(ClassForm::Expression)
   }
 
@@ -63,7 +63,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 类名是 `BindingIdentifier[?Yield, ?Await]`，按外层的 `[Yield]`、`[Await]` 和严格规则校验：
   /// async 函数中的 `class await {}`、任何位置的 `class let {}` 都是语法错误。整个 class 计一层
   /// 嵌套深度；类体在 `[+In]` 中解析。
-  fn class(&mut self, form: ClassForm) -> Result<NodeId, ParseError> {
+  fn class(&mut self, form: ClassForm) -> Result<NodeId, Failed> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::Class)?.start;
       let context = parser
@@ -117,7 +117,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// TypeScript：`class implements I {}` 中的 `implements` 开始 implements 子句而不是类名
   /// （parser.go 的 `isImplementsClause`）。
-  fn class_name(&mut self, form: ClassForm) -> Result<Option<NodeId>, ParseError> {
+  fn class_name(&mut self, form: ClassForm) -> Result<Option<NodeId>, Failed> {
     let kind = self.state.current_token.kind;
     if self.is_ts()
       && self.at_contextual(Contextual::Implements)
@@ -137,7 +137,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// `{ ClassElement* }`，返回元素列表。`;` 元素（ES2026 §15.7 `ClassElement : ;`）不进入 AST。
-  fn class_body(&mut self, derived: bool) -> Result<NodeRange, ParseError> {
+  fn class_body(&mut self, derived: bool) -> Result<NodeRange, Failed> {
     self.expect(TokenKind::LBrace)?;
     let top = self.scratch.list.len();
     let mut body = ClassBody {
@@ -172,7 +172,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `static`、`get`、`set`、`async` 之后能开始成员名时才是修饰符，否则就是成员名：
   /// `static() {}`、`get = 1`、`async;` 分别是方法和字段。`async` 与成员名之间不能换行
   /// （§15.8 AsyncMethod 的 [no LineTerminator here]），其余没有这个限制。含转义的拼写不是修饰符。
-  fn class_element(&mut self, body: &mut ClassBody) -> Result<NodeId, ParseError> {
+  fn class_element(&mut self, body: &mut ClassBody) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
     if self.allows(Proposals::DECORATORS) {
       self.reject_member_modifier()?;
@@ -290,7 +290,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// TypeScript：parser.go 的 `parseClassStaticBlockBody` 同样在 `[~Yield, +Await]` 中解析；
   /// `await`、`for await`、`return` 由 grammarchecks.go 与 checker.go 的语法类诊断拒绝（TS18037、
   /// TS18038、TS18041），`arguments` 与 `super()` 是 checker 的普通诊断，接受。
-  fn class_static_block(&mut self, start: u32) -> Result<NodeId, ParseError> {
+  fn class_static_block(&mut self, start: u32) -> Result<NodeId, Failed> {
     self.advance()?;
     self.expect(TokenKind::LBrace)?;
     let mut context = self
@@ -339,7 +339,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     function_flags: FunctionFlags,
     shape: MethodShape,
     body: &mut ClassBody,
-  ) -> Result<NodeId, ParseError> {
+  ) -> Result<NodeId, Failed> {
     let is_static = element_flags.is_static();
     let literal_name = !element_flags.is_computed();
     let mut kind = match shape {
@@ -394,7 +394,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     start: u32,
     key: NodeId,
     element_flags: ClassElementFlags,
-  ) -> Result<NodeId, ParseError> {
+  ) -> Result<NodeId, Failed> {
     if !element_flags.is_computed() {
       if self.property_name_is(key, "constructor") {
         return Err(self.error_at(key, ParseErrorKind::ClassFieldNamedConstructor));
@@ -430,7 +430,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// （§15.7.1 ContainsArguments，见 [`Context::NO_ARGUMENTS`]）；
   /// 其中的 AwaitExpression 与 YieldExpression 尚未支持（见 [`Context::CLASS_FIELD`]）。Contains
   /// 不进入类体，初始值与外层箭头函数的参数无关，参数记录在此清空、结束后恢复。
-  fn class_field_initializer(&mut self) -> Result<NodeId, ParseError> {
+  fn class_field_initializer(&mut self) -> Result<NodeId, Failed> {
     let mut context = self
       .state
       .context
@@ -478,7 +478,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - JavaScript：装饰器提案的 `accessor [no LineTerminator here] ClassElementName
   ///   Initializer? ;`（<https://github.com/tc39/proposal-decorators>），不接 `*`；换行后的
   ///   `accessor` 仍是字段名。
-  fn reject_member_modifier(&self) -> Result<(), ParseError> {
+  fn reject_member_modifier(&self) -> Result<(), Failed> {
     if !self.is_ts() {
       if self.at_unescaped_word("accessor") {
         let next = self.peek_token()?;
@@ -512,14 +512,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// TypeScript：当前的 `[` 是否开始索引签名：其后是名称再接 `:`、`,` 或 `?`（parser.go 的
   /// `isUnambiguouslyIndexSignature`）。
-  fn at_ts_index_signature(&self) -> Result<bool, ParseError> {
+  fn at_ts_index_signature(&self) -> Result<bool, Failed> {
     let mut lexer = self.lexer.clone();
-    let name = lexer.next()?;
+    let name = lexer.next().map_err(|error| self.fail(error))?;
     if !is_name_token(name.kind) {
       return Ok(name.kind == TokenKind::DotDotDot);
     }
     Ok(matches!(
-      lexer.next()?.kind,
+      lexer.next().map_err(|error| self.fail(error))?.kind,
       TokenKind::Colon | TokenKind::Comma | TokenKind::Question
     ))
   }

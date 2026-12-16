@@ -1,7 +1,7 @@
 use super::identifier::validate_strict_binding;
 use super::names::first_duplicate_identifier;
 use super::{
-  BodyKind, Context, NameRole, ParseError, ParseErrorKind, Parser, SourceType, TokenKind,
+  BodyKind, Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, SourceType, TokenKind,
   UnsupportedSyntax, is_name_token, validate_name,
 };
 use crate::ast::{FunctionFlags, NodeData, NodeId, NodeRange};
@@ -44,7 +44,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     shape: MethodShape,
     declaration: bool,
     super_call: bool,
-  ) -> Result<NodeId, ParseError> {
+  ) -> Result<NodeId, Failed> {
     if self.state.current_token.kind == TokenKind::Less && self.is_ts() {
       return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
     }
@@ -73,10 +73,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
     };
     if accessor_error {
-      return Err(ParseError {
+      return Err(self.fail(ParseError {
         offset: function_start,
         kind: ParseErrorKind::InvalidAccessorParameters,
-      });
+      }));
     }
     Ok(self.finish(
       function_start,
@@ -114,7 +114,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     flags: FunctionFlags,
     body_kind: BodyKind,
     default_export: bool,
-  ) -> Result<NodeId, ParseError> {
+  ) -> Result<NodeId, Failed> {
     self.expect(TokenKind::Function)?;
     let flags = self.generator_star(flags)?;
     let name = if default_export && !is_name_token(self.state.current_token.kind) {
@@ -164,7 +164,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     &mut self,
     start: u32,
     flags: FunctionFlags,
-  ) -> Result<NodeId, ParseError> {
+  ) -> Result<NodeId, Failed> {
     self.expect(TokenKind::Function)?;
     let flags = self.generator_star(flags)?;
     let (name, parameters, body) = self.in_function(flags, |parser| {
@@ -193,7 +193,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// `function` 之后可选的 `*`：有时消费它，并在 `flags` 中加上 generator。
   #[inline]
-  fn generator_star(&mut self, flags: FunctionFlags) -> Result<FunctionFlags, ParseError> {
+  fn generator_star(&mut self, flags: FunctionFlags) -> Result<FunctionFlags, Failed> {
     if self.state.current_token.kind != TokenKind::Star {
       return Ok(flags);
     }
@@ -207,8 +207,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   pub(super) fn in_function<T>(
     &mut self,
     flags: FunctionFlags,
-    parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
-  ) -> Result<T, ParseError> {
+    parse: impl FnOnce(&mut Self) -> Result<T, Failed>,
+  ) -> Result<T, Failed> {
     self.function_context(flags, Context::NEW_TARGET, parse)
   }
 
@@ -218,8 +218,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   pub(super) fn in_arrow_function<T>(
     &mut self,
     flags: FunctionFlags,
-    parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
-  ) -> Result<T, ParseError> {
+    parse: impl FnOnce(&mut Self) -> Result<T, Failed>,
+  ) -> Result<T, Failed> {
     let inherited = self.state.context.only(Context::ARROW_INHERITED);
     self.function_context(flags, inherited, parse)
   }
@@ -236,8 +236,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     &mut self,
     flags: FunctionFlags,
     inherited: Context,
-    parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
-  ) -> Result<T, ParseError> {
+    parse: impl FnOnce(&mut Self) -> Result<T, Failed>,
+  ) -> Result<T, Failed> {
     // 函数边界只保留严格模式与 JavaScript Module 两位，再设置 FUNCTION：
     // - `break`、`continue` 不能跨越函数边界（ES2026 §14.8.1、§14.9.1 的
     //   ContainsUndefinedContinueTarget / ContainsUndefinedBreakTarget 不进入函数体）。
@@ -281,7 +281,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     name: Option<NodeId>,
     declaration: bool,
     unique: bool,
-  ) -> Result<(NodeRange, NodeRange), ParseError> {
+  ) -> Result<(NodeRange, NodeRange), Failed> {
     self.expect(TokenKind::LParen)?;
     let typescript = self.is_ts();
     let top = self.scratch.list.len();
@@ -391,8 +391,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[inline]
   pub(super) fn with_parameter_segment<T>(
     &mut self,
-    parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
-  ) -> Result<T, ParseError> {
+    parse: impl FnOnce(&mut Self) -> Result<T, Failed>,
+  ) -> Result<T, Failed> {
     let (await_offset, yield_offset) = self.take_parameter_marks();
     let result = parse(self);
     self.record_await(await_offset);
@@ -407,7 +407,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     &self,
     check_await: bool,
     check_yield: bool,
-  ) -> Result<(), ParseError> {
+  ) -> Result<(), Failed> {
     let await_offset = if check_await {
       self.state.await_offset
     } else {
@@ -421,27 +421,27 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if await_offset == u32::MAX && yield_offset == u32::MAX {
       return Ok(());
     }
-    Err(Self::parameter_mark_error(await_offset, yield_offset))
+    Err(self.parameter_mark_error(await_offset, yield_offset))
   }
 
   /// 参数中的 `await` 或 `yield` 已确定是早期错误，位置是较早的一处。
   #[cold]
-  fn parameter_mark_error(await_offset: u32, yield_offset: u32) -> ParseError {
+  fn parameter_mark_error(&self, await_offset: u32, yield_offset: u32) -> Failed {
     if await_offset < yield_offset {
-      ParseError {
+      self.fail(ParseError {
         offset: await_offset,
         kind: ParseErrorKind::AwaitInParameters,
-      }
+      })
     } else {
-      ParseError {
+      self.fail(ParseError {
         offset: yield_offset,
         kind: ParseErrorKind::YieldInParameters,
-      }
+      })
     }
   }
 
   /// `scratch.list[top..]` 中各参数的绑定名不能重名：先把名称收集到暂存栈末尾，查完截断。
-  pub(super) fn check_duplicate_bound_names(&mut self, top: usize) -> Result<(), ParseError> {
+  pub(super) fn check_duplicate_bound_names(&mut self, top: usize) -> Result<(), Failed> {
     let end = self.scratch.list.len();
     for i in top..end {
       let parameter = self.scratch.list[i];
@@ -458,7 +458,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 参数的绑定名按 var 名进入函数作用域：函数体的词法名不能与之同名（ES2026 §15.2.1、
   /// §15.3.1）。参数列表不是简单参数列表时，函数体的序言指令不能含 `"use strict"`，严格代码中
   /// 也要扫描序言（见 [`BodyKind::NonSimpleFunctionBody`]）。
-  pub(super) fn function_body(&mut self, head: FunctionHead) -> Result<NodeRange, ParseError> {
+  pub(super) fn function_body(&mut self, head: FunctionHead) -> Result<NodeRange, Failed> {
     let parameters = head.parameters;
     // 只在本函数的序言指令中读取。序言只含字符串字面量语句，到第一条可能含嵌套函数的语句
     // 就已结束，嵌套函数覆盖这里时不会再有读取。
@@ -505,15 +505,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// TypeScript 与 Module 始终严格）。参数都是 Identifier；方法与箭头函数的参数已按
   /// UniqueFormalParameters 查过重，再查一次结果相同。
   #[cold]
-  pub(super) fn check_strict_function_head(
-    &mut self,
-    head: FunctionHead,
-  ) -> Result<(), ParseError> {
+  pub(super) fn check_strict_function_head(&mut self, head: FunctionHead) -> Result<(), Failed> {
     let ast = &self.ast;
     let check = |id: NodeId| {
-      validate_strict_binding(ast.identifier_name(id)).map_err(|kind| ParseError {
-        offset: ast.span(id).start,
-        kind,
+      validate_strict_binding(ast.identifier_name(id)).map_err(|kind| {
+        self.fail(ParseError {
+          offset: ast.span(id).start,
+          kind,
+        })
       })
     };
     if let Some(name) = head.name {
@@ -524,10 +523,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       check(parameter)?;
     }
     match first_duplicate_identifier(ast, parameters, &mut self.scratch.names) {
-      Some(id) => Err(ParseError {
+      Some(id) => Err(self.fail(ParseError {
         offset: ast.span(id).start,
         kind: ParseErrorKind::DuplicateParameter,
-      }),
+      })),
       None => Ok(()),
     }
   }
@@ -537,20 +536,20 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 查重见 [`first_duplicate_identifier`]：短列表逐对比较，长列表按名称散列排序，`O(n log n)`。
   /// 有多组重名时报告源码中最早出现的第二个同名参数。Module 代码里每个函数都会调用它，不标 `#[cold]`。
-  pub(super) fn check_duplicate_parameters(&mut self, top: usize) -> Result<(), ParseError> {
+  pub(super) fn check_duplicate_parameters(&mut self, top: usize) -> Result<(), Failed> {
     let ast = &self.ast;
     match first_duplicate_identifier(ast, &self.scratch.list[top..], &mut self.scratch.names) {
-      Some(id) => Err(ParseError {
+      Some(id) => Err(self.fail(ParseError {
         offset: ast.span(id).start,
         kind: ParseErrorKind::DuplicateParameter,
-      }),
+      })),
       None => Ok(()),
     }
   }
 
   /// 解析一个参数：BindingElement（标识符或绑定模式，可带默认值）或剩余参数
   /// （ES2026 §15.1 FormalParameter、FunctionRestParameter）。
-  fn parameter(&mut self) -> Result<NodeId, ParseError> {
+  fn parameter(&mut self) -> Result<NodeId, Failed> {
     match self.state.current_token.kind {
       TokenKind::DotDotDot => {
         let rest = self.binding_rest_element(false)?;

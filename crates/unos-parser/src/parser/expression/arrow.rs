@@ -15,8 +15,8 @@ use crate::ast::{AssignmentOp, FunctionFlags, NodeData, NodeId, Span, TextRef};
 use crate::parser::function::FunctionHead;
 use crate::parser::identifier::Contextual;
 use crate::parser::{
-  Context, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
-  is_name_token, validate_name,
+  Context, Failed, NameRole, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
+  validate_name,
 };
 
 /// [`Parser::cover_operand`] 的结果。
@@ -36,7 +36,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// [`Operand::NotCover`]，由调用方交给 [`Self::prefix`]。成功路径上只多一次 token 种类比较；
   /// `async` 先比较长度再比较原文。
   #[inline]
-  pub(super) fn cover_operand(&mut self, flags: ExpressionFlags) -> Result<Operand, ParseError> {
+  pub(super) fn cover_operand(&mut self, flags: ExpressionFlags) -> Result<Operand, Failed> {
     match self.state.current_token.kind {
       TokenKind::LParen => self.parenthesized_or_arrow(flags),
       TokenKind::Ident if self.at_contextual(Contextual::Async) => self.async_operand(flags),
@@ -57,7 +57,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     arrow: NodeId,
     min_bp: u8,
     flags: ExpressionFlags,
-  ) -> Result<NodeId, ParseError> {
+  ) -> Result<NodeId, Failed> {
     if min_bp == 0 && self.state.current_token.kind == TokenKind::Comma {
       return self.sequence(arrow, flags);
     }
@@ -65,15 +65,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 赋值层的 `( … )`：括号表达式，或箭头函数的参数列表。
-  fn parenthesized_or_arrow(&mut self, flags: ExpressionFlags) -> Result<Operand, ParseError> {
+  fn parenthesized_or_arrow(&mut self, flags: ExpressionFlags) -> Result<Operand, Failed> {
     self.with_parameter_segment(|parser| parser.parenthesized_or_arrow_segment(flags))
   }
 
   /// [`Self::parenthesized_or_arrow`] 在独立的参数记录段中的部分。
-  fn parenthesized_or_arrow_segment(
-    &mut self,
-    flags: ExpressionFlags,
-  ) -> Result<Operand, ParseError> {
+  fn parenthesized_or_arrow_segment(&mut self, flags: ExpressionFlags) -> Result<Operand, Failed> {
     let start = self.state.current_token.span.start;
     let top = self.scratch.list.len();
     let arrow_only = self.cover_items(true)?;
@@ -92,7 +89,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 运算符操作数位置的 `( … )`，只能是括号表达式：`-(a) => 1` 中的 `=>` 由二元运算链的
   /// 调用方报错，`-()`、`-(a,)` 在 `)` 处报缺少表达式。
-  pub(super) fn parenthesized_expression(&mut self) -> Result<NodeId, ParseError> {
+  pub(super) fn parenthesized_expression(&mut self) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
     let top = self.scratch.list.len();
     self.cover_items(false)?;
@@ -111,7 +108,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `isParenthesizedArrowFunctionExpressionWorker` 返回 True 的情形：项之后紧跟 `:` 的标识符
   /// （参数类型注解 `(a: T`），以及 `(` 或 `,` 之后的参数属性修饰符（见
   /// [`Self::at_modifier_arrow_parameter`]）。
-  fn cover_items(&mut self, allow_arrow: bool) -> Result<bool, ParseError> {
+  fn cover_items(&mut self, allow_arrow: bool) -> Result<bool, Failed> {
     self.expect(TokenKind::LParen)?;
     if self.state.current_token.kind == TokenKind::RParen {
       if !allow_arrow {
@@ -200,9 +197,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ES2026 §15.9：`async` 与参数之间、参数与 `=>` 之间都不能换行。`async x` 之后不是同一行
   /// 的 `=>` 时，`async` 只是标识符，`for (async of x)` 因此仍由 for-of 的前瞻限制拒绝。
   /// 与 parser.go 的 `nextIsUnParenthesizedAsyncArrowFunction` 相同，至多预读两个 token。
-  fn async_operand(&mut self, flags: ExpressionFlags) -> Result<Operand, ParseError> {
+  fn async_operand(&mut self, flags: ExpressionFlags) -> Result<Operand, Failed> {
     let mut lexer = self.lexer.clone();
-    let next = lexer.next()?;
+    let next = lexer.next().map_err(|error| self.fail(error))?;
     if !next.line_break_before {
       if next.kind == TokenKind::LParen {
         return self.async_call_or_arrow(flags);
@@ -225,7 +222,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 是语法错误。TypeScript 例外：parser.go 的 `tryParseAsyncSimpleArrowFunctionExpression` 在
   /// 外层上下文中解析参数，binder 的 `checkContextualIdentifier` 只在节点带 AwaitContext 时报告
   /// `await`，所以按外层上下文校验。
-  fn async_simple_arrow(&mut self, flags: ExpressionFlags) -> Result<NodeId, ParseError> {
+  fn async_simple_arrow(&mut self, flags: ExpressionFlags) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
     self.advance()?;
     let context = if self.is_ts() {
@@ -246,12 +243,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 实参收集在 `scratch.list` 中。是调用时，`async` 的标识符节点在实参之后才建立，箭头函数
   /// 因此不会留下没人引用的节点。TypeScript 中能直接判定为箭头参数的写法报尚未支持，规则与
   /// [`Self::cover_items`] 相同。
-  fn async_call_or_arrow(&mut self, flags: ExpressionFlags) -> Result<Operand, ParseError> {
+  fn async_call_or_arrow(&mut self, flags: ExpressionFlags) -> Result<Operand, Failed> {
     self.with_parameter_segment(|parser| parser.async_call_or_arrow_segment(flags))
   }
 
   /// [`Self::async_call_or_arrow`] 在独立的参数记录段中的部分。
-  fn async_call_or_arrow_segment(&mut self, flags: ExpressionFlags) -> Result<Operand, ParseError> {
+  fn async_call_or_arrow_segment(&mut self, flags: ExpressionFlags) -> Result<Operand, Failed> {
     let callee_span = self.state.current_token.span;
     self.advance()?;
     self.expect(TokenKind::LParen)?;
@@ -332,7 +329,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// [`Self::conditional`]。对应 parser.go `parseConditionalExpressionRest` 以
   /// `allowReturnTypeInArrowFunction = false` 解析 `?` 分支。
   #[cold]
-  fn return_type_colon(&mut self, top: usize, flags: ExpressionFlags) -> Result<(), ParseError> {
+  fn return_type_colon(&mut self, top: usize, flags: ExpressionFlags) -> Result<(), Failed> {
     let parameters = &self.scratch.list[top..];
     let all_parameters = parameters.iter().all(|&id| match self.ast.data(id) {
       NodeData::AssignmentExpression {
@@ -358,7 +355,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     &mut self,
     parameter: NodeId,
     flags: ExpressionFlags,
-  ) -> Result<NodeId, ParseError> {
+  ) -> Result<NodeId, Failed> {
     let start = self.ast.span(parameter).start;
     let top = self.scratch.list.len();
     self.scratch.list.push(parameter);
@@ -382,7 +379,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     parameter_context: Context,
     cover: bool,
     flags: ExpressionFlags,
-  ) -> Result<NodeId, ParseError> {
+  ) -> Result<NodeId, Failed> {
     let arrow = self.state.current_token;
     if arrow.kind != TokenKind::Arrow {
       return Err(self.error(ParseErrorKind::UnexpectedToken {
@@ -475,7 +472,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// JavaScript 中箭头函数的参数总是 UniqueFormalParameters，不论严格性都不能重名，解构模式中
   /// 的名称也算在内。TypeScript 的重名由 binder 的 `declareSymbol` 报 TS2300，不是语法诊断，
   /// 与函数声明一致，不检查。
-  fn arrow_parameters(&mut self, top: usize, context: Context) -> Result<(), ParseError> {
+  fn arrow_parameters(&mut self, top: usize, context: Context) -> Result<(), Failed> {
     let end = self.scratch.list.len();
     let mut simple = true;
     for i in top..end {

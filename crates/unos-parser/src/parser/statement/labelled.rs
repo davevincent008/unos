@@ -1,7 +1,7 @@
 use super::{Label, StatementPosition};
 use crate::ast::FunctionFlags;
 use crate::ast::{NodeData, NodeId, Span};
-use crate::parser::{ParseError, ParseErrorKind, Parser, TokenKind};
+use crate::parser::{Failed, ParseError, ParseErrorKind, Parser, TokenKind};
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ES2026 §14.13 LabelledStatement：`LabelIdentifier : LabelledItem`。
@@ -23,7 +23,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     &mut self,
     first: NodeId,
     position: StatementPosition,
-  ) -> Result<NodeId, ParseError> {
+  ) -> Result<NodeId, Failed> {
     let chain = self.scratch.labels.len();
     let depth = self.state.depth;
     let result = self.labelled_chain(first, position, chain);
@@ -38,7 +38,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     first: NodeId,
     position: StatementPosition,
     chain: usize,
-  ) -> Result<NodeId, ParseError> {
+  ) -> Result<NodeId, Failed> {
     let mut label = first;
     loop {
       self.push_label(label)?;
@@ -54,10 +54,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       label = self.label_identifier()?;
     }
     if self.is_ts() && self.at_labelled_declaration()? {
-      return Err(ParseError {
+      return Err(self.fail(ParseError {
         offset: self.ast.span(label).start,
         kind: ParseErrorKind::LabelNotAllowedHere,
-      });
+      }));
     }
     let mut body = match self.state.current_token.kind {
       TokenKind::Function => self.labelled_function(position)?,
@@ -87,7 +87,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 检查 §14.13.1 ContainsDuplicateLabels 后压入一个标签，并加一层嵌套深度。
-  fn push_label(&mut self, label: NodeId) -> Result<(), ParseError> {
+  fn push_label(&mut self, label: NodeId) -> Result<(), Failed> {
     let name = self.ast.identifier_name(label);
     if self.scratch.labels[self.state.label_base..]
       .iter()
@@ -97,10 +97,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     let limit = self.options.max_nesting_depth;
     if self.state.depth == limit {
-      return Err(ParseError {
+      return Err(self.fail(ParseError {
         offset: self.ast.span(label).start,
         kind: ParseErrorKind::NestingTooDeep { limit },
-      });
+      }));
     }
     self.state.depth += 1;
     self.scratch.labels.push(Label {
@@ -111,11 +111,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   #[cold]
-  fn duplicate_label(&self, label: NodeId) -> ParseError {
-    ParseError {
+  fn duplicate_label(&self, label: NodeId) -> Failed {
+    self.fail(ParseError {
       offset: self.ast.span(label).start,
       kind: ParseErrorKind::DuplicateLabel,
-    }
+    })
   }
 
   /// TypeScript 中标签之后是否是声明或 `var` 语句。
@@ -125,7 +125,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 不再判断严格性），指向直接标记它的标签。JavaScript 接受 `a: var x;`（ES2026 §14.13 的
   /// LabelledItem 包含 VariableStatement）。这里只覆盖已能识别的声明开头；`type`、`namespace`、
   /// `import` 等其余声明仍由 [`Self::statement`] 报尚未支持。
-  fn at_labelled_declaration(&self) -> Result<bool, ParseError> {
+  fn at_labelled_declaration(&self) -> Result<bool, Failed> {
     Ok(match self.state.current_token.kind {
       TokenKind::Var
       | TokenKind::Const
@@ -150,7 +150,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// IsLabelledFunction）。放宽后它按标签链所在的语句列表声明名称（§14.13 的
   /// LexicallyDeclaredNames、TopLevelVarDeclaredNames 都穿过标签取 LabelledItem），与列表中
   /// 直接出现的函数声明相同，块中适用 Annex B.3.2.4 的重名放宽。
-  fn labelled_function(&mut self, position: StatementPosition) -> Result<NodeId, ParseError> {
+  fn labelled_function(&mut self, position: StatementPosition) -> Result<NodeId, Failed> {
     if let StatementPosition::ListItem(body_kind) = position
       && !self.strict()
       && self.peek_token()?.kind != TokenKind::Star

@@ -5,7 +5,9 @@
 //! 两个字符串池与根节点）和相同的首个错误；回退发生在每一层语句列表中，`Scratch` 各栈此时都
 //! 处在非零的中间状态。
 
-use super::super::{Language, ParseError, ParseErrorKind, ParseOptions, Parser, SourceType};
+use super::super::{
+  Failed, Language, ParseError, ParseErrorKind, ParseOptions, Parser, SourceType,
+};
 use super::Speculation;
 use bumpalo::Bump;
 
@@ -36,8 +38,8 @@ fn run<const CHECK: bool>(source: &str, options: ParseOptions, mode: Speculation
   parser.hooks.speculation = mode;
   let result = parser
     .advance()
-    .map_err(ParseError::from)
     .and_then(|()| parser.program())
+    .map_err(|failed| parser.failure.take(failed))
     .map(|()| format!("{:?}", parser.ast));
   let (attempts, refused) = (parser.hooks.attempts, parser.hooks.refused);
   drop(parser);
@@ -189,9 +191,9 @@ fn failed_speculation_restores_every_length() {
     );
     assert_eq!(after.state.speculation_depth, 0);
     // 回退后从头正常解析，得到与全新解析相同的错误
-    let error = parser.program().unwrap_err();
+    let failed = parser.program().unwrap_err();
     assert_eq!(
-      Err(error),
+      Err(parser.failure.take(failed)),
       run::<true>(source, options(), Speculation::Off).result,
       "{source:?}"
     );
@@ -218,7 +220,7 @@ fn nested_speculation_is_refused() {
   let outer = parser.try_parse(|parser| {
     // 层数上限为 1：内层直接返回 `None`，不执行闭包
     let inner = parser
-      .try_parse(|_| -> Result<(), ParseError> { unreachable!("nested speculation must not run") });
+      .try_parse(|_| -> Result<(), Failed> { unreachable!("nested speculation must not run") });
     assert!(inner.is_none());
     Ok(())
   });
@@ -261,7 +263,8 @@ fn rewind_discards_errors_without_allocating() {
   let warmed = {
     // 先正常解析到出错，让各数组达到所需容量
     let checkpoint = parser.checkpoint();
-    let error = parser.program().unwrap_err();
+    let failed = parser.program().unwrap_err();
+    let error = parser.failure.take(failed);
     assert_eq!(error.kind, ParseErrorKind::Redeclaration);
     parser.rewind(checkpoint);
     arena.allocated_bytes()

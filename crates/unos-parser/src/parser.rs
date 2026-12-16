@@ -4,6 +4,7 @@ mod error;
 mod error_kind;
 mod exports;
 mod expression;
+mod failure;
 mod function;
 mod identifier;
 mod lexer;
@@ -23,9 +24,10 @@ use crate::ast::{Ast, NodeData, NodeId, NodeRange, Span, TextRef};
 use bumpalo::Bump;
 pub use error::{ParseError, UnsupportedSyntax};
 pub use error_kind::{ContextualKeyword, ParseErrorKind};
+use failure::{Failed, FailureSlot};
 use function::FunctionHead;
 use identifier::{Contextual, NameRole, decode_identifier_into, is_name_token, validate_name};
-use lexer::{LexError, Lexer, Rescan, Token};
+use lexer::{Lexer, Rescan, Token};
 use names::NameKey;
 use pattern::CoverError;
 pub use regexp::RegExpError;
@@ -261,8 +263,10 @@ pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
   }
   let mut parser = Parser::<CHECK>::new(source, arena, options);
   // 因为初始化的token是eof，所以这里先前进一步
-  parser.advance()?;
-  parser.program()?;
+  parser
+    .advance()
+    .and_then(|()| parser.program())
+    .map_err(|failed| parser.failure.take(failed))?;
   Ok((parser.ast, parser.state.scope_rules))
 }
 
@@ -282,6 +286,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
       ast: Ast::new(source, arena),
       scratch: Scratch::default(),
       options,
+      failure: FailureSlot::default(),
       #[cfg(test)]
       hooks: checkpoint::Hooks::default(),
     }
@@ -495,33 +500,34 @@ struct Parser<'src, 'arena, const CHECK: bool> {
   /// 整次解析复用的暂存缓冲，见 [`Scratch`]。
   scratch: Scratch,
   options: ParseOptions,
+  /// 失败时的诊断，见 [`failure`]。
+  failure: FailureSlot,
   /// 测试用的试探钩子与计数，见 [`checkpoint`] 的测试。
   #[cfg(test)]
   hooks: checkpoint::Hooks,
 }
 
 impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
-  fn error(&self, kind: ParseErrorKind) -> ParseError {
-    ParseError {
-      kind,
-      offset: self.state.current_token.span.start,
-    }
-  }
-
   /// 前进到下一个词法token
-  fn advance(&mut self) -> Result<(), LexError> {
+  fn advance(&mut self) -> Result<(), Failed> {
     self.state.prev_token_end = self.state.current_token.span.end;
-    self.lexer.next_into(&mut self.state.current_token)
+    self
+      .lexer
+      .next_into(&mut self.state.current_token)
+      .map_err(|error| self.fail(error))
   }
 
   /// 按 `goal` 重新扫描当前 token（见 [`Lexer::rescan`]），结果写回当前 token。
-  fn rescan_current(&mut self, goal: Rescan) -> Result<(), ParseError> {
-    self.state.current_token = self.lexer.rescan(self.state.current_token, goal)?;
+  fn rescan_current(&mut self, goal: Rescan) -> Result<(), Failed> {
+    self.state.current_token = self
+      .lexer
+      .rescan(self.state.current_token, goal)
+      .map_err(|error| self.fail(error))?;
     Ok(())
   }
 
   /// 核对类型,返回当前Span,再向Lexer要下一枚Token
-  fn expect(&mut self, kind: TokenKind) -> Result<Span, ParseError> {
+  fn expect(&mut self, kind: TokenKind) -> Result<Span, Failed> {
     if self.state.current_token.kind != kind {
       return Err(self.error(ParseErrorKind::UnexpectedToken {
         expected: kind,
@@ -563,13 +569,13 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   }
 
   #[cold]
-  fn unsupported(&self, syntax: UnsupportedSyntax) -> ParseError {
+  fn unsupported(&self, syntax: UnsupportedSyntax) -> Failed {
     self.error(ParseErrorKind::Unsupported(syntax))
   }
 
   /// 预读下一个 token，不改变解析位置。Lexer 只有源码引用和游标，克隆没有堆分配。
-  fn peek_token(&self) -> Result<Token, ParseError> {
-    self.lexer.clone().next()
+  fn peek_token(&self) -> Result<Token, Failed> {
+    self.lexer.clone().next().map_err(|error| self.fail(error))
   }
 
   /// 在上下文 `context` 中运行 `parse`，结束后（无论成败）恢复外层的 [`Context`]。
@@ -577,8 +583,8 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   fn with_context<T>(
     &mut self,
     context: Context,
-    parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
-  ) -> Result<T, ParseError> {
+    parse: impl FnOnce(&mut Self) -> Result<T, Failed>,
+  ) -> Result<T, Failed> {
     let outer = std::mem::replace(&mut self.state.context, context);
     let result = parse(self);
     self.state.context = outer;
@@ -606,7 +612,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   /// 调用前须先用 `advance()` 读取首个 token；
   ///
   /// 根节点的范围覆盖整个源码。
-  fn program(&mut self) -> Result<(), ParseError> {
+  fn program(&mut self) -> Result<(), Failed> {
     // 顶层节点 ID 先压在 scratch.list 栈底，等函数参数和函数体的子列表写完后，
     // 再把顶层列表连续写入 AST。
     let top = self.scratch.list.len();
@@ -627,7 +633,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   /// 热路径只看 lexer 给出的分类：不含转义、也不在 [`Contextual`] 词表中的 `Ident` 在任何上下文中
   /// 都是合法名称，其余交给 [`Self::unusual_name`]。严格代码因此不必为每个名称重新切出原文，再与
   /// 严格模式的保留词逐个比较。
-  fn identifier(&mut self, role: NameRole) -> Result<NodeId, ParseError> {
+  fn identifier(&mut self, role: NameRole) -> Result<NodeId, Failed> {
     let token = self.state.current_token;
     let text = if token.kind == TokenKind::Ident
       && !token.contains_escape
@@ -644,7 +650,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   /// `.` 之后的属性名。`token` 是当前 token，调用方已确认它是名称 token；任何 IdentifierName 都
   /// 合法，不需要校验，只有含转义与拼写为 `await` 的名称要走慢路径。
   #[cfg_attr(not(debug_assertions), inline(always))]
-  fn property_name(&mut self, token: Token) -> Result<NodeId, ParseError> {
+  fn property_name(&mut self, token: Token) -> Result<NodeId, Failed> {
     let text = if token.contains_escape || token.kind == TokenKind::Await {
       self.unusual_name(NameRole::IdentifierName)?
     } else {
@@ -659,7 +665,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   /// 不含转义的名称直接引用源码；含转义的名称先解码进字符串池，再按解码值校验。校验失败时整次
   /// 解析中止，池里多出的文本不会被使用。
   #[inline(never)]
-  fn unusual_name(&mut self, role: NameRole) -> Result<TextRef, ParseError> {
+  fn unusual_name(&mut self, role: NameRole) -> Result<TextRef, Failed> {
     let token = self.state.current_token;
     if !is_name_token(token.kind) {
       return Err(self.error(ParseErrorKind::UnexpectedToken {
@@ -677,9 +683,11 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
       TextRef::Source(token.span)
     };
     let name = self.ast.text(text);
-    validate_name(name, role, self.state.context).map_err(|kind| ParseError {
-      offset: token.span.start,
-      kind,
+    validate_name(name, role, self.state.context).map_err(|kind| {
+      self.fail(ParseError {
+        offset: token.span.start,
+        kind,
+      })
     })?;
     // 作名称的 `await`（含转义写法）若最终位于 async 箭头的参数中就是早期错误。
     if name == "await" {

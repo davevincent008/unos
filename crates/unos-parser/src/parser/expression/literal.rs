@@ -14,7 +14,7 @@ use crate::parser::identifier::Contextual;
 use crate::parser::names::{NameKey, name_groups, name_hash_bytes, sort_by_name};
 use crate::parser::pattern::CoverErrorKind;
 use crate::parser::{
-  NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
+  Failed, NameRole, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
   validate_name,
 };
 use std::fmt::Write as _;
@@ -190,7 +190,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     &mut self,
     min_bp: u8,
     flags: ExpressionFlags,
-  ) -> Result<NodeId, ParseError> {
+  ) -> Result<NodeId, Failed> {
     let outer = self.take_cover_error();
     let item = self.expression_bp(min_bp, flags.with(ExpressionFlags::MAY_BE_PATTERN))?;
     if self.state.cover_error.is_some()
@@ -206,7 +206,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 数组元素、属性值等赋值层的 [`Self::pattern_candidate`]。
-  fn assignment_candidate(&mut self) -> Result<NodeId, ParseError> {
+  fn assignment_candidate(&mut self) -> Result<NodeId, Failed> {
     self.pattern_candidate(ASSIGNMENT_BINDING_POWER, ExpressionFlags::NONE)
   }
 
@@ -219,7 +219,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// `[ ElementList ]`：元素是 AssignmentExpression[+In]、`...` 展开或空位，允许尾逗号。
-  pub(super) fn array_literal(&mut self) -> Result<NodeId, ParseError> {
+  pub(super) fn array_literal(&mut self) -> Result<NodeId, Failed> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::LBracket)?.start;
       let top = parser.scratch.list.len();
@@ -259,7 +259,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ES2026 §13.2.5.1：`__proto__: value` 形式的属性至多一个。TypeScript 另按
   /// `checkGrammarObjectLiteralExpression` 检查同名属性（[`Self::check_duplicate_properties`]）。
   /// 两者都只在字面量没有成为模式时成立，记为 cover 早期错误。
-  pub(super) fn object_literal(&mut self) -> Result<NodeId, ParseError> {
+  pub(super) fn object_literal(&mut self) -> Result<NodeId, Failed> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::LBrace)?.start;
       let top = parser.scratch.list.len();
@@ -290,7 +290,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// PropertyName（ES2026 §13.2.5）：IdentifierName（可以是保留字）、字符串、数字（含 BigInt），或
   /// `[ AssignmentExpression[+In] ]`。返回属性名节点和它是否为计算属性名。对象字面量与对象
   /// 绑定模式共用。
-  pub(in crate::parser) fn property_key(&mut self) -> Result<(NodeId, bool), ParseError> {
+  pub(in crate::parser) fn property_key(&mut self) -> Result<(NodeId, bool), Failed> {
     match self.state.current_token.kind {
       TokenKind::String => Ok((self.string_literal()?, false)),
       TokenKind::Number => Ok((self.number_literal()?, false)),
@@ -323,7 +323,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// PropertyDefinition（ES2026 §13.2.5）：`...` 展开、`key: value`、简写、CoverInitializedName
   /// `key = value`，以及方法、`async` 方法、generator 方法（`*m() {}`、`async *m() {}`，ES2026
   /// §15.5 GeneratorMethod、§15.6 AsyncGeneratorMethod）、getter 和 setter。
-  fn property_definition(&mut self, proto_seen: &mut bool) -> Result<NodeId, ParseError> {
+  fn property_definition(&mut self, proto_seen: &mut bool) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
     match self.state.current_token.kind {
       TokenKind::DotDotDot => {
@@ -435,7 +435,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `{ await }` 是语法错误。CoverInitializedName 只能出现在解构模式中（§13.2.5.1），记为 cover
   /// 早期错误，位置是 `=`；它在 AST 中先是以 `key` 为左侧的赋值表达式，改写为模式时成为
   /// AssignmentPattern。
-  fn shorthand_property(&mut self, start: u32, key: NodeId) -> Result<NodeId, ParseError> {
+  fn shorthand_property(&mut self, start: u32, key: NodeId) -> Result<NodeId, Failed> {
     validate_name(
       self.ast.identifier_name(key),
       NameRole::Reference,
@@ -478,7 +478,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     computed: bool,
     kind: PropertyKind,
     flags: FunctionFlags,
-  ) -> Result<NodeId, ParseError> {
+  ) -> Result<NodeId, Failed> {
     let accessor = match kind {
       PropertyKind::Get => MethodShape::Getter,
       PropertyKind::Set => MethodShape::Setter,

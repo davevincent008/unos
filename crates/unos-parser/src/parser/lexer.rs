@@ -52,8 +52,8 @@ const _: () = assert!(std::mem::size_of::<Token>() <= 16);
 
 /// [`Lexer::next_into`] 的错误：装箱后只占一个指针，`Result<(), LexError>` 经寄存器返回。
 ///
-/// rustc 把大于 8 字节的返回值放在内存里，12 字节的 `ParseError` 使每个 token 都要写一次、再读一次
-/// 成功标记。只在出错时分配。
+/// rustc 把大于 8 字节的返回值放在内存里，`ParseError` 使每个 token 都要写一次、再读一次成功标记。
+/// 只在出错时分配；lexer 没有语法函数那样的诊断槽（见 `parser::failure`），前瞻会克隆它。
 #[derive(Debug)]
 pub(super) struct LexError(Box<ParseError>);
 

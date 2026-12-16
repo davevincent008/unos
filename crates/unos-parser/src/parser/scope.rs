@@ -18,7 +18,7 @@ use super::names::{
   NameKey, Named, SHORT_NAME_LIST, contains_name, first_duplicate_name, name_groups, name_hash,
   sort_by_name,
 };
-use super::{ParseError, ParseErrorKind, Parser};
+use super::{Failed, ParseError, ParseErrorKind, Parser};
 use crate::ast::{Ast, NodeId};
 
 /// 声明名表中的一项：绑定名的 `Identifier` 节点、名称的哈希值，以及它是否为词法声明。
@@ -418,38 +418,37 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.scratch.declarations.enter_scope()
   }
 
-  pub(super) fn exit_block_scope(&mut self, mark: ScopeMark) -> Result<(), ParseError> {
+  pub(super) fn exit_block_scope(&mut self, mark: ScopeMark) -> Result<(), Failed> {
     if CHECK {
       self
         .scratch
         .declarations
-        .exit_block_scope(&self.ast, mark)?;
+        .exit_block_scope(&self.ast, mark)
+        .map_err(|error| self.fail(error))?;
     }
     Ok(())
   }
 
-  pub(super) fn exit_function_scope(&mut self, mark: ScopeMark) -> Result<(), ParseError> {
+  pub(super) fn exit_function_scope(&mut self, mark: ScopeMark) -> Result<(), Failed> {
     if CHECK {
       self
         .scratch
         .declarations
-        .exit_function_scope(&self.ast, mark)?;
+        .exit_function_scope(&self.ast, mark)
+        .map_err(|error| self.fail(error))?;
     }
     Ok(())
   }
 
   /// 结束 Script 或 Module 的顶层，`top` 是顶层语句在 `scratch.list` 中的起点。没有出现 export
   /// 声明时与 [`Self::exit_function_scope`] 相同，见 [`Declarations::exit_module_scope`]。
-  pub(super) fn exit_module_scope(
-    &mut self,
-    mark: ScopeMark,
-    top: usize,
-  ) -> Result<(), ParseError> {
+  pub(super) fn exit_module_scope(&mut self, mark: ScopeMark, top: usize) -> Result<(), Failed> {
     if CHECK {
       self
         .scratch
         .declarations
-        .exit_module_scope(&self.ast, mark, &self.scratch.list[top..])?;
+        .exit_module_scope(&self.ast, mark, &self.scratch.list[top..])
+        .map_err(|error| self.fail(error))?;
     }
     Ok(())
   }
@@ -463,16 +462,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  pub(super) fn exit_catch_scope(
-    &mut self,
-    mark: ScopeMark,
-    param: NodeId,
-  ) -> Result<(), ParseError> {
+  pub(super) fn exit_catch_scope(&mut self, mark: ScopeMark, param: NodeId) -> Result<(), Failed> {
     if self.checks_redeclaration() {
       self
         .scratch
         .declarations
-        .exit_catch_scope(&self.ast, mark, param)?;
+        .exit_catch_scope(&self.ast, mark, param)
+        .map_err(|error| self.fail(error))?;
     }
     Ok(())
   }

@@ -11,7 +11,7 @@ use crate::parser::lexer::Rescan;
 use crate::parser::string_literal::{
   TemplateDecodeError, Wtf8Sink, decode_template_into, normalize_line_endings_into,
 };
-use crate::parser::{ParseError, ParseErrorKind, Parser, TokenKind, regexp};
+use crate::parser::{Failed, ParseError, ParseErrorKind, Parser, TokenKind, regexp};
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 模板字面量，当前 token 是 NoSubstitutionTemplate 或 TemplateHead。`tagged` 表示它是带标签
@@ -20,7 +20,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 替换是 `Expression[+In]`，与调用实参一样各计一层嵌套深度（由 `expression` 计入），模板本身
   /// 不再另计：嵌套的模板总要经过替换中的表达式，递归层数因此受上限约束。
   #[inline(never)]
-  pub(in crate::parser) fn template_literal(&mut self, tagged: bool) -> Result<NodeId, ParseError> {
+  pub(in crate::parser) fn template_literal(&mut self, tagged: bool) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
     if self.state.current_token.kind == TokenKind::NoSubstitutionTemplate {
       let quasi = self.template_element(tagged)?;
@@ -39,7 +39,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// ES2026 §13.2.8 SubstitutionTemplate。元素与替换交替压入 `scratch.list`，最后拆成两个列表。
-  fn substitution_template(&mut self, start: u32, tagged: bool) -> Result<NodeId, ParseError> {
+  fn substitution_template(&mut self, start: u32, tagged: bool) -> Result<NodeId, Failed> {
     let top = self.scratch.list.len();
     loop {
       let element = self.template_element(tagged)?;
@@ -85,7 +85,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 当前模板 token 的 TemplateElement，不前进。span 去掉开头的 `` ` `` 或 `}`，以及结尾的
   /// `` ` `` 或 `${`。
-  fn template_element(&mut self, tagged: bool) -> Result<NodeId, ParseError> {
+  fn template_element(&mut self, tagged: bool) -> Result<NodeId, Failed> {
     let token = self.state.current_token;
     let closing = match token.kind {
       TokenKind::NoSubstitutionTemplate | TokenKind::TemplateTail => 1,
@@ -117,7 +117,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     &mut self,
     content: Span,
     tagged: bool,
-  ) -> Result<(TextRef, CookedText), ParseError> {
+  ) -> Result<(TextRef, CookedText), Failed> {
     let source = self.ast.source();
     let (start, end) = (content.start as usize, content.end as usize);
     let text = &source[start..end];
@@ -149,12 +149,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }),
     };
     let cooked = match decoded {
-      Ok(value) => CookedText::pool(value).ok_or(ParseError {
-        offset: source_offset(start),
-        kind: ParseErrorKind::SourceTooLarge,
+      Ok(value) => CookedText::pool(value).ok_or_else(|| {
+        self.fail(ParseError {
+          offset: source_offset(start),
+          kind: ParseErrorKind::SourceTooLarge,
+        })
       })?,
       Err(error) if tagged && error.kind.is_syntax_error() => CookedText::ABSENT,
-      Err(error) => return Err(error),
+      Err(error) => return Err(self.fail(error)),
     };
     Ok((raw, cooked))
   }
@@ -162,7 +164,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `` tag`…` ``，当前 token 是 NoSubstitutionTemplate 或 TemplateHead（ES2026 §13.3
   /// MemberExpression、CallExpression 的 TemplateLiteral 后缀）。模板之前的换行不插入分号。
   #[inline(never)]
-  pub(in crate::parser) fn tagged_template(&mut self, tag: NodeId) -> Result<NodeId, ParseError> {
+  pub(in crate::parser) fn tagged_template(&mut self, tag: NodeId) -> Result<NodeId, Failed> {
     let quasi = self.template_literal(true)?;
     Ok(self.finish(
       self.ast.span(tag).start,
@@ -177,7 +179,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `ReScanSlashToken` 相同（TS1499、TS1500、TS1502）。之后按 flags 校验 pattern 的语法与早期错误
   /// （§22.2.1，见 `parser/regexp.rs`）。
   #[inline(never)]
-  pub(in crate::parser) fn regexp_literal(&mut self) -> Result<NodeId, ParseError> {
+  pub(in crate::parser) fn regexp_literal(&mut self) -> Result<NodeId, Failed> {
     self.rescan_current(Rescan::RegExp)?;
     let span = self.state.current_token.span;
     let text = self.ast.source_text(span);
@@ -188,9 +190,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let flags_start = span.start as usize + close + 1;
     let mut flags = RegExpFlags::NONE;
     for (offset, ch) in text[close + 1..].char_indices() {
-      let error = |kind| ParseError {
-        offset: source_offset(flags_start + offset),
-        kind,
+      let error = |kind| {
+        self.fail(ParseError {
+          offset: source_offset(flags_start + offset),
+          kind,
+        })
       };
       let Some(flag) = RegExpFlags::from_char(ch) else {
         return Err(error(ParseErrorKind::InvalidRegExpFlag { flag: ch }));
@@ -210,7 +214,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       flags,
       self.is_ts(),
       &mut self.scratch.regexp,
-    )?;
+    )
+    .map_err(|error| self.fail(error))?;
     let pattern = TextRef::Source(Span::from_source_offsets(start + 1, start + close));
     self.advance()?;
     Ok(

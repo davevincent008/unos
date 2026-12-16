@@ -1,6 +1,5 @@
 use super::{
-  Context, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
-  is_name_token,
+  Context, Failed, NameRole, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
 };
 use crate::ast::{KeywordTypeKind, NodeData, NodeId};
 use crate::parser::Token;
@@ -374,7 +373,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 由接口名的 `validate_name` 按上下文拒绝：`interface yield {}` 在名称处报 TS1212
   /// （binder.go 的 `checkContextualIdentifier`）；Module 顶层的 `await` 也在名称处报错，
   /// 与 `reparseTopLevelAwait` 在 [Await] 上下文中重新解析后的位置一致。
-  pub(super) fn at_interface_declaration(&self) -> Result<bool, ParseError> {
+  pub(super) fn at_interface_declaration(&self) -> Result<bool, Failed> {
     if !self.is_ts() || !self.at_contextual(Contextual::Interface) {
       return Ok(false);
     }
@@ -388,7 +387,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 调用前须由 [`Self::at_interface_declaration`] 确认当前位置是接口声明。
-  pub(super) fn interface_declaration(&mut self) -> Result<NodeId, ParseError> {
+  pub(super) fn interface_declaration(&mut self) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
     self.advance()?;
     let name = self.identifier(NameRole::TypeBinding)?;
@@ -413,7 +412,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     Ok(self.finish(start, NodeData::InterfaceDeclaration { name, members }))
   }
 
-  fn property_signature(&mut self) -> Result<NodeId, ParseError> {
+  fn property_signature(&mut self) -> Result<NodeId, Failed> {
     // 字符串或数字属性名、调用签名、计算属性名或索引签名
     if matches!(
       self.state.current_token.kind,
@@ -472,7 +471,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 解析一个类型，目前只支持 `string`、`number`、`boolean` 关键字类型。
   ///
   /// 与 [`Self::at_contextual`] 一样按 lexer 的分类判断，含转义的拼写不算关键字类型。
-  fn ts_type(&mut self) -> Result<NodeId, ParseError> {
+  fn ts_type(&mut self) -> Result<NodeId, Failed> {
     let span = self.state.current_token.span;
     let kind = match self.state.current_token.contextual {
       Contextual::String => KeywordTypeKind::String,
@@ -505,7 +504,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 简化：`(` 不做括号类型或函数类型的前瞻，一律视为类型开头。这样只会把个别缺少类型的输入
   /// 报成“尚未支持”，不会把合法类型报成语法错误。
-  fn can_start_type(&self) -> Result<bool, ParseError> {
+  fn can_start_type(&self) -> Result<bool, Failed> {
     Ok(match self.state.current_token.kind {
       TokenKind::Ident
       | TokenKind::String

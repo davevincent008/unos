@@ -1,7 +1,7 @@
 use super::BodyKind;
 use crate::ast::{NodeData, NodeId, VariableKind};
 use crate::parser::names::{NameKey, SHORT_NAME_LIST, contains_name, sort_by_name};
-use crate::parser::{ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
+use crate::parser::{Failed, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ES2026 §14.15 TryStatement：`try Block Catch`、`try Block Finally` 或
@@ -10,7 +10,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 两者都缺时报 [`ParseErrorKind::MissingCatchOrFinally`]（tsc `parseTryStatement` 的
   /// TS1472）。`try`、`finally` 的块与普通块语句相同，各计一层嵌套深度；整条语句再计一层。
   /// TypeScript main `tsc/internal/parser/parser.go` 的 `parseTryStatement`、`parseCatchClause`。
-  pub(super) fn try_statement(&mut self) -> Result<NodeId, ParseError> {
+  pub(super) fn try_statement(&mut self) -> Result<NodeId, Failed> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::Try)?.start;
       let block = parser.block_statement()?;
@@ -39,7 +39,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   #[cold]
-  fn missing_catch_or_finally(&self) -> ParseError {
+  fn missing_catch_or_finally(&self) -> Failed {
     self.error(ParseErrorKind::MissingCatchOrFinally)
   }
 
@@ -54,7 +54,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - 与块中（含内层块）的 `var` 同名：参数是 BindingIdentifier 时按 Annex B.3.4 接受（支持
   ///   该特性的宿主中合法，不限严格性）；参数是绑定模式时是语法错误。tsc 不报语法诊断。
   /// - 绑定模式中的名称不能重复（JavaScript；tsc 的 TS2300 来自 binder）。
-  fn catch_clause(&mut self) -> Result<NodeId, ParseError> {
+  fn catch_clause(&mut self) -> Result<NodeId, Failed> {
     let start = self.expect(TokenKind::Catch)?.start;
     let param = if self.state.current_token.kind == TokenKind::LParen {
       self.advance()?;
@@ -76,7 +76,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 参数是绑定模式时，它的名称在块作用域开始时按词法名记入声明名表：与块中的词法名、var 名
   /// 或彼此同名都由 `scope` 模块按重复声明报告，与 §14.15.1 的三条规则一致。
-  fn catch_block(&mut self, param: Option<NodeId>) -> Result<NodeId, ParseError> {
+  fn catch_block(&mut self, param: Option<NodeId>) -> Result<NodeId, Failed> {
     let Some(param) = param else {
       return self.block_statement();
     };
@@ -115,7 +115,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 参数名收集在暂存栈末尾；不超过 [`SHORT_NAME_LIST`] 个时逐个比较，更多时按名称散列排序后
   /// 二分查找（见 `names` 模块），`O(n log n)`。
-  fn check_catch_parameter_lexical(&mut self, param: NodeId, top: usize) -> Result<(), ParseError> {
+  fn check_catch_parameter_lexical(&mut self, param: NodeId, top: usize) -> Result<(), Failed> {
     let end = self.scratch.list.len();
     self.push_bound_names(param);
     let params_end = self.scratch.list.len();
@@ -165,11 +165,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   #[cold]
-  fn catch_parameter_redeclaration(&self, binding: NodeId) -> ParseError {
-    ParseError {
+  fn catch_parameter_redeclaration(&self, binding: NodeId) -> Failed {
+    self.fail(ParseError {
       offset: self.ast.span(binding).start,
       kind: ParseErrorKind::Redeclaration,
-    }
+    })
   }
 }
 
