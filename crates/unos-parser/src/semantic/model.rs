@@ -300,16 +300,22 @@ fn for_each_symbol_name(model: &Semantic, mut f: impl FnMut(SymbolId, u32)) {
   }
 }
 
+/// 名称链的末尾。链中存 `names` 与 `occurrences` 的下标；每个名称占一个 AST 节点，节点编号是
+/// u32，所以下标也在 u32 以内。这个值总是越界，循环用 `get` 取名称时一并判断是否到了末尾。
+const END: u32 = u32::MAX;
+
 #[derive(Clone, Copy)]
 struct ScopeState {
-  end: usize,
+  /// 最后一个后代作用域的下标加一；作用域尚未结束时为 0。
+  end: u32,
   var_scope: ScopeId,
   arguments: Option<ScopeId>,
   with_scope: Option<ScopeId>,
   parameter_expressions: bool,
   /// 有名为 `arguments` 的形参或函数声明，`var arguments` 因而不与隐式绑定共用。
   own_arguments: bool,
-  first: Option<usize>,
+  /// 最后出现的名称的下标，没有名称时是 [`END`]。
+  first: u32,
 }
 
 /// 名称表的键：名称空间与解码后的名称，散列值预先用 [`name_hash`] 算好。
@@ -409,8 +415,12 @@ impl<T: Copy> Visible<T> {
 struct Occurrence {
   spelling: u32,
   role: Role,
-  next: Option<usize>,
+  /// 同一作用域中上一个名称的下标，或 [`END`]。
+  next: u32,
 }
+
+// 每个名称、作用域各写一份；直接用 `usize` 与 `Option<usize>` 时是 24 与 40 字节。
+const _: () = assert!(size_of::<Occurrence>() <= 12 && size_of::<ScopeState>() <= 24);
 
 impl Occurrence {
   #[inline(always)]
@@ -479,7 +489,7 @@ impl<'tree> Builder<'tree> {
       },
       parameter_expressions: false,
       own_arguments: false,
-      first: None,
+      first: END,
     });
     self.model.scopes.push(Scope {
       owner,
@@ -490,7 +500,9 @@ impl<'tree> Builder<'tree> {
   }
   pub fn exit(&mut self) {
     let id = self.current();
-    self.states[id.index()].end = self.states.len();
+    #[expect(clippy::cast_possible_truncation, reason = "`ScopeId::new` 已检查")]
+    let end = self.states.len() as u32;
+    self.states[id.index()].end = end;
     if self.catch_parameters.last().is_some_and(|p| p.scope == id) {
       self.catch_parameters.pop();
     }
@@ -534,9 +546,9 @@ impl<'tree> Builder<'tree> {
       .spellings
       .entry(SpellingKey::new(space, text))
       .or_insert(count);
-    let next = self.states[scope.index()]
-      .first
-      .replace(self.occurrences.len());
+    #[expect(clippy::cast_possible_truncation, reason = "见 `END`")]
+    let index = self.occurrences.len() as u32;
+    let next = std::mem::replace(&mut self.states[scope.index()].first, index);
     let mut access = role.access();
     match role {
       Role::CatchName => self.catch_parameters.push(CatchParameter {
@@ -615,7 +627,7 @@ impl<'tree> Builder<'tree> {
     for group in declarations.chunk_by(|(a, _), (b, _)| a == b) {
       let id = group[0].0;
       let scope = &self.states[id.index()];
-      visible.enter(id.index(), scope.end);
+      visible.enter(id.index(), scope.end as usize);
       // 先于本层声明检查，所以看到的是块外的绑定。
       while let Some(j) = candidates.next_if(|&j| self.model.names[j].scope == id) {
         let var_scope = scope.var_scope;
@@ -722,11 +734,10 @@ impl<'tree> Builder<'tree> {
     // 作用域按前序连续存放。先安装本层声明再解析引用，子作用域退出时按水位恢复外层绑定。
     // 每个名称只入链一次，两次顺序查链即可处理提升与前向引用，无需沿祖先逐层找名称。
     for (i, scope) in self.states.iter().enumerate() {
-      visible.enter(i, scope.end);
+      visible.enter(i, scope.end as usize);
       let mut index = scope.first;
-      while let Some(j) = index {
-        let occ = &self.occurrences[j];
-        let name = &names[j];
+      while let Some(name) = names.get(index as usize) {
+        let occ = &self.occurrences[index as usize];
         if name.is_declaration {
           // 链中最早出现的声明最后写入，绑定以它表示。
           if let Some(symbol) = visible.bound_in(occ.spelling(), name.scope) {
@@ -749,7 +760,7 @@ impl<'tree> Builder<'tree> {
         binding.node = scopes[i].owner;
       }
       if HOISTED {
-        hoisted_visible.enter(i, scope.end);
+        hoisted_visible.enter(i, scope.end as usize);
         // 同名的块级函数按源码顺序排列，只有最早的一个新建绑定；本层已有声明时共用它的绑定。
         while let Some((var_scope, j)) = hoisted.next_if(|(id, _)| id.index() == i) {
           let spelling = self.occurrences[j].spelling();
@@ -765,9 +776,8 @@ impl<'tree> Builder<'tree> {
         }
       }
       index = scope.first;
-      while let Some(j) = index {
-        let occ = &self.occurrences[j];
-        let name = &mut names[j];
+      while let Some(name) = names.get_mut(index as usize) {
+        let occ = &self.occurrences[index as usize];
         let mut target = visible.bindings[occ.spelling()];
         if HOISTED
           && let Some((var_scope, symbol)) = hoisted_visible.bindings[occ.spelling()]

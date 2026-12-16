@@ -955,6 +955,12 @@ impl<'src, 'arena> Ast<'src, 'arena> {
     &self.extras[s..s + range.len as usize]
   }
 
+  /// 列表中的一个子节点，`index` 取自 [`NodeRange::start`] 起的 `len` 项。
+  #[inline]
+  pub(crate) fn child(&self, index: u32) -> NodeId {
+    self.extras[index as usize]
+  }
+
   /// 函数节点（FunctionDeclaration、FunctionExpression、ArrowFunctionExpression）的 TypeScript
   /// 签名部分；其他节点返回 `None`。
   ///

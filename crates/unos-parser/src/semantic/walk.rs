@@ -53,13 +53,29 @@ enum Body {
   Arrow(NodeId),
 }
 
-enum Event<'tree> {
+impl Body {
+  fn of(ast: &Ast<'_, '_>, function: NodeId) -> Self {
+    match ast.data(function) {
+      NodeData::FunctionDeclaration { body, .. } | NodeData::FunctionExpression { body, .. } => {
+        Self::Statements(body)
+      }
+      NodeData::ArrowFunctionExpression { body, .. } => Self::Arrow(body),
+      other => unreachable!("expected a function, got {other:?}"),
+    }
+  }
+}
+
+enum Event {
   Node(NodeId, Role),
-  List(&'tree [NodeId], Role),
+  /// 非空的列表。存范围而不是切片，事件因此从 24 字节缩到 12 字节。
+  List(NodeRange, Role),
   Enter(NodeId, ScopeKind),
-  Body(NodeId, Body),
+  /// 函数节点的函数体，出栈时用 [`Body::of`] 从节点取得。
+  Body(NodeId),
   Exit,
 }
+
+const _: () = assert!(size_of::<Event>() == 12);
 
 struct Frame {
   kind: ScopeKind,
@@ -70,22 +86,20 @@ struct Frame {
 }
 
 /// 把子节点以同一名称角色压入工作栈，见 `Walk::children`。
-struct Push<'a, 'tree, 'src, 'arena> {
-  ast: &'tree Ast<'src, 'arena>,
-  todo: &'a mut Vec<Event<'tree>>,
+struct Push<'a> {
+  todo: &'a mut Vec<Event>,
   role: Role,
 }
 
-impl ChildSink for Push<'_, '_, '_, '_> {
+impl ChildSink for Push<'_> {
   #[inline(always)]
   fn node(&mut self, id: NodeId) {
     self.todo.push(Event::Node(id, self.role));
   }
   #[inline(always)]
   fn list(&mut self, range: NodeRange) {
-    let items = self.ast.children(range);
-    if !items.is_empty() {
-      self.todo.push(Event::List(items, self.role));
+    if range.len != 0 {
+      self.todo.push(Event::List(range, self.role));
     }
   }
 }
@@ -95,7 +109,7 @@ struct Walk<'tree, 'src, 'arena, const CHECK: bool, const MODEL: bool> {
   module: bool,
   /// 整个文件都是严格模式代码：Module 与 TypeScript。
   always_strict: bool,
-  todo: Vec<Event<'tree>>,
+  todo: Vec<Event>,
   scopes: Vec<Frame>,
   declarations: Declarations,
   model: Builder<'tree>,
@@ -122,19 +136,21 @@ pub(super) fn run<const CHECK: bool, const MODEL: bool>(
   while let Some(event) = walk.todo.pop() {
     match event {
       Event::Node(id, role) => walk.visit(id, role),
-      Event::List(items, role) => {
-        if let Some((&first, rest)) = items.split_first() {
-          if !rest.is_empty() {
-            walk.todo.push(Event::List(rest, role));
-          }
-          walk.visit(first, role);
+      Event::List(NodeRange { start, len }, role) => {
+        if len > 1 {
+          let rest = NodeRange {
+            start: start + 1,
+            len: len - 1,
+          };
+          walk.todo.push(Event::List(rest, role));
         }
+        walk.visit(ast.child(start), role);
       }
       Event::Enter(id, kind) => walk.enter(id, kind, None, walk.strict()),
-      Event::Body(id, body) => {
+      Event::Body(id) => {
         walk.enter(id, ScopeKind::FunctionBody, None, walk.strict());
         walk.todo.push(Event::Exit);
-        match body {
+        match Body::of(ast, id) {
           Body::Statements(range) => walk.list(range, Role::READ),
           Body::Arrow(body) => match ast.data(body) {
             NodeData::BlockStatement { body } => walk.list(body, Role::READ),
@@ -162,7 +178,9 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
     }
   }
   fn list(&mut self, r: NodeRange, role: Role) {
-    self.todo.push(Event::List(self.ast.children(r), role));
+    if r.len != 0 {
+      self.todo.push(Event::List(r, role));
+    }
   }
   /// 按源码顺序访问 `data` 的全部直接子节点，名称角色都是 `role`。子节点由节点清单生成的
   /// `NodeData::children_rev` 逆序给出，压栈后按源码顺序出栈；只用于子节点中没有非引用名称
@@ -171,16 +189,15 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
     #[cfg(debug_assertions)]
     let start = self.todo.len();
     data.children_rev(&mut Push {
-      ast: self.ast,
       todo: &mut self.todo,
       role,
     });
     // 字段声明顺序须是源码顺序：入栈的子节点起点应不增。
     #[cfg(debug_assertions)]
     {
-      let first = |event: &Event<'_>| match *event {
+      let first = |event: &Event| match *event {
         Event::Node(id, _) => self.ast.span(id).start,
-        Event::List(items, _) => self.ast.span(items[0]).start,
+        Event::List(range, _) => self.ast.span(self.ast.child(range.start)).start,
         _ => unreachable!("only children are pushed here"),
       };
       assert!(
@@ -296,9 +313,9 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
   }
   /// 函数的 TypeScript 签名部分（`Ast::function_signature`）目前不会出现：解析器在阶段四才产生
   /// 它们，届时类型参数与返回类型要在这里随参数一起访问。
-  fn function(&mut self, id: NodeId, kind: ScopeKind, parameters: NodeRange, body: Body) {
+  fn function(&mut self, id: NodeId, kind: ScopeKind, parameters: NodeRange) {
     let strict = self.strict()
-      || match body {
+      || match Body::of(self.ast, id) {
         Body::Statements(statements) => self.has_use_strict(statements),
         Body::Arrow(body) => match self.ast.data(body) {
           NodeData::BlockStatement { body } => self.has_use_strict(body),
@@ -307,7 +324,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       };
     self.enter(id, kind, None, strict);
     self.todo.push(Event::Exit);
-    self.todo.push(Event::Body(id, body));
+    self.todo.push(Event::Body(id));
     self.list(parameters, Role::Parameter);
   }
   /// class 的作用域（ES2026 §15.7.14 ClassDefinitionEvaluation 的 classScope）：类表达式的名称
@@ -354,320 +371,338 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
     }
   }
   // 按语法位置区分名称角色。工作栈逆序入栈，访问顺序与源码一致。
-  fn visit(&mut self, id: NodeId, role: Role) {
+  //
+  // 最先访问的子节点不入栈再立即出栈，而是写入 `id` 与 `role` 后直接进入下一轮循环。
+  fn visit(&mut self, mut id: NodeId, mut role: Role) {
     use NodeData::*;
-    let data = self.ast.data(id);
-    match data {
-      Program { statements } => {
-        let strict = self.always_strict || self.has_use_strict(statements);
-        self.enter(id, ScopeKind::Program, None, strict);
-        self.todo.push(Event::Exit);
-        self.list(statements, Role::READ);
-      }
-      Identifier { .. } => self.name(id, role),
-      FunctionDeclaration {
-        name,
-        parameters,
-        body,
-        flags,
-      } => {
-        if let Some(name) = name {
-          self.name(name, self.function_role(flags));
-        }
-        self.function(id, ScopeKind::Function, parameters, Body::Statements(body));
-      }
-      FunctionExpression {
-        name,
-        parameters,
-        body,
-        ..
-      } => {
-        if let Some(name) = name {
-          self.enter(id, ScopeKind::FunctionName, None, self.strict());
-          self.name(name, Role::LocalName);
+    loop {
+      let data = self.ast.data(id);
+      match data {
+        Program { statements } => {
+          let strict = self.always_strict || self.has_use_strict(statements);
+          self.enter(id, ScopeKind::Program, None, strict);
           self.todo.push(Event::Exit);
+          self.list(statements, Role::READ);
         }
-        self.function(id, ScopeKind::Function, parameters, Body::Statements(body));
-      }
-      ArrowFunctionExpression {
-        parameters, body, ..
-      } => self.function(id, ScopeKind::Arrow, parameters, Body::Arrow(body)),
-      VariableDeclaration { kind, declarations } => {
-        // for-in/of 以写入角色访问头部，其中的声明没有初始值也会被写入。
-        let write = role.access().is_write();
-        self.list(
-          declarations,
-          if kind == VariableKind::Var {
-            Role::Var { write }
-          } else {
-            Role::Lexical { write }
-          },
-        );
-      }
-      VariableDeclarator {
-        binding,
-        initializer,
-      } => {
-        self.optional(initializer);
-        let role = match role {
-          Role::Var { write } => Role::Var {
-            write: write || initializer.is_some(),
-          },
-          Role::Lexical { write } => Role::Lexical {
-            write: write || initializer.is_some(),
-          },
-          _ => unreachable!("a declarator is visited from its declaration"),
-        };
-        self.todo.push(Event::Node(binding, role));
-      }
-      BlockStatement { body } => {
-        self.enter(id, ScopeKind::Block, None, self.strict());
-        self.todo.push(Event::Exit);
-        self.list(body, Role::READ);
-      }
-      ForStatement {
-        init,
-        test,
-        update,
-        body,
-      } => {
-        self.for_scope(id, init);
-        self.node(body);
-        self.optional(update);
-        self.optional(test);
-        self.optional(init);
-      }
-      ForInStatement { left, right, body }
-      | ForOfStatement {
-        left, right, body, ..
-      } => {
-        self.for_scope(id, Some(left));
-        self.node(body);
-        self.node(right);
-        self.todo.push(Event::Node(left, Role::Use(Access::Write)));
-      }
-      SwitchStatement {
-        discriminant,
-        cases,
-      } => {
-        self.todo.push(Event::Exit);
-        self.list(cases, Role::READ);
-        self.todo.push(Event::Enter(id, ScopeKind::Switch));
-        self.node(discriminant);
-      }
-      SwitchCase { test, consequent } => {
-        self.list(consequent, Role::READ);
-        self.optional(test);
-      }
-      CatchClause {
-        param: Some(param),
-        body,
-      } => {
-        let simple = matches!(self.ast.data(param), Identifier { .. });
-        self.enter(id, ScopeKind::Catch, simple.then_some(param), self.strict());
-        self.todo.push(Event::Exit);
-        let BlockStatement { body: statements } = self.ast.data(body) else {
-          unreachable!("catch body is a block")
-        };
-        self.todo.push(Event::Exit);
-        self.list(statements, Role::READ);
-        self.todo.push(Event::Enter(body, ScopeKind::CatchBody));
-        self.todo.push(Event::Node(
-          param,
-          if simple {
-            Role::CatchName
-          } else {
-            Role::LEXICAL
-          },
-        ));
-      }
-      WithStatement { object, body } => {
-        self.todo.push(Event::Exit);
-        self.node(body);
-        self.todo.push(Event::Enter(id, ScopeKind::With));
-        self.node(object);
-      }
-      ClassDeclaration {
-        name,
-        super_class,
-        body,
-      } => {
-        if let Some(name) = name {
-          self.name(name, Role::LEXICAL);
+        Identifier { .. } => self.name(id, role),
+        FunctionDeclaration {
+          name,
+          parameters,
+          flags,
+          ..
+        } => {
+          if let Some(name) = name {
+            self.name(name, self.function_role(flags));
+          }
+          self.function(id, ScopeKind::Function, parameters);
         }
-        self.class(id, None, super_class, body);
-      }
-      ClassExpression {
-        name,
-        super_class,
-        body,
-      } => self.class(id, name, super_class, body),
-      // 计算属性名在类作用域中求值；方法是函数，字段初始值只含表达式。
-      MethodDefinition {
-        key, value, flags, ..
-      } => {
-        self.node(value);
-        if flags.is_computed() {
-          self.node(key);
+        FunctionExpression {
+          name, parameters, ..
+        } => {
+          if let Some(name) = name {
+            self.enter(id, ScopeKind::FunctionName, None, self.strict());
+            self.name(name, Role::LocalName);
+            self.todo.push(Event::Exit);
+          }
+          self.function(id, ScopeKind::Function, parameters);
         }
-      }
-      StaticBlock { body } => {
-        self.enter(id, ScopeKind::StaticBlock, None, self.strict());
-        self.todo.push(Event::Exit);
-        self.list(body, Role::READ);
-      }
-      PropertyDefinition { key, value, flags } => {
-        self.optional(value);
-        if flags.is_computed() {
-          self.node(key);
+        ArrowFunctionExpression { parameters, .. } => {
+          self.function(id, ScopeKind::Arrow, parameters);
         }
-      }
-      InterfaceDeclaration { name, .. } => self.name(name, Role::Type),
-      // 导入的绑定是 Module 顶层的词法名；导入名、模块说明符与 import attributes 都不是引用。
-      ImportDeclaration { specifiers, .. } => self.list(specifiers, Role::READ),
-      ImportSpecifier { local, .. }
-      | ImportDefaultSpecifier { local }
-      | ImportNamespaceSpecifier { local } => self.name(local, Role::LEXICAL),
-      // 导出名不是引用；没有 `from` 时 ExportSpecifier 的本地名引用模块中的绑定。
-      ExportNamedDeclaration {
-        declaration,
-        specifiers,
-        source,
-        ..
-      } => {
-        if CHECK {
-          self.declarations.note_export();
+        VariableDeclaration { kind, declarations } => {
+          // for-in/of 以写入角色访问头部，其中的声明没有初始值也会被写入。
+          let write = role.access().is_write();
+          self.list(
+            declarations,
+            if kind == VariableKind::Var {
+              Role::Var { write }
+            } else {
+              Role::Lexical { write }
+            },
+          );
         }
-        self.optional(declaration);
-        if source.is_none() {
-          for &specifier in self.ast.children(specifiers).iter().rev() {
-            if let ExportSpecifier { local, .. } = self.ast.data(specifier) {
-              self.node(local);
+        VariableDeclarator {
+          binding,
+          initializer,
+        } => {
+          self.optional(initializer);
+          role = match role {
+            Role::Var { write } => Role::Var {
+              write: write || initializer.is_some(),
+            },
+            Role::Lexical { write } => Role::Lexical {
+              write: write || initializer.is_some(),
+            },
+            _ => unreachable!("a declarator is visited from its declaration"),
+          };
+          id = binding;
+          continue;
+        }
+        BlockStatement { body } => {
+          self.enter(id, ScopeKind::Block, None, self.strict());
+          self.todo.push(Event::Exit);
+          self.list(body, Role::READ);
+        }
+        ForStatement {
+          init,
+          test,
+          update,
+          body,
+        } => {
+          self.for_scope(id, init);
+          self.node(body);
+          self.optional(update);
+          self.optional(test);
+          self.optional(init);
+        }
+        ForInStatement { left, right, body }
+        | ForOfStatement {
+          left, right, body, ..
+        } => {
+          self.for_scope(id, Some(left));
+          self.node(body);
+          self.node(right);
+          (id, role) = (left, Role::Use(Access::Write));
+          continue;
+        }
+        SwitchStatement {
+          discriminant,
+          cases,
+        } => {
+          self.todo.push(Event::Exit);
+          self.list(cases, Role::READ);
+          self.todo.push(Event::Enter(id, ScopeKind::Switch));
+          (id, role) = (discriminant, Role::READ);
+          continue;
+        }
+        SwitchCase { test, consequent } => {
+          self.list(consequent, Role::READ);
+          self.optional(test);
+        }
+        CatchClause {
+          param: Some(param),
+          body,
+        } => {
+          let simple = matches!(self.ast.data(param), Identifier { .. });
+          self.enter(id, ScopeKind::Catch, simple.then_some(param), self.strict());
+          self.todo.push(Event::Exit);
+          let BlockStatement { body: statements } = self.ast.data(body) else {
+            unreachable!("catch body is a block")
+          };
+          self.todo.push(Event::Exit);
+          self.list(statements, Role::READ);
+          self.todo.push(Event::Enter(body, ScopeKind::CatchBody));
+          self.todo.push(Event::Node(
+            param,
+            if simple {
+              Role::CatchName
+            } else {
+              Role::LEXICAL
+            },
+          ));
+        }
+        WithStatement { object, body } => {
+          self.todo.push(Event::Exit);
+          self.node(body);
+          self.todo.push(Event::Enter(id, ScopeKind::With));
+          (id, role) = (object, Role::READ);
+          continue;
+        }
+        ClassDeclaration {
+          name,
+          super_class,
+          body,
+        } => {
+          if let Some(name) = name {
+            self.name(name, Role::LEXICAL);
+          }
+          self.class(id, None, super_class, body);
+        }
+        ClassExpression {
+          name,
+          super_class,
+          body,
+        } => self.class(id, name, super_class, body),
+        // 计算属性名在类作用域中求值；方法是函数，字段初始值只含表达式。
+        MethodDefinition {
+          key, value, flags, ..
+        } => {
+          self.node(value);
+          if flags.is_computed() {
+            self.node(key);
+          }
+        }
+        StaticBlock { body } => {
+          self.enter(id, ScopeKind::StaticBlock, None, self.strict());
+          self.todo.push(Event::Exit);
+          self.list(body, Role::READ);
+        }
+        PropertyDefinition { key, value, flags } => {
+          self.optional(value);
+          if flags.is_computed() {
+            self.node(key);
+          }
+        }
+        InterfaceDeclaration { name, .. } => self.name(name, Role::Type),
+        // 导入的绑定是 Module 顶层的词法名；导入名、模块说明符与 import attributes 都不是引用。
+        ImportDeclaration { specifiers, .. } => self.list(specifiers, Role::READ),
+        ImportSpecifier { local, .. }
+        | ImportDefaultSpecifier { local }
+        | ImportNamespaceSpecifier { local } => self.name(local, Role::LEXICAL),
+        // 导出名不是引用；没有 `from` 时 ExportSpecifier 的本地名引用模块中的绑定。
+        ExportNamedDeclaration {
+          declaration,
+          specifiers,
+          source,
+          ..
+        } => {
+          if CHECK {
+            self.declarations.note_export();
+          }
+          self.optional(declaration);
+          if source.is_none() {
+            for &specifier in self.ast.children(specifiers).iter().rev() {
+              if let ExportSpecifier { local, .. } = self.ast.data(specifier) {
+                self.node(local);
+              }
             }
           }
         }
-      }
-      ExportDefaultDeclaration { declaration } => {
-        if CHECK {
-          self.declarations.note_export();
+        ExportDefaultDeclaration { declaration } => {
+          if CHECK {
+            self.declarations.note_export();
+          }
+          self.node(declaration);
         }
-        self.node(declaration);
-      }
-      ExportAllDeclaration { .. } => {
-        if CHECK {
-          self.declarations.note_export();
+        ExportAllDeclaration { .. } => {
+          if CHECK {
+            self.declarations.note_export();
+          }
         }
-      }
-      AssignmentExpression {
-        left,
-        right,
-        operator,
-      } => {
-        self.node(right);
-        let access = if operator == AssignmentOp::Assign {
-          Access::Write
-        } else {
-          Access::ReadWrite
-        };
-        self.todo.push(Event::Node(left, Role::Use(access)));
-      }
-      UpdateExpression { argument, .. } => {
-        self
-          .todo
-          .push(Event::Node(argument, Role::Use(Access::ReadWrite)));
-      }
-      // 括号与非空断言中的名称仍是外层的赋值目标：`(x) = 1`、`x! = 1`。
-      ParenthesizedExpression { expression } | NonNullExpression { expression } => {
-        self.todo.push(Event::Node(expression, role));
-      }
-      // 子节点都按读取访问、也不建立作用域的节点，由节点清单生成字段遍历。
-      ExpressionStatement { .. }
-      | ChainExpression { .. }
-      | ReturnStatement { .. }
-      | YieldExpression { .. }
-      | UnaryExpression { .. }
-      | AwaitExpression { .. }
-      | ThrowStatement { .. }
-      | SpreadElement { .. }
-      | BinaryExpression { .. }
-      | ComputedMemberExpression { .. }
-      | ImportExpression { .. }
-      | CallExpression { .. }
-      | NewExpression { .. }
-      | ConditionalExpression { .. }
-      | WhileStatement { .. }
-      | DoWhileStatement { .. }
-      | SequenceExpression { .. }
-      | TaggedTemplateExpression { .. }
-      | TryStatement { .. }
-      | CatchClause { param: None, .. } => self.children(data, Role::READ),
-      // 属性名不是引用。
-      StaticMemberExpression { object, .. } => self.node(object),
-      // 只有替换表达式含引用；quasis 与 expressions 分列，字段顺序也不是源码顺序。
-      TemplateLiteral { expressions, .. } => self.list(expressions, Role::READ),
-      IfStatement {
-        test,
-        consequent,
-        alternate,
-      } => {
-        if let Some(alternate) = alternate {
-          self.if_clause(alternate);
+        AssignmentExpression {
+          left,
+          right,
+          operator,
+        } => {
+          self.node(right);
+          let access = if operator == AssignmentOp::Assign {
+            Access::Write
+          } else {
+            Access::ReadWrite
+          };
+          (id, role) = (left, Role::Use(access));
+          continue;
         }
-        self.if_clause(consequent);
-        self.node(test);
-      }
-      // 标签不是引用。
-      LabeledStatement { body, .. } => self.node(body),
-      // 数组与对象（含解构模式）把所在位置的名称角色传给元素。
-      ArrayExpression { .. }
-      | ArrayPattern { .. }
-      | ObjectExpression { .. }
-      | ObjectPattern { .. }
-      | RestElement { .. } => self.children(data, role),
-      AssignmentPattern { left, right } => {
-        if MODEL && role == Role::Parameter {
-          self.model.parameter_expression();
+        UpdateExpression { argument, .. } => {
+          (id, role) = (argument, Role::Use(Access::ReadWrite));
+          continue;
         }
-        self.node(right);
-        self.todo.push(Event::Node(left, role));
-      }
-      // 非计算键不是引用；值沿用所在位置的名称角色。
-      Property {
-        key,
-        value,
-        computed,
-        ..
-      } => {
-        self.todo.push(Event::Node(value, role));
-        if computed {
+        // 括号与非空断言中的名称仍是外层的赋值目标：`(x) = 1`、`x! = 1`。
+        ParenthesizedExpression { expression } | NonNullExpression { expression } => {
+          id = expression;
+          continue;
+        }
+        // 子节点都按读取访问、也不建立作用域的节点，由节点清单生成字段遍历。
+        ExpressionStatement { .. }
+        | ChainExpression { .. }
+        | ReturnStatement { .. }
+        | YieldExpression { .. }
+        | UnaryExpression { .. }
+        | AwaitExpression { .. }
+        | ThrowStatement { .. }
+        | SpreadElement { .. }
+        | BinaryExpression { .. }
+        | ComputedMemberExpression { .. }
+        | ImportExpression { .. }
+        | CallExpression { .. }
+        | NewExpression { .. }
+        | ConditionalExpression { .. }
+        | WhileStatement { .. }
+        | DoWhileStatement { .. }
+        | SequenceExpression { .. }
+        | TaggedTemplateExpression { .. }
+        | TryStatement { .. }
+        | CatchClause { param: None, .. } => self.children(data, Role::READ),
+        // 属性名不是引用。
+        StaticMemberExpression { object, .. } => {
+          (id, role) = (object, Role::READ);
+          continue;
+        }
+        // 只有替换表达式含引用；quasis 与 expressions 分列，字段顺序也不是源码顺序。
+        TemplateLiteral { expressions, .. } => self.list(expressions, Role::READ),
+        IfStatement {
+          test,
+          consequent,
+          alternate,
+        } => {
+          if let Some(alternate) = alternate {
+            self.if_clause(alternate);
+          }
+          self.if_clause(consequent);
+          (id, role) = (test, Role::READ);
+          continue;
+        }
+        // 标签不是引用。
+        LabeledStatement { body, .. } => {
+          (id, role) = (body, Role::READ);
+          continue;
+        }
+        // 数组与对象（含解构模式）把所在位置的名称角色传给元素。
+        ArrayExpression { .. }
+        | ArrayPattern { .. }
+        | ObjectExpression { .. }
+        | ObjectPattern { .. }
+        | RestElement { .. } => self.children(data, role),
+        AssignmentPattern { left, right } => {
           if MODEL && role == Role::Parameter {
             self.model.parameter_expression();
           }
-          self.node(key);
+          self.node(right);
+          id = left;
+          continue;
         }
+        // 非计算键不是引用；值沿用所在位置的名称角色。
+        Property {
+          key,
+          value,
+          computed,
+          ..
+        } => {
+          if !computed {
+            id = value;
+            continue;
+          }
+          if MODEL && role == Role::Parameter {
+            self.model.parameter_expression();
+          }
+          self.todo.push(Event::Node(value, role));
+          (id, role) = (key, Role::READ);
+          continue;
+        }
+        StringLiteral { .. }
+        | TemplateElement { .. }
+        | RegExpLiteral { .. }
+        | NumberLiteral { .. }
+        | BigIntLiteral { .. }
+        | BooleanLiteral { .. }
+        | NullLiteral
+        | ThisExpression
+        | Super
+        | PrivateIdentifier { .. }
+        | NewTarget
+        | ImportMeta
+        | WithClause { .. }
+        | ImportAttribute { .. }
+        | ExportSpecifier { .. }
+        | KeywordType { .. }
+        | PropertySignature { .. }
+        | Elision
+        | EmptyStatement
+        | DebuggerStatement
+        | BreakStatement { .. }
+        | ContinueStatement { .. } => {}
       }
-      StringLiteral { .. }
-      | TemplateElement { .. }
-      | RegExpLiteral { .. }
-      | NumberLiteral { .. }
-      | BigIntLiteral { .. }
-      | BooleanLiteral { .. }
-      | NullLiteral
-      | ThisExpression
-      | Super
-      | PrivateIdentifier { .. }
-      | NewTarget
-      | ImportMeta
-      | WithClause { .. }
-      | ImportAttribute { .. }
-      | ExportSpecifier { .. }
-      | KeywordType { .. }
-      | PropertySignature { .. }
-      | Elision
-      | EmptyStatement
-      | DebuggerStatement
-      | BreakStatement { .. }
-      | ContinueStatement { .. } => {}
+      return;
     }
   }
 }
