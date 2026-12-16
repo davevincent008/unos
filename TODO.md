@@ -34,8 +34,9 @@
 ### 2.3 性能
 
 - [x] Lexer 字节快路径收尾：`scan_string` 改用 `position` 加 `BYTE_CLASS` 查表整段跳过（逐场景 Ir：新增的 `long-literals-js` −23.1%、`strings-js` −4.7%、`surrogates-js` +0.5%；按 16 字节 `as_chunks` 的三种写法都让短字符串或多转义字符串回退，未采用）；数字主体按块跳过使 `numbers-js` +12.8%，保持逐字节循环；转义解码中只有 `decode_identifier_into` 仍逐字符 `push`，已改为整段拷贝。`bench_parse --workload <名称>` 可逐场景比较 Ir
+- [x] `Lexer::next_into` 热点：`scan_string` 不再内联，每个 token 少几次栈上存取（解析全部场景 Ir −1.53%、数据访问 −3.27%；真实代码 `three-webgl-renderer-mjs` −1.4%、−3.1%）。未采用：标识符尾部按 16 字节自动向量化（真实代码 Ir 再降 2.2%，但短名称场景回退 6% 左右，全部场景总 Ir 比改动前高 1.55%）与 8 字节 SWAR；空白改用局部游标循环的三种写法（真实代码 Ir +1.9%～+3.9%）；停止字节的慢路径判断并入 `BYTE_CLASS`（总 Ir −0.23%，真实代码 +0.7%）。stable 上 `core::arch` 须 `unsafe`，`std::simd` 只在 nightly，所以只能靠自动向量化或 SWAR
 - [ ] 语义阶段提速：`analyze` 约为纯语法耗时的 50%～165%。剖析结果：`Builder::name` 每次出现的 SipHash 查表占 `analyze` 约四成，已改为用 `name_hash` 预算的键（`bench_parse --stages` 全部场景 `analyze` Ir −24.9%）；`finish` 约占 18%，其中 `name_by_node` 的逐个 `u32::try_from` 已去掉（−1.1%）；两遍查链本身试过两种改法都更慢，不再改：计数排序成连续数组（+0.84%，分散写入比省下的链表跳转更贵），声明单独成链（+1.1%，`finish` −0.51G，但 `name()` 多压一条链 +0.72G）。`name()` 每次出现约 226 条指令，其中散列、探测与原文比较约 75 条；把标识符编号挪到 parser 的原型（每个 Identifier 节点查一次编号表）使解析 Ir +12.70%，每次解析多付约 0.87G，而每次 `analyze` 只能省约 0.47G，连“解析后紧接着建模”也是净亏，不做；`name()` 中拼写编号的 `u32::try_from` 改为带说明的 `as`（`analyze` −1.79%）。Vec 增长的 realloc 已去掉：`names`、`occurrences`、`scopes`、`states` 按节点数预留，`symbols` 按名称数预留，`finish` 收缩到实际长度（`analyze` Ir −5.7%，`analyze` 加检查 −4.1%，模型保留内存 −20.6%）
-- [ ] 扩充 `bench_parse` workload（`crates/unos/examples/bench_parse/workloads.rs`）：大文件与真实代码，在 CodSpeed 持续跟踪 `Ir` 与 Arena 内存
+- [ ] 扩充 `bench_parse` workload（`crates/unos/examples/bench_parse/workloads.rs`）：大文件与真实代码，在 CodSpeed 持续跟踪 `Ir` 与 Arena 内存。已加入 three.js 的 `WebGLRenderer.js`（`three-webgl-renderer-mjs`，与 Yuku 在 CodSpeed 上的语料相同），还缺更大的文件
 - [ ] 与 Yuku 等工作量对标：固定双方提交、语言模式和诊断范围，同一输入分别跑到 AST、完成检查、取得模型；原生解析、wire 编码与 JS 读取分项独立计量
 
 ### 2.4 语义模型与开放问题

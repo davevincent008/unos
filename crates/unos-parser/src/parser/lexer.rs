@@ -310,6 +310,10 @@ impl<'src> Lexer<'src> {
   }
 
   /// 首字节已确认为 ASCII 标识符起始，游标位于它之后。从首个非 ASCII 字节或转义接续慢路径。
+  ///
+  /// 保持逐字节查表，每字节只要 5 条指令。试过让 LLVM 向量化的 16 字节块判断（编译为 `pmovmskb`）
+  /// 与 8 字节 SWAR：标识符平均 8.5 个字符的 three-webgl-renderer-mjs 最多降 2.2%，但短名称
+  /// 每次都多付一轮块判断，arithmetic-js、members-js 回退 6% 左右，全部场景的总 Ir 上升。
   #[inline]
   fn scan_ascii_identifier(
     &mut self,
@@ -595,6 +599,10 @@ impl<'src> Lexer<'src> {
   /// 进入块循环）；逐字节扫满 16 字节才改走块循环，strings-js +3.9%；只在开头整块跳过一次、
   /// 其后用本实现，long-literals-js −34.7%、strings-js −3.4%，surrogates-js +2.0%。真实代码中
   /// 的字符串多数很短，所以选了短字符串最快的这一种。
+  ///
+  /// 不内联：内联进 [`Self::next_into`] 会占用寄存器，使每个 token 多几次栈上的存取。本地
+  /// Callgrind 中解析全部场景 Ir −1.53%、数据访问 −3.27%，three-webgl-renderer-mjs 为 −1.4%、−3.1%。
+  #[inline(never)]
   fn scan_string(&mut self, quote: u8) -> Result<bool, ParseError> {
     let bytes = self.source.as_bytes();
     let mut contains_escape = false;
