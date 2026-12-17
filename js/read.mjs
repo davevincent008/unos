@@ -43,6 +43,8 @@ const ENUMS = Object.freeze({
         1: "var",
         2: "let",
         3: "const",
+        4: "using",
+        5: "await using",
     }),
     BinaryOp: Object.freeze({
         1: "+",

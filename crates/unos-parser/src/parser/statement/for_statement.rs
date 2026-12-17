@@ -1,16 +1,16 @@
-use crate::Proposals;
+use super::declaration::missing_initializer;
 use crate::ast::source_offset;
 use crate::ast::{AssignmentOp, NodeData, NodeId, VariableKind};
 use crate::parser::identifier::Contextual;
 use crate::parser::{
-  Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
+  Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
 };
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ES2026 §14.7.4 ForStatement 与 §14.7.5 ForInOfStatement。
   ///
-  /// 头部第一项是 `var`/`let`/`const` 声明或 `[~In]` 表达式，之后的 `in`、`of` 或 `;` 决定
-  /// 语句的形式，与 TypeScript main `tsc/internal/parser/parser.go` 的
+  /// 头部第一项是 `var`、`let`、`const`、`using`、`await using` 声明或 `[~In]` 表达式，之后的
+  /// `in`、`of` 或 `;` 决定语句的形式，与 TypeScript main `tsc/internal/parser/parser.go` 的
   /// `parseForOrForInOrForOfStatement` 相同，一遍解析，没有回溯。
   ///
   /// - 头部的 `;` 不做自动插入（§12.10.1 规则之外的限制）。
@@ -54,11 +54,21 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       {
         Some(VariableKind::Let)
       }
+      TokenKind::Ident if self.at_using_declaration(true)? => Some(VariableKind::Using),
+      TokenKind::Await if self.at_await_using_declaration()? => Some(VariableKind::AwaitUsing),
+      // TypeScript Script 顶层的 `await using` 与 `for await` 相同：tsc 是否接受取决于文件是否为
+      // 模块（`checkGrammarAwaitOrAwaitUsing`）。
+      TokenKind::Await
+        if self.is_ts()
+          && ![Context::AWAIT, Context::FUNCTION, Context::STATIC_BLOCK]
+            .iter()
+            .any(|&bit| self.state.context.contains(bit))
+          && self.await_using_follows()? =>
+      {
+        return Err(self.unsupported_statement());
+      }
       _ => None,
     };
-    if kind.is_none() && (self.at_using_declaration()? || self.at_await_using_declaration()?) {
-      return Err(self.unsupported_statement());
-    }
     let head_start = self.state.current_token.span.start;
     // ES2026 §14.7.5 for-of 的 `[lookahead ∉ { let, async of }]`：记下表达式是否以未转义的
     // `let` 开头；`async of` 在 `of` 处由 `check_for_of_left` 判断。
@@ -160,47 +170,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ))
   }
 
-  /// `for` 头部的 `using x`（显式资源管理，ES2026 未收录，见
-  /// [`Proposals::EXPLICIT_RESOURCE_MANAGEMENT`]）。tsc 用
-  /// `nextTokenIsBindingIdentifierOrStartOfDestructuringOnSameLineDisallowOf` 判断：`using`
-  /// 之后同一行是名称（`of` 除外）、`{` 或 `[`。JavaScript 关闭该提案时 `using` 只是标识符。
-  fn at_using_declaration(&self) -> Result<bool, Failed> {
-    if !self.at_contextual(Contextual::Using)
-      || !self.allows(Proposals::EXPLICIT_RESOURCE_MANAGEMENT)
-    {
-      return Ok(false);
-    }
-    let next = self.peek_token()?;
-    if next.line_break_before {
-      return Ok(false);
-    }
-    Ok(match next.kind {
-      TokenKind::LBrace | TokenKind::LBracket => true,
-      TokenKind::Ident => next.contextual != Contextual::Of,
-      kind => is_name_token(kind),
-    })
-  }
-
-  /// `[+Await]` 中 `for` 头部的 `await using x`（[`Proposals::EXPLICIT_RESOURCE_MANAGEMENT`]）：
-  /// 提案的 `await [no LineTerminator here] using [no LineTerminator here] ForBinding`，
-  /// `for (await using of of xs)` 的绑定名也可以是 `of`。tsc：`isAwaitUsingDeclaration`。
-  /// `[~Await]` 中 `await` 是标识符，`for (await using x of xs)` 是语法错误。
-  fn at_await_using_declaration(&self) -> Result<bool, Failed> {
-    if self.state.current_token.kind != TokenKind::Await
-      || !self.state.context.contains(Context::AWAIT)
-      || !self.allows(Proposals::EXPLICIT_RESOURCE_MANAGEMENT)
-    {
-      return Ok(false);
-    }
-    let mut lexer = self.lexer.clone();
-    let using = lexer.next().map_err(|error| self.fail(error))?;
-    if using.line_break_before || using.contextual != Contextual::Using {
-      return Ok(false);
-    }
-    let binding = lexer.next().map_err(|error| self.fail(error))?;
-    Ok(!binding.line_break_before && is_name_token(binding.kind))
-  }
-
   /// for-in/of 头部的声明（§14.7.5 `var ForBinding` 与 ForDeclaration）：恰好一个声明符，且不带
   /// 初始化。tsc checker `checkGrammarForInOrForOfStatement` 报 TS1091/TS1188（多个声明符，位置
   /// 是第二个声明符）与 TS1189/TS1190（初始化，位置是绑定名）。
@@ -217,6 +186,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let NodeData::VariableDeclaration { declarations, .. } = self.ast.data(declaration) else {
       unreachable!("for heads with a keyword are declarations");
     };
+    if !of && matches!(kind, VariableKind::Using | VariableKind::AwaitUsing) {
+      return Err(self.fail(ParseError {
+        offset: self.ast.span(declaration).start,
+        kind: ParseErrorKind::UsingInForIn,
+      }));
+    }
     let declarators = self.ast.children(declarations);
     if let [_, second, ..] = declarators {
       return Err(self.fail(ParseError {
@@ -271,8 +246,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }))
   }
 
-  /// 普通 `for` 头部的绑定模式与 `const` 声明符都要有初始化（§14.3.1、§14.3.2 的文法与
-  /// §14.3.1.1；tsc 的 TS1182、TS1155）。
+  /// 普通 `for` 头部的绑定模式与 `const`、`using`、`await using` 声明符都要有初始化（§14.3.1、
+  /// §14.3.2 的文法与 §14.3.1.1；tsc 的 TS1182、TS1155）。
   fn check_declaration_initializers(
     &self,
     declaration: NodeId,
@@ -292,8 +267,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
             self.lexical_binding_error(binding, ParseErrorKind::MissingDestructuringInitializer),
           );
         }
-        if kind == VariableKind::Const {
-          return Err(self.lexical_binding_error(binding, ParseErrorKind::MissingConstInitializer));
+        if let Some(missing) = missing_initializer(kind) {
+          return Err(self.lexical_binding_error(binding, missing));
         }
       }
     }

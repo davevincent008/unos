@@ -151,9 +151,10 @@ fn encodes_multiple_declarators_with_optional_initializers() {
 
 #[test]
 fn encodes_every_variable_declaration_kind() {
-  // VariableDeclaration 的第一个 payload 字：1 = var，2 = let，3 = const。
+  // VariableDeclaration 的第一个 payload 字：1 = var，2 = let，3 = const，4 = using，5 = await using。
   let arena = Bump::new();
-  let ast = parse("var a; let b; const c = 1;", &arena).unwrap();
+  let source = "var a; let b; const c = 1; using d = 1; async () => { await using e = 1; };";
+  let ast = parse(source, &arena).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
   let kinds: Vec<u32> = ast
     .node_data()
@@ -169,7 +170,7 @@ fn encodes_every_variable_declaration_kind() {
       read_u32(&bytes, record + 12)
     })
     .collect();
-  assert_eq!(kinds, [1, 2, 3]);
+  assert_eq!(kinds, [1, 2, 3, 4, 5]);
 }
 
 #[test]

@@ -499,6 +499,10 @@ wire_enum! {
     Let = 2 => "let",
     /// A `const` declaration.
     Const = 3 => "const",
+    /// `using` 声明（提案 explicit-resource-management）。
+    Using = 4 => "using",
+    /// `await using` 声明（同上）。
+    AwaitUsing = 5 => "await using",
   }
 }
 

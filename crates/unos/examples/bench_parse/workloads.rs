@@ -89,6 +89,13 @@ pub fn build_workloads() -> Vec<Workload> {
     "while (g) with (h) if (i) continue; else j();\n",
   )
   .repeat(10_000);
+  // `using`、`await using`（提案 explicit-resource-management）：每条声明要前瞻一到两个 token，
+  // 夹杂 `using` 作标识符的语句。只用 TypeScript：它不看提案开关，JavaScript 开启后走同一路径。
+  let usings = concat!(
+    "async function f(a) { using b = a; await using c = b, d = c; { using e = d; } using[a]; }\n",
+    "for (using g of h) for (using i = g;;) break; async () => { for (await using j of k) ; };\n",
+  )
+  .repeat(10_000);
   // `for` 的三种形式：普通 `for` 的初始化在 `[~In]` 中解析，`let` 头部建立块作用域（JavaScript
   // 在体结束时查重），for-in/of 的左侧走声明或赋值目标检查；括号中的 `in` 恢复 `[+In]`。
   let fors = concat!(
@@ -368,6 +375,11 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "lexical-ts",
       source: lexical,
+      options: typescript,
+    },
+    Workload {
+      name: "using-ts",
+      source: usings,
       options: typescript,
     },
     Workload {

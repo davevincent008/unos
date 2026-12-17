@@ -134,9 +134,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       | TokenKind::Enum => true,
       TokenKind::Ident => {
         self.at_let_declaration()?
+          || self.at_using_declaration(false)?
           || self.at_async_function()?
           || self.at_interface_declaration()?
       }
+      TokenKind::Await => self.at_await_using_declaration()?,
       _ => false,
     })
   }

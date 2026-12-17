@@ -1,0 +1,438 @@
+//! `using`、`await using` 声明：提案 explicit-resource-management
+//! （<https://github.com/tc39/proposal-explicit-resource-management>，下文的节号取自它的 spec.emu）。
+//!
+//! JavaScript 由 [`Proposals::EXPLICIT_RESOURCE_MANAGEMENT`] 开启，TypeScript 总是解析：TypeScript main
+//! （`b7dbe4cb744bcc727f304952257b598c750c3970`）`tsc/internal/parser/parser.go` 的
+//! `isUsingDeclaration`、`isAwaitUsingDeclaration` 与 `parseVariableDeclarationList`，语法类诊断在
+//! `tsc/internal/checker/grammarchecks.go`。Test262 用例见
+//! https://github.com/tc39/test262/tree/2e58f87d8350ad51224617a041c6e041d52f8444/test/language/statements/using
+//! 与同目录下的 `await-using`。
+
+use crate::ast::{Ast, NodeData, NodeId, VariableKind};
+use crate::semantic::{self, AnalyzeOptions};
+use crate::{
+  Language, ParseErrorKind, ParseOptions, Proposals, SourceType, TokenKind, UnsupportedSyntax,
+  parse_with_options, syntax,
+};
+use bumpalo::Bump;
+
+const BOTH: [Language; 2] = [Language::JavaScript, Language::TypeScript];
+
+fn options(language: Language, source_type: SourceType) -> ParseOptions {
+  ParseOptions::default()
+    .with_language(language)
+    .with_source_type(source_type)
+    .with_proposals(Proposals::EXPLICIT_RESOURCE_MANAGEMENT)
+}
+
+/// 全部变量声明的 `kind[源码]`，按源码顺序。
+fn declarations(ast: &Ast<'_, '_>) -> String {
+  let mut found: Vec<_> = ast
+    .node_data()
+    .iter()
+    .enumerate()
+    .filter_map(|(index, data)| match *data {
+      NodeData::VariableDeclaration { kind, .. } => {
+        let span = ast.node_spans()[index];
+        Some((span.start, kind, ast.source_text(span)))
+      }
+      _ => None,
+    })
+    .collect();
+  found.sort_by_key(|&(start, ..)| start);
+  found
+    .iter()
+    .map(|(_, kind, text)| format!("{}[{text}]", kind.symbol()))
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+fn assert_declarations(source: &str, options: ParseOptions, expected: &str) {
+  let arena = Bump::new();
+  let ast = parse_with_options(source, &arena, options)
+    .unwrap_or_else(|error| panic!("{options:?} {source:?}: {error}"));
+  assert_eq!(declarations(&ast), expected, "{options:?} {source:?}");
+}
+
+fn assert_error(source: &str, options: ParseOptions, offset: usize, kind: ParseErrorKind) {
+  let arena = Bump::new();
+  let error = parse_with_options(source, &arena, options)
+    .expect_err(&format!("{options:?} {source:?} should be rejected"));
+  assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+  assert_eq!(
+    (error.offset as usize, error.kind),
+    (offset, kind),
+    "{options:?} {source:?}"
+  );
+}
+
+/// §14.3.1 UsingDeclaration、AwaitUsingDeclaration：绑定与 `using` 同行，初始值必需，可以有多个。
+#[test]
+fn declarations_in_statement_lists() {
+  for language in BOTH {
+    for (source, expected) in [
+      ("using x = a;", "using[using x = a;]"),
+      ("using x = a, y = b", "using[using x = a, y = b]"),
+      ("{ using x\n= a }", "using[using x\n= a]"),
+      (
+        "{ using of = a; using using = b; }",
+        "using[using of = a;] using[using using = b;]",
+      ),
+      ("function f() { using x = a; }", "using[using x = a;]"),
+      ("() => { using x = a; };", "using[using x = a;]"),
+      ("class C { static { using x = a; } }", "using[using x = a;]"),
+      (
+        "switch (a) { case 1: { using x = b; } }",
+        "using[using x = b;]",
+      ),
+      ("await using x = a;", "await using[await using x = a;]"),
+      (
+        "async function f() { await using x = a, y = b; }",
+        "await using[await using x = a, y = b;]",
+      ),
+      (
+        "async () => { await /* a */ using of = a; };",
+        "await using[await /* a */ using of = a;]",
+      ),
+    ] {
+      assert_declarations(source, options(language, SourceType::Module), expected);
+    }
+  }
+}
+
+/// §14.7.4、§14.7.5：`for` 与 for-of 头部。`for (using of …)` 中 `using` 是标识符（提案的
+/// `[lookahead ≠ using of]`），`of` 之后是 `=` 时才是绑定名；`await using of` 没有这条限制。
+#[test]
+fn declarations_in_for_heads() {
+  for language in BOTH {
+    for (source, expected) in [
+      ("for (using x of xs) ;", "using[using x]"),
+      ("for (using x = a, y = b;;) ;", "using[using x = a, y = b]"),
+      ("for (using of = a;;) ;", "using[using of = a]"),
+      ("for (await using x of xs) ;", "await using[await using x]"),
+      (
+        "for (await using of of xs) ;",
+        "await using[await using of]",
+      ),
+      (
+        "for (await using x = a;;) ;",
+        "await using[await using x = a]",
+      ),
+      ("for await (using x of xs) ;", "using[using x]"),
+      (
+        "for await (await using x of xs) ;",
+        "await using[await using x]",
+      ),
+      ("for (using of xs) ;", ""),
+      ("for (using of of[0]) ;", ""),
+    ] {
+      assert_declarations(source, options(language, SourceType::Module), expected);
+    }
+  }
+}
+
+/// 开启提案后仍按 ES2026 解析的输入：`using`、`await using` 之后不是同一行的绑定。
+#[test]
+fn using_stays_an_identifier() {
+  for language in BOTH {
+    for source in [
+      "using;",
+      "using\nx = a;",
+      "using\n{ a; }",
+      "using[x] = a;",
+      "using(x);",
+      "using in x;",
+      "using instanceof x;",
+      "using: ;",
+      "for (using in xs) ;",
+      "for (using[x] of xs) ;",
+      "for (using[x];;) ;",
+      "for (using.x in xs) ;",
+      "async function f() { await using; await using[x]; await using\nx; await using in x; }",
+      "async function f() { for (await using[x];;) ; }",
+    ] {
+      assert_declarations(source, options(language, SourceType::Script), "");
+    }
+  }
+}
+
+/// §14.3.1 BindingList[~Pattern] 与 LexicalBinding。tsc `checkGrammarVariableDeclaration`：TS1492、
+/// TS1155；for-in/of 头部的 TS1190、TS1188。
+#[test]
+fn bindings_are_initialized_identifiers() {
+  use ParseErrorKind::{
+    ForInOfInitializer, ForInOfMultipleDeclarations, LetInLexicalBinding, MissingUsingInitializer,
+    ReservedWordAsIdentifier, UsingBindingPattern,
+  };
+  for language in BOTH {
+    for (source, offset, kind) in [
+      ("{ using x; }", 8, MissingUsingInitializer),
+      ("{ using x = a, y; }", 15, MissingUsingInitializer),
+      ("{ await using x; }", 14, MissingUsingInitializer),
+      ("for (using x;;) ;", 11, MissingUsingInitializer),
+      ("for (using of;;) ;", 11, MissingUsingInitializer),
+      (
+        "for (await using x = a, y;;) ;",
+        24,
+        MissingUsingInitializer,
+      ),
+      ("{ using {x} = a; }", 8, UsingBindingPattern),
+      ("{ using x = a, {y} = b; }", 15, UsingBindingPattern),
+      ("{ using x = a, [y] = b; }", 15, UsingBindingPattern),
+      ("{ await using {x} = a; }", 14, UsingBindingPattern),
+      ("for (using {x} of xs) ;", 11, UsingBindingPattern),
+      ("for (await using {x} of xs) ;", 17, UsingBindingPattern),
+      ("for (using x = a of xs) ;", 11, ForInOfInitializer),
+      ("for (using x, y of xs) ;", 14, ForInOfMultipleDeclarations),
+      ("{ using await = a; }", 8, ReservedWordAsIdentifier),
+    ] {
+      assert_error(source, options(language, SourceType::Module), offset, kind);
+    }
+  }
+  // §14.3.1.1：BoundNames 含 "let"。TypeScript 始终严格，`let` 先按保留字报错（TS1212）。
+  for (language, kind) in [
+    (Language::JavaScript, LetInLexicalBinding),
+    (Language::TypeScript, ReservedWordAsIdentifier),
+  ] {
+    for (source, offset) in [
+      ("{ using let = a; }", 8),
+      ("for (using let of xs) ;", 11),
+      ("async () => { await using let = a; };", 26),
+    ] {
+      assert_error(source, options(language, SourceType::Script), offset, kind);
+    }
+  }
+}
+
+/// 声明不能出现的位置。
+///
+/// - for-in 头部：提案 §14.7.5 只有 for-of 的 ForDeclaration 带 `[+Using]`；TS1493、TS1494。
+/// - `case`、`default` 子句：Test262 `using-invalid-switchstatement-caseclause.js` 所引的早期
+///   错误（提案仓库的 spec.emu 没有这一条）；TS1547、TS1548。
+/// - 子句：§14 的 Statement 不含 LexicalDeclaration；TS1156。
+/// - `export`：提案 §16.2.3 的 `[lookahead ∉ { using, await }]`；TS1491、TS1495。
+#[test]
+fn positions_without_declarations() {
+  use ParseErrorKind::{DeclarationInStatementPosition, UsingInCaseClause, UsingInForIn};
+  let export = |found| ParseErrorKind::UnexpectedToken {
+    expected: TokenKind::LBrace,
+    found,
+  };
+  for language in BOTH {
+    for (source, offset, kind) in [
+      ("for (using x in xs) ;", 5, UsingInForIn),
+      ("for (await using x in xs) ;", 5, UsingInForIn),
+      ("switch (a) { case 1: using x = b; }", 21, UsingInCaseClause),
+      (
+        "switch (a) { default: await using x = b; }",
+        22,
+        UsingInCaseClause,
+      ),
+      ("if (a) using x = b;", 7, DeclarationInStatementPosition),
+      (
+        "if (a) ; else await using x = b;",
+        14,
+        DeclarationInStatementPosition,
+      ),
+      ("while (a) using x = b;", 10, DeclarationInStatementPosition),
+      (
+        "do using x = b; while (a)",
+        3,
+        DeclarationInStatementPosition,
+      ),
+      (
+        "for (;;) await using x = b;",
+        9,
+        DeclarationInStatementPosition,
+      ),
+      ("export using x = a;", 7, export(TokenKind::Ident)),
+      ("export await using x = a;", 7, export(TokenKind::Await)),
+    ] {
+      assert_error(source, options(language, SourceType::Module), offset, kind);
+    }
+  }
+  // 标签：TypeScript 由 binder 报在标签上（`checkStrictModeLabeledStatement`，TS1344）。
+  for (source, body) in [("a: using x = b;", 3), ("a: await using x = b;", 3)] {
+    let module = |language| options(language, SourceType::Module);
+    let kind = DeclarationInStatementPosition;
+    assert_error(source, module(Language::JavaScript), body, kind);
+    let kind = ParseErrorKind::LabelNotAllowedHere;
+    assert_error(source, module(Language::TypeScript), 0, kind);
+  }
+}
+
+/// §14.3.1.1：Script 顶层不能有 `using`，块、`for` 头部与函数体中可以。tsc 没有相应的诊断。
+#[test]
+fn script_top_level() {
+  let javascript = options(Language::JavaScript, SourceType::Script);
+  let typescript = options(Language::TypeScript, SourceType::Script);
+  let source = "a; using x = b;";
+  assert_error(source, javascript, 3, ParseErrorKind::UsingAtScriptTopLevel);
+  assert_declarations(source, typescript, "using[using x = b;]");
+  for options in [javascript, typescript] {
+    for source in ["{ using x = b; }", "for (using x = b;;) ;"] {
+      let arena = Bump::new();
+      parse_with_options(source, &arena, options).unwrap();
+    }
+  }
+}
+
+/// `await [no LineTerminator here] using`；tsc 的
+/// `nextIsUsingKeywordThenBindingIdentifierOrStartOfObjectDestructuringOnSameLine` 只要求绑定与
+/// `using` 同行。
+#[test]
+fn line_break_between_await_and_using() {
+  let source = "{ await\nusing x = a; }";
+  assert_declarations(
+    source,
+    options(Language::TypeScript, SourceType::Module),
+    "await using[await\nusing x = a;]",
+  );
+  let arena = Bump::new();
+  let javascript = options(Language::JavaScript, SourceType::Module);
+  let error = parse_with_options(source, &arena, javascript).unwrap_err();
+  assert!(error.kind.is_syntax_error(), "{error}");
+}
+
+/// `[~Await]` 中 `await` 是标识符，`await using x` 是语法错误；static 块中 `await` 不能使用
+/// （§15.7.1；tsc 的 TS18054）。转义的 `using` 不开始声明。
+#[test]
+fn lookalikes_are_syntax_errors() {
+  for source in [
+    "await using x = a;",
+    "for (await using x of xs) ;",
+    "function f() { await using x = a; }",
+    "class C { static { await using x = a; } }",
+    "class C { static { using await = a; } }",
+    "{ us\\u0069ng x = a; }",
+    "{ using if; }",
+    "{ using 'a'; }",
+    "{ (using) x; }",
+  ] {
+    let arena = Bump::new();
+    let javascript = options(Language::JavaScript, SourceType::Script);
+    let error = parse_with_options(source, &arena, javascript).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+  }
+}
+
+/// 关闭提案的 JavaScript 按 ES2026 判定：`using` 只是标识符，同一行不能再接名称（§14.5、
+/// §12.10 ASI 不插入分号）。
+#[test]
+fn disabled_proposal_rejects_declarations() {
+  let others = Proposals::ALL.difference(Proposals::EXPLICIT_RESOURCE_MANAGEMENT);
+  for source in [
+    "using x = a;",
+    "{ using x = a; }",
+    "await using x = a;",
+    "for (using x of a);",
+    "for (await using of of a);",
+    "if (b) using x = a;",
+    "async function f() { for (await using x of a); }",
+  ] {
+    for proposals in [Proposals::NONE, others] {
+      let arena = Bump::new();
+      let javascript = options(Language::JavaScript, SourceType::Module).with_proposals(proposals);
+      let error = parse_with_options(source, &arena, javascript).unwrap_err();
+      assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+      assert_ne!(
+        error.kind,
+        ParseErrorKind::DeclarationInStatementPosition,
+        "{source:?}"
+      );
+    }
+  }
+}
+
+/// TypeScript 的类型注解待支持。
+#[test]
+fn type_annotations_are_pending() {
+  for source in ["{ using x: T = a; }", "for (using of: T = a;;) ;"] {
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, ParseOptions::default()).unwrap_err();
+    assert_eq!(
+      error.kind,
+      ParseErrorKind::Unsupported(UnsupportedSyntax::TypeAnnotation),
+      "{source:?}"
+    );
+  }
+}
+
+/// §14.3.1.1、§14.2.1、§14.7.4.1、§14.7.5.1：绑定名是词法名，重复声明报错；一遍检查与独立检查一致。
+#[test]
+fn bound_names_are_lexical() {
+  let javascript = options(Language::JavaScript, SourceType::Module);
+  for source in [
+    "{ using x = a, x = b; }",
+    "{ using x = a; let x; }",
+    "{ await using x = a; { var x; } }",
+    "for (using x of xs) { var x; }",
+    "for (await using x = a;;) { var x; }",
+    "function f(x) { using x = a; }",
+    "try {} catch (x) { using x = a; }",
+  ] {
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, javascript).unwrap_err();
+    assert_eq!(error.kind, ParseErrorKind::Redeclaration, "{source:?}");
+    let tree = syntax::parse(source, &arena, javascript).unwrap();
+    assert_eq!(semantic::check(&tree).err(), Some(error), "{source:?}");
+  }
+}
+
+/// `for` 头部的绑定有自己的作用域，体中的引用解析到它，不会落到外层的同名声明。
+#[test]
+fn for_heads_create_a_scope() {
+  for source in [
+    "let x; for (using x of xs) x;",
+    "let x; for (await using x = a;;) x;",
+  ] {
+    let arena = Bump::new();
+    let javascript = options(Language::JavaScript, SourceType::Module);
+    let tree = syntax::parse(source, &arena, javascript).unwrap();
+    let model = semantic::analyze(&tree, AnalyzeOptions { check: true }).unwrap();
+    let ast = tree.ast();
+    let named = |id: NodeId| ast.source_text(ast.span(id)) == "x";
+    let names: Vec<_> = model
+      .names()
+      .iter()
+      .filter(|name| named(name.node))
+      .collect();
+    let [outer, inner, reference] = names[..] else {
+      panic!("{source:?}: {} names", names.len());
+    };
+    assert!(outer.is_declaration && inner.is_declaration && !reference.is_declaration);
+    assert_ne!(outer.scope, inner.scope, "{source:?}");
+    assert_eq!(reference.resolution, inner.resolution, "{source:?}");
+    assert_ne!(reference.resolution, outer.resolution, "{source:?}");
+  }
+}
+
+#[test]
+fn kinds_have_source_spellings() {
+  assert_eq!(VariableKind::Using.symbol(), "using");
+  assert_eq!(VariableKind::AwaitUsing.symbol(), "await using");
+}
+
+/// §15.7.1：static 块中没有 `await using`，其中的 async 函数不受影响。
+#[test]
+fn static_blocks_reject_await_using() {
+  for language in BOTH {
+    for source in [
+      "class C { static { await using x = a; } }",
+      "class C { static { { await using x = a; } } }",
+      "class C { static { for (await using x of xs) ; } }",
+    ] {
+      assert_error(
+        source,
+        options(language, SourceType::Module),
+        source.find("await").unwrap(),
+        ParseErrorKind::AwaitInStaticBlock,
+      );
+    }
+    assert_declarations(
+      "class C { static { async () => { await using x = a; }; } }",
+      options(language, SourceType::Module),
+      "await using[await using x = a;]",
+    );
+  }
+}

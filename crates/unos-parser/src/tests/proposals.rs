@@ -21,9 +21,8 @@ struct Case {
   pending: UnsupportedSyntax,
 }
 
-/// - explicit-resource-management：<https://github.com/tc39/proposal-explicit-resource-management>
-///   （Test262 feature `explicit-resource-management`）。ES2026 中 `using` 只是标识符，
-///   §14.5 ExpressionStatement 之后同一行不能再接名称（§12.10 ASI 不插入分号）。
+/// 已实现的 explicit-resource-management 见 `using_declarations.rs`。
+///
 /// - decorators：<https://github.com/tc39/proposal-decorators>。`@` 不是 ES2026 §12.8 的
 ///   Punctuator，不能开始任何 token；`accessor x` 在 §15.7 ClassElement 中是两个字段名之间缺少
 ///   `;`（§12.10 ASI 不插入分号）。
@@ -32,32 +31,12 @@ struct Case {
 ///   之后只能是 `,` 或 FromClause；§13.3.12 `import.` 之后只能是 `meta`。
 fn cases() -> Vec<Case> {
   use SourceType::{Module, Script};
-  use UnsupportedSyntax::{Character, ClassMember, ImportPhase, Statement, TopLevelStatement};
-  const ERM: Proposals = Proposals::EXPLICIT_RESOURCE_MANAGEMENT;
+  use UnsupportedSyntax::{Character, ClassMember, ImportPhase};
   const DECORATORS: Proposals = Proposals::DECORATORS;
   const SOURCE: Proposals = Proposals::SOURCE_PHASE_IMPORTS;
   const DEFER: Proposals = Proposals::IMPORT_DEFER;
   let accessor = ClassMember(TokenKind::Ident);
   [
-    ("using x = a;", ERM, Script, 0, TopLevelStatement),
-    ("{ using x = a; }", ERM, Script, 2, TopLevelStatement),
-    ("using x = a;", ERM, Module, 0, TopLevelStatement),
-    ("await using x = a;", ERM, Module, 0, TopLevelStatement),
-    ("for (using x of a);", ERM, Script, 5, TopLevelStatement),
-    (
-      "for (await using of of a);",
-      ERM,
-      Module,
-      5,
-      TopLevelStatement,
-    ),
-    (
-      "async function f() { for (await using x of a); }",
-      ERM,
-      Script,
-      26,
-      Statement,
-    ),
     ("@d class C {}", DECORATORS, Script, 0, Character('@')),
     (
       "class C { @d m() {} }",

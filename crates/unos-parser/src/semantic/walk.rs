@@ -360,10 +360,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
     if init.is_some_and(|n| {
       matches!(
         self.ast.data(n),
-        NodeData::VariableDeclaration {
-          kind: VariableKind::Let | VariableKind::Const,
-          ..
-        }
+        NodeData::VariableDeclaration { kind, .. } if kind != VariableKind::Var
       )
     }) {
       self.enter(id, ScopeKind::For, None, self.strict());

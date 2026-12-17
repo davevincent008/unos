@@ -49,6 +49,7 @@ mod templates;
 mod try_statement;
 mod typescript;
 mod unary;
+mod using_declarations;
 mod wire;
 mod with_statement;
 

@@ -164,7 +164,7 @@ fn javascript_reads_prefix_and_postfix_updates_from_rust_wire() {
 
 #[test]
 fn javascript_reads_every_variable_declaration_kind() {
-  let source = "var a; let b = 1; const c = b;";
+  let source = "var a; let b = 1; const c = b; using d = c;";
   let arena = Bump::new();
   let ast = parse(source, &arena).unwrap();
   let directory = TempDir::new();
@@ -190,6 +190,10 @@ fn javascript_reads_every_variable_declaration_kind() {
       "    VariableDeclarator\n",
       "      Identifier(\"c\")\n",
       "      Identifier(\"b\")\n",
+      "  VariableDeclaration(using)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"d\")\n",
+      "      Identifier(\"c\")\n",
     )
   );
 }

@@ -36,6 +36,7 @@ fn outline(ast: &Ast<'_, '_>, id: NodeId) -> String {
         VariableKind::Var => "var",
         VariableKind::Let => "let",
         VariableKind::Const => "const",
+        VariableKind::Using | VariableKind::AwaitUsing => panic!("see using_declarations.rs"),
       };
       let declarators = ast
         .children(declarations)

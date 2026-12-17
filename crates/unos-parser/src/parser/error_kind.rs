@@ -188,10 +188,26 @@ pub enum ParseErrorKind {
   /// 例外是 catch 块直接声明的 `let`、`const` 与 catch 参数同名（ES2026 §14.15.1），tsc 的
   /// `checkCatchClause` 用 `grammarErrorOnNode` 报 TS2492，两种模式都报告。
   Redeclaration,
-  /// `let` 或 `const` 声明的绑定名是 `let`（ES2026 §14.3.1.1；tsc 的 TS2480）。
+  /// `let`、`const`、`using` 或 `await using` 声明的绑定名是 `let`（ES2026 §14.3.1.1；tsc 的
+  /// TS2480）。
   LetInLexicalBinding,
   /// `const` 声明缺少初始化（ES2026 §14.3.1.1；tsc 的 TS1155）；位置是绑定名。
   MissingConstInitializer,
+  /// `using`、`await using` 声明缺少初始化（提案 explicit-resource-management；tsc 的 TS1155）；
+  /// 位置是绑定名。
+  MissingUsingInitializer,
+  /// `using`、`await using` 声明的绑定是模式（提案的 `BindingList[~Pattern]`；tsc 的 TS1492）；
+  /// 位置是模式的开头。
+  UsingBindingPattern,
+  /// `case`、`default` 子句的语句列表中直接出现 `using`、`await using` 声明（Test262
+  /// `using-invalid-switchstatement-caseclause.js` 所引的早期错误；tsc 的 TS1547、
+  /// TS1548）；位置是声明的开头。
+  UsingInCaseClause,
+  /// JavaScript Script 顶层的 `using` 声明（提案 §14.3.1.1 的早期错误）；位置是声明的开头。
+  UsingAtScriptTopLevel,
+  /// for-in 头部的 `using`、`await using` 声明（提案的 ForDeclaration 只在 for-of 中带
+  /// `[+Using]`；tsc 的 TS1493、TS1494）；位置是声明的开头。
+  UsingInForIn,
   /// for-in/of 的头部声明了多个变量（ES2026 §14.7.5 只允许一个 ForBinding；tsc 的 TS1091、
   /// TS1188）；位置是第二个声明符。
   ForInOfMultipleDeclarations,
@@ -576,9 +592,24 @@ impl fmt::Display for ParseErrorKind {
         f.write_str("a declaration cannot be the body of a statement")
       }
       Self::LetInLexicalBinding => {
-        f.write_str("'let' cannot be a name in 'let' or 'const' declarations")
+        f.write_str("'let' cannot be a name in lexical declarations")
       }
       Self::MissingConstInitializer => f.write_str("'const' declarations must be initialized"),
+      Self::MissingUsingInitializer => {
+        f.write_str("'using' and 'await using' declarations must be initialized")
+      }
+      Self::UsingBindingPattern => {
+        f.write_str("'using' and 'await using' declarations may not have binding patterns")
+      }
+      Self::UsingInCaseClause => f.write_str(
+        "'using' and 'await using' declarations are not allowed directly in 'case' or 'default' clauses",
+      ),
+      Self::UsingAtScriptTopLevel => {
+        f.write_str("'using' declarations are not allowed at the top level of a script")
+      }
+      Self::UsingInForIn => f.write_str(
+        "the left side of a 'for...in' statement cannot be a 'using' or 'await using' declaration",
+      ),
       Self::ForInOfMultipleDeclarations => {
         f.write_str("only a single variable declaration is allowed in a 'for...in' or 'for...of' statement")
       }

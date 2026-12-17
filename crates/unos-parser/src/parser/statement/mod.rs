@@ -205,6 +205,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       // 其他位置的 import 声明由 [`Self::statement`] 报错。
       TokenKind::Import if body_kind == BodyKind::Program => self.top_level_import(),
       TokenKind::Export if body_kind == BodyKind::Program => self.export_declaration(),
+      TokenKind::Await if self.at_await_using_declaration()? => {
+        self.using_declaration(VariableKind::AwaitUsing, body_kind)
+      }
       _ => self.statement(StatementPosition::ListItem(body_kind)),
     }
   }
@@ -334,6 +337,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if let Some(body_kind) = body_kind {
       if self.at_let_declaration()? {
         return self.variable_declaration(VariableKind::Let);
+      }
+      if self.at_using_declaration(false)? {
+        return self.using_declaration(VariableKind::Using, body_kind);
       }
       // async 函数声明（ES2026 §15.8）。必须先于表达式语句：`async function` 能开始表达式，
       // 但 ExpressionStatement 的前瞻限制排除它（§14.5）。
@@ -469,12 +475,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 表达式语句之后不能插入分号时的诊断。
   ///
-  /// 单独一个未转义的上下文关键字，在同一行后接名称、`{` 或字符串时，在完整语法中开始一个
-  /// 声明，报尚未支持而不是语法错误：
-  /// - `using x`、`await using x`：显式资源管理的声明（[`Proposals::EXPLICIT_RESOURCE_MANAGEMENT`]）。
-  ///   `[Await]` 上下文中 `await using` 先解析成以 `using` 为操作数的 AwaitExpression。
-  ///   JavaScript 关闭该提案时按 ES2026 报语法错误：`using` 只是标识符，之后同一行不能再接名称。
-  /// - TypeScript 的 `type`、`declare`、`namespace`、`module`、`abstract`、`global`：对应
+  /// - `using x`、`await using x`（[`Proposals::EXPLICIT_RESOURCE_MANAGEMENT`]）：语句列表中的已由
+  ///   [`Self::statement_list_item`] 按声明解析，到达这里的位于子句或标签之后，那里不能是声明
+  ///   （提案 §14.3 的 Statement 不含 LexicalDeclaration；tsc 的 TS1156）。
+  /// - 单独一个未转义的上下文关键字，在同一行后接名称、`{` 或字符串时，在完整语法中开始一个
+  ///   声明，报尚未支持而不是语法错误：TypeScript 的 `type`、`declare`、`namespace`、`module`、
+  ///   `abstract`、`global`，对应
   ///   `tsc/internal/parser/parser.go` 的 `isStartOfDeclaration`，它们之后的 token 须与关键字
   ///   位于同一行（`nextTokenIsIdentifierOrKeywordOnSameLine` 等）。TypeScript Script 顶层的
   ///   `await` 也是标识符，`await using x` 同样报尚未支持。
@@ -496,27 +502,29 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       } => Some(self.ast.text(text)),
       _ => None,
     };
-    let using = self.allows(Proposals::EXPLICIT_RESOURCE_MANAGEMENT);
-    let declaration = match word(expression) {
-      Some("using") => using,
-      Some("await") => self.is_ts(),
-      Some(word) => {
-        self.is_ts()
-          && matches!(
-            word,
-            "type" | "declare" | "namespace" | "module" | "abstract" | "global"
-          )
-      }
-      None => {
-        using
-          && matches!(self.ast.data(expression), NodeData::AwaitExpression { argument }
-            if word(argument) == Some("using"))
-      }
+    let start = self.ast.span(expression).start;
+    let using = match self.ast.data(expression) {
+      NodeData::AwaitExpression { argument } => word(argument) == Some("using"),
+      _ => word(expression) == Some("using"),
     };
+    if using
+      && self.allows(Proposals::EXPLICIT_RESOURCE_MANAGEMENT)
+      && matches!(token.kind, TokenKind::Ident | TokenKind::LBrace)
+    {
+      return self.fail(ParseError {
+        offset: start,
+        kind: ParseErrorKind::DeclarationInStatementPosition,
+      });
+    }
+    let declaration = self.is_ts()
+      && matches!(
+        word(expression),
+        Some("await" | "type" | "declare" | "namespace" | "module" | "abstract" | "global")
+      );
     if declaration {
       // 指向关键字本身，而不是它之后的 token。
       self.fail(ParseError {
-        offset: self.ast.span(expression).start,
+        offset: start,
         ..self.failure.take(self.unsupported_statement())
       })
     } else {
