@@ -1114,26 +1114,12 @@ impl<'src> Lexer<'src> {
 
   /// 游标位置：lexer 唯一随扫描变化的状态，试探回溯只需记下它，见 `parser::checkpoint`。
   #[inline]
-  #[cfg_attr(
-    not(test),
-    expect(
-      dead_code,
-      reason = "used by parser::checkpoint; first caller: TypeScript generic arrows"
-    )
-  )]
   pub(super) fn cursor(&self) -> usize {
     self.cursor
   }
 
   /// 把游标移回 `cursor`（之前由 [`Self::cursor`] 取得的 token 边界）。
   #[inline]
-  #[cfg_attr(
-    not(test),
-    expect(
-      dead_code,
-      reason = "used by parser::checkpoint; first caller: TypeScript generic arrows"
-    )
-  )]
   pub(super) fn reset_to(&mut self, cursor: usize) {
     self.cursor = cursor;
   }

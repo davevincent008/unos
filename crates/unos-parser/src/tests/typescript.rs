@@ -186,17 +186,10 @@ fn a_statement_cannot_start_with_a_colon() {
   // TypeScript differs: parser.go `nextIsParenthesizedArrowFunctionExpression` returns Unknown for
   // `(a)`, and the speculative `parseParenthesizedArrowFunctionExpression` reads a return type after
   // `:` without a line break restriction (`parseReturnType`), then finds `=>`. So the source is
-  // an arrow function with a return type annotation, which is not supported yet (checked against
-  // main `6327ae16`).
+  // an arrow function with a return type annotation (checked against main `6327ae16`).
   let arena = Bump::new();
   let source = "var f = (a)\n: number => a;";
-  assert_eq!(
-    parse_ts(source, &arena).unwrap_err(),
-    ParseError {
-      offset: 12,
-      kind: ParseErrorKind::Unsupported(UnsupportedSyntax::TypeAnnotation),
-    }
-  );
+  parse_ts(source, &arena).unwrap();
   assert_eq!(
     parse_js(source, &arena).unwrap_err(),
     ParseError {
@@ -525,45 +518,8 @@ fn pending_typescript_forms() {
     ("function f()", 12, FunctionOverload),
     ("var a = b as string;", 10, TypeAssertion),
     ("var a = b satisfies string;", 10, TypeAssertion),
-    (
-      "var a = (b: string) => b;",
-      10,
-      UnsupportedSyntax::TypeAnnotation,
-    ),
-    // parser.go (nextIsParenthesizedArrowFunctionExpression, parseParenthesizedArrowFunctionExpression).
-    (
-      "var f = (a): number => a;",
-      11,
-      UnsupportedSyntax::TypeAnnotation,
-    ),
-    (
-      "var x, f = (a): number => a;",
-      14,
-      UnsupportedSyntax::TypeAnnotation,
-    ),
-    (
-      "function g() { return (a): number => a; }",
-      25,
-      UnsupportedSyntax::TypeAnnotation,
-    ),
     // ES2026 §15.9 CoverCallExpressionAndAsyncArrowHead parses `async (…)` as a call first;
-    // parser.go (isParenthesizedArrowFunctionExpression) also accepts TypeScript parameter
-    // annotations, return types and modifiers there.
-    (
-      "var a = async (x: number) => x;",
-      16,
-      UnsupportedSyntax::TypeAnnotation,
-    ),
-    (
-      "var a = async (x): number => x;",
-      17,
-      UnsupportedSyntax::TypeAnnotation,
-    ),
-    (
-      "var a = async (): void => 1;",
-      16,
-      UnsupportedSyntax::TypeAnnotation,
-    ),
+    // parser.go (isParenthesizedArrowFunctionExpression) also accepts TypeScript modifiers there.
     (
       "var a = async (public x) => x;",
       15,
@@ -653,7 +609,6 @@ fn pending_typescript_forms() {
     ("if (a as boolean) {}", 6, TypeAssertion),
     ("while (a satisfies T) {}", 9, TypeAssertion),
     ("do {} while (a as boolean)", 15, TypeAssertion),
-    ("if ((a): T => a) {}", 7, UnsupportedSyntax::TypeAnnotation),
   ] {
     assert_pending_ts(source, offset, syntax);
   }

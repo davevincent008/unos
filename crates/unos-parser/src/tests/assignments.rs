@@ -512,71 +512,22 @@ fn arrow_and_function_expressions_in_assignment_positions() {
 }
 
 #[test]
-fn typescript_optional_parameters_are_pending() {
-  // parser.go 的 `isParenthesizedArrowFunctionExpressionWorker`：`(a?:`、`(a?,`、`(a?=`、`(a?)`
-  // 一定是箭头函数；`parseParameterEx` 读取可选参数的 `?`，`parsePropertyOrMethodSignature`
-  // 读取可选成员的 `?`。这些在 JavaScript 中都不合法。
-  let typescript = options(Language::TypeScript);
-  for source in [
-    "var f = (a?: number) => a;",
-    "var f = (a?) => 1;",
-    "var f = (a?, b) => 1;",
-    "var f = (a?= 1) => a;",
-    "var f = async (a?: number) => a;",
-  ] {
+fn typescript_optional_members_are_pending() {
+  // parser.go 的 `parsePropertyOrMethodSignature` 读取可选成员的 `?`。
+  for source in ["interface I { a?: string }", "interface I { a?(): void }"] {
     assert_unsupported(
       source,
-      at(source, "?") + 1,
-      UnsupportedSyntax::ArrowFunction,
-      typescript,
-    );
-    assert!(
-      parse_error(source, options(Language::JavaScript))
-        .kind
-        .is_syntax_error(),
-      "{source:?}"
+      at(source, "?"),
+      UnsupportedSyntax::TypeMember(TokenKind::Question),
+      options(Language::TypeScript),
     );
   }
-  for (source, needle, syntax) in [
-    (
-      "interface I { a?: string }",
-      "?",
-      UnsupportedSyntax::TypeMember(TokenKind::Question),
-    ),
-    (
-      "interface I { a?(): void }",
-      "?",
-      UnsupportedSyntax::TypeMember(TokenKind::Question),
-    ),
-    // 参数类型和返回类型注解
-    (
-      "var f = (a, b: number) => a;",
-      ":",
-      UnsupportedSyntax::TypeAnnotation,
-    ),
-    (
-      "var f = (a, b): number => a;",
-      ":",
-      UnsupportedSyntax::TypeAnnotation,
-    ),
-    (
-      "var f = (a = 1): number => a;",
-      ":",
-      UnsupportedSyntax::TypeAnnotation,
-    ),
-    (
-      "x = (a): number => a;",
-      ":",
-      UnsupportedSyntax::TypeAnnotation,
-    ),
-    (
-      "x, (a): number => a;",
-      ":",
-      UnsupportedSyntax::TypeAnnotation,
-    ),
-  ] {
-    assert_unsupported(source, at(source, needle), syntax, typescript);
-  }
+}
+
+#[test]
+fn parenthesized_expressions_before_a_colon() {
+  // 箭头函数的返回类型见 `tests::annotations`。
+  let typescript = options(Language::TypeScript);
   // `a ? b : c` 和括号中的条件仍是条件表达式。
   assert_parses("var f = (a ? b : c); x = (a) ? (b) : c;", typescript);
   // `?` 分支和 `case` 的测试表达式之后本来就跟着 `:`：parser.go 的
@@ -584,15 +535,6 @@ fn typescript_optional_parameters_are_pending() {
   // `case (a):` 的箭头试探因 `:` 之后不是类型加 `=>` 而回退为括号表达式。
   assert_parses(
     "x = a ? (b) : c; x = a ? b ? (c) : (d) : e; switch (x) { case (a): break; }",
-    typescript,
-  );
-  // `?` 分支中 `(b)` 后的 `:` 也可能是返回类型注解：箭头函数之后紧跟 `:` 时 tsc 接受它
-  // （`parseParenthesizedArrowFunctionExpression`）。回溯检查点与类型解析实现之前报尚未支持。
-  let source = "x = a ? (b): string => b : c;";
-  assert_unsupported(
-    source,
-    source.rfind(':').unwrap(),
-    UnsupportedSyntax::TypeAnnotation,
     typescript,
   );
 }

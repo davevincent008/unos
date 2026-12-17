@@ -14,8 +14,8 @@ use super::{
 use crate::Proposals;
 use crate::ast::source_offset;
 use crate::ast::{
-  AssignmentOp, BinaryOp, FunctionFlags, ImportPhase, NodeData, NodeId, Span, StringRef, TextRef,
-  UnaryOp, UpdateOp,
+  AssignmentOp, BinaryOp, BindingFlags, FunctionFlags, ImportPhase, NodeData, NodeId, Span,
+  StringRef, TextRef, UnaryOp, UpdateOp,
 };
 use crate::parser::identifier::{Contextual, decoded_name_is};
 use crate::parser::private_names::PrivateUse;
@@ -135,12 +135,18 @@ impl ExpressionFlags {
   const BINARY_PARENT: Self = Self(1);
   /// 表达式之后可以合法地紧跟 `:`：条件表达式的 `?` 分支和 `case` 的测试表达式。沿表达式的
   /// 右边缘（赋值右侧、条件的 `:` 分支、逗号后的项、箭头的表达式体）向下传递。只在
-  /// TypeScript 中区分 `(a): T => a` 的返回类型注解，见 `Parser::return_type_colon`。
+  /// TypeScript 中区分 `(a): T => a` 的返回类型注解，见 `Parser::ambiguous_arrow`。
   const COLON_FOLLOWS: Self = Self(1 << 1);
   /// 结果可能还会被改写为解构模式：数组元素、属性值、箭头函数 cover 中的项和 for-in/of 的
   /// 左侧。只有这些位置允许表达式结束时留下 cover 早期错误的记录（见 `parser::pattern`），
   /// 由调用方在确定结果的用途后处理。不向子表达式传递。
   const MAY_BE_PATTERN: Self = Self(1 << 2);
+  /// TypeScript：带返回类型的箭头函数之后必须紧跟 `:`，否则其中的 `:` 结束条件表达式的 `?` 分支。
+  /// 只与 `COLON_FOLLOWS` 同时出现，同样沿右边缘传递；对应 parser.go 的
+  /// `allowReturnTypeInArrowFunction = false`。
+  const ARROW_NEEDS_COLON: Self = Self(1 << 3);
+  /// TypeScript：箭头函数 cover 中的项，可以是可选参数 `a?`。不向子表达式传递。
+  const PARAMETER: Self = Self(1 << 4);
 
   #[inline]
   const fn contains(self, flag: Self) -> bool {
@@ -152,10 +158,15 @@ impl ExpressionFlags {
     Self(self.0 | flag.0)
   }
 
-  /// 传给右边缘子表达式的部分：只保留 `COLON_FOLLOWS`。
+  #[inline]
+  const fn without(self, flag: Self) -> Self {
+    Self(self.0 & !flag.0)
+  }
+
+  /// 传给右边缘子表达式的部分：只保留 `COLON_FOLLOWS` 与 `ARROW_NEEDS_COLON`。
   #[inline]
   const fn right_edge(self) -> Self {
-    Self(self.0 & Self::COLON_FOLLOWS.0)
+    Self(self.0 & (Self::COLON_FOLLOWS.0 | Self::ARROW_NEEDS_COLON.0))
   }
 }
 
@@ -408,33 +419,32 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `?` 分支之后紧跟 `:`，所以带 `COLON_FOLLOWS` 解析；`:` 分支沿用调用方的标志。
   fn conditional(&mut self, test: NodeId, flags: ExpressionFlags) -> Result<NodeId, Failed> {
     self.expect(TokenKind::Question)?;
-    // TypeScript main `parser.go` 的 `isParenthesizedArrowFunctionExpressionWorker`：
-    // `(a?:`、`(a?,`、`(a?=`、`(a?)` 一定是带可选参数的箭头函数。这里看不到 `(`，只要求
-    // 条件是单个标识符；`a ? : b` 这类非法输入因此也报尚未支持。JavaScript 没有可选参数。
-    if self.is_ts()
+    // TypeScript main `parser.go` 的 `nextIsParenthesizedArrowFunctionExpression`：`(a?:`、`(a?,`、
+    // `(a?=`、`(a?)` 一定是带可选参数的箭头函数；`parseParameterEx` 也接受可选的绑定模式。
+    if flags.contains(ExpressionFlags::PARAMETER)
       && matches!(
         self.state.current_token.kind,
         TokenKind::Colon | TokenKind::Comma | TokenKind::Equal | TokenKind::RParen
       )
-      && matches!(self.ast.data(test), NodeData::Identifier { .. })
+      && !matches!(self.ast.data(test), NodeData::ThisExpression)
+      && self.may_be_annotated_parameter(test)
     {
-      return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
+      return self.annotated_cover_parameter(test, BindingFlags::OPTIONAL);
     }
     // ConditionalExpression 的 `?` 分支是 AssignmentExpression[+In]，`:` 分支沿用外层参数。
     let consequent = self.with_in_allowed(|parser| {
-      parser.expression_bp(ASSIGNMENT_BINDING_POWER, ExpressionFlags::COLON_FOLLOWS)
+      parser.expression_bp(
+        ASSIGNMENT_BINDING_POWER,
+        ExpressionFlags::COLON_FOLLOWS.with(ExpressionFlags::ARROW_NEEDS_COLON),
+      )
     })?;
     let colon = self.expect_after_expression(TokenKind::Colon)?;
-    let alternate = self.expression_bp(ASSIGNMENT_BINDING_POWER, flags.right_edge())?;
-    // TypeScript：`a ? (x): T => x : y` 中 `(x)` 后的 `:` 是返回类型注解，第二个 `:` 才结束
-    // `?` 分支（parser.go 的 `parseParenthesizedArrowFunctionExpression` 在 `?` 分支中只在箭头
-    // 函数后紧跟 `:` 时接受返回类型）。`?` 分支按括号表达式解析时记下了那个 `:`，这里又遇到
-    // `:`，说明是这种写法，报尚未支持。
-    if self.state.current_token.kind == TokenKind::Colon
-      && self.state.ambiguous_return_colon == colon.start
-    {
-      return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
+    let uncertain = self.state.ambiguous_return_colon == colon.start;
+    let mut alternate = self.expression_bp(ASSIGNMENT_BINDING_POWER, flags.right_edge());
+    if uncertain {
+      alternate = self.check_uncertain_return_type(colon, alternate);
     }
+    let alternate = alternate?;
     Ok(self.finish(
       self.ast.span(test).start,
       NodeData::ConditionalExpression {
@@ -443,6 +453,35 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         alternate,
       },
     ))
+  }
+
+  /// `?` 分支末尾的 `( … )` 之后、位于 `colon` 的 `:` 没能确定是否开始返回类型（见
+  /// `Parser::ambiguous_arrow`），已按结束 `?` 分支解析，`alternate` 是之后的 `:` 分支。
+  ///
+  /// `(a): T => b : c` 若被误当作 `(a)`，`:` 分支会把 `T` 当作表达式：或者报语法错误，或者停在
+  /// `=>` 或同一行的名称（`keyof T`），或者得到箭头函数 `T => b` 并停在下一个 `:`。遇到这些情形时报尚未支持。
+  #[cold]
+  fn check_uncertain_return_type(
+    &self,
+    colon: Span,
+    alternate: Result<NodeId, Failed>,
+  ) -> Result<NodeId, Failed> {
+    let mistaken = match &alternate {
+      Ok(id) => match self.state.current_token.kind {
+        TokenKind::Arrow => true,
+        TokenKind::Ident => !self.state.current_token.line_break_before,
+        TokenKind::Colon => matches!(self.ast.data(*id), NodeData::ArrowFunctionExpression { .. }),
+        _ => false,
+      },
+      Err(failed) => self.failure.is_syntax_error(failed),
+    };
+    if mistaken {
+      return Err(self.fail(ParseError {
+        offset: colon.start,
+        kind: ParseErrorKind::Unsupported(UnsupportedSyntax::TypeAnnotation),
+      }));
+    }
+    alternate
   }
 
   /// `first , AssignmentExpression , …`（ES2026 §13.16）。当前 token 是 `,`。

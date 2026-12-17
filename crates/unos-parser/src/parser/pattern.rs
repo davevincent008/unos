@@ -552,8 +552,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// BindingIdentifier 或 BindingPattern。字面量与已改写的赋值模式（`([a] = b) => 1` 的左侧）
   /// 都按绑定模式重新检查：其中只能是名称、嵌套模式和默认值。
-  fn rewrite_binding_target(&mut self, target: NodeId, context: Context) -> Result<(), Failed> {
+  ///
+  /// 箭头函数 cover 中带类型注解的参数已由 `annotated_cover_parameter` 包成 AnnotatedBinding，
+  /// 只出现在参数的最外层。
+  pub(super) fn rewrite_binding_target(
+    &mut self,
+    target: NodeId,
+    context: Context,
+  ) -> Result<(), Failed> {
     match self.ast.data(target) {
+      NodeData::AnnotatedBinding { binding, .. } => match self.ast.data(binding) {
+        NodeData::ThisExpression => Ok(()),
+        _ => self.rewrite_binding_target(binding, context),
+      },
       NodeData::Identifier { text } => {
         validate_name(self.ast.text(text), NameRole::Binding, context)
           .map_err(|kind| self.error_at(target, kind))

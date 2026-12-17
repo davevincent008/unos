@@ -15,11 +15,7 @@
 //!
 //! 失败路径不做堆分配：[`Failed`] 是 16 字节的 `Copy` 值，丢弃它没有开销。
 //!
-//! 第一个调用方是 TypeScript 的泛型箭头；在那之前只有测试使用，非测试构建中按死代码豁免。
-#![cfg_attr(
-  not(test),
-  expect(dead_code, reason = "first caller: TypeScript generic arrows")
-)]
+//! 目前的调用方是 TypeScript 中 `a ? (b): T => c : d` 的返回类型，见 `Parser::ambiguous_arrow`。
 
 use super::private_names::PrivateScope;
 use super::scope::DeclarationsMark;
@@ -80,7 +76,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 试探解析：`parse` 成功时保留结果与其后的解析位置；失败时丢弃错误、回到试探前的位置并返回
   /// `None`。已处于 [`MAX_SPECULATION_DEPTH`] 层试探中时不再试探，直接返回 `None`。
   ///
-  /// 试探范围由调用方限定（例如只到泛型箭头的 `=>`），不要用它包住整条语句或函数体。
+  /// 试探范围由调用方限定，越短越好（例如只到泛型箭头的 `=>`）。唯一包住函数体的是
+  /// `Parser::ambiguous_arrow`：tsc 的规则要看函数体之后的 token，没有更短的判据。
   pub(super) fn try_parse<T>(
     &mut self,
     parse: impl FnOnce(&mut Self) -> Result<T, Failed>,

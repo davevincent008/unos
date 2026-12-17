@@ -8,10 +8,15 @@
 //!
 //! 对应 TypeScript main `tsc/internal/parser/parser.go` 的 `parseAssignmentExpressionOrHigherWorker`：
 //! tsc 先试探括号箭头和 `async x =>`，再解析二元表达式，单个标识符后遇到 `=>` 时按
-//! `parseSimpleArrowFunctionExpression` 处理。这里用 cover grammar 一遍解析，不回溯。
+//! `parseSimpleArrowFunctionExpression` 处理。这里用 cover grammar 一遍解析；带类型注解或 `?` 的项
+//! 不可能是表达式，在 cover 中直接解析为参数。只有 `a ? (b): …` 与 `case (a): …` 中的 `:` 需要
+//! 试探它是否开始返回类型，见 [`Parser::ambiguous_arrow`]。
 
 use super::{ASSIGNMENT_BINDING_POWER, ExpressionFlags, SEQUENCE_ITEM_BINDING_POWER};
-use crate::ast::{AssignmentOp, FunctionFlags, NodeData, NodeId, Span, TextRef};
+use crate::ast::{
+  AssignmentOp, BindingFlags, FunctionFlags, FunctionSignature, NodeData, NodeId, NodeRange, Span,
+  TextRef,
+};
 use crate::parser::function::FunctionHead;
 use crate::parser::identifier::Contextual;
 use crate::parser::{
@@ -29,6 +34,30 @@ pub(super) enum Operand {
   Expression(NodeId),
   /// 当前 token 不开始 cover，也没有消费任何 token，由调用方按普通操作数解析。
   NotCover,
+}
+
+/// `( … )` 或 `async ( … )` 中的项能排除什么。
+#[derive(Clone, Copy, Default)]
+struct Cover {
+  /// 只能是箭头参数：`()`、尾逗号、剩余参数，或带类型注解、`?` 的参数。`async ( … )` 中前三种仍
+  /// 可能是调用，只有后两种算。
+  arrow_only: bool,
+  /// parser.go 的 `nextIsParenthesizedArrowFunctionExpression` 只看开头就判为箭头函数：`()`、
+  /// `(...`、`(a:`、`(a?:` 等。它的函数体因此不受 [`ExpressionFlags::ARROW_NEEDS_COLON`] 限制。
+  definite: bool,
+}
+
+/// 箭头函数 `=>` 之前的部分，参数是 `scratch.list[top..]` 的各项。
+#[derive(Clone, Copy)]
+struct ArrowHead {
+  start: u32,
+  top: usize,
+  return_type: Option<NodeId>,
+  flags: FunctionFlags,
+  /// 校验参数名的上下文。
+  context: Context,
+  /// 参数来自在独立参数记录段中解析的 cover 括号。
+  cover: bool,
 }
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
@@ -73,14 +102,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   fn parenthesized_or_arrow_segment(&mut self, flags: ExpressionFlags) -> Result<Operand, Failed> {
     let start = self.state.current_token.span.start;
     let top = self.scratch.list.len();
-    let arrow_only = self.cover_items(true)?;
-    if arrow_only || self.state.current_token.kind == TokenKind::Arrow {
-      let context = self.state.context;
-      let arrow = self.arrow_function(start, top, FunctionFlags::NONE, context, true, flags)?;
+    let cover = self.cover_items(true)?;
+    let head = ArrowHead {
+      start,
+      top,
+      return_type: None,
+      flags: FunctionFlags::NONE,
+      context: self.state.context,
+      cover: true,
+    };
+    if let Some(arrow) = self.arrow_after_cover(cover, head, flags)? {
       return Ok(Operand::Complete(arrow));
-    }
-    if self.state.current_token.kind == TokenKind::Colon && self.is_ts() {
-      self.return_type_colon(top, flags)?;
     }
     self.check_cover_errors_from(start)?;
     let parenthesized = self.finish_parenthesized(start, top);
@@ -99,53 +131,66 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 解析 `( … )`，各项压入 `scratch.list`，消费 `)`。括号内是 Expression[+In]。
   ///
-  /// 返回 `true` 表示括号只能是箭头参数：`()`、带尾逗号的 `( Expression , )` 与带剩余参数的
+  /// 返回值的 `arrow_only` 为真表示括号只能是箭头参数：`()`、带尾逗号的 `( Expression , )` 与带剩余参数的
   /// `( … , ...BindingIdentifier )`、`( …, ...BindingPattern )`（ES2026 §15.3
   /// CoverParenthesizedExpressionAndArrowParameterList）。`allow_arrow` 为假时这些写法是
   /// 语法错误。各项可能成为参数中的解构模式，按 [`Self::pattern_candidate`] 解析。
   ///
-  /// TypeScript 中能直接判定为箭头参数的写法报尚未支持，对应 parser.go 的
-  /// `isParenthesizedArrowFunctionExpressionWorker` 返回 True 的情形：项之后紧跟 `:` 的标识符
-  /// （参数类型注解 `(a: T`），以及 `(` 或 `,` 之后的参数属性修饰符（见
-  /// [`Self::at_modifier_arrow_parameter`]）。
-  fn cover_items(&mut self, allow_arrow: bool) -> Result<bool, Failed> {
+  /// TypeScript 中项之后紧跟 `:`、`?:`、`?,`、`?=`、`?)` 时是带标注的参数，在这里解析完整（见
+  /// [`Self::annotated_cover_parameter`]）。`(` 或 `,` 之后的参数属性修饰符（见
+  /// [`Self::at_modifier_arrow_parameter`]）尚未支持。
+  fn cover_items(&mut self, allow_arrow: bool) -> Result<Cover, Failed> {
+    const ARROW_ONLY: Cover = Cover {
+      arrow_only: true,
+      definite: false,
+    };
+    const DEFINITE: Cover = Cover {
+      arrow_only: true,
+      definite: true,
+    };
     self.expect(TokenKind::LParen)?;
+    let parameters = allow_arrow && self.is_ts();
+    let mut cover = Cover::default();
     if self.state.current_token.kind == TokenKind::RParen {
       if !allow_arrow {
         return Err(self.error(ParseErrorKind::ExpectedExpression));
       }
       self.advance()?;
-      return Ok(true);
+      return Ok(DEFINITE);
     }
     if self.is_ts() && self.at_modifier_arrow_parameter() {
       return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
     }
+    if self.state.current_token.kind == TokenKind::DotDotDot {
+      cover.definite = true;
+    }
+    let top = self.scratch.list.len();
     self.with_in_allowed(|parser| {
       // 首项与之后各项的下限和 `binary_parent` 与逗号表达式一致，见 `SEQUENCE_ITEM_BINDING_POWER`。
       let mut item_bp = SEQUENCE_ITEM_BINDING_POWER;
-      let mut item_flags = ExpressionFlags::NONE;
+      let parameter_flag = if parameters {
+        ExpressionFlags::PARAMETER
+      } else {
+        ExpressionFlags::NONE
+      };
+      let mut item_flags = parameter_flag;
       loop {
         if parser.state.current_token.kind == TokenKind::DotDotDot {
           if !allow_arrow {
             return Err(parser.error(ParseErrorKind::ExpectedExpression));
           }
-          let rest = parser.binding_rest_element(false)?;
-          if parser.is_ts() && parser.state.current_token.kind == TokenKind::Colon {
-            return Err(parser.unsupported(UnsupportedSyntax::TypeAnnotation));
-          }
+          let rest = parser.rest_parameter()?;
           parser.check_rest_is_last(rest)?;
           parser.scratch.list.push(rest);
           parser.expect(TokenKind::RParen)?;
-          return Ok(true);
+          cover.arrow_only = true;
+          return Ok(cover);
         }
-        let item = parser.pattern_candidate(item_bp, item_flags)?;
+        let mut item = parser.pattern_candidate(item_bp, item_flags)?;
+        if parameters {
+          item = parser.cover_parameter(item, top, &mut cover)?;
+        }
         parser.scratch.list.push(item);
-        if parser.state.current_token.kind == TokenKind::Colon
-          && parser.is_ts()
-          && parser.may_be_annotated_parameter(item)
-        {
-          return Err(parser.unsupported(UnsupportedSyntax::TypeAnnotation));
-        }
         if parser.state.current_token.kind != TokenKind::Comma {
           break;
         }
@@ -158,14 +203,92 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
             return Err(parser.error(ParseErrorKind::ExpectedExpression));
           }
           parser.advance()?;
-          return Ok(true);
+          return Ok(Cover {
+            definite: cover.definite,
+            ..ARROW_ONLY
+          });
         }
         item_bp = ASSIGNMENT_BINDING_POWER;
-        item_flags = ExpressionFlags::BINARY_PARENT;
+        item_flags = parameter_flag.with(ExpressionFlags::BINARY_PARENT);
       }
       parser.expect_after_expression(TokenKind::RParen)?;
-      Ok(false)
+      Ok(cover)
     })
+  }
+
+  /// TypeScript：cover 中刚解析、尚未压栈的 `item`（cover 的各项从 `scratch.list[top]` 开始）。其后是类型注解时接上注解与
+  /// 默认值；是带标注的参数时记入 `cover`。
+  #[inline]
+  fn cover_parameter(
+    &mut self,
+    item: NodeId,
+    top: usize,
+    cover: &mut Cover,
+  ) -> Result<NodeId, Failed> {
+    let parameter = if self.state.current_token.kind == TokenKind::Colon
+      && self.may_be_annotated_parameter(item)
+    {
+      self.annotated_cover_parameter(item, BindingFlags::NONE)?
+    } else {
+      item
+    };
+    let binding = match self.ast.data(parameter) {
+      NodeData::AssignmentPattern { left, .. } => left,
+      _ => parameter,
+    };
+    if let NodeData::AnnotatedBinding { binding, .. } = self.ast.data(binding) {
+      cover.arrow_only = true;
+      cover.definite |= self.scratch.list.len() == top
+        && matches!(
+          self.ast.data(binding),
+          NodeData::Identifier { .. } | NodeData::ThisExpression
+        );
+    }
+    Ok(parameter)
+  }
+
+  /// cover 括号之后：`=>`（TypeScript 中之前还可以有返回类型）表示它是箭头函数的参数，解析其余部分；
+  /// 否则返回 `None`，由调用方建括号表达式或调用。
+  #[inline]
+  fn arrow_after_cover(
+    &mut self,
+    cover: Cover,
+    head: ArrowHead,
+    flags: ExpressionFlags,
+  ) -> Result<Option<NodeId>, Failed> {
+    let kind = self.state.current_token.kind;
+    if !cover.arrow_only && kind != TokenKind::Arrow && kind != TokenKind::Colon {
+      return Ok(None);
+    }
+    let flags = if cover.definite {
+      flags.without(ExpressionFlags::ARROW_NEEDS_COLON)
+    } else {
+      flags
+    };
+    if kind == TokenKind::Colon && self.is_ts() {
+      if !cover.arrow_only {
+        if !self.may_be_parameters(head.top) {
+          return Ok(None);
+        }
+        if flags.contains(ExpressionFlags::COLON_FOLLOWS) {
+          return self.ambiguous_arrow(head, flags);
+        }
+      }
+      let return_type = self.return_type()?;
+      return self
+        .arrow_function(
+          ArrowHead {
+            return_type,
+            ..head
+          },
+          flags,
+        )
+        .map(Some);
+    }
+    if !cover.arrow_only && kind != TokenKind::Arrow {
+      return Ok(None);
+    }
+    self.arrow_function(head, flags).map(Some)
   }
 
   /// 用 `scratch.list[top..]` 的各项建括号表达式：一项时直接包住，多项时先建逗号表达式。
@@ -233,7 +356,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let parameter = self.with_context(context, |parser| parser.identifier(NameRole::Binding))?;
     let top = self.scratch.list.len();
     self.scratch.list.push(parameter);
-    self.arrow_function(start, top, FunctionFlags::ASYNC, context, false, flags)
+    let head = ArrowHead {
+      start,
+      top,
+      return_type: None,
+      flags: FunctionFlags::ASYNC,
+      context,
+      cover: false,
+    };
+    self.arrow_function(head, flags)
   }
 
   /// `async ( … )`：同一行的 `=>` 之前是 async 箭头头，否则是以 `async` 为被调用者的调用
@@ -241,8 +372,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 同一行的 `(`。
   ///
   /// 实参收集在 `scratch.list` 中。是调用时，`async` 的标识符节点在实参之后才建立，箭头函数
-  /// 因此不会留下没人引用的节点。TypeScript 中能直接判定为箭头参数的写法报尚未支持，规则与
-  /// [`Self::cover_items`] 相同。
+  /// 因此不会留下没人引用的节点。TypeScript 中带标注的参数与 [`Self::cover_items`] 相同。
   fn async_call_or_arrow(&mut self, flags: ExpressionFlags) -> Result<Operand, Failed> {
     self.with_parameter_segment(|parser| parser.async_call_or_arrow_segment(flags))
   }
@@ -253,54 +383,65 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.advance()?;
     self.expect(TokenKind::LParen)?;
     let top = self.scratch.list.len();
-    if self.is_ts() && self.at_modifier_arrow_parameter() {
+    let typescript = self.is_ts();
+    if typescript && self.at_modifier_arrow_parameter() {
       return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
     }
+    let mut cover = Cover {
+      arrow_only: false,
+      definite: matches!(
+        self.state.current_token.kind,
+        TokenKind::RParen | TokenKind::DotDotDot
+      ),
+    };
+    let parameter_flag = if typescript {
+      ExpressionFlags::PARAMETER
+    } else {
+      ExpressionFlags::NONE
+    };
     self.with_in_allowed(|parser| {
       while parser.state.current_token.kind != TokenKind::RParen {
         let argument = if parser.state.current_token.kind == TokenKind::DotDotDot {
           let start = parser.state.current_token.span.start;
           parser.advance()?;
-          let argument =
+          let mut argument =
             parser.pattern_candidate(ASSIGNMENT_BINDING_POWER, ExpressionFlags::NONE)?;
+          if typescript {
+            argument = parser.cover_parameter(argument, top, &mut cover)?;
+          }
           parser.finish(start, NodeData::SpreadElement { argument })
         } else {
-          parser.pattern_candidate(ASSIGNMENT_BINDING_POWER, ExpressionFlags::NONE)?
+          let argument = parser.pattern_candidate(ASSIGNMENT_BINDING_POWER, parameter_flag)?;
+          if typescript {
+            parser.cover_parameter(argument, top, &mut cover)?
+          } else {
+            argument
+          }
         };
         parser.scratch.list.push(argument);
-        if parser.state.current_token.kind == TokenKind::Colon
-          && parser.is_ts()
-          && parser.may_be_annotated_parameter(argument)
-        {
-          return Err(parser.unsupported(UnsupportedSyntax::TypeAnnotation));
-        }
         if parser.state.current_token.kind != TokenKind::Comma {
           break;
         }
         parser.advance()?;
-        if parser.is_ts() && parser.at_modifier_arrow_parameter() {
+        if typescript && parser.at_modifier_arrow_parameter() {
           return Err(parser.unsupported(UnsupportedSyntax::ArrowFunction));
         }
       }
       parser.expect_after_expression(TokenKind::RParen)?;
       Ok(())
     })?;
-    if self.state.current_token.kind == TokenKind::Arrow {
+    let head = ArrowHead {
+      start: callee_span.start,
+      top,
+      return_type: None,
+      flags: FunctionFlags::ASYNC,
       // ES2026 §15.9 AsyncArrowHead : async ArrowFormalParameters[~Yield, +Await]；tsc 的
       // `parseParenthesizedArrowFunctionExpression` 同样在 await 上下文中解析参数。
-      let context = self.state.context.with(Context::AWAIT);
-      let arrow = self.arrow_function(
-        callee_span.start,
-        top,
-        FunctionFlags::ASYNC,
-        context,
-        true,
-        flags,
-      )?;
+      context: self.state.context.with(Context::AWAIT),
+      cover: true,
+    };
+    if let Some(arrow) = self.arrow_after_cover(cover, head, flags)? {
       return Ok(Operand::Complete(arrow));
-    }
-    if self.state.current_token.kind == TokenKind::Colon && self.is_ts() {
-      self.return_type_colon(top, flags)?;
     }
     self.check_cover_errors_from(callee_span.start)?;
     let callee = self.ast.add_node(
@@ -321,33 +462,105 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     Ok(Operand::Expression(self.postfix(call)?))
   }
 
-  /// TypeScript：`( … )` 或 `async ( … )` 之后紧跟 `:`，当前 token 是这个 `:`。
+  /// TypeScript：cover 的各项 `scratch.list[top..]` 是否都能作参数。
+  fn may_be_parameters(&self, top: usize) -> bool {
+    self.scratch.list[top..]
+      .iter()
+      .all(|&id| match self.ast.data(id) {
+        NodeData::AssignmentExpression {
+          operator: AssignmentOp::Assign,
+          left,
+          ..
+        } => self.may_be_annotated_parameter(left),
+        NodeData::SpreadElement { .. } | NodeData::RestElement { .. } => true,
+        _ => self.may_be_annotated_parameter(id),
+      })
+  }
+
+  /// TypeScript：可作参数的 `( … )` 或 `async ( … )` 之后的 `:`（当前 token）可能开始返回类型，也可能
+  /// 结束条件表达式的 `?` 分支或 `case` 的测试表达式。是前者时返回箭头函数，否则回到 `:` 处并返回
+  /// `None`。
   ///
-  /// 各项都能作参数时，`:` 可能开始返回类型注解（`(a): T => a`）。类型解析和回溯检查点
-  /// 尚未实现，报尚未支持；只有调用方声明 `:` 可以合法跟在表达式后面时（条件表达式的
-  /// `?` 分支、`case` 的测试表达式），才按括号表达式继续，并记下这个 `:`，见
-  /// [`Self::conditional`]。对应 parser.go `parseConditionalExpressionRest` 以
-  /// `allowReturnTypeInArrowFunction = false` 解析 `?` 分支。
+  /// 规则同 parser.go 的 `parseParenthesizedArrowFunctionExpression`：`:` 之后须是类型与 `=>`；在
+  /// `?` 分支中（[`ExpressionFlags::ARROW_NEEDS_COLON`]），箭头函数之后还须紧跟 `:`。
+  ///
+  /// - 类型中没有需要试探的写法，读取类型后回退最多使它多扫描一遍。
+  /// - 函数体用 [`Self::try_parse`] 试探。已处于试探中时不再试探，按不是返回类型继续；这时，以及
+  ///   类型或函数体含尚未支持的语法时，把 `:` 记入 `ambiguous_return_colon`，由
+  ///   [`Self::check_uncertain_return_type`] 检查。
   #[cold]
-  fn return_type_colon(&mut self, top: usize, flags: ExpressionFlags) -> Result<(), Failed> {
-    let parameters = &self.scratch.list[top..];
-    let all_parameters = parameters.iter().all(|&id| match self.ast.data(id) {
-      NodeData::AssignmentExpression {
-        operator: AssignmentOp::Assign,
-        left,
-        ..
-      } => self.may_be_annotated_parameter(left),
-      NodeData::SpreadElement { .. } | NodeData::RestElement { .. } => true,
-      _ => self.may_be_annotated_parameter(id),
-    });
-    if !all_parameters {
-      return Ok(());
+  #[inline(never)]
+  fn ambiguous_arrow(
+    &mut self,
+    head: ArrowHead,
+    flags: ExpressionFlags,
+  ) -> Result<Option<NodeId>, Failed> {
+    let colon = self.state.current_token.span.start;
+    let checkpoint = self.checkpoint();
+    let uncertain = match self.return_type() {
+      Ok(return_type) if self.state.current_token.kind == TokenKind::Arrow => {
+        let head = ArrowHead {
+          return_type,
+          ..head
+        };
+        if !flags.contains(ExpressionFlags::ARROW_NEEDS_COLON) {
+          return self.arrow_function(head, flags).map(Some);
+        }
+        let mut uncertain = true;
+        let parsed = self.try_parse(|parser| {
+          let result = parser.arrow_before_colon(&head, flags);
+          uncertain = result
+            .as_ref()
+            .is_err_and(|failed| !parser.failure.is_syntax_error(failed));
+          result
+        });
+        if let Some((parameters, signature, body)) = parsed {
+          self.arrow_parameters(&head)?;
+          self.scratch.list.truncate(head.top);
+          return Ok(Some(self.finish(
+            head.start,
+            NodeData::ArrowFunctionExpression {
+              parameters,
+              body,
+              flags: head.flags.with(signature),
+            },
+          )));
+        }
+        uncertain
+      }
+      Ok(_) => false,
+      Err(failed) => !self.failure.is_syntax_error(&failed),
+    };
+    self.rewind(checkpoint);
+    if uncertain {
+      self.state.ambiguous_return_colon = colon;
     }
-    if flags.contains(ExpressionFlags::COLON_FOLLOWS) {
-      self.state.ambiguous_return_colon = self.state.current_token.span.start;
-      return Ok(());
+    Ok(None)
+  }
+
+  /// 试探 `=> 函数体`，其后须紧跟 `:`，返回参数列表、签名位与函数体。当前 token 是 `=>`。
+  ///
+  /// 参数节点在试探开始之前创建，改写它们就不能回退，所以只把它们写入参数列表，改写与校验
+  /// （[`Self::arrow_parameters`]）由调用方在试探成功后进行；`scratch.list` 中的各项也保留到那时。
+  /// TypeScript 的函数体只看参数是否为标识符，不受改写影响。
+  fn arrow_before_colon(
+    &mut self,
+    head: &ArrowHead,
+    flags: ExpressionFlags,
+  ) -> Result<(NodeRange, FunctionFlags, NodeId), Failed> {
+    let signature = FunctionSignature {
+      type_parameters: None,
+      return_type: head.return_type,
+    };
+    let (parameters, signature) = self
+      .ast
+      .add_function_parameters(signature, &self.scratch.list[head.top..]);
+    self.resolve_cover_errors(head.start);
+    let body = self.arrow_body(head.flags, parameters, flags)?;
+    if self.state.current_token.kind != TokenKind::Colon {
+      return Err(self.unexpected_after_expression(TokenKind::Colon));
     }
-    Err(self.unsupported(UnsupportedSyntax::TypeAnnotation))
+    Ok((parameters, signature, body))
   }
 
   /// `x => …`：`parameter` 是刚解析的标识符，当前 token 是 `=>`。
@@ -359,104 +572,101 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let start = self.ast.span(parameter).start;
     let top = self.scratch.list.len();
     self.scratch.list.push(parameter);
-    let context = self.state.context;
-    self.arrow_function(start, top, FunctionFlags::NONE, context, false, flags)
+    let head = ArrowHead {
+      start,
+      top,
+      return_type: None,
+      flags: FunctionFlags::NONE,
+      context: self.state.context,
+      cover: false,
+    };
+    self.arrow_function(head, flags)
   }
 
-  /// 把 `scratch.list[top..]` 改作参数，解析 `=>` 和函数体，返回箭头函数节点。当前 token
-  /// 应为 `=>`；`parameter_context` 是校验参数名的上下文；`cover` 表示参数来自在独立参数
-  /// 记录段中解析的 cover 括号。
-  ///
-  /// - `=>` 之前不能换行（ES2026 §15.3、§15.9；tsc 的 TS1200）。
-  /// - `{` 开始 `{ FunctionBody }`，在函数边界内解析；否则是 ExpressionBody[?In]：保留外层的
-  ///   `[In]`，`[~Yield]`，async 时 `[+Await]`、否则 `[~Await]`（ES2026 §15.3 ConciseBody、
-  ///   §15.9 AsyncConciseBody）。表达式体沿用调用方的 `COLON_FOLLOWS`：它位于表达式的右边缘。
-  fn arrow_function(
-    &mut self,
-    start: u32,
-    top: usize,
-    function_flags: FunctionFlags,
-    parameter_context: Context,
-    cover: bool,
-    flags: ExpressionFlags,
-  ) -> Result<NodeId, Failed> {
-    let arrow = self.state.current_token;
-    if arrow.kind != TokenKind::Arrow {
+  /// 把 `head` 的各项改作参数，解析 `=>` 和函数体，返回箭头函数节点。当前 token 应为 `=>`。
+  fn arrow_function(&mut self, head: ArrowHead, flags: ExpressionFlags) -> Result<NodeId, Failed> {
+    let found = self.state.current_token.kind;
+    if found != TokenKind::Arrow {
       return Err(self.error(ParseErrorKind::UnexpectedToken {
         expected: TokenKind::Arrow,
-        found: arrow.kind,
+        found,
       }));
     }
-    if arrow.line_break_before {
+    if self.state.current_token.line_break_before {
       return Err(self.error(ParseErrorKind::LineTerminatorBeforeArrow));
     }
-    self.arrow_parameters(top, parameter_context)?;
-    // 参数中的 `await` 与 `yield`，见 `record_await`。只有 cover 括号（`( … )`、`async ( … )`）
-    // 在独立的记录段中解析，`x =>` 与 `async x =>` 的参数名已在 `arrow_parameters` 或解析名称时
-    // 校验。
-    // - async 箭头（ES2026 §15.9.1）：实参已在外层上下文中解析，改按 `[+Await]` 重新解析时，
-    //   任何 AwaitExpression 或作名称的 `await` 都是错误，包括嵌套箭头参数中的 `await`。tsc
-    //   同样在 await 上下文中解析这些参数（嵌套箭头沿用该上下文）。
-    // - `[+Await]` 中的普通箭头（§15.3.1）：参数不能含 AwaitExpression；那里 `await` 不能作
-    //   名称，记录只可能来自 AwaitExpression。
-    // - `[+Yield]` 中的箭头（§15.3.1、§15.9.1）：参数不能含 YieldExpression。只有那里才有
-    //   YieldExpression，`yield` 名称不受限（ArrowParameters 沿用外层的 `[Yield]`）。
-    if cover {
-      self.check_parameter_marks(
-        function_flags.is_async() || parameter_context.contains(Context::AWAIT),
-        parameter_context.contains(Context::YIELD),
-      )?;
+    self.arrow_parameters(&head)?;
+    self.resolve_cover_errors(head.start);
+    let (parameters, signature) = if head.return_type.is_some() {
+      self.flush_parameters(head.top, head.return_type)
+    } else {
+      (self.flush_list(head.top), FunctionFlags::NONE)
+    };
+    let body = self.arrow_body(head.flags, parameters, flags)?;
+    Ok(self.finish(
+      head.start,
+      NodeData::ArrowFunctionExpression {
+        parameters,
+        body,
+        flags: head.flags.with(signature),
+      },
+    ))
+  }
+
+  /// `=>` 与箭头函数体。`=>` 之前不能换行（ES2026 §15.3、§15.9；tsc 的 TS1200）。
+  ///
+  /// `{` 开始 `{ FunctionBody }`，在函数边界内解析；否则是 ExpressionBody[?In]：保留外层的
+  /// `[In]`，`[~Yield]`，async 时 `[+Await]`、否则 `[~Await]`（ES2026 §15.3 ConciseBody、
+  /// §15.9 AsyncConciseBody）。表达式体位于表达式的右边缘，沿用调用方的相应标志。
+  fn arrow_body(
+    &mut self,
+    function_flags: FunctionFlags,
+    parameters: NodeRange,
+    flags: ExpressionFlags,
+  ) -> Result<NodeId, Failed> {
+    if self.state.current_token.line_break_before {
+      return Err(self.error(ParseErrorKind::LineTerminatorBeforeArrow));
     }
-    self.resolve_cover_errors(start);
-    self.advance()?;
-    let parameters = self.flush_list(top);
-    let body = if self.state.current_token.kind == TokenKind::LBrace {
-      self.in_arrow_function(function_flags, |parser| {
+    self.expect(TokenKind::Arrow)?;
+    if self.state.current_token.kind == TokenKind::LBrace {
+      return self.in_arrow_function(function_flags, |parser| {
         let start = parser.expect(TokenKind::LBrace)?.start;
         let body = parser.function_body(FunctionHead {
           name: None,
           parameters,
         })?;
         Ok(parser.finish(start, NodeData::BlockStatement { body }))
-      })?
-    } else {
-      // 表达式体同样是函数边界：class 字段初始值与 static 块的 `await` 限制不进入箭头函数（见
-      // `Context::CLASS_FIELD`、`Context::STATIC_BLOCK`）。
-      let mut context = self.state.context.without(
-        Context::YIELD
-          .with(Context::AWAIT)
-          .with(Context::CLASS_FIELD)
-          .with(Context::STATIC_BLOCK),
-      );
-      if function_flags.is_async() {
-        context = context.with(Context::AWAIT);
-      }
-      // 箭头函数体不是参数的一部分（ES2026 §8.5.1 Contains 不进入 ConciseBody 查找
-      // AwaitExpression 与 YieldExpression），体内的记录丢弃；`{ … }` 体由函数边界处理。
-      let marks = self.take_parameter_marks();
-      let body = self.with_context(context, |parser| {
-        parser.expression_bp(ASSIGNMENT_BINDING_POWER, flags.right_edge())
       });
-      self.restore_parameter_marks(marks);
-      body?
-    };
-    Ok(self.finish(
-      start,
-      NodeData::ArrowFunctionExpression {
-        parameters,
-        body,
-        flags: function_flags,
-      },
-    ))
+    }
+    // 表达式体同样是函数边界：class 字段初始值与 static 块的 `await` 限制不进入箭头函数（见
+    // `Context::CLASS_FIELD`、`Context::STATIC_BLOCK`）。
+    let mut context = self.state.context.without(
+      Context::YIELD
+        .with(Context::AWAIT)
+        .with(Context::CLASS_FIELD)
+        .with(Context::STATIC_BLOCK),
+    );
+    if function_flags.is_async() {
+      context = context.with(Context::AWAIT);
+    }
+    // 箭头函数体不是参数的一部分（ES2026 §8.5.1 Contains 不进入 ConciseBody 查找
+    // AwaitExpression 与 YieldExpression），体内的记录丢弃；`{ … }` 体由函数边界处理。
+    let marks = self.take_parameter_marks();
+    let body = self.with_context(context, |parser| {
+      parser.expression_bp(ASSIGNMENT_BINDING_POWER, flags.right_edge())
+    });
+    self.restore_parameter_marks(marks);
+    body
   }
 
-  /// TypeScript：cover 中的 `item` 之后紧跟 `:` 时，它能否是带类型注解的参数：标识符或可能
-  /// 成为绑定模式的字面量（parser.go 的 `isParenthesizedArrowFunctionExpressionWorker` 对
-  /// `(a:` 直接判为箭头函数，`({`、`([` 按参数列表试探）。
-  fn may_be_annotated_parameter(&self, item: NodeId) -> bool {
+  /// TypeScript：cover 中的 `item` 之后紧跟 `:` 时，它能否是带类型注解的参数：标识符、`this`，或可能
+  /// 成为绑定模式的字面量（parser.go 的 `nextIsParenthesizedArrowFunctionExpression` 对 `(a:`、`(this:`
+  /// 直接判为箭头函数，`({`、`([` 按参数列表试探）。
+  pub(super) fn may_be_annotated_parameter(&self, item: NodeId) -> bool {
     matches!(
       self.ast.data(item),
       NodeData::Identifier { .. }
+        | NodeData::ThisExpression
         | NodeData::ArrayExpression { .. }
         | NodeData::ObjectExpression { .. }
         | NodeData::ArrayPattern { .. }
@@ -471,8 +681,20 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// JavaScript 中箭头函数的参数总是 UniqueFormalParameters，不论严格性都不能重名，解构模式中
   /// 的名称也算在内。TypeScript 的重名由 binder 的 `declareSymbol` 报 TS2300，不是语法诊断，
-  /// 与函数声明一致，不检查。
-  fn arrow_parameters(&mut self, top: usize, context: Context) -> Result<(), Failed> {
+  /// 与函数声明一致，不检查；参数可以是 `this`，tsc 只报普通诊断 TS2730（checker.go `checkParameter`）。
+  ///
+  /// 参数中的 `await` 与 `yield` 在这里检查，见 `record_await`。只有 cover 括号（`( … )`、
+  /// `async ( … )`）在独立的记录段中解析，`x =>` 与 `async x =>` 的参数名已在上面或解析名称时校验。
+  ///
+  /// - async 箭头（ES2026 §15.9.1）：实参已在外层上下文中解析，改按 `[+Await]` 重新解析时，
+  ///   任何 AwaitExpression 或作名称的 `await` 都是错误，包括嵌套箭头参数中的 `await`。tsc
+  ///   同样在 await 上下文中解析这些参数（嵌套箭头沿用该上下文）。
+  /// - `[+Await]` 中的普通箭头（§15.3.1）：参数不能含 AwaitExpression；那里 `await` 不能作
+  ///   名称，记录只可能来自 AwaitExpression。
+  /// - `[+Yield]` 中的箭头（§15.3.1、§15.9.1）：参数不能含 YieldExpression。只有那里才有
+  ///   YieldExpression，`yield` 名称不受限（ArrowParameters 沿用外层的 `[Yield]`）。
+  fn arrow_parameters(&mut self, head: &ArrowHead) -> Result<(), Failed> {
+    let ArrowHead { top, context, .. } = *head;
     let end = self.scratch.list.len();
     let mut simple = true;
     for i in top..end {
@@ -480,17 +702,24 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if let NodeData::Identifier { text } = self.ast.data(item) {
         validate_name(self.ast.text(text), NameRole::Binding, context)
           .map_err(|kind| self.error_at(item, kind))?;
+      } else if self.is_ts() && matches!(self.ast.data(item), NodeData::ThisExpression) {
       } else {
         simple = false;
         self.rewrite_arrow_parameter(item, context, i + 1 == end)?;
       }
     }
-    if !self.is_ts() {
-      if simple {
-        self.check_duplicate_parameters(top)?;
-      } else {
-        self.check_duplicate_bound_names(top)?;
-      }
+    if self.is_ts() {
+      self.check_optional_parameters(top)?;
+    } else if simple {
+      self.check_duplicate_parameters(top)?;
+    } else {
+      self.check_duplicate_bound_names(top)?;
+    }
+    if head.cover {
+      self.check_parameter_marks(
+        head.flags.is_async() || context.contains(Context::AWAIT),
+        context.contains(Context::YIELD),
+      )?;
     }
     Ok(())
   }

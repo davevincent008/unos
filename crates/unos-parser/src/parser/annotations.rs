@@ -202,6 +202,37 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.binding_initializer(start, binding)
   }
 
+  /// 箭头函数 cover 中的一项 `item` 已确定是参数：读取其后的类型注解与默认值，当前 token 是 `:`，或
+  /// `flags` 含 `?` 时是 `?` 之后的 token。
+  ///
+  /// `item` 是标识符、`this` 或数组、对象字面量，字面量在这里改写为绑定模式。名称的上下文由
+  /// `=>` 处的 [`Self::rewrite_arrow_parameter`] 重新校验。
+  #[cold]
+  pub(super) fn annotated_cover_parameter(
+    &mut self,
+    item: NodeId,
+    flags: BindingFlags,
+  ) -> Result<NodeId, Failed> {
+    let start = self.ast.span(item).start;
+    let this = matches!(self.ast.data(item), NodeData::ThisExpression);
+    if !this {
+      self.rewrite_binding_target(item, self.state.context)?;
+      self.resolve_cover_errors(start);
+    }
+    let binding = self.annotated_binding(start, item, flags)?;
+    if this {
+      return Ok(binding);
+    }
+    if flags.is_optional() && self.state.current_token.kind == TokenKind::Equal {
+      return Err(self.error_at(binding, ParseErrorKind::OptionalParameterInitializer));
+    }
+    // 之前各项留下的 cover 记录与默认值无关。
+    let outer = self.take_cover_error();
+    let parameter = self.binding_initializer(start, binding)?;
+    self.merge_cover_error(outer);
+    Ok(parameter)
+  }
+
   /// 参数列表 `scratch.list[top..]` 中，可选参数之后不能有必选参数（grammarchecks.go
   /// `checkGrammarParameterList` 的 TS1016）。带默认值的参数与剩余参数不算必选。
   pub(super) fn check_optional_parameters(&self, top: usize) -> Result<(), Failed> {

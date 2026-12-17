@@ -433,9 +433,9 @@ struct State {
   depth: u32,
   /// 当前函数的第一个标签在 [`Scratch::labels`] 中的下标：标签的查找不跨越函数边界。
   label_base: usize,
-  /// TypeScript：条件表达式 `?` 分支中，可作箭头参数的 `( … )` 后紧跟的 `:` 的位置；没有时
-  /// 为 `u32::MAX`。这个 `:` 可能是返回类型注解，也可能结束 `?` 分支，由条件表达式在
-  /// 解析完 `:` 分支后检查。只在 TypeScript 的这种歧义里写入。
+  /// TypeScript：条件表达式 `?` 分支中，可作箭头参数的 `( … )` 后紧跟的 `:` 的位置，只在没能确定
+  /// 它是否开始返回类型时写入（类型尚未支持，或处于试探中不能再试探）；没有时为 `u32::MAX`。
+  /// 由条件表达式在解析完 `:` 分支后检查，见 `Parser::ambiguous_arrow`。
   ambiguous_return_colon: u32,
   /// 字面量中只在它没有成为解构模式时才成立的早期错误，见 [`pattern`] 模块。
   cover_error: CoverError,

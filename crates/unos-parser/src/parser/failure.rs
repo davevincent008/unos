@@ -34,6 +34,18 @@ impl FailureSlot {
       .take()
       .expect("a Failed is only built with its error")
   }
+
+  /// `failed` 的诊断是否为语法错误，而不是尚未支持或超出实现上限；诊断留在槽中。
+  #[cold]
+  pub(super) fn is_syntax_error(&self, failed: &Failed) -> bool {
+    let Failed(()) = failed;
+    let error = self.0.take();
+    let syntax_error = error
+      .as_ref()
+      .is_some_and(|error| error.kind.is_syntax_error());
+    self.0.set(error);
+    syntax_error
+  }
 }
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {

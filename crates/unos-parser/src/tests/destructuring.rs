@@ -691,28 +691,6 @@ fn arrow_parameter_pattern_errors() {
 }
 
 #[test]
-fn typescript_annotated_arrow_pattern_parameters_are_pending() {
-  // 箭头函数的参数与返回类型注解尚未支持。
-  let typescript = options(Language::TypeScript);
-  for (source, needle) in [
-    ("var f = ({ a }: T) => a;", ":"),
-    ("var f = ([a]: T) => a;", ":"),
-    ("var f = (...a: T) => a;", ":"),
-    ("var f = ({ a }): T => a;", ":"),
-  ] {
-    let error = parse_error(source, typescript);
-    assert_eq!(
-      (error.offset as usize, error.kind),
-      (
-        at(source, needle),
-        ParseErrorKind::Unsupported(crate::UnsupportedSyntax::TypeAnnotation)
-      ),
-      "{source:?}"
-    );
-  }
-}
-
-#[test]
 fn pattern_declaration_kinds_survive() {
   let arena = Bump::new();
   let ast = parse_with_options(

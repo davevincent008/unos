@@ -81,13 +81,6 @@ pub(crate) struct Declarations {
 }
 
 /// [`Declarations`] 的全部状态：各栈的长度与两个标量，见 `parser::checkpoint`。
-#[cfg_attr(
-  not(test),
-  expect(
-    dead_code,
-    reason = "used by parser::checkpoint; first caller: TypeScript generic arrows"
-  )
-)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DeclarationsMark {
   bindings: usize,
@@ -99,13 +92,6 @@ pub(crate) struct DeclarationsMark {
 
 impl Declarations {
   /// 记下全部状态，供试探回溯恢复。
-  #[cfg_attr(
-    not(test),
-    expect(
-      dead_code,
-      reason = "used by parser::checkpoint; first caller: TypeScript generic arrows"
-    )
-  )]
   pub(crate) fn mark(&self) -> DeclarationsMark {
     DeclarationsMark {
       bindings: self.bindings.len(),
@@ -118,13 +104,6 @@ impl Declarations {
 
   /// 恢复 `mark`。各栈只在末尾增长；作用域退出时的原地压缩只作用于该作用域进入时的长度之上，
   /// 而试探中进入的作用域都不低于 `mark`，所以截断即可。
-  #[cfg_attr(
-    not(test),
-    expect(
-      dead_code,
-      reason = "used by parser::checkpoint; first caller: TypeScript generic arrows"
-    )
-  )]
   pub(crate) fn rewind(&mut self, mark: DeclarationsMark) {
     debug_assert!(self.bindings.len() >= mark.bindings);
     self.bindings.truncate(mark.bindings);

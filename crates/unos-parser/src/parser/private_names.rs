@@ -60,13 +60,6 @@ pub(super) struct PrivateScope {
 
 impl PrivateNames {
   /// 两个栈的当前长度，供试探回溯截断回来，见 `parser::checkpoint`。
-  #[cfg_attr(
-    not(test),
-    expect(
-      dead_code,
-      reason = "used by parser::checkpoint; first caller: TypeScript generic arrows"
-    )
-  )]
   pub(super) fn mark(&self) -> PrivateScope {
     PrivateScope {
       declarations: self.declarations.len(),
@@ -75,13 +68,6 @@ impl PrivateNames {
   }
 
   /// 截断回 `mark`。类体结束时的原地压缩只作用于该类体进入时的长度之上，同样不低于 `mark`。
-  #[cfg_attr(
-    not(test),
-    expect(
-      dead_code,
-      reason = "used by parser::checkpoint; first caller: TypeScript generic arrows"
-    )
-  )]
   pub(super) fn rewind(&mut self, mark: PrivateScope) {
     debug_assert!(self.declarations.len() >= mark.declarations);
     self.declarations.truncate(mark.declarations);

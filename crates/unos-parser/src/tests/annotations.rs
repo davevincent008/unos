@@ -459,3 +459,355 @@ fn computed_field_names() {
   )
   .unwrap();
 }
+
+/// 表达式语句 `source` 的结构：条件写成 `(? 条件 真 假)`，箭头函数写成 `(参数=>返回类型 体)`，
+/// 其余取源码原文。
+fn arrow_shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
+  match ast.data(id) {
+    NodeData::ConditionalExpression {
+      test,
+      consequent,
+      alternate,
+    } => format!(
+      "(? {} {} {})",
+      arrow_shape(ast, test),
+      arrow_shape(ast, consequent),
+      arrow_shape(ast, alternate)
+    ),
+    NodeData::ArrowFunctionExpression {
+      parameters,
+      body,
+      flags,
+    } => {
+      let parameters: Vec<_> = ast
+        .children(parameters)
+        .iter()
+        .map(|&id| ast.source_text(ast.span(id)))
+        .collect();
+      let return_type = ast
+        .function_signature(id)
+        .and_then(|signature| signature.return_type)
+        .map_or(String::new(), |ty| describe(ast, ty));
+      format!(
+        "({}{}=>{return_type} {})",
+        if flags.is_async() { "async " } else { "" },
+        parameters.join(","),
+        arrow_shape(ast, body)
+      )
+    }
+    _ => ast.source_text(ast.span(id)).to_owned(),
+  }
+}
+
+fn shape_of(source: &str, language: Language) -> Result<String, crate::ParseError> {
+  let arena = Bump::new();
+  let ast = parse_with_options(source, &arena, options(language))?;
+  let NodeData::Program { statements } = ast.data(ast.root()) else {
+    panic!("expected a program")
+  };
+  let NodeData::ExpressionStatement { expression } = ast.data(ast.children(statements)[0]) else {
+    panic!("expected an expression statement")
+  };
+  Ok(arrow_shape(&ast, expression))
+}
+
+#[track_caller]
+fn assert_arrow(source: &str, expected: &str) {
+  let shape = shape_of(source, Language::TypeScript).unwrap_or_else(|e| panic!("{source:?}: {e}"));
+  assert_eq!(shape, expected, "{source:?}");
+}
+
+#[test]
+fn arrow_parameters_and_return_types() {
+  for (source, expected) in [
+    ("(a: A) => a;", "a:(ref A)"),
+    (
+      "(a: A, b?: B, c: C = 1, ...d: D) => a;",
+      "a:(ref A) b?:(ref B) c:(ref C) d:(ref D)",
+    ),
+    ("(a?, b?) => a;", "a? b?"),
+    ("(a, b?) => a;", "b?"),
+    (
+      "({ a = 1 }: A, [b]?: B, { c }: C = d) => a;",
+      "{ a = 1 }:(ref A) [b]?:(ref B) { c }:(ref C)",
+    ),
+    ("({ a = 1 }, b: B = c) => a;", "b:(ref B)"),
+    ("(this: T, a) => a;", "this:(ref T)"),
+    ("(a: A,) => a;", "a:(ref A)"),
+    ("(...a: A): B => a;", "a:(ref A) =>(ref B)"),
+    ("(): void => {};", "=>void"),
+    ("(a): A => a;", "=>(ref A)"),
+    ("(a, { b }, c = 1): A => a;", "=>(ref A)"),
+    ("(a)\n: A | B => a;", "=>(| (ref A) (ref B))"),
+    (
+      "async (a: A, ...b: B): C => a;",
+      "a:(ref A) b:(ref B) =>(ref C)",
+    ),
+    ("async (): A => a;", "=>(ref A)"),
+    ("async (a): A => a;", "=>(ref A)"),
+    ("async (...a): A => a;", "=>(ref A)"),
+    ("async (a?) => a;", "a?"),
+    (
+      "f((a: A): B => a, (): C => 1);",
+      "a:(ref A) =>(ref B) =>(ref C)",
+    ),
+    ("if ((a): T => a) {}", "=>(ref T)"),
+  ] {
+    assert_annotations(source, expected);
+  }
+  assert_arrow("(this) => 1;", "(this=> 1)");
+}
+
+#[test]
+fn arrow_grammar_errors() {
+  assert_error(
+    "(a?: A = 1) => a;",
+    "a?",
+    ParseErrorKind::OptionalParameterInitializer,
+  );
+  assert_error(
+    "(a?= 1) => a;",
+    "a?",
+    ParseErrorKind::OptionalParameterInitializer,
+  );
+  assert_error(
+    "(a?, b) => a;",
+    "b)",
+    ParseErrorKind::RequiredElementAfterOptional,
+  );
+  assert_error(
+    "async (a?: A, b: B) => a;",
+    "b: B",
+    ParseErrorKind::RequiredElementAfterOptional,
+  );
+  assert_error("(...a?: A) => a;", "?", ParseErrorKind::OptionalRestElement);
+  assert_error(
+    "(a: A)\n=> a;",
+    "=>",
+    ParseErrorKind::LineTerminatorBeforeArrow,
+  );
+  assert_error(
+    "(a): A\n=> a;",
+    "=>",
+    ParseErrorKind::LineTerminatorBeforeArrow,
+  );
+  assert_error(
+    "async (await: A) => a;",
+    "await",
+    ParseErrorKind::ReservedWordAsIdentifier,
+  );
+  assert_error(
+    "(eval: A) => a;",
+    "eval",
+    ParseErrorKind::RestrictedBindingIdentifier,
+  );
+  for source in [
+    // 带标注的参数不能是表达式
+    "(a: A);",
+    "(a?);",
+    "(a: A, b);",
+    "async (a: A);",
+    "-(a: A) => a;",
+    "(a.b: A) => a;",
+    "((a): A) => a;",
+    "({ a: 1 }: A) => a;",
+    "([a: A]) => a;",
+    "({ b: a?: A }) => a;",
+    "(this?: A) => a;",
+    "(this: A = 1) => a;",
+    "([this]) => a;",
+    "(a) : b;",
+    "a ? : b;",
+    // `async x =>` 与 `x =>` 没有注解
+    "x: A => a: b;",
+    "async x: A => a;",
+  ] {
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, options(Language::TypeScript)).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+  }
+}
+
+#[test]
+fn types_in_async_arrow_parameters_are_not_await_expressions() {
+  let arena = Bump::new();
+  for source in [
+    "async (a: await): await => a;",
+    "async (a, b: await[] = 1) => a;",
+  ] {
+    parse_with_options(source, &arena, options(Language::TypeScript))
+      .unwrap_or_else(|e| panic!("{source:?}: {e}"));
+  }
+  assert_error(
+    "async function f() { async (a: A = await b) => a; }",
+    "await",
+    ParseErrorKind::AwaitInParameters,
+  );
+}
+
+#[test]
+fn arrow_return_types_in_conditional_expressions() {
+  // parser.go `parseParenthesizedArrowFunctionExpression` 与 `parseConditionalExpressionRest`。前 10 项取自
+  // tsc/testdata/tests/cases/conformance/parser/ecmascript5/ArrowFunctionExpressions/
+  // parserArrowFunctionExpression8.ts 至 17.ts。
+  for (source, expected) in [
+    (
+      "x ? y => ({ y }) : z => ({ z });",
+      "(? x (y=> ({ y })) (z=> ({ z })))",
+    ),
+    ("b ? (c) : d => e;", "(? b (c) (d=> e))"),
+    (
+      "a ? (b) : c => (d) : e => f;",
+      "(? a (b=>(ref c) (d)) (e=> f))",
+    ),
+    ("a ? b ? c : (d) : e => f;", "(? a (? b c (d)) (e=> f))"),
+    ("a ? (b) => (c): d => e;", "(? a (b=> (c)) (d=> e))"),
+    (
+      "a ? () => a() : (): any => null;",
+      "(? a (=> a()) (=>any null))",
+    ),
+    (
+      "a() ? (b: number, c?: string): void => d() : e;",
+      "(? a() (b: number,c?: string=>void d()) e)",
+    ),
+    (
+      "false ? (param): string => param : null;",
+      "(? false (param=>string param) null)",
+    ),
+    (
+      "true ? false ? (param): string => param : null : null;",
+      "(? true (? false (param=>string param) null) null)",
+    ),
+    ("a ? b : (c) : d => e;", "(? a b (c=>(ref d) e))"),
+    ("a ? (b) : c;", "(? a (b) c)"),
+    ("a ? (b) : (c, d) => e;", "(? a (b) (c,d=> e))"),
+    ("a ? (b) : (c) => d;", "(? a (b) (c=> d))"),
+    ("a ? (b) : { c: d };", "(? a (b) { c: d })"),
+    (
+      "a ? ({ b }) : c => { return d; };",
+      "(? a ({ b }) (c=> { return d; }))",
+    ),
+    (
+      "a ? ({ b }): T[] => { return d; } : e;",
+      "(? a ({ b }=>(array (ref T)) { return d; }) e)",
+    ),
+    (
+      "a ? ([b = 1], c = 2): T => b : e;",
+      "(? a ([b = 1],c = 2=>(ref T) b) e)",
+    ),
+    ("a ? async (b): T => b : c;", "(? a (async b=>(ref T) b) c)"),
+    ("a ? async (b) : c => d;", "(? a async (b) (c=> d))"),
+    ("a ? async (b) : c;", "(? a async (b) c)"),
+    ("a ? b ? (c) : (d) : e;", "(? a (? b (c) (d)) e)"),
+    ("a ? b ? (c) : { d } : e;", "(? a (? b (c) { d }) e)"),
+    ("a ? x = (b): T => b : c;", "(? a x = (b): T => b c)"),
+  ] {
+    assert_arrow(source, expected);
+  }
+  // 确定的箭头函数体不受 `?` 分支限制（`parseParenthesizedArrowFunctionExpression` 的
+  // `allowReturnTypeInArrowFunction = true`）：`(b): c => d` 是函数体，之后缺少 `:`。
+  for source in ["a ? () => (b) : c => d;", "a ? (x: X) => (b) : c => d;"] {
+    let error = shape_of(source, Language::TypeScript).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+  }
+  assert_arrow("a ? () => (b) : c;", "(? a (=> (b)) c)");
+  assert_arrow("a ? () => (b): c => d : e;", "(? a (=> (b=>(ref c) d)) e)");
+}
+
+#[test]
+fn javascript_conditional_arrows_are_unaffected() {
+  for (source, expected) in [
+    ("b ? (c) : d => e;", "(? b (c) (d=> e))"),
+    ("a ? () => (b) : c => d;", "(? a (=> (b)) (c=> d))"),
+    ("a ? (b) => (c) : d => e;", "(? a (b=> (c)) (d=> e))"),
+  ] {
+    assert_eq!(
+      shape_of(source, Language::JavaScript).unwrap(),
+      expected,
+      "{source:?}"
+    );
+  }
+  for source in [
+    "a ? (b): T => c : d;",
+    "(a): T => a;",
+    "(a?) => a;",
+    "(this) => a;",
+  ] {
+    let error = shape_of(source, Language::JavaScript).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+  }
+}
+
+#[test]
+fn arrow_return_types_in_case_clauses() {
+  // `parseCaseClause` 允许返回类型：`(a): T => b` 总是箭头函数，之后还要有 `:`。
+  let arena = Bump::new();
+  for source in [
+    "switch (x) { case (a): b; case (c): { d; } case (e): f(); }",
+    "switch (x) { case (a): T => b: c; }",
+  ] {
+    parse_with_options(source, &arena, options(Language::TypeScript))
+      .unwrap_or_else(|e| panic!("{source:?}: {e}"));
+  }
+  let source = "switch (x) { case (a): b => c; }";
+  let error = parse_with_options(source, &arena, options(Language::TypeScript)).unwrap_err();
+  assert_eq!(error.offset as usize, source.find("; }").unwrap());
+}
+
+#[test]
+fn nested_return_type_speculation_is_bounded() {
+  // 试探中的函数体不再试探（`checkpoint::MAX_SPECULATION_DEPTH`）。按表达式解析仍成立的照常接受，
+  // 无法确定的报尚未支持，不误报语法错误。
+  assert_arrow(
+    "a ? (b): T => { return c ? (d) : e; } : f;",
+    "(? a (b=>(ref T) { return c ? (d) : e; }) f)",
+  );
+  assert_arrow(
+    "a ? (b): T => c ? (d) : e : f;",
+    "(? a (b=>(ref T) (? c (d) e)) f)",
+  );
+  assert_arrow(
+    "a ? (b) : T => c ? (d): U => e : g;",
+    "(? a (b) (T=> (? c (d=>(ref U) e) g)))",
+  );
+  for source in [
+    "a ? (b): T => c ? (d): U => e : f : g;",
+    "a ? (b): T => c ? (d): U[] => e : f : g;",
+    "a ? (b): T => { return c ? (d): U | V => e : f; } : g;",
+    // 返回类型尚未支持
+    "a ? (b): { c: D } => b : c;",
+    "a ? (b): ((c) => D) => b : c;",
+    "a ? (b): keyof D => b : c;",
+    // 函数体含尚未支持的语法
+    "a ? (b): T[] => b as T : c;",
+  ] {
+    let error = shape_of(source, Language::TypeScript).unwrap_err();
+    assert!(!error.kind.is_syntax_error(), "{source:?}: {error}");
+  }
+}
+
+#[test]
+fn long_chains_of_ambiguous_arrows_stay_fast() {
+  // 每层的函数体最多试探一遍再解析一遍；不限制嵌套试探时这些输入需要 2^n 步。
+  for depth in [30, 60] {
+    let chain = format!("{}x;", "a ? (b) : c => ".repeat(depth));
+    let error = shape_of(&format!("{chain}:"), Language::TypeScript).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{error}");
+    let shape = shape_of(&chain, Language::TypeScript).unwrap();
+    assert_eq!(shape.matches("(? a (b)").count(), depth);
+    let nested = format!(
+      "{}x{};",
+      "a ? (b): T => ".repeat(depth),
+      " : c".repeat(depth)
+    );
+    let error = shape_of(&nested, Language::TypeScript).unwrap_err();
+    assert!(!error.kind.is_syntax_error(), "{error}");
+  }
+  // 默认值中的嵌套歧义
+  let source = format!("{}1{};", "a ? (b = ".repeat(30), ") : c => d".repeat(30));
+  assert!(shape_of(&source, Language::TypeScript).is_ok());
+  // 深层嵌套的类型返回上限错误，不耗尽栈
+  let source = format!("(a: {}T{}) => a;", "(".repeat(5_000), ")".repeat(5_000));
+  let error = shape_of(&source, Language::TypeScript).unwrap_err();
+  assert!(matches!(error.kind, ParseErrorKind::NestingTooDeep { .. }));
+}
