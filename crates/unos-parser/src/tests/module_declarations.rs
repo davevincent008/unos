@@ -10,7 +10,7 @@
 
 use super::expressions::shape;
 use super::{Binding, binding};
-use crate::ast::{Ast, NodeData, NodeId, NodeRange, Span};
+use crate::ast::{Ast, ImportPhase, NodeData, NodeId, NodeRange, Span};
 use crate::semantic::{self, AnalyzeOptions};
 use crate::{
   ContextualKeyword, Language, ParseErrorKind, ParseOptions, SourceType, TokenKind,
@@ -61,20 +61,25 @@ fn list(ast: &Ast<'_, '_>, range: NodeRange) -> String {
 
 /// import 声明的紧凑形状。
 ///
-/// `(import [说明符…] "source" {key: "value"…})`；说明符写作 `(default a)`、`(* ns)`、`(a)`
+/// `(import [说明符…] "source" {key: "value"…})`，phase import 在 `import` 后写出阶段；说明符写作 `(default a)`、`(* ns)`、`(a)`
 /// （省略 `as`，导入名与本地名是同一节点）或 `(a as b)`。
 fn module_shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
   match ast.data(id) {
     NodeData::ImportDeclaration {
+      phase,
       specifiers,
       source,
       attributes,
     } => {
+      let phase = match phase {
+        ImportPhase::Evaluation => String::new(),
+        phase => format!("{} ", phase.symbol()),
+      };
       let attributes = attributes.map_or(String::new(), |clause| {
         format!(" {}", module_shape(ast, clause))
       });
       format!(
-        "(import {} {}{attributes})",
+        "(import {phase}{} {}{attributes})",
         list(ast, specifiers),
         shape(ast, source)
       )
@@ -169,7 +174,7 @@ fn module_shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
 }
 
 /// 解析 `source`，返回各条顶层语句的形状。
-fn statement_shapes(source: &str, options: ParseOptions) -> Vec<String> {
+pub(super) fn statement_shapes(source: &str, options: ParseOptions) -> Vec<String> {
   let arena = Bump::new();
   let ast = parse_with_options(source, &arena, options)
     .unwrap_or_else(|error| panic!("{source:?} ({options:?}): {error:?}"));
@@ -688,7 +693,7 @@ fn import_declarations_only_at_the_top_level_of_a_module() {
 fn typescript_only_import_forms_are_pending() {
   // TypeScript 专有的 import 形式（parser.go `parseImportDeclarationOrImportEqualsDeclaration`、
   // `parseImportOrExportSpecifier`）尚未支持；JavaScript 中都是语法错误。phase import 见
-  // `proposals`。
+  // `phase_imports`。
   for source in [
     "import type T from 'm';",
     "import type { T } from 'm';",

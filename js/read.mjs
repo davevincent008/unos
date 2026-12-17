@@ -124,6 +124,11 @@ const ENUMS = Object.freeze({
         3: "get",
         4: "set",
     }),
+    ImportPhase: Object.freeze({
+        1: "evaluation",
+        2: "source",
+        3: "defer",
+    }),
 });
 // Bit names by mask for each flags field kind.
 const FLAGS = Object.freeze({
@@ -226,9 +231,9 @@ const LAYOUT = Object.freeze({
     69: ["RegExpLiteral", ["pattern", "text"], ["flags", "RegExpFlags"]],
     70: ["BigIntLiteral", ["text", "text"]],
     71: ["ChainExpression", ["expression", "node"]],
-    72: ["ImportExpression", ["source", "node"], ["options", "node?"]],
+    72: ["ImportExpression", ["phase", "ImportPhase"], ["source", "node"], ["options", "node?"]],
     73: ["ImportMeta"],
-    74: ["ImportDeclaration", ["specifiers", "list"], ["source", "node"], ["attributes", "node?"]],
+    74: ["ImportDeclaration", ["phase", "ImportPhase"], ["specifiers", "list"], ["source", "node"], ["attributes", "node?"]],
     75: ["ImportSpecifier", ["imported", "node"], ["local", "node"]],
     76: ["ImportDefaultSpecifier", ["local", "node"]],
     77: ["ImportNamespaceSpecifier", ["local", "node"]],

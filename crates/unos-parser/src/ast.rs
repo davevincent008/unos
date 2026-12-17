@@ -507,6 +507,18 @@ wire_enum! {
 }
 
 wire_enum! {
+  /// import 声明与 `import(…)` 调用的阶段（规范 ModuleRequest Record 的 `[[Phase]]`）。
+  pub enum ImportPhase {
+    /// 没有阶段修饰符，即 ES2026 的 `import x from …` 与 `import(…)`。
+    Evaluation = 1 => "evaluation",
+    /// `import source x from …`、`import.source(…)`（提案 source-phase-imports）。
+    Source = 2 => "source",
+    /// `import defer * as ns from …`、`import.defer(…)`（提案 import-defer）。
+    Defer = 3 => "defer",
+  }
+}
+
+wire_enum! {
   /// 对象字面量或对象模式中一项的形式（见 [`NodeData::Property`]）。
   pub enum PropertyKind {
     /// `key: value`

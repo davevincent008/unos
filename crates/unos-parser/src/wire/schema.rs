@@ -3,9 +3,9 @@
 
 use super::{WireField, WireTag};
 use crate::ast::{
-  AssignmentOp, BinaryOp, ClassElementFlags, CookedText, FunctionFlags, KeywordTypeKind,
-  MethodKind, NodeId, NodeRange, PropertyKind, RegExpFlags, StringRef, TextRef, UnaryOp, UpdateOp,
-  VariableKind,
+  AssignmentOp, BinaryOp, ClassElementFlags, CookedText, FunctionFlags, ImportPhase,
+  KeywordTypeKind, MethodKind, NodeId, NodeRange, PropertyKind, RegExpFlags, StringRef, TextRef,
+  UnaryOp, UpdateOp, VariableKind,
 };
 use std::fmt::Write;
 

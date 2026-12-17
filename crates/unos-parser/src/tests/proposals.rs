@@ -1,58 +1,55 @@
 //! ES2026 之后的提案开关（`ParseOptions::proposals`）。
 //!
-//! JavaScript 关闭提案时严格按 ES2026 报语法错误；开启后提案语法报 `Unsupported`，实现后迁为
-//! 正例。TypeScript 不看开关：tsc main（`5b5c3cf247c8da59b67ab5c97e5265fa2990fe45`）的
+//! JavaScript 关闭提案时严格按 ES2026 报语法错误；开启后接受，各提案的用例见
+//! `using_declarations`、`decorators`、`phase_imports`。TypeScript 不看开关：tsc main（`5b5c3cf247c8da59b67ab5c97e5265fa2990fe45`）的
 //! `tsc/internal/parser/parser.go` 无条件解析这些语法（`isUsingDeclaration`、
 //! `parseModifiersEx` 的 `allowDecorators`、`currentImportPhaseModifier`、
 //! `parseImportMetaPropertyName`）。
 
-use crate::{
-  Language, ParseErrorKind, ParseOptions, Proposals, SourceType, UnsupportedSyntax,
-  parse_with_options,
-};
+use crate::{Language, ParseOptions, Proposals, SourceType, parse_with_options};
 use bumpalo::Bump;
 
-/// 提案语法的一个用例：所需的提案、目标符号，以及开启后报尚未支持的位置与种类。
-struct Case {
-  source: &'static str,
-  proposal: Proposals,
-  source_type: SourceType,
-  offset: usize,
-  pending: UnsupportedSyntax,
-}
-
-/// 已实现的 explicit-resource-management 见 `using_declarations.rs`，decorators 见 `decorators.rs`。
-///
-/// source-phase-imports、import-defer：<https://github.com/tc39/proposal-source-phase-imports>、
-/// <https://github.com/tc39/proposal-defer-import-eval>。ES2026 §16.2.2 ImportClause 的默认导入
-/// 之后只能是 `,` 或 FromClause；§13.3.12 `import.` 之后只能是 `meta`。
-fn cases() -> Vec<Case> {
-  use SourceType::{Module, Script};
-  use UnsupportedSyntax::ImportPhase;
-  const SOURCE: Proposals = Proposals::SOURCE_PHASE_IMPORTS;
-  const DEFER: Proposals = Proposals::IMPORT_DEFER;
-  [
-    ("import source s from 'm';", SOURCE, Module, 7, ImportPhase),
-    ("import.source('m');", SOURCE, Script, 7, ImportPhase),
-    (
-      "import defer * as ns from 'm';",
-      DEFER,
-      Module,
-      7,
-      ImportPhase,
-    ),
-    ("import.defer('m');", DEFER, Module, 7, ImportPhase),
-  ]
-  .into_iter()
-  .map(|(source, proposal, source_type, offset, pending)| Case {
-    source,
-    proposal,
-    source_type,
-    offset,
-    pending,
-  })
-  .collect()
-}
+/// 提案语法的用例：源码、所需的提案与目标符号。ES2026 的文法都不接受：§14.3.2 之外没有 `using`
+/// 声明，没有 `@` 与 `accessor` 字段，§16.2.2 ImportClause 的默认导入之后只能是 `,` 或 FromClause，
+/// §13.3.12 `import.` 之后只能是 `meta`。
+const CASES: &[(&str, Proposals, SourceType)] = &[
+  (
+    "{ using x = a; }",
+    Proposals::EXPLICIT_RESOURCE_MANAGEMENT,
+    SourceType::Script,
+  ),
+  (
+    "await using x = a;",
+    Proposals::EXPLICIT_RESOURCE_MANAGEMENT,
+    SourceType::Module,
+  ),
+  ("@a class A {}", Proposals::DECORATORS, SourceType::Script),
+  (
+    "class A { accessor x; }",
+    Proposals::DECORATORS,
+    SourceType::Script,
+  ),
+  (
+    "import source s from 'm';",
+    Proposals::SOURCE_PHASE_IMPORTS,
+    SourceType::Module,
+  ),
+  (
+    "import.source('m');",
+    Proposals::SOURCE_PHASE_IMPORTS,
+    SourceType::Script,
+  ),
+  (
+    "import defer * as ns from 'm';",
+    Proposals::IMPORT_DEFER,
+    SourceType::Module,
+  ),
+  (
+    "import.defer('m');",
+    Proposals::IMPORT_DEFER,
+    SourceType::Module,
+  ),
+];
 
 fn options(language: Language, source_type: SourceType, proposals: Proposals) -> ParseOptions {
   ParseOptions::default()
@@ -80,37 +77,31 @@ fn proposals_default_to_none() {
 /// JavaScript 关闭提案时按 ES2026 报语法错误，其他提案开启也不影响。
 #[test]
 fn javascript_rejects_proposal_syntax_without_its_switch() {
-  for case in cases() {
-    let others = Proposals::ALL.difference(case.proposal);
-    for proposals in [Proposals::NONE, others] {
+  for &(source, proposal, source_type) in CASES {
+    for proposals in [Proposals::NONE, Proposals::ALL.difference(proposal)] {
       let arena = Bump::new();
-      let options = options(Language::JavaScript, case.source_type, proposals);
-      let error = parse_with_options(case.source, &arena, options).unwrap_err();
+      let options = options(Language::JavaScript, source_type, proposals);
+      let error = parse_with_options(source, &arena, options).unwrap_err();
       assert!(
         error.kind.is_syntax_error(),
-        "{:?} ({proposals:?}): {error:?}",
-        case.source
+        "{source:?} ({proposals:?}): {error:?}"
       );
     }
   }
 }
 
-/// 开启提案的 JavaScript 与 TypeScript 都报尚未支持。
+/// 只开启对应提案的 JavaScript 与不看开关的 TypeScript 都接受。
 #[test]
-fn proposal_syntax_is_pending_when_enabled() {
-  for case in cases() {
+fn proposal_syntax_is_accepted_when_enabled() {
+  for &(source, proposal, source_type) in CASES {
     for options in [
-      options(Language::JavaScript, case.source_type, case.proposal),
-      options(Language::TypeScript, case.source_type, Proposals::NONE),
+      options(Language::JavaScript, source_type, proposal),
+      options(Language::TypeScript, source_type, Proposals::NONE),
     ] {
       let arena = Bump::new();
-      let error = parse_with_options(case.source, &arena, options).unwrap_err();
-      assert_eq!(
-        (error.offset as usize, error.kind),
-        (case.offset, ParseErrorKind::Unsupported(case.pending)),
-        "{:?} ({options:?})",
-        case.source
-      );
+      if let Err(error) = parse_with_options(source, &arena, options) {
+        panic!("{source:?} ({options:?}): {error:?}");
+      }
     }
   }
 }

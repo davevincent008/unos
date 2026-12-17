@@ -10,7 +10,7 @@ use std::fmt;
 
 use crate::DEFAULT_TREE_DEPTH;
 use crate::ast::{
-  AssignmentOp, Ast, BinaryOp, ClassElementFlags, Cooked, CookedText, FunctionFlags,
+  AssignmentOp, Ast, BinaryOp, ClassElementFlags, Cooked, CookedText, FunctionFlags, ImportPhase,
   KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, Span,
   StringRef, StringValue, TextRef, UnaryOp, UpdateOp, VariableKind,
 };
@@ -195,6 +195,7 @@ scalar_tree_fields!(
   UpdateOp,
   KeywordTypeKind,
   VariableKind,
+  ImportPhase,
   PropertyKind,
   MethodKind,
 );

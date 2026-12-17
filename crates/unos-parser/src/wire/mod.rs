@@ -20,7 +20,7 @@ mod tests;
 
 pub(crate) use self::wire_tag::WireTag;
 use crate::ast::{
-  AssignmentOp, Ast, BinaryOp, ClassElementFlags, Cooked, CookedText, FunctionFlags,
+  AssignmentOp, Ast, BinaryOp, ClassElementFlags, Cooked, CookedText, FunctionFlags, ImportPhase,
   KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, Span,
   StringRef, TextRef, UnaryOp, UpdateOp, VariableKind,
 };
@@ -318,6 +318,7 @@ enum_wire_fields!(
   UpdateOp,
   KeywordTypeKind,
   VariableKind,
+  ImportPhase,
   PropertyKind,
   MethodKind,
 );

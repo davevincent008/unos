@@ -62,15 +62,10 @@ pub enum UnsupportedSyntax {
   /// `Initializer[+In, ?Yield, ?Await]` 沿用外层的文法参数，§15.7.1 也没有相应的早期错误；
   /// tsc 的 `parsePropertyDeclaration` 则在 `[~Yield, ~Await]` 中解析初始值。规范意图待核对。
   AwaitOrYieldInClassField,
-  /// phase import：声明 `import defer * as ns from …`、`import source x from …` 与调用
-  /// `import.defer(…)`、`import.source(…)`。未进入 ES2026，JavaScript 只在开启
-  /// [`Proposals::IMPORT_DEFER`]、[`Proposals::SOURCE_PHASE_IMPORTS`] 时报这一种，否则报语法错误；
-  /// tsc 在 `module` 为 esnext 或 preserve 时接受（grammarchecks.go 的
-  /// `checkGrammarImportCallExpression`）。
-  ///
-  /// [`Proposals::IMPORT_DEFER`]: crate::Proposals::IMPORT_DEFER
-  /// [`Proposals::SOURCE_PHASE_IMPORTS`]: crate::Proposals::SOURCE_PHASE_IMPORTS
-  ImportPhase,
+  /// TypeScript 的 `import.defer?.(…)`。提案文法不允许可选调用；tsc 对 `import.source?.(…)` 报语法类
+  /// 诊断，对 `import.defer?.(…)` 没有（grammarchecks.go 的 `checkGrammarImportCallExpression`），
+  /// 意图待核对。
+  OptionalImportDefer,
   /// TypeScript 专有的模块语法：`import type`、内联 `type` 修饰符、`import x = …`，
   /// 以及 `export type`、`export =`、`export as namespace`、
   /// `export import`、`export declare` 等（tsc parser.go 的
@@ -255,7 +250,9 @@ impl fmt::Display for UnsupportedSyntax {
       Self::AwaitOrYieldInClassField => f.write_str(
         "'await' and 'yield' expressions in class field initializers are not supported yet",
       ),
-      Self::ImportPhase => f.write_str("phase imports ('defer', 'source') are not supported yet"),
+      Self::OptionalImportDefer => {
+        f.write_str("optional 'import.defer' calls are not supported yet")
+      }
       Self::TypeScriptModuleSyntax => {
         f.write_str("TypeScript-specific import and export syntax is not supported yet")
       }

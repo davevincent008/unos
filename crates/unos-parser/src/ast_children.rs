@@ -4,9 +4,9 @@
 //! [`NodeData::children_rev`] 按字段声明顺序的逆序取得子节点，新增节点不必再手写字段遍历。
 
 use crate::ast::{
-  AssignmentOp, BinaryOp, ClassElementFlags, CookedText, FunctionFlags, KeywordTypeKind,
-  MethodKind, NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, StringRef, TextRef, UnaryOp,
-  UpdateOp, VariableKind,
+  AssignmentOp, BinaryOp, ClassElementFlags, CookedText, FunctionFlags, ImportPhase,
+  KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, StringRef,
+  TextRef, UnaryOp, UpdateOp, VariableKind,
 };
 
 /// 接收节点直接子节点的一方，由 [`NodeData::children_rev`] 调用。
@@ -71,6 +71,7 @@ leaf_child_fields!(
   UpdateOp,
   KeywordTypeKind,
   VariableKind,
+  ImportPhase,
   PropertyKind,
   MethodKind,
 );

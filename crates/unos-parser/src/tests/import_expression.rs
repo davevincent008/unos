@@ -5,10 +5,7 @@
 //! `checkImportMetaProperty`。
 
 use super::expressions::{PREFIX, assert_error_with_options, assert_shapes_with_options, shape};
-use crate::{
-  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax,
-  parse_with_options,
-};
+use crate::{Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, parse_with_options};
 use bumpalo::Bump;
 
 const BOTH: [Language; 2] = [Language::JavaScript, Language::TypeScript];
@@ -251,20 +248,13 @@ fn import_meta_spelling() {
     shape(&ast, super::expressions::initializer(&ast)),
     "import.meta"
   );
-  // phase import 未进入 ES2026；tsc 在 `module` 为 esnext 时接受，尚未支持。提案开关见
-  // `proposals`。
+  // phase import 未进入 ES2026，关闭提案时是语法错误；开启后与 TypeScript 中的见 `phase_imports`。
   for name in ["defer", "source"] {
     assert_error_with_options(
       module(Language::JavaScript),
       &format!("import.{name}('m');"),
       7,
       ParseErrorKind::InvalidImportMeta,
-    );
-    assert_error_with_options(
-      module(Language::TypeScript),
-      &format!("import.{name}('m');"),
-      7,
-      ParseErrorKind::Unsupported(UnsupportedSyntax::ImportPhase),
     );
   }
   // 转义的 `import` 不是关键字（ES2026 §12.7.2）。

@@ -398,8 +398,10 @@ macro_rules! for_each_node {
         expression: NodeId,
       },
       /// `import(source)` 或 `import(source, options)`（ES2026 §13.3.10 ImportCall），允许尾逗号。
-      /// 它是 CallExpression，不能作 `new` 的 callee。
+      /// 它是 CallExpression，不能作 `new` 的 callee。提案的 `import.source(…)`、`import.defer(…)`
+      /// 形状相同，由 `phase` 区分。
       ImportExpression = 72 {
+        phase: ImportPhase,
         source: NodeId,
         options: Option<NodeId>,
       },
@@ -409,8 +411,10 @@ macro_rules! for_each_node {
       /// （ES2026 §16.2.2 ImportDeclaration）。`specifiers` 是按源码顺序排列的
       /// ImportDefaultSpecifier、ImportNamespaceSpecifier 与 ImportSpecifier，`import 'm'` 与
       /// `import {} from 'm'` 的都为空，按 Span 区分。`source` 是 StringLiteral，`attributes` 是
-      /// WithClause。
+      /// WithClause。提案的 `import source x from …` 恰有一个 ImportDefaultSpecifier，
+      /// `import defer * as ns from …` 恰有一个 ImportNamespaceSpecifier，由 `phase` 区分。
       ImportDeclaration = 74 {
+        phase: ImportPhase,
         specifiers: NodeRange,
         source: NodeId,
         attributes: Option<NodeId>,

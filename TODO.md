@@ -54,12 +54,12 @@
 
 ## 阶段三：ES2026 之后的提案（JS 可选特性，与 TS 共用）
 
-解析实现由 JS 与 TS 共用。JS 模式默认仍以 ES2026 为准，报 `Unsupported`；打开提案开关后才接受。Test262 中带这些 feature 的用例单独统计、单独报告，不计入 ES2026 通过率。
+解析实现由 JS 与 TS 共用。JS 模式默认仍以 ES2026 为准，按语法错误拒绝提案语法；打开提案开关后才接受。Test262 中带这些 feature 的用例单独统计、单独报告，不计入 ES2026 通过率。
 
-- [x] 提案开关：`ParseOptions::proposals`（`Proposals` 位集，名称同 Test262 feature）。JavaScript 关闭时只按 ES2026 判定，`using x`、`@`、`accessor x`、`import defer`、`import.source(…)` 等报语法错误（此前 `using x` 与 `@` 误报 `Unsupported`）；开启后与 TypeScript 一样报 `Unsupported`。TypeScript 不看开关（tsc main `5b5c3cf2` 无条件解析）。用例见 `tests/proposals.rs`，实现某个提案时把其中的用例迁为正例。Test262 运行器 `--proposals <feature 列表|all>` 只计用到所选提案的用例，单独报告；当前全部提案 502/956，没有误拒
+- [x] 提案开关：`ParseOptions::proposals`（`Proposals` 位集，名称同 Test262 feature）。JavaScript 关闭时只按 ES2026 判定，`using x`、`@`、`accessor x`、`import defer`、`import.source(…)` 等报语法错误（此前 `using x` 与 `@` 误报 `Unsupported`）；开启后与 TypeScript 一样接受。TypeScript 不看开关（tsc main `5b5c3cf2` 无条件解析）。用例见 `tests/proposals.rs`。Test262 运行器 `--proposals <feature 列表|all>` 只计用到所选提案的用例，单独报告；当前全部提案 956/956
 - [x] `using` / `await using`（explicit-resource-management，430/430）：语句列表与 `for` 头部，沿用 `VariableDeclaration`，`VariableKind` 增加 `Using`、`AwaitUsing`；用例见 `tests/using_declarations.rs`。`case`/`default` 子句中的限制以 Test262 与 tsc 为准，提案仓库的 spec.emu 没有这一条。类型注解随阶段四
 - [x] decorators（24/24）：`@` 与 `accessor` 字段。依据是 tc39/ecma262 的 PR #2417（提案仓库的说明已过时）。新增 `DecoratorList`、`Decorator` 节点，class 与类元素的 `decorators` 指向前者；`ClassElementFlags` 增加 `ACCESSOR`。Test262 只有正例，早期错误的用例见 `tests/decorators.rs`。TypeScript 的参数装饰器取决于 `experimentalDecorators`，报 `Unsupported(Parameter(At))`，随阶段四的参数属性处理
-- [ ] phase imports：`import source` / `import defer` 声明，以及 `import.source()` / `import.defer()`（source-phase-imports 251 例，当前 33 通过；import-defer 251 例，当前 15 通过）
+- [x] phase imports（source-phase-imports 251/251，import-defer 251/251）：`import source x from …`、`import defer * as ns from …` 声明，以及 `import.source(…)`、`import.defer(…)`。依据是 tc39/ecma262 的 PR #3492（提案仓库的 spec.emu 已过时，缺少第二个实参与 `with`）与 proposal-defer-import-eval。`ImportDeclaration`、`ImportExpression` 增加 `phase` 字段；用例见 `tests/phase_imports.rs`。TypeScript 的 `import.defer?.(…)` 提案文法不允许而 tsc 没有诊断，报 `Unsupported(OptionalImportDefer)`
 
 ## 阶段四：TypeScript
 

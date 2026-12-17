@@ -64,9 +64,9 @@ pub enum SourceType {
 
 /// ES2026 之后的语言提案，由 [`ParseOptions::proposals`] 选择；默认都不开启。
 ///
-/// 开关只影响 JavaScript 模式：关闭时严格按 ES2026 判定，提案语法是语法错误；开启后提案语法
-/// 不再报语法错误，解析尚未实现的部分报 [`ParseErrorKind::Unsupported`]。TypeScript 模式不看
-/// 开关：tsc `main` 的 parser（`tsc/internal/parser/parser.go`）无条件解析这些语法，见各常量。
+/// 开关只影响 JavaScript 模式：关闭时严格按 ES2026 判定，提案语法是语法错误；开启后按提案
+/// 的文法接受。TypeScript 模式不看开关：tsc `main` 的 parser（`tsc/internal/parser/parser.go`）
+/// 无条件解析这些语法，见各常量。
 ///
 /// 名称与 Test262 `features.txt` 的 feature 一致。
 ///

@@ -3,9 +3,9 @@
 //! 只在顶层的语句列表中解析，见 `statement_list_item` 的分派；其他位置的 `import` 声明由
 //! [`Parser::module_declaration_not_at_top_level`] 报错。TypeScript 按 tsc parser.go 的
 //! `parseImportDeclarationOrImportEqualsDeclaration` 解析同样的形状，TS 专有的 `import type`、
-//! `import x = …` 与 phase import 报尚未支持。
+//! `import x = …` 报尚未支持。phase import（提案 source-phase-imports、import-defer）两种语言共用。
 
-use crate::ast::{NodeData, NodeId, StringRef};
+use crate::ast::{ImportPhase, NodeData, NodeId, StringRef};
 use crate::parser::identifier::Contextual;
 use crate::parser::names::first_duplicate_name;
 use crate::parser::{
@@ -19,6 +19,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - `import ModuleSpecifier WithClause? ;`
   /// - `import ImportClause FromClause WithClause? ;`，ImportClause 是默认导入、`* as ns`、
   ///   `{ … }`，或默认导入后接 `,` 与后两者之一。
+  /// - 提案：`import source ImportedBinding FromClause WithClause? ;`（tc39/ecma262 PR #3492）与
+  ///   `import defer NameSpaceImport FromClause WithClause? ;`（proposal-defer-import-eval）。
   ///
   /// 导入的绑定是 Module 顶层的词法名（§16.2.1.1 LexicallyDeclaredNames 含 ImportDeclaration 的
   /// BoundNames），因此一条声明中的重名（§16.2.2.1）与和其他声明的冲突都由声明名表报告。
@@ -32,11 +34,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.advance()?;
     self.state.scope_rules = true;
     let top = self.scratch.list.len();
+    let mut phase = ImportPhase::Evaluation;
     if self.state.current_token.kind != TokenKind::String {
       // ImportedBinding 是 `BindingIdentifier[~Yield, +Await]`：TypeScript Script 的顶层没有
       // `[Await]`，在这里补上（tsc 在模块中按 await 上下文重新解析，`import await from` 报错）。
       let context = self.state.context.with(Context::AWAIT);
-      self.with_context(context, Self::import_clause)?;
+      phase = self.with_context(context, Self::import_clause)?;
       self.expect_keyword(ContextualKeyword::From)?;
     }
     let specifiers = self.flush_list(top);
@@ -46,6 +49,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     Ok(self.finish(
       start,
       NodeData::ImportDeclaration {
+        phase,
         specifiers,
         source,
         attributes,
@@ -53,39 +57,69 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ))
   }
 
-  /// ImportClause，把各项压入 `scratch.list`。当前 token 是 `import` 之后的第一个 token。
-  fn import_clause(&mut self) -> Result<(), Failed> {
+  /// ImportClause，连同之前可能有的阶段修饰符，把各项压入 `scratch.list`。当前 token 是 `import`
+  /// 之后的第一个 token。
+  ///
+  /// `source` 之后只能是一个 ImportedBinding，`defer` 之后只能是 NameSpaceImport。tsc 先按普通的
+  /// ImportClause 解析，再由 grammarchecks.go 的 `checkGrammarImportClause` 报告其他形式。
+  fn import_clause(&mut self) -> Result<ImportPhase, Failed> {
     if is_name_token(self.state.current_token.kind) {
-      if self.is_ts() {
-        self.reject_ts_import_head()?;
-      } else if self.options.proposals != Proposals::NONE {
-        self.reject_import_phase()?;
+      if self.is_ts() || self.options.proposals != Proposals::NONE {
+        let phase = self.import_phase()?;
+        match phase {
+          ImportPhase::Evaluation => {}
+          ImportPhase::Source => {
+            self.advance()?;
+            self.default_import()?;
+            return Ok(phase);
+          }
+          ImportPhase::Defer => {
+            self.advance()?;
+            self.namespace_import()?;
+            return Ok(phase);
+          }
+        }
+        if self.is_ts() {
+          self.reject_ts_import_head()?;
+        }
       }
-      let start = self.state.current_token.span.start;
-      let local = self.imported_binding()?;
-      let specifier = self.finish(start, NodeData::ImportDefaultSpecifier { local });
-      self.scratch.list.push(specifier);
+      self.default_import()?;
       if self.state.current_token.kind != TokenKind::Comma {
-        return Ok(());
+        return Ok(ImportPhase::Evaluation);
       }
       self.advance()?;
     }
     match self.state.current_token.kind {
-      TokenKind::Star => {
-        let start = self.state.current_token.span.start;
-        self.advance()?;
-        self.expect_keyword(ContextualKeyword::As)?;
-        let local = self.imported_binding()?;
-        let specifier = self.finish(start, NodeData::ImportNamespaceSpecifier { local });
-        self.scratch.list.push(specifier);
-        Ok(())
+      TokenKind::Star => self.namespace_import()?,
+      TokenKind::LBrace => self.named_imports()?,
+      found => {
+        return Err(self.error(ParseErrorKind::UnexpectedToken {
+          expected: TokenKind::LBrace,
+          found,
+        }));
       }
-      TokenKind::LBrace => self.named_imports(),
-      found => Err(self.error(ParseErrorKind::UnexpectedToken {
-        expected: TokenKind::LBrace,
-        found,
-      })),
     }
+    Ok(ImportPhase::Evaluation)
+  }
+
+  /// ImportedDefaultBinding，压入 `scratch.list`。
+  fn default_import(&mut self) -> Result<(), Failed> {
+    let start = self.state.current_token.span.start;
+    let local = self.imported_binding()?;
+    let specifier = self.finish(start, NodeData::ImportDefaultSpecifier { local });
+    self.scratch.list.push(specifier);
+    Ok(())
+  }
+
+  /// NameSpaceImport `* as ImportedBinding`，压入 `scratch.list`。
+  fn namespace_import(&mut self) -> Result<(), Failed> {
+    let start = self.state.current_token.span.start;
+    self.expect(TokenKind::Star)?;
+    self.expect_keyword(ContextualKeyword::As)?;
+    let local = self.imported_binding()?;
+    let specifier = self.finish(start, NodeData::ImportNamespaceSpecifier { local });
+    self.scratch.list.push(specifier);
+    Ok(())
   }
 
   /// TypeScript：`import` 之后的名称开始 TS 专有的形式时报尚未支持（parser.go 的
@@ -94,11 +128,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - 名称后是 `=`：`import x = …`。
   /// - `type` 之后不是 `,`、`from` 时是 `import type …`；`import type from 'm'` 是名为 `type` 的
   ///   默认导入，但 `from` 之后再是 `from` 或 `=` 时仍是 type-only（`import type from from 'm'`）。
-  /// - phase import，见 [`Self::reject_import_phase`]。
   ///
   /// 其余名称照常作默认导入，之后不是 `,` 或 `from` 时由调用方报错。
   fn reject_ts_import_head(&self) -> Result<(), Failed> {
-    self.reject_import_phase()?;
     let mut lexer = self.lexer.clone();
     let next = lexer.next().map_err(|error| self.fail(error))?;
     let is_from = |token: crate::parser::Token| {
@@ -124,38 +156,38 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     Ok(())
   }
 
-  /// phase import 声明 `import defer * as ns from …`、`import source x from …` 尚未支持
-  /// （[`Proposals::IMPORT_DEFER`]、[`Proposals::SOURCE_PHASE_IMPORTS`]）。当前 token 是 `import`
-  /// 之后的名称。
+  /// 当前 token 是 `import` 之后的名称，判断它是不是阶段修饰符（不消费）。
   ///
   /// 按 tsc parser.go 的 `currentImportPhaseModifier` 与 `shouldParseImportPhaseModifier`：未转义的
-  /// `defer`、`source` 之后不是 `,`、`=`，也不是后接字符串的 `from` 时是 phase 修饰符；
-  /// `import defer from 'm'` 仍是名为 `defer` 的默认导入。JavaScript 关闭对应提案时它们都是
-  /// 普通的默认导入名，之后由调用方按 ES2026 报错。
-  fn reject_import_phase(&self) -> Result<(), Failed> {
-    let proposal = if self.at_unescaped_word("defer") {
-      Proposals::IMPORT_DEFER
+  /// `defer`、`source` 之后不是 `,`、`=`，也不是后接字符串的 `from` 时是修饰符；
+  /// `import source from 'm'` 仍是名为 `source` 的默认导入，`import source from from 'm'` 则以 `from`
+  /// 为绑定名。提案文法给出同样的划分。JavaScript 关闭对应提案时它们都是普通的默认导入名，之后由
+  /// 调用方按 ES2026 报错。
+  fn import_phase(&self) -> Result<ImportPhase, Failed> {
+    let (phase, proposal) = if self.at_unescaped_word("defer") {
+      (ImportPhase::Defer, Proposals::IMPORT_DEFER)
     } else if self.at_unescaped_word("source") {
-      Proposals::SOURCE_PHASE_IMPORTS
+      (ImportPhase::Source, Proposals::SOURCE_PHASE_IMPORTS)
     } else {
-      return Ok(());
+      return Ok(ImportPhase::Evaluation);
     };
     if !self.allows(proposal) {
-      return Ok(());
+      return Ok(ImportPhase::Evaluation);
     }
     let mut lexer = self.lexer.clone();
     let next = lexer.next().map_err(|error| self.fail(error))?;
-    let phase = match next.kind {
+    let is_modifier = match next.kind {
       TokenKind::Comma | TokenKind::Equal => false,
       TokenKind::Ident if !next.contains_escape && self.ast.source_text(next.span) == "from" => {
         lexer.next().map_err(|error| self.fail(error))?.kind != TokenKind::String
       }
       _ => true,
     };
-    if phase {
-      return Err(self.unsupported(UnsupportedSyntax::ImportPhase));
-    }
-    Ok(())
+    Ok(if is_modifier {
+      phase
+    } else {
+      ImportPhase::Evaluation
+    })
   }
 
   /// `{ ImportsList? ,? }`（ES2026 §16.2.2 NamedImports），各项压入 `scratch.list`。

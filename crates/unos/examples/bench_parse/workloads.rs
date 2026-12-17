@@ -141,6 +141,17 @@ pub fn build_workloads() -> Vec<Workload> {
       )
     })
     .collect();
+  // phase import 的声明与调用：`source`、`defer` 要前瞻一到两个 token，夹杂以它们为名的默认导入。
+  // 只用 TypeScript：它不看提案开关，JavaScript 开启后走同一路径。
+  let phase_imports: String = (0..10_000)
+    .map(|i| {
+      format!(
+        "import source s{i} from './s{i}.wasm';\nimport defer * as d{i} from './d{i}.js';\n\
+         import defer, {{ a as a{i} }} from './a{i}.js';\n\
+         import.source('./s{i}.wasm').then(f); import.defer('./d{i}.js', o);\n"
+      )
+    })
+    .collect();
   // export 声明的各种形状：带声明的导出、`export { … }`（含 `as` 与字符串导出名）、re-export、
   // `export *`、`export * as` 与 import attributes。导出名与本地名都很多：退出顶层时 ExportedNames
   // 与 ExportedBindings 走散列排序的长名单。最后一条是匿名的 `export default`。TypeScript 的 Module
@@ -536,6 +547,11 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "imports-ts",
       source: imports,
+      options: typescript_module,
+    },
+    Workload {
+      name: "phase-imports-ts",
+      source: phase_imports,
       options: typescript_module,
     },
     Workload {

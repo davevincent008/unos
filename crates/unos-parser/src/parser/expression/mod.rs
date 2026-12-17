@@ -14,8 +14,8 @@ use super::{
 use crate::Proposals;
 use crate::ast::source_offset;
 use crate::ast::{
-  AssignmentOp, BinaryOp, FunctionFlags, NodeData, NodeId, Span, StringRef, TextRef, UnaryOp,
-  UpdateOp,
+  AssignmentOp, BinaryOp, FunctionFlags, ImportPhase, NodeData, NodeId, Span, StringRef, TextRef,
+  UnaryOp, UpdateOp,
 };
 use crate::parser::identifier::{Contextual, decoded_name_is};
 use crate::parser::private_names::PrivateUse;
@@ -1231,8 +1231,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// `import` 开始的表达式：ImportCall `import ( … )` 与 ImportMeta `import . meta`（ES2026 §13.3、
-  /// §13.3.10、§13.3.12），之后的成员访问与调用由调用方的 [`Self::left_hand_side_rest`] 接上。
-  /// 当前 token 是 `import`。
+  /// §13.3.10、§13.3.12），以及提案的 `import.source(…)`、`import.defer(…)`，之后的成员访问
+  /// 与调用由调用方的 [`Self::left_hand_side_rest`] 接上。当前 token 是 `import`。
   ///
   /// `in_new_callee` 时是 `new` 的 callee：MemberExpression 含 MetaProperty 而不含 ImportCall，
   /// 所以 JavaScript 只接受 `new import.meta…`，`new import(…)` 在 `(` 处报错。TypeScript 的
@@ -1249,8 +1249,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     self.advance()?;
     match self.state.current_token.kind {
-      TokenKind::Dot => self.import_meta(span),
-      TokenKind::LParen if !in_new_callee => self.import_call(span.start),
+      TokenKind::Dot => self.import_property(span, in_new_callee),
+      TokenKind::LParen if !in_new_callee => self.import_call(span.start, ImportPhase::Evaluation),
       _ => Err(self.unexpected_after_expression(if in_new_callee {
         TokenKind::Dot
       } else {
@@ -1266,7 +1266,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// grammarchecks.go 的 `checkGrammarImportCallExpression` 报告 TS1450（实参个数）与 TS1325
   /// （展开）；第二个实参与尾逗号的 TS1324、TS1009 只在 `module` 选项早于 esnext 时报告，按
   /// tsc 7 的默认选项接受。
-  fn import_call(&mut self, start: u32) -> Result<NodeId, Failed> {
+  ///
+  /// 提案的 `import.source`、`import.defer` 之后是同样的实参（tc39/ecma262 PR #3492 的 ImportCall；
+  /// proposal-defer-import-eval 的 ImportCallArguments），只有 `phase` 不同。
+  fn import_call(&mut self, start: u32, phase: ImportPhase) -> Result<NodeId, Failed> {
     self.advance()?;
     let (source, options) = self.with_in_allowed(|parser| {
       let source = parser.assignment_expression()?;
@@ -1283,53 +1286,79 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       parser.expect_after_expression(TokenKind::RParen)?;
       Ok((source, options))
     })?;
-    Ok(self.finish(start, NodeData::ImportExpression { source, options }))
+    Ok(self.finish(
+      start,
+      NodeData::ImportExpression {
+        phase,
+        source,
+        options,
+      },
+    ))
   }
 
-  /// `import . meta`（ES2026 §13.3.12）。当前 token 是 `.`，`span` 是 `import`。
+  /// `import . meta`（ES2026 §13.3.12），或提案的 `import . source (…)`、`import . defer (…)`。当前
+  /// token 是 `.`，`span` 是 `import`。
   ///
   /// - JavaScript：`meta` 必须是未转义的拼写（§5.1.5），只能出现在 Module 中（§13.3.1）。
-  ///   `import.defer`、`import.source` 未进入 ES2026，同样报 [`ParseErrorKind::InvalidImportMeta`]；
-  ///   开启 [`Proposals::IMPORT_DEFER`]、[`Proposals::SOURCE_PHASE_IMPORTS`] 时未转义的拼写报尚未
-  ///   支持（Script 中也可以出现，同 `import(…)`）。
   /// - TypeScript：grammarchecks.go 的 `checkGrammarMetaProperty` 按解码后的名称要求是 `meta`
-  ///   （TS17012）；Script 中也接受，tsc 的模块检测把这样的文件当作模块。phase import
-  ///   `import.defer(…)`、`import.source(…)` 尚未支持。
-  fn import_meta(&mut self, span: Span) -> Result<NodeId, Failed> {
+  ///   （TS17012）；Script 中也接受，tsc 的模块检测把这样的文件当作模块。
+  /// - phase import 见 [`Self::import_phase_call`]。它是 ImportCall，不能作 `new` 的 callee，所以
+  ///   `new import.source(…)` 在名称处报 [`ParseErrorKind::InvalidImportMeta`]；JavaScript 关闭对应
+  ///   提案时也这样报。
+  fn import_property(&mut self, span: Span, in_new_callee: bool) -> Result<NodeId, Failed> {
     self.advance()?;
     let token = self.state.current_token;
     if !is_name_token(token.kind) {
       return Err(self.error(ParseErrorKind::ExpectedPropertyName));
     }
     let raw = self.ast.source_text(token.span);
-    if self.is_ts() {
-      if !decoded_name_is(raw, "meta") {
-        if matches!(raw, "defer" | "source") {
-          return Err(self.unsupported(UnsupportedSyntax::ImportPhase));
-        }
-        return Err(self.error(ParseErrorKind::InvalidImportMeta));
-      }
+    let is_meta = if self.is_ts() {
+      decoded_name_is(raw, "meta")
     } else {
-      if token.contains_escape || raw != "meta" {
-        let proposal = match raw {
-          "defer" => Proposals::IMPORT_DEFER,
-          "source" => Proposals::SOURCE_PHASE_IMPORTS,
-          _ => Proposals::NONE,
-        };
-        if proposal != Proposals::NONE && !token.contains_escape && self.allows(proposal) {
-          return Err(self.unsupported(UnsupportedSyntax::ImportPhase));
-        }
+      raw == "meta"
+    };
+    if !is_meta {
+      // 比较的是源码拼写，转义的 `import.d\u0065fer` 不算（tsc 的 TS1260）。
+      let (phase, proposal) = match raw {
+        "defer" => (ImportPhase::Defer, Proposals::IMPORT_DEFER),
+        "source" => (ImportPhase::Source, Proposals::SOURCE_PHASE_IMPORTS),
+        _ => return Err(self.error(ParseErrorKind::InvalidImportMeta)),
+      };
+      if in_new_callee || !self.allows(proposal) {
         return Err(self.error(ParseErrorKind::InvalidImportMeta));
       }
-      if !self.state.context.contains(Context::MODULE) {
-        return Err(self.fail(ParseError {
-          offset: span.start,
-          kind: ParseErrorKind::ImportMetaOutsideModule,
-        }));
-      }
+      return self.import_phase_call(span.start, phase);
+    }
+    if !self.is_ts() && !self.state.context.contains(Context::MODULE) {
+      return Err(self.fail(ParseError {
+        offset: span.start,
+        kind: ParseErrorKind::ImportMetaOutsideModule,
+      }));
     }
     self.advance()?;
     Ok(self.finish(span.start, NodeData::ImportMeta))
+  }
+
+  /// `import . source (…)`、`import . defer (…)`，Script 中也可以出现。当前 token 是阶段名，`start` 是
+  /// `import` 的起点。
+  ///
+  /// 阶段名之后必须直接是实参：单独的 `import.defer`、`(import.defer)(…)` 都是语法错误（tsc 的
+  /// `checkGrammarMetaProperty` 报 TS1005）。tsc 的 `checkGrammarImportCallExpression` 只拒绝
+  /// `import.source?.(…)`，没有诊断 `import.defer?.(…)`，而提案文法两者都不允许；TypeScript 中后者
+  /// 报尚未支持。
+  fn import_phase_call(&mut self, start: u32, phase: ImportPhase) -> Result<NodeId, Failed> {
+    self.advance()?;
+    match self.state.current_token.kind {
+      TokenKind::LParen => self.import_call(start, phase),
+      TokenKind::QuestionDot
+        if self.is_ts()
+          && phase == ImportPhase::Defer
+          && self.peek_token()?.kind == TokenKind::LParen =>
+      {
+        Err(self.unsupported(UnsupportedSyntax::OptionalImportDefer))
+      }
+      _ => Err(self.unexpected_after_expression(TokenKind::LParen)),
+    }
   }
 
   /// `super` 之后必须是实参或成员访问（ES2026 §13.3.7 SuperProperty `super . IdentifierName`、
