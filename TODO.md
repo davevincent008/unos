@@ -63,7 +63,7 @@
 
 ## 阶段四：TypeScript
 
-- [x] TS 官方用例运行器（`ts_cases` 示例，与 `test262` 共用 `examples/conformance/`）：按 `@filename` 拆成源文件、按扩展名选模式，与 `.errors.txt` 中的语法类诊断比较；诊断码的分类直接扫描检出中的 tsc 源码，不维护对照表。基线（TypeScript `main` `b7dbe4cb`，以源文件计）：TypeScript 4247/13631（31.16%；正例 3302/12035，反例 945/1596），JavaScript 1348/1366，JSX/TSX 0/489，声明文件 0/1111（后两者没有语言选项）；无 panic、无超时。运行命令：`cargo run --release --locked -p unos --example ts_cases -- [--filter <目录>] [--list-failures] [--staged]`
+- [x] TS 官方用例运行器（`ts_cases` 示例，与 `test262` 共用 `examples/conformance/`）：按 `@filename` 拆成源文件、按扩展名选模式，与 `.errors.txt` 中的语法类诊断比较；诊断码的分类直接扫描检出中的 tsc 源码，不维护对照表。基线（TypeScript `main` `b7dbe4cb`，以源文件计）：TypeScript 5545/13604（40.76%；正例 4472/12008，反例 1073/1596），JavaScript 1348/1366，JSX/TSX 0/489，声明文件 0/1138（后两者没有语言选项）；类型注解之前为 4247/13631；无 panic、无超时。运行命令：`cargo run --release --locked -p unos --example ts_cases -- [--filter <目录>] [--list-failures] [--staged]`
 - [x] 运行器发现的 P0（合法 TypeScript 报成语法错误，最初 44 个源文件）：带返回类型的箭头函数、`let x!: T` 与 `asyncArrowFunction11_es5.ts` 已支持，`interface` 中的泛型签名与 `readonly [key: string]: T` 改报 `Unsupported`。剩 `functionWithUseStrictAndSimpleParameterList.ts` 取决于 `target`（tsc 从 ES2016 起才报 TS1347），解析器没有这个选项，不处理
 - [ ] 运行器发现的误收，逐个核对后处理：async generator 中名为 `await` 的函数表达式（TS1359）、`await using [a] = null`（TS1005）、class 表达式的装饰器（TS1206，取决于 `experimentalDecorators`）、给私有方法赋值（TS2803）、动态 `import(x,)` 的尾逗号（TS1009，取决于 `module`）、按类型求值的重复计算属性名（TS1117）、`catch (e: Error)`（TS1196，取决于类型信息）。setter 参数的初始值（TS1052）已处理
 - [x] 类型注解（`parser/annotations.rs`，用例见 `tests/annotations.rs`）：变量（含 `using`）、函数与方法的参数（含 `?`、`this`）和返回类型、类字段（含 `?`、`!`）、catch 参数。带标注的绑定包成 `AnnotatedBinding`，没有时 AST 不变；返回类型在 extras 中参数列表之前

@@ -49,6 +49,16 @@ pub fn build_workloads() -> Vec<Workload> {
   let non_null = "a!.b = c.d!(e!)!, f?.g!.h, i![0]!++;\n".repeat(20_000);
   let lexical =
     "function f(a) { let b = a, c; { const d = b; var e = d; } const g = e; }\n".repeat(10_000);
+  // 类型注解的各个位置：变量、函数与方法的参数和返回类型、类字段、catch 参数与箭头函数。最后一行
+  // 的前两个条件表达式在 `?` 分支中试探返回类型，分别回退和成立。
+  let annotations = concat!(
+    "let a: string = b, c!: D<E>, f: G.H[] | null = g;\n",
+    "function i(this: J, k: number, l?: M, n: [o: P, q?: R] = s, ...t: U[]): V<W> { return k; }\n",
+    "class X { y: Z = a; static b?: C; d!: 'e' | 1; f(g: H, { i }: J): void {} }\n",
+    "try { a(); } catch (e: unknown) { b((c: D, d?: E): F => c, async (g): Promise<H> => g); }\n",
+    "i = j ? (k) : l => m; n = o ? (p): Q => p : r; s = t ? (u) : v;\n",
+  )
+  .repeat(1_500);
   // 每个标签都要在外层标签中查重，`break`、`continue` 的标签从内向外查找；`a: b: c:` 是一条
   // 标签链，`continue a` 经过整条链确认它标记循环。TypeScript 还要检查标签之后是否为声明
   // （TS1344），用同一输入对照。
@@ -402,6 +412,11 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "using-ts",
       source: usings,
+      options: typescript,
+    },
+    Workload {
+      name: "annotations-ts",
+      source: annotations,
       options: typescript,
     },
     Workload {
