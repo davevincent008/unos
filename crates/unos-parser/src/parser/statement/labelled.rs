@@ -131,6 +131,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       | TokenKind::Const
       | TokenKind::Function
       | TokenKind::Class
+      | TokenKind::At
       | TokenKind::Enum => true,
       TokenKind::Ident => {
         self.at_let_declaration()?

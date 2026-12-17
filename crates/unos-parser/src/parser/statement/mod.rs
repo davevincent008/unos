@@ -200,16 +200,39 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       TokenKind::Const => self.variable_declaration(VariableKind::Const),
       // class 声明可以出现在任何语句列表中（ES2026 §14 Declaration）。
-      TokenKind::Class => self.class_declaration(),
+      TokenKind::Class => self.class_declaration(None),
+      TokenKind::At => self.decorated_declaration(body_kind),
       // 顶层的 import 声明（ES2026 §16.2 ModuleItem）；`import(…)`、`import.meta` 开始表达式语句，
       // 其他位置的 import 声明由 [`Self::statement`] 报错。
       TokenKind::Import if body_kind == BodyKind::Program => self.top_level_import(),
-      TokenKind::Export if body_kind == BodyKind::Program => self.export_declaration(),
+      TokenKind::Export if body_kind == BodyKind::Program => self.export_declaration(None),
       TokenKind::Await if self.at_await_using_declaration()? => {
         self.using_declaration(VariableKind::AwaitUsing, body_kind)
       }
       _ => self.statement(StatementPosition::ListItem(body_kind)),
     }
+  }
+
+  /// 语句列表中以装饰器开头的声明，当前 token 是 `@`：class 声明，或顶层的 `@d export class C {}`
+  /// （提案 decorators 的 ExportDeclaration）。TypeScript 的 `abstract class`、`declare class` 尚未
+  /// 支持。
+  #[inline(never)]
+  fn decorated_declaration(&mut self, body_kind: BodyKind) -> Result<NodeId, Failed> {
+    let decorators = self.decorators()?;
+    match self.state.current_token.kind {
+      TokenKind::Class => self.class_declaration(Some(decorators)),
+      TokenKind::Export if body_kind == BodyKind::Program => {
+        self.export_declaration(Some(decorators))
+      }
+      TokenKind::Export => Err(self.module_declaration_not_at_top_level()),
+      _ if self.at_ts_class_modifier() => Err(self.unsupported_statement()),
+      _ => Err(self.decorator_not_allowed(decorators)),
+    }
+  }
+
+  /// TypeScript：当前 token 是否为 class 声明的修饰符 `abstract` 或 `declare`。
+  pub(super) fn at_ts_class_modifier(&self) -> bool {
+    self.is_ts() && (self.at_unescaped_word("abstract") || self.at_unescaped_word("declare"))
   }
 
   /// ES2026 §14 Statement：语句列表中的语句，以及 `if`、循环的子句。
@@ -250,7 +273,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Function => {
         self.function_in_statement_position(position == StatementPosition::IfClause)
       }
-      TokenKind::Class => Err(self.error(ParseErrorKind::DeclarationInStatementPosition)),
+      TokenKind::Class | TokenKind::At => {
+        Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
+      }
       TokenKind::Const => self.const_in_statement_position(),
       // 尚未支持的语句和声明关键字。必须先于表达式语句：表达式会把关键字当成保留字名称，
       // 报告确定的语法错误。JavaScript 中 `enum` 总是保留字，按表达式解析时报保留字错误。

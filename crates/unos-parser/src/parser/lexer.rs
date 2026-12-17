@@ -4,7 +4,7 @@ use super::identifier::{
 };
 use super::string_literal::read_string_escape;
 use super::token_kind::TokenKind;
-use super::{ParseError, ParseErrorKind, UnsupportedSyntax};
+use super::{ParseError, ParseErrorKind};
 use crate::ast::Span;
 use crate::ast::source_offset;
 use crate::parser::identifier::can_start_identifier;
@@ -86,8 +86,8 @@ pub(super) struct Lexer<'src> {
   /// 传统 JavaScript 脚本（Script）里，`<!--` 也可以开始一条**单行注释**，效果和 `//` 类似，到行尾就结束，不需要配对的 `-->`
   html_comments: bool,
 
-  /// `@` 能否开始 token：TypeScript 与开启装饰器提案的 JavaScript。ES2026 中 `@` 不是 token，
-  /// 报 [`ParseErrorKind::InvalidCharacter`]；可以开始 token 时，装饰器尚未实现，报尚未支持。
+  /// `@` 是否为 token（[`TokenKind::At`]）：TypeScript 与开启装饰器提案的 JavaScript。ES2026 中
+  /// `@` 不是 token，报 [`ParseErrorKind::InvalidCharacter`]。
   decorators: bool,
 }
 
@@ -1091,14 +1091,12 @@ impl<'src> Lexer<'src> {
           contains_escape = self.scan_private_name(start)?;
           TokenKind::PrivateName
         }
+        b'@' if self.decorators => TokenKind::At,
         _ => {
-          let ch = char::from(byte);
           return Err(LexError::from(ParseError {
             offset: source_offset(start),
-            kind: if ch == '@' && self.decorators {
-              ParseErrorKind::Unsupported(UnsupportedSyntax::Character(ch))
-            } else {
-              ParseErrorKind::InvalidCharacter { character: ch }
+            kind: ParseErrorKind::InvalidCharacter {
+              character: char::from(byte),
             },
           }));
         }

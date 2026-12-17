@@ -119,6 +119,7 @@ const fn continues_below(kind: TokenKind) -> u8 {
 }
 
 mod arrow;
+mod decorator;
 mod literal;
 mod template;
 
@@ -676,6 +677,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       | TokenKind::Await
       | TokenKind::Yield
       | TokenKind::Class
+      | TokenKind::At
       | TokenKind::Delete
       | TokenKind::False
       | TokenKind::Function
@@ -1438,7 +1440,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         Ok(self.ast.add_node(NodeData::ThisExpression, span))
       }
       TokenKind::New => self.new_expression(),
-      TokenKind::Class => self.class_expression(),
+      TokenKind::Class => self.class_expression(None),
       TokenKind::Super => self.super_expression(),
       // `import(…)` 与 `import.meta`。必须位于名称分支之前，否则未转义的关键字会被当成保留字名称。
       TokenKind::Import => self.import_expression(false),
@@ -1454,7 +1456,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  /// [`Self::primary`] 中需要重新扫描的基本表达式：正则字面量和模板字面量；其余 token 不能开始表达式。
+  /// [`Self::primary`] 中需要重新扫描的基本表达式（正则字面量和模板字面量），以及少见的带装饰器的
+  /// class 表达式；其余 token 不能开始表达式。
   ///
   /// 单独成函数且不内联：这两个分支直接写在 `primary` 里时，内联了 `primary` 的
   /// `left_hand_side` 变大，`Ast::add_node`、`Ast::source_text` 在其中不再内联，`bench_parse`
@@ -1467,6 +1470,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       // reScanSlashToken。
       TokenKind::Slash | TokenKind::SlashEqual => self.regexp_literal(),
       TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead => self.template_literal(false),
+      TokenKind::At => self.decorated_class_expression(),
       _ => Err(self.error(ParseErrorKind::ExpectedExpression)),
     }
   }

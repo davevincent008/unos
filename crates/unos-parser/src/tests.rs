@@ -7,6 +7,7 @@ mod classes;
 mod comments;
 mod control_flow;
 mod debug_tree;
+mod decorators;
 mod destructuring;
 mod diagnostics;
 mod early_errors;

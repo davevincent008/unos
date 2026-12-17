@@ -72,6 +72,8 @@ enum Event {
   Enter(NodeId, ScopeKind),
   /// 函数节点的函数体，出栈时用 [`Body::of`] 从节点取得。
   Body(NodeId),
+  /// 带装饰器的 class，装饰器已在外层作用域中访问。
+  Class(NodeId),
   Exit,
 }
 
@@ -158,6 +160,7 @@ pub(super) fn run<const CHECK: bool, const MODEL: bool>(
           },
         }
       }
+      Event::Class(id) => walk.class(id),
       Event::Exit => walk.exit()?,
     }
   }
@@ -329,13 +332,19 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
   }
   /// class 的作用域（ES2026 §15.7.14 ClassDefinitionEvaluation 的 classScope）：类表达式的名称
   /// 在其中绑定，`extends` 子句与类体在其中求值。类声明的名称只记作外层的词法声明。
-  fn class(
-    &mut self,
-    id: NodeId,
-    local_name: Option<NodeId>,
-    super_class: Option<NodeId>,
-    body: NodeRange,
-  ) {
+  fn class(&mut self, id: NodeId) {
+    let (local_name, super_class, body) = match self.ast.data(id) {
+      NodeData::ClassDeclaration {
+        super_class, body, ..
+      } => (None, super_class, body),
+      NodeData::ClassExpression {
+        name,
+        super_class,
+        body,
+        ..
+      } => (name, super_class, body),
+      other => unreachable!("expected a class, got {other:?}"),
+    };
     // class 的所有部分都是严格模式代码（ES2026 §11.2.2）。
     self.enter(id, ScopeKind::Class, None, true);
     if let Some(name) = local_name {
@@ -344,6 +353,18 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
     self.todo.push(Event::Exit);
     self.list(body, Role::READ);
     self.optional(super_class);
+  }
+  /// class 及其装饰器。class 的装饰器在外层作用域中求值（提案 decorators 的
+  /// ClassDefinitionEvaluation 之前先求值 DecoratorListEvaluation），访问完才进入类作用域。
+  #[inline]
+  fn decorated_class(&mut self, id: NodeId, decorators: Option<NodeId>) {
+    match decorators {
+      None => self.class(id),
+      Some(decorators) => {
+        self.todo.push(Event::Class(id));
+        self.node(decorators);
+      }
+    }
   }
   /// `if` 的子句。Annex B.3.3 的函数声明如同独占一个块语句（与 parser 的
   /// `if_clause_function` 一致），为它建立以函数节点为 owner 的块作用域。
@@ -506,39 +527,45 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           continue;
         }
         ClassDeclaration {
-          name,
-          super_class,
-          body,
+          decorators, name, ..
         } => {
           if let Some(name) = name {
             self.name(name, Role::LEXICAL);
           }
-          self.class(id, None, super_class, body);
+          self.decorated_class(id, decorators);
         }
-        ClassExpression {
-          name,
-          super_class,
-          body,
-        } => self.class(id, name, super_class, body),
+        ClassExpression { decorators, .. } => self.decorated_class(id, decorators),
         // 计算属性名在类作用域中求值；方法是函数，字段初始值只含表达式。
+        // 成员的装饰器在计算属性名之前求值，同样位于类作用域中。
         MethodDefinition {
-          key, value, flags, ..
+          decorators,
+          key,
+          value,
+          flags,
+          ..
         } => {
           self.node(value);
           if flags.is_computed() {
             self.node(key);
           }
+          self.optional(decorators);
         }
         StaticBlock { body } => {
           self.enter(id, ScopeKind::StaticBlock, None, self.strict());
           self.todo.push(Event::Exit);
           self.list(body, Role::READ);
         }
-        PropertyDefinition { key, value, flags } => {
+        PropertyDefinition {
+          decorators,
+          key,
+          value,
+          flags,
+        } => {
           self.optional(value);
           if flags.is_computed() {
             self.node(key);
           }
+          self.optional(decorators);
         }
         InterfaceDeclaration { name, .. } => self.name(name, Role::Type),
         // 导入的绑定是 Module 顶层的词法名；导入名、模块说明符与 import attributes 都不是引用。
@@ -619,7 +646,9 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         | SequenceExpression { .. }
         | TaggedTemplateExpression { .. }
         | TryStatement { .. }
-        | CatchClause { param: None, .. } => self.children(data, Role::READ),
+        | CatchClause { param: None, .. }
+        | DecoratorList { .. }
+        | Decorator { .. } => self.children(data, Role::READ),
         // 属性名不是引用。
         StaticMemberExpression { object, .. } => {
           (id, role) = (object, Role::READ);

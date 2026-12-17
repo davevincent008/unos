@@ -316,6 +316,7 @@ macro_rules! for_each_node {
       /// 源码顺序排列的 MethodDefinition 与 PropertyDefinition 节点，`;` 元素不进入 AST。`name` 只在
       /// `export default class {}` 中省略（§16.2.3 `ClassDeclaration[+Default]`）。
       ClassDeclaration = 59 {
+        decorators: Option<NodeId>,
         name: Option<NodeId>,
         super_class: Option<NodeId>,
         body: NodeRange,
@@ -323,6 +324,7 @@ macro_rules! for_each_node {
       /// `class name? extends super_class { body }`（ES2026 §15.7 ClassExpression），`body` 与
       /// ClassDeclaration 相同。
       ClassExpression = 60 {
+        decorators: Option<NodeId>,
         name: Option<NodeId>,
         super_class: Option<NodeId>,
         body: NodeRange,
@@ -331,6 +333,7 @@ macro_rules! for_each_node {
       /// MethodDefinition 与 `static MethodDefinition`）。`key` 与 Property 的相同，计算属性名由
       /// `flags` 标出；`value` 是没有名称的 FunctionExpression，Span 从 `(` 开始。
       MethodDefinition = 61 {
+        decorators: Option<NodeId>,
         key: NodeId,
         value: NodeId,
         kind: MethodKind,
@@ -339,6 +342,7 @@ macro_rules! for_each_node {
       /// class 字段 `key = value`（ES2026 §15.7 FieldDefinition），`value` 是可省略的初始值。
       /// `key` 与 MethodDefinition 的相同。
       PropertyDefinition = 62 {
+        decorators: Option<NodeId>,
         key: NodeId,
         value: Option<NodeId>,
         flags: ClassElementFlags,
@@ -472,6 +476,20 @@ macro_rules! for_each_node {
       /// `parseMemberExpressionRest`），`!` 与 `expression` 之间不能换行。在可选链中时位于
       /// ChainExpression 之内，链在 `!` 之后继续：`a?.b!.c` 是一条链。
       NonNullExpression = 84 {
+        expression: NodeId,
+      },
+      /// class 或 class 成员的全部装饰器，按源码顺序，至少一个，各项是 Decorator（提案 decorators 的
+      /// DecoratorList，<https://github.com/tc39/ecma262/pull/2417>）。ClassDeclaration、
+      /// ClassExpression、MethodDefinition、PropertyDefinition 的 `decorators` 指向它，被装饰节点的
+      /// Span 从首个装饰器开始。`@d export class C {}` 中 ExportNamedDeclaration（或
+      /// ExportDefaultDeclaration）与 ClassDeclaration 的 Span 都从 `@` 开始；`export @d class C {}`
+      /// 生成相同的结构，`export` 在装饰器之前。
+      DecoratorList = 85 {
+        decorators: NodeRange,
+      },
+      /// `@expression`（提案 decorators 的 Decorator）：`expression` 是 Identifier、以它开头的 `.` 成员链、
+      /// 这两者的一次调用，或括号表达式；TypeScript 中还可以带非空断言。Span 包括 `@`。
+      Decorator = 86 {
         expression: NodeId,
       },
     }

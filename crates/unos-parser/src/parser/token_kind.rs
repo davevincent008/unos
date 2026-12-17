@@ -43,6 +43,8 @@ pub enum TokenKind {
   Ident,
   /// PrivateIdentifier `#name`（ES2026 §12.7），Span 包括 `#`；名称部分可以含转义。
   PrivateName,
+  /// 装饰器开头的 `@`（提案 decorators）。只在 TypeScript 与开启提案的 JavaScript 中扫描出来。
+  At,
   String,
   Number,
   /// BigInt 字面量（ES2026 §12.9.3 NumericLiteral :: … BigIntLiteralSuffix），Span 包括 `n`；
@@ -166,6 +168,7 @@ impl fmt::Display for TokenKind {
       Self::Yield => "`yield`",
       Self::Ident => "identifier",
       Self::PrivateName => "private name",
+      Self::At => "`@`",
       Self::String => "string literal",
       Self::Number => "numeric literal",
       Self::BigInt => "bigint literal",

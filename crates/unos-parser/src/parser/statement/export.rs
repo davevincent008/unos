@@ -35,8 +35,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - `export { … } from …`（可带 WithClause）与 `export { … };`；
   /// - `export` 后接 VariableStatement 或 Declaration；
   /// - `export default` 后接函数声明、class 声明或 AssignmentExpression。
-  pub(super) fn export_declaration(&mut self) -> Result<NodeId, Failed> {
-    let start = self.state.current_token.span.start;
+  ///
+  /// `decorators` 是 `export` 之前的装饰器（提案 decorators），属于导出的 class 声明；导出声明从首个
+  /// 装饰器开始。
+  pub(super) fn export_declaration(
+    &mut self,
+    decorators: Option<NodeId>,
+  ) -> Result<NodeId, Failed> {
+    let start = match decorators {
+      Some(decorators) => self.ast.span(decorators).start,
+      None => self.state.current_token.span.start,
+    };
     if self.options.language == Language::JavaScript
       && self.options.source_type == SourceType::Script
     {
@@ -45,12 +54,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.advance()?;
     self.state.scope_rules = true;
     self.note_export();
+    if let Some(decorators) = decorators {
+      self.check_decorated_export(decorators)?;
+    }
     match self.state.current_token.kind {
       TokenKind::Star => self.export_all(start),
       TokenKind::LBrace => self.export_named(start),
-      TokenKind::Default => self.export_default(start),
+      TokenKind::Default => self.export_default(start, decorators),
       _ => {
-        let declaration = self.exported_declaration()?;
+        let declaration = self.exported_declaration(decorators)?;
         let specifiers = self.flush_list(self.scratch.list.len());
         Ok(self.finish(
           start,
@@ -174,7 +186,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `export default …`，当前 token 是 `default`。`function`、`async function`（同一行）与
   /// `class` 开始可以省略名称的声明，其余是以分号结束的 AssignmentExpression（ES2026 §16.2.3 的
   /// 前瞻限制）。
-  fn export_default(&mut self, start: u32) -> Result<NodeId, Failed> {
+  fn export_default(&mut self, start: u32, decorators: Option<NodeId>) -> Result<NodeId, Failed> {
     self.advance()?;
     let token = self.state.current_token;
     let declaration = match token.kind {
@@ -184,7 +196,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         BodyKind::Program,
         true,
       )?,
-      TokenKind::Class => self.default_export_class()?,
+      TokenKind::Class => self.default_export_class(decorators)?,
+      TokenKind::At => {
+        let decorators = self.decorators_before_class()?;
+        self.default_export_class(Some(decorators))?
+      }
       TokenKind::Ident if self.at_async_function()? => {
         self.advance()?;
         self.function_declaration(
@@ -222,7 +238,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// `export` 之后的 VariableStatement 或 Declaration（ES2026 §16.2.3），名称按 Module 顶层的
   /// 规则声明：`var` 是 var 名，其余是词法名。TypeScript 中还有接口声明。
-  fn exported_declaration(&mut self) -> Result<NodeId, Failed> {
+  fn exported_declaration(&mut self, decorators: Option<NodeId>) -> Result<NodeId, Failed> {
     let token = self.state.current_token;
     match token.kind {
       TokenKind::Var => self.variable_declaration(VariableKind::Var),
@@ -236,7 +252,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         BodyKind::Program,
         false,
       ),
-      TokenKind::Class => self.class_declaration(),
+      TokenKind::Class => self.class_declaration(decorators),
+      TokenKind::At => {
+        let decorators = self.decorators_before_class()?;
+        self.class_declaration(Some(decorators))
+      }
       TokenKind::Ident => {
         if self.at_let_declaration()? {
           return self.variable_declaration(VariableKind::Let);
@@ -267,6 +287,44 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         Err(self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax))
       }
       _ => Err(self.unexpected_after_export()),
+    }
+  }
+
+  /// `export` 或 `export default` 之后的装饰器，其后必须是 class 声明。TypeScript 的
+  /// `abstract class`、`declare class` 尚未支持。
+  fn decorators_before_class(&mut self) -> Result<NodeId, Failed> {
+    let decorators = self.decorators()?;
+    if self.state.current_token.kind == TokenKind::Class {
+      return Ok(decorators);
+    }
+    Err(if self.at_ts_class_modifier() {
+      self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax)
+    } else {
+      self.decorator_not_allowed(decorators)
+    })
+  }
+
+  /// 检查 `export` 之前的装饰器 `decorators`，当前 token 在 `export` 之后（提案 decorators 中
+  /// ExportDeclaration 的早期错误）：导出的必须是 class 声明，而且 `export` 或 `export default`
+  /// 之后不能再有装饰器。
+  fn check_decorated_export(&mut self, decorators: NodeId) -> Result<(), Failed> {
+    let mut token = self.state.current_token;
+    if token.kind == TokenKind::Default {
+      token = self.peek_token()?;
+    }
+    match token.kind {
+      TokenKind::Class => Ok(()),
+      TokenKind::At => Err(self.fail(ParseError {
+        offset: token.span.start,
+        kind: ParseErrorKind::DecoratorsAroundExport,
+      })),
+      // TypeScript 的 `abstract class`、`declare class` 由后面报尚未支持。
+      TokenKind::Ident
+        if self.is_ts() && matches!(self.ast.source_text(token.span), "abstract" | "declare") =>
+      {
+        Ok(())
+      }
+      _ => Err(self.decorator_not_allowed(decorators)),
     }
   }
 

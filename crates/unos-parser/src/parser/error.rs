@@ -12,12 +12,6 @@ use std::fmt;
 /// 支持对应语法后，相应变体会被移除：输入改为生成 AST，或报告确定的语法错误。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnsupportedSyntax {
-  /// 以该字符开头的 token 还不能扫描：TypeScript 与开启 [`Proposals::DECORATORS`] 的
-  /// JavaScript 中的装饰器 `@`。
-  ///
-  /// [`Proposals::DECORATORS`]: crate::Proposals::DECORATORS
-  Character(char),
-
   /// 函数之外尚未支持的语句或声明，例如 `if`、`for`、`class`，以及 TypeScript 的 `type`、
   /// `declare`。块内的语句按所在位置归类。
   TopLevelStatement,
@@ -26,7 +20,8 @@ pub enum UnsupportedSyntax {
   /// TypeScript Script 顶层的 `for await`：tsc 是否接受取决于文件是否为模块（TS1431、TS1432），
   /// 尚未区分。async 函数体与 Module 顶层的 `for await` 已经支持。
   ForAwait,
-  /// 参数列表中的其他形式，例如尾逗号、默认值、TypeScript 的 `this` 参数；字段是遇到的 token。
+  /// 参数列表中的其他形式，例如 TypeScript 的 `this` 参数、参数属性，以及参数装饰器（`@`，tsc 只在
+  /// 选项 `experimentalDecorators` 下接受）；字段是遇到的 token。
   Parameter(TokenKind),
 
   /// 尚未实现的运算符。
@@ -55,7 +50,7 @@ pub enum UnsupportedSyntax {
   /// TypeScript 的类型参数列表，如 `interface I<T>`、`function f<T>()`。
   TypeParameters,
 
-  /// TypeScript 的 class 成员形式：`public`、`readonly`、`declare`、`accessor` 等修饰符，名称后的
+  /// TypeScript 的 class 成员形式：`public`、`readonly`、`declare` 等修饰符，名称后的
   /// `?`、`!`，以及索引签名；字段是遇到的 token。
   ClassMember(TokenKind),
   /// TypeScript class 的 `implements` 子句。
@@ -126,14 +121,18 @@ impl ParseError {
     if !self.kind.has_name() || !source.is_char_boundary(offset) {
       return None;
     }
-    let token = Lexer::new(source).at_offset(offset).next().ok()?;
+    let token = Lexer::new(source)
+      .with_decorators(true)
+      .at_offset(offset)
+      .next()
+      .ok()?;
     let raw = source.get(token.span.start as usize..token.span.end as usize)?;
     let escaped = token.contains_escape;
     match token.kind {
       TokenKind::PrivateName => Some(decode_name(&raw[1..], escaped)),
       TokenKind::String => Some(decode_string(&raw[1..raw.len() - 1], escaped)),
-      // 重复的 `export default` 位于 `export`
-      TokenKind::Export if self.kind == ParseErrorKind::DuplicateExport => {
+      // 重复的 `export default` 位于 `export`，或它前面的装饰器
+      TokenKind::Export | TokenKind::At if self.kind == ParseErrorKind::DuplicateExport => {
         Some(Cow::Borrowed("default"))
       }
       kind if is_name_token(kind) => Some(decode_name(raw, escaped)),
@@ -226,12 +225,6 @@ fn decode_string(raw: &str, escaped: bool) -> Cow<'_, str> {
 impl fmt::Display for UnsupportedSyntax {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
-      Self::Character(character) => {
-        write!(
-          f,
-          "tokens starting with {character:?} are not supported yet"
-        )
-      }
       Self::TopLevelStatement => f.write_str("this top-level statement is not supported yet"),
       Self::Statement => f.write_str("this statement is not supported inside functions yet"),
       Self::ForAwait => f.write_str("'for await' loops are not supported yet"),
@@ -458,10 +451,6 @@ mod tests {
         r"at byte 7: legacy escape sequence `\1` is not allowed in strict mode code",
       ),
       (
-        ParseErrorKind::Unsupported(UnsupportedSyntax::Character('@')),
-        "at byte 7: tokens starting with '@' are not supported yet",
-      ),
-      (
         ParseErrorKind::Unsupported(UnsupportedSyntax::Operator(TokenKind::EqualEqual)),
         "at byte 7: operator `==` is not supported yet",
       ),
@@ -487,7 +476,6 @@ mod tests {
       ParseErrorKind::SourceTooLarge,
       ParseErrorKind::NestingTooDeep { limit: 1 },
       ParseErrorKind::Unsupported(UnsupportedSyntax::Statement),
-      ParseErrorKind::Unsupported(UnsupportedSyntax::Character('@')),
       ParseErrorKind::Unsupported(UnsupportedSyntax::ForAwait),
     ] {
       assert!(!kind.is_syntax_error(), "{kind:?}");

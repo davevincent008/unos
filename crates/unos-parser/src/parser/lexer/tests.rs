@@ -1,6 +1,6 @@
 use super::{Lexer, TokenKind};
 use crate::ast::Span;
-use crate::parser::{ParseErrorKind, UnsupportedSyntax};
+use crate::parser::ParseErrorKind;
 
 mod rescan;
 mod trivia;
@@ -436,20 +436,14 @@ fn lexes_dots() {
 
 #[test]
 fn at_sign_starts_a_token_only_with_decorators() {
-  // `@` 不是 ES2026 §12.8 的 Punctuator；TypeScript 与开启装饰器提案时它开始装饰器，尚未支持。
+  // `@` 不是 ES2026 §12.8 的 Punctuator；TypeScript 与开启装饰器提案时它开始装饰器。
   let error = Lexer::new("@").next().unwrap_err();
   assert_eq!(
     (error.offset as usize, error.kind),
     (0, ParseErrorKind::InvalidCharacter { character: '@' }),
   );
-  let error = Lexer::new("@").with_decorators(true).next().unwrap_err();
-  assert_eq!(
-    (error.offset as usize, error.kind),
-    (
-      0,
-      ParseErrorKind::Unsupported(UnsupportedSyntax::Character('@'))
-    ),
-  );
+  let token = Lexer::new("@d").with_decorators(true).next().unwrap();
+  assert_eq!((token.kind, token.span), (TokenKind::At, Span::new(0, 1)));
 }
 
 #[test]

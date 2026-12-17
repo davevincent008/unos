@@ -125,7 +125,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// BindingIdentifier 或 BindingPattern（ES2026 §14.3.3；parser.go 的 `parseIdentifierOrPattern`）。
-  #[inline]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   pub(super) fn binding_target(&mut self) -> Result<NodeId, Failed> {
     match self.state.current_token.kind {
       TokenKind::LBracket => self.array_binding_pattern(),
@@ -136,7 +136,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// BindingElement：绑定目标和可选的默认值 `= AssignmentExpression[+In]`（ES2026 §14.3.3
   /// SingleNameBinding、BindingElement；§15.1 FormalParameter）。带默认值时是 AssignmentPattern。
-  #[inline]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   pub(super) fn binding_element(&mut self) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
     let target = self.binding_target()?;
@@ -144,7 +144,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// `target` 之后可选的 `= AssignmentExpression[+In]`。
-  #[inline]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn binding_initializer(&mut self, start: u32, target: NodeId) -> Result<NodeId, Failed> {
     if self.state.current_token.kind != TokenKind::Equal {
       return Ok(target);

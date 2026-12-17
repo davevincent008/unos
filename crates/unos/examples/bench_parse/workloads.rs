@@ -190,6 +190,17 @@ pub fn build_workloads() -> Vec<Workload> {
       )
     })
     .collect();
+  // 装饰器与 `accessor` 字段（提案 decorators）：class 声明、class 表达式与各种成员上的装饰器。只用
+  // TypeScript：它不看提案开关，JavaScript 开启后走同一路径。
+  let decorators: String = (0..10_000)
+    .map(|i| {
+      format!(
+        "@a @b.c('x', {{ d: 1 }}) class D{i} {{ @e accessor f = 1; @g() static accessor #h; @i @j.k m(n) {{ return n; }} \
+         @(o) get p() {{ return this.f; }} @q r; s = 2; }}\n\
+         t = @u class {{ @v static w() {{}} }};\n"
+      )
+    })
+    .collect();
   // 函数体、块与 `case` 子句中的函数声明：var 名、词法名与 Annex B.3.2.4 的非严格重名。
   let nested_functions: String = (0..10_000)
     .map(|i| {
@@ -490,6 +501,11 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "classes-ts",
       source: classes,
+      options: typescript,
+    },
+    Workload {
+      name: "decorators-ts",
+      source: decorators,
       options: typescript,
     },
     Workload {

@@ -223,13 +223,24 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
       text.push(')');
       text
     }
-    // `(class C (extends B) (method m (function () {0})) (field x 1))`
+    // `(class C (extends B) (method m (function () {0})) (field x 1))`，装饰器写作 `(class @d C)`
     NodeData::ClassExpression {
+      decorators,
+      name,
+      super_class,
+      body,
+    }
+    | NodeData::ClassDeclaration {
+      decorators,
       name,
       super_class,
       body,
     } => {
       let mut text = "(class".to_owned();
+      if decorators.is_some() {
+        text.push(' ');
+        text.push_str(decorator_shapes(ast, decorators).trim_end());
+      }
       if let Some(name) = name {
         text.push(' ');
         text.push_str(&shape(ast, name));
@@ -244,14 +255,17 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
       text.push(')');
       text
     }
-    // `(static get [a] (function () {0}))`、`(constructor constructor (function () {0}))`
+    // `(static get [a] (function () {0}))`、`(constructor constructor (function () {0}))`，装饰器
+    // 写在最前：`(@d static method m …)`
     NodeData::MethodDefinition {
+      decorators,
       key,
       value,
       kind,
       flags,
     } => format!(
-      "({}{} {} {})",
+      "({}{}{} {} {})",
+      decorator_shapes(ast, decorators),
       if flags.is_static() { "static " } else { "" },
       kind.symbol(),
       class_key(ast, key, flags.is_computed()),
@@ -259,11 +273,22 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
     ),
     // `(static-block 语句数)`
     NodeData::StaticBlock { body } => format!("(static-block {})", ast.children(body).len()),
-    // `(field x)`、`(static field [a] 1)`
-    NodeData::PropertyDefinition { key, value, flags } => {
+    // `(field x)`、`(static field [a] 1)`、`(@d static accessor x 1)`
+    NodeData::PropertyDefinition {
+      decorators,
+      key,
+      value,
+      flags,
+    } => {
       let mut text = format!(
-        "({}field {}",
+        "({}{}{} {}",
+        decorator_shapes(ast, decorators),
         if flags.is_static() { "static " } else { "" },
+        if flags.is_accessor() {
+          "accessor"
+        } else {
+          "field"
+        },
         class_key(ast, key, flags.is_computed())
       );
       if let Some(value) = value {
@@ -275,6 +300,25 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
     }
     other => panic!("unexpected expression: {other:?}"),
   }
+}
+
+/// DecoratorList 中的装饰器，各写作 `@表达式` 并后接空格；没有装饰器时为空。
+fn decorator_shapes(ast: &Ast<'_, '_>, decorators: Option<NodeId>) -> String {
+  let Some(decorators) = decorators else {
+    return String::new();
+  };
+  let NodeData::DecoratorList { decorators } = ast.data(decorators) else {
+    panic!("expected a decorator list");
+  };
+  assert!(!ast.children(decorators).is_empty());
+  ast
+    .children(decorators)
+    .iter()
+    .map(|&decorator| match ast.data(decorator) {
+      NodeData::Decorator { expression } => format!("@{} ", shape(ast, expression)),
+      other => panic!("expected a decorator, got {other:?}"),
+    })
+    .collect()
 }
 
 /// class 元素的键：计算属性名写作 `[…]`。

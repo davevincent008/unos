@@ -651,13 +651,15 @@ impl FunctionFlags {
 
 bit_flags! {
   /// class 元素（[`NodeData::MethodDefinition`]、[`NodeData::PropertyDefinition`]）的布尔修饰符。
-  /// 以后 TypeScript 的 `readonly`、`abstract`、`override`、`declare`、`accessor`、可选与确定赋值
+  /// 以后 TypeScript 的 `readonly`、`abstract`、`override`、`declare`、可选与确定赋值
   /// 标记和可访问性都追加在这里。
   pub struct ClassElementFlags {
     /// `static` 成员。
     STATIC = 1 => "static",
     /// 计算属性名 `[expression]`。
     COMPUTED = 2 => "computed",
+    /// `accessor` 字段（提案 decorators），只用于 PropertyDefinition。
+    ACCESSOR = 4 => "accessor",
   }
 }
 
@@ -714,6 +716,13 @@ impl ClassElementFlags {
   #[must_use]
   pub const fn is_computed(self) -> bool {
     self.contains(Self::COMPUTED)
+  }
+
+  /// 字段是否带 `accessor`。
+  #[inline]
+  #[must_use]
+  pub const fn is_accessor(self) -> bool {
+    self.contains(Self::ACCESSOR)
   }
 }
 

@@ -136,6 +136,7 @@ const FLAGS = Object.freeze({
     ClassElementFlags: Object.freeze([
         [1, "static"],
         [2, "computed"],
+        [4, "accessor"],
     ]),
     RegExpFlags: Object.freeze([
         [1, "d"],
@@ -212,10 +213,10 @@ const LAYOUT = Object.freeze({
     56: ["NewTarget"],
     57: ["AwaitExpression", ["argument", "node"]],
     58: ["YieldExpression", ["argument", "node?"], ["delegate", "bool"]],
-    59: ["ClassDeclaration", ["name", "node?"], ["super_class", "node?"], ["body", "list"]],
-    60: ["ClassExpression", ["name", "node?"], ["super_class", "node?"], ["body", "list"]],
-    61: ["MethodDefinition", ["key", "node"], ["value", "node"], ["kind", "MethodKind"], ["flags", "ClassElementFlags"]],
-    62: ["PropertyDefinition", ["key", "node"], ["value", "node?"], ["flags", "ClassElementFlags"]],
+    59: ["ClassDeclaration", ["decorators", "node?"], ["name", "node?"], ["super_class", "node?"], ["body", "list"]],
+    60: ["ClassExpression", ["decorators", "node?"], ["name", "node?"], ["super_class", "node?"], ["body", "list"]],
+    61: ["MethodDefinition", ["decorators", "node?"], ["key", "node"], ["value", "node"], ["kind", "MethodKind"], ["flags", "ClassElementFlags"]],
+    62: ["PropertyDefinition", ["decorators", "node?"], ["key", "node"], ["value", "node?"], ["flags", "ClassElementFlags"]],
     63: ["Super"],
     64: ["StaticBlock", ["body", "list"]],
     65: ["PrivateIdentifier", ["text", "text"]],
@@ -238,6 +239,8 @@ const LAYOUT = Object.freeze({
     82: ["ExportAllDeclaration", ["exported", "node?"], ["source", "node"], ["attributes", "node?"]],
     83: ["ExportSpecifier", ["local", "node"], ["exported", "node"]],
     84: ["NonNullExpression", ["expression", "node"]],
+    85: ["DecoratorList", ["decorators", "list"]],
+    86: ["Decorator", ["expression", "node"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

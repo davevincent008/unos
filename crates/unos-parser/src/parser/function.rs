@@ -559,9 +559,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         self.check_rest_is_last(rest)?;
         Ok(rest)
       }
-      // TypeScript 的 `this` 参数
-      TokenKind::This if self.is_ts() => {
-        Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::This)))
+      // TypeScript 的 `this` 参数，以及参数装饰器：tsc 只在 `experimentalDecorators` 下接受后者
+      // （utilities.go 的 `NodeCanBeDecorated`），没有对应的选项，合法与否未知；提案没有这种形式。
+      kind @ (TokenKind::This | TokenKind::At) if self.is_ts() => {
+        Err(self.unsupported(UnsupportedSyntax::Parameter(kind)))
       }
       TokenKind::Ident if self.is_ts() && self.at_parameter_modifier() => {
         Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::Ident)))

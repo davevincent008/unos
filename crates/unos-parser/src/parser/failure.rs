@@ -73,7 +73,7 @@ mod tests {
   #[test]
   fn later_failure_replaces_a_discarded_one() {
     let arena = Bump::new();
-    let mut parser = Parser::<true>::new("a @b )", &arena, ParseOptions::default());
+    let mut parser = Parser::<true>::new("a \u{1} )", &arena, ParseOptions::default());
     parser.advance().unwrap();
     assert!(parser.peek_token().is_err());
     let failed = parser.error(ParseErrorKind::ExpectedExpression);

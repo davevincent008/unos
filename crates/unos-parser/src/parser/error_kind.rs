@@ -343,6 +343,21 @@ pub enum ParseErrorKind {
   InvalidConstructor,
   /// 字段名为 `constructor`，或 static 字段名为 `constructor`（ES2026 §15.7.1；tsc 的 TS18006）。
   ClassFieldNamedConstructor,
+  /// 装饰器出现在不能装饰的位置（提案 decorators，<https://github.com/tc39/ecma262/pull/2417>；
+  /// tsc grammarchecks.go `checkGrammarModifiers` 的 TS1206）：其后不是 class 声明，装饰
+  /// constructor 或 static 块，以及 `export @d default class`；位置是首个装饰器。
+  DecoratorNotAllowed,
+  /// 装饰器表达式不是标识符、`.` 成员链、末尾至多一次调用，也没有用括号包住，例如 `@a().b`、
+  /// `@'a'`（提案的 Decorator 产生式；tsc `checkGrammarDecorator` 的 TS1497）；位置是首个不能
+  /// 出现的 token。
+  InvalidDecoratorExpression,
+  /// `export` 前后都有装饰器（提案 ExportDeclaration 的早期错误；tsc 的 TS8038）；位置是
+  /// `export` 之后的首个装饰器。
+  DecoratorsAroundExport,
+  /// `accessor` 不在字段上，例如 `accessor m() {}`（提案的 FieldDefinition；tsc 的 TS1275）；
+  /// TypeScript 中还有写在 `static` 之前（TS1029）、与 `?` 连用（TS1276）和用于索引签名
+  /// （TS1071）；位置是成员的开头，有装饰器时是首个装饰器。
+  InvalidAccessorModifier,
   /// static 方法或字段名为 `prototype`（ES2026 §15.7.1）。tsc 的 TS2699 来自 checker 的普通诊断，
   /// TypeScript 模式接受。
   StaticPrototype,
@@ -701,6 +716,16 @@ impl fmt::Display for ParseErrorKind {
       ),
       Self::ClassFieldNamedConstructor => {
         f.write_str("classes may not have a field named 'constructor'")
+      }
+      Self::DecoratorNotAllowed => f.write_str("decorators are not valid here"),
+      Self::InvalidDecoratorExpression => {
+        f.write_str("this decorator expression must be enclosed in parentheses")
+      }
+      Self::DecoratorsAroundExport => f.write_str(
+        "decorators may not appear after 'export' if they also appear before 'export'",
+      ),
+      Self::InvalidAccessorModifier => {
+        f.write_str("the 'accessor' modifier can only appear directly before a class field name")
       }
       Self::StaticPrototype => {
         f.write_str("classes may not have a static member named 'prototype'")

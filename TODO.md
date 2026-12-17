@@ -56,9 +56,9 @@
 
 解析实现由 JS 与 TS 共用。JS 模式默认仍以 ES2026 为准，报 `Unsupported`；打开提案开关后才接受。Test262 中带这些 feature 的用例单独统计、单独报告，不计入 ES2026 通过率。
 
-- [x] 提案开关：`ParseOptions::proposals`（`Proposals` 位集，名称同 Test262 feature）。JavaScript 关闭时只按 ES2026 判定，`using x`、`@`、`accessor x`、`import defer`、`import.source(…)` 等报语法错误（此前 `using x` 与 `@` 误报 `Unsupported`）；开启后与 TypeScript 一样报 `Unsupported`。TypeScript 不看开关（tsc main `5b5c3cf2` 无条件解析）。用例见 `tests/proposals.rs`，实现某个提案时把其中的用例迁为正例。Test262 运行器 `--proposals <feature 列表|all>` 只计用到所选提案的用例，单独报告；当前全部提案 480/956，没有误拒
+- [x] 提案开关：`ParseOptions::proposals`（`Proposals` 位集，名称同 Test262 feature）。JavaScript 关闭时只按 ES2026 判定，`using x`、`@`、`accessor x`、`import defer`、`import.source(…)` 等报语法错误（此前 `using x` 与 `@` 误报 `Unsupported`）；开启后与 TypeScript 一样报 `Unsupported`。TypeScript 不看开关（tsc main `5b5c3cf2` 无条件解析）。用例见 `tests/proposals.rs`，实现某个提案时把其中的用例迁为正例。Test262 运行器 `--proposals <feature 列表|all>` 只计用到所选提案的用例，单独报告；当前全部提案 502/956，没有误拒
 - [x] `using` / `await using`（explicit-resource-management，430/430）：语句列表与 `for` 头部，沿用 `VariableDeclaration`，`VariableKind` 增加 `Using`、`AwaitUsing`；用例见 `tests/using_declarations.rs`。`case`/`default` 子句中的限制以 Test262 与 tsc 为准，提案仓库的 spec.emu 没有这一条。类型注解随阶段四
-- [ ] decorators（24 例，当前 2 通过）：`@` 与 `accessor` 字段；TS 的 class 扩展依赖它
+- [x] decorators（24/24）：`@` 与 `accessor` 字段。依据是 tc39/ecma262 的 PR #2417（提案仓库的说明已过时）。新增 `DecoratorList`、`Decorator` 节点，class 与类元素的 `decorators` 指向前者；`ClassElementFlags` 增加 `ACCESSOR`。Test262 只有正例，早期错误的用例见 `tests/decorators.rs`。TypeScript 的参数装饰器取决于 `experimentalDecorators`，报 `Unsupported(Parameter(At))`，随阶段四的参数属性处理
 - [ ] phase imports：`import source` / `import defer` 声明，以及 `import.source()` / `import.defer()`（source-phase-imports 251 例，当前 33 通过；import-defer 251 例，当前 15 通过）
 
 ## 阶段四：TypeScript
@@ -71,7 +71,7 @@
 - [ ] `interface`：类型参数、`extends`、可选与 `readonly` 属性、无类型注解属性、方法/调用/构造/索引签名、访问器（`get`/`set`）、字符串/数字/计算属性名及成员分隔规则；函数体、块内与 `case` 子句中的接口
 - [ ] 泛型与表达式（依赖 2.2 回溯检查点）：类型参数（含 `const` 类型参数、`in`/`out` 变型、约束与默认值）、类型实参（完整解析替代现有的有界前瞻）、`as` / `as const`、`satisfies`（含条件括号与 `case` 测试中的断言）、尖括号断言 `<T>x`、实例化表达式 `f<T>`、泛型箭头 `<T>(x: T) => x`（含反退化测试）
 - [ ] TS 声明：`type`、`enum`（含 `const enum`）、`namespace`/`module`（含点分命名与简写模块）、`declare`、`global`、`abstract`；`Context` 新增 ambient 位（`declare` 与 `.d.ts` 共用，binder 的 `checkContextualIdentifier` 在 ambient 上下文中跳过）
-- [ ] `class` 扩展（依赖阶段三 decorators）：`public`/`private`/`protected`/`readonly`/`override`/`declare`/`abstract` 修饰符、`implements`、索引签名、`accessor`；这些写法目前在成员位置报 `Unsupported(ClassMember(..))`
+- [ ] `class` 扩展：`public`/`private`/`protected`/`readonly`/`override`/`declare`/`abstract` 修饰符、`implements`、索引签名、参数装饰器；这些写法目前在成员位置报 `Unsupported(ClassMember(..))`
 - [ ] TS 模块语法：`import type` / `export type`（含内联 `type` 修饰符）、`import =`、`export =`、`export as namespace`
 - [ ] TS Script 顶层的 `await x`、`await using` 与 `for await`：tsc 的 TS1431/TS1432 取决于文件是否为模块与 `module`/`target` 选项，随模块检测确定
 - [ ] 诊断与模式隔离：`tsc/internal` 中 scanner/parser、binder 语法类与 checker `checkGrammar*`/`grammarError*` 诊断；JS 模式下拒绝 TS 专有语法（`getAdditionalJSSyntacticDiagnostics`）

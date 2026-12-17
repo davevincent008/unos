@@ -84,6 +84,7 @@ fn class_declarations() {
       name: Some(name),
       super_class: Some(super_class),
       body,
+      decorators: None,
     } = ast.data(*first)
     else {
       panic!("expected a derived class declaration");
@@ -771,11 +772,6 @@ fn typescript_class_members_are_unsupported() {
     (
       "class C { declare x }",
       "declare",
-      unsupported(UnsupportedSyntax::ClassMember(TokenKind::Ident)),
-    ),
-    (
-      "class C { accessor x = 1 }",
-      "accessor",
       unsupported(UnsupportedSyntax::ClassMember(TokenKind::Ident)),
     ),
     (

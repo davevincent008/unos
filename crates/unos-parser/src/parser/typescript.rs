@@ -343,6 +343,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       | TokenKind::LBrace
       | TokenKind::Function
       | TokenKind::Class
+      | TokenKind::At
       | TokenKind::New
       | TokenKind::SlashEqual
       | TokenKind::This

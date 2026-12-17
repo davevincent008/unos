@@ -7,7 +7,7 @@
 //! `parseImportMetaPropertyName`）。
 
 use crate::{
-  Language, ParseErrorKind, ParseOptions, Proposals, SourceType, TokenKind, UnsupportedSyntax,
+  Language, ParseErrorKind, ParseOptions, Proposals, SourceType, UnsupportedSyntax,
   parse_with_options,
 };
 use bumpalo::Bump;
@@ -21,38 +21,17 @@ struct Case {
   pending: UnsupportedSyntax,
 }
 
-/// 已实现的 explicit-resource-management 见 `using_declarations.rs`。
+/// 已实现的 explicit-resource-management 见 `using_declarations.rs`，decorators 见 `decorators.rs`。
 ///
-/// - decorators：<https://github.com/tc39/proposal-decorators>。`@` 不是 ES2026 §12.8 的
-///   Punctuator，不能开始任何 token；`accessor x` 在 §15.7 ClassElement 中是两个字段名之间缺少
-///   `;`（§12.10 ASI 不插入分号）。
-/// - source-phase-imports、import-defer：<https://github.com/tc39/proposal-source-phase-imports>、
-///   <https://github.com/tc39/proposal-defer-import-eval>。ES2026 §16.2.2 ImportClause 的默认导入
-///   之后只能是 `,` 或 FromClause；§13.3.12 `import.` 之后只能是 `meta`。
+/// source-phase-imports、import-defer：<https://github.com/tc39/proposal-source-phase-imports>、
+/// <https://github.com/tc39/proposal-defer-import-eval>。ES2026 §16.2.2 ImportClause 的默认导入
+/// 之后只能是 `,` 或 FromClause；§13.3.12 `import.` 之后只能是 `meta`。
 fn cases() -> Vec<Case> {
   use SourceType::{Module, Script};
-  use UnsupportedSyntax::{Character, ClassMember, ImportPhase};
-  const DECORATORS: Proposals = Proposals::DECORATORS;
+  use UnsupportedSyntax::ImportPhase;
   const SOURCE: Proposals = Proposals::SOURCE_PHASE_IMPORTS;
   const DEFER: Proposals = Proposals::IMPORT_DEFER;
-  let accessor = ClassMember(TokenKind::Ident);
   [
-    ("@d class C {}", DECORATORS, Script, 0, Character('@')),
-    (
-      "class C { @d m() {} }",
-      DECORATORS,
-      Script,
-      10,
-      Character('@'),
-    ),
-    ("class C { accessor x; }", DECORATORS, Script, 10, accessor),
-    (
-      "class C { static accessor x = 1; }",
-      DECORATORS,
-      Script,
-      17,
-      accessor,
-    ),
     ("import source s from 'm';", SOURCE, Module, 7, ImportPhase),
     ("import.source('m');", SOURCE, Script, 7, ImportPhase),
     (
@@ -147,10 +126,6 @@ fn enabled_proposals_keep_es2026_meanings() {
     ("import defer from 'm';", SourceType::Module),
     ("import source from 'm';", SourceType::Module),
     ("import defer, { a } from 'm';", SourceType::Module),
-    (
-      "class C { accessor\n x; accessor = 1; }",
-      SourceType::Script,
-    ),
   ] {
     let arena = Bump::new();
     let options = options(Language::JavaScript, source_type, Proposals::ALL);
