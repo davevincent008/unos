@@ -161,6 +161,10 @@ const FLAGS = Object.freeze({
         [64, "v"],
         [128, "y"],
     ]),
+    BindingFlags: Object.freeze([
+        [1, "optional"],
+        [2, "definite"],
+    ]),
 });
 // LAYOUT[tag] = [name, ...fields]; each field is [name, kind] where kind is "node",
 // "node?" (0xFFFFFFFF when absent), "list" ([start, count] in extras), "text"
@@ -266,6 +270,7 @@ const LAYOUT = Object.freeze({
     96: ["UnionType", ["types", "list"]],
     97: ["IntersectionType", ["types", "list"]],
     98: ["ParenthesizedType", ["ty", "node"]],
+    99: ["AnnotatedBinding", ["binding", "node"], ["ty", "node?"], ["flags", "BindingFlags"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

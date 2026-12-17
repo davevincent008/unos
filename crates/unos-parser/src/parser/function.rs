@@ -58,26 +58,21 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if super_call {
       inherited = inherited.with(Context::SUPER_CALL);
     }
-    let (parameters, body) = self.function_context(flags, inherited, |parser| {
+    let (parameters, body, signature) = self.function_context(flags, inherited, |parser| {
       parser.parameters_and_body(None, declaration, true)
     })?;
-    let accessor_error = match shape {
-      MethodShape::Method => false,
-      MethodShape::Getter => parameters.len != 0,
-      MethodShape::Setter => {
-        parameters.len != 1
-          || matches!(
-            self.ast.data(self.ast.children(parameters)[0]),
-            NodeData::RestElement { .. }
-          )
+    if shape != MethodShape::Method {
+      if !self.accessor_parameters_are_valid(shape, parameters) {
+        return Err(self.fail(ParseError {
+          offset: function_start,
+          kind: ParseErrorKind::InvalidAccessorParameters,
+        }));
       }
-    };
-    if accessor_error {
-      return Err(self.fail(ParseError {
-        offset: function_start,
-        kind: ParseErrorKind::InvalidAccessorParameters,
-      }));
+      if shape == MethodShape::Setter {
+        self.check_no_return_type(parameters, signature)?;
+      }
     }
+    let flags = flags.with(signature);
     Ok(self.finish(
       function_start,
       NodeData::FunctionExpression {
@@ -87,6 +82,44 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         flags,
       },
     ))
+  }
+
+  /// getter、setter 的参数个数与形式，见 [`Self::method_function`]。TypeScript 的规则在
+  /// grammarchecks.go `checkGrammarAccessor` 与 `doesAccessorHaveCorrectParameterCount`：首个参数是
+  /// `this` 时不计入个数；setter 的参数不能可选（TS1051）、不能有默认值（TS1052）。
+  fn accessor_parameters_are_valid(&self, shape: MethodShape, parameters: NodeRange) -> bool {
+    let expected = usize::from(shape == MethodShape::Setter);
+    let mut parameters = self.ast.children(parameters);
+    if let [first, rest @ ..] = parameters
+      && rest.len() == expected
+      && matches!(
+        self.ast.data(self.ast.unannotated(*first)),
+        NodeData::ThisExpression
+      )
+    {
+      parameters = rest;
+    }
+    if parameters.len() != expected {
+      return false;
+    }
+    parameters.iter().all(|&id| match self.ast.data(id) {
+      NodeData::RestElement { .. } => false,
+      NodeData::AssignmentPattern { .. } => !self.is_ts(),
+      NodeData::AnnotatedBinding { flags, .. } => !flags.is_optional(),
+      _ => true,
+    })
+  }
+
+  /// constructor 与 setter 不能有返回类型注解（[`ParseErrorKind::ReturnTypeNotAllowed`]）。
+  pub(super) fn check_no_return_type(
+    &self,
+    parameters: NodeRange,
+    flags: FunctionFlags,
+  ) -> Result<(), Failed> {
+    match self.ast.signature_before(parameters, flags).return_type {
+      Some(ty) => Err(self.error_at(ty, ParseErrorKind::ReturnTypeNotAllowed)),
+      None => Ok(()),
+    }
   }
 
   /// ES2026 §15.2 FunctionDeclaration、§15.5 GeneratorDeclaration、§15.6
@@ -138,7 +171,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if self.state.current_token.kind == TokenKind::Less && self.is_ts() {
       return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
     }
-    let (parameters, body) = self.in_function(flags, |parser| {
+    let (parameters, body, signature) = self.in_function(flags, |parser| {
       parser.parameters_and_body(name, true, false)
     })?;
     Ok(self.finish(
@@ -147,7 +180,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         name,
         parameters,
         body,
-        flags,
+        flags: flags.with(signature),
       },
     ))
   }
@@ -167,7 +200,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ) -> Result<NodeId, Failed> {
     self.expect(TokenKind::Function)?;
     let flags = self.generator_star(flags)?;
-    let (name, parameters, body) = self.in_function(flags, |parser| {
+    let (name, parameters, body, signature) = self.in_function(flags, |parser| {
       let name = if is_name_token(parser.state.current_token.kind) {
         Some(parser.identifier(NameRole::Binding)?)
       } else {
@@ -177,8 +210,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if parser.state.current_token.kind == TokenKind::Less && parser.is_ts() {
         return Err(parser.unsupported(UnsupportedSyntax::TypeParameters));
       }
-      let (parameters, body) = parser.parameters_and_body(name, false, false)?;
-      Ok((name, parameters, body))
+      let (parameters, body, signature) = parser.parameters_and_body(name, false, false)?;
+      Ok((name, parameters, body, signature))
     })?;
     Ok(self.finish(
       start,
@@ -186,7 +219,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         name,
         parameters,
         body,
-        flags,
+        flags: flags.with(signature),
       },
     ))
   }
@@ -267,7 +300,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     result
   }
 
-  /// 解析 `(参数) { 函数体 }`，返回参数列表和函数体语句列表。
+  /// 解析 `(参数) { 函数体 }`，返回参数列表、函数体语句列表，以及要并入函数节点 `flags` 的
+  /// TypeScript 签名位（见 `Ast::function_signature`）。
   ///
   /// `declaration` 为true时是函数声明：TypeScript 中没有函数体的重载签名只能是声明
   /// （parser.go 的 `parseFunctionBlockOrSemicolon`）；函数表达式必须有函数体。
@@ -281,7 +315,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     name: Option<NodeId>,
     declaration: bool,
     unique: bool,
-  ) -> Result<(NodeRange, NodeRange), Failed> {
+  ) -> Result<(NodeRange, NodeRange, FunctionFlags), Failed> {
     self.expect(TokenKind::LParen)?;
     let typescript = self.is_ts();
     let top = self.scratch.list.len();
@@ -290,13 +324,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.scratch.list.push(parameter);
       match self.state.current_token.kind {
         TokenKind::Comma => self.advance()?,
-        TokenKind::Colon if typescript => {
-          return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
-        }
-        // 可选参数 `a?`（TypeScript main `parser.go` 的 `parseParameterEx` 读取 QuestionToken）
-        TokenKind::Question if typescript => {
-          return Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::Question)));
-        }
         _ => break,
       }
     }
@@ -323,12 +350,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         self.check_duplicate_parameters(top)?;
       }
     }
-    let parameters = self.flush_list(top);
-    if typescript {
+    let (parameters, signature) = if typescript {
+      self.check_optional_parameters(top)?;
+      let return_type = self.return_type()?;
+      let list = self.flush_parameters(top, return_type);
       let token = self.state.current_token;
       match token.kind {
-        // 返回类型注解
-        TokenKind::Colon => return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation)),
         // 没有函数体的重载签名，分号也可以由换行或源码末尾自动插入
         TokenKind::Semi | TokenKind::Eof if declaration => {
           return Err(self.unsupported(UnsupportedSyntax::FunctionOverload));
@@ -338,10 +365,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }
         _ => {}
       }
-    }
+      list
+    } else {
+      (self.flush_list(top), FunctionFlags::NONE)
+    };
     self.expect(TokenKind::LBrace)?;
     let body = self.function_body(FunctionHead { name, parameters })?;
-    Ok((parameters, body))
+    Ok((parameters, body, signature))
   }
 
   /// 记录一处 AwaitExpression 或作名称的 `await`，只保留最早的一处。YieldExpression 另有记录
@@ -471,7 +501,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         self.declare(parameter, false);
         continue;
       }
-      simple = false;
+      // TypeScript 中简单与否只看默认值、绑定模式与剩余参数（grammarchecks.go
+      // `checkGrammarForUseStrictSimpleParameterList`），类型注解与 `this` 参数不影响。
+      simple &= matches!(
+        self.ast.data(self.ast.unannotated(parameter)),
+        NodeData::Identifier { .. } | NodeData::ThisExpression
+      );
       if self.checks_redeclaration() {
         let names = self.scratch.list.len();
         self.push_bound_names(parameter);
@@ -549,24 +584,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 解析一个参数：BindingElement（标识符或绑定模式，可带默认值）或剩余参数
   /// （ES2026 §15.1 FormalParameter、FunctionRestParameter）。
+  ///
+  /// TypeScript 的参数还可以带 `?` 与类型注解，见 [`Self::typescript_parameter`]。
   fn parameter(&mut self) -> Result<NodeId, Failed> {
     match self.state.current_token.kind {
       TokenKind::DotDotDot => {
-        let rest = self.binding_rest_element(false)?;
-        if self.is_ts() && self.state.current_token.kind == TokenKind::Colon {
-          return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
-        }
+        let rest = self.rest_parameter()?;
         self.check_rest_is_last(rest)?;
         Ok(rest)
       }
-      // TypeScript 的 `this` 参数，以及参数装饰器：tsc 只在 `experimentalDecorators` 下接受后者
-      // （utilities.go 的 `NodeCanBeDecorated`），没有对应的选项，合法与否未知；提案没有这种形式。
-      kind @ (TokenKind::This | TokenKind::At) if self.is_ts() => {
-        Err(self.unsupported(UnsupportedSyntax::Parameter(kind)))
-      }
-      TokenKind::Ident if self.is_ts() && self.at_parameter_modifier() => {
-        Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::Ident)))
-      }
+      _ if self.is_ts() => self.typescript_parameter(),
       _ => self.binding_element(),
     }
   }

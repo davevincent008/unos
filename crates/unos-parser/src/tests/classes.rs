@@ -775,29 +775,9 @@ fn typescript_class_members_are_unsupported() {
       unsupported(UnsupportedSyntax::ClassMember(TokenKind::Ident)),
     ),
     (
-      "class C { x?: number }",
-      "?",
-      unsupported(UnsupportedSyntax::ClassMember(TokenKind::Question)),
-    ),
-    (
-      "class C { x!: number }",
-      "!",
-      unsupported(UnsupportedSyntax::ClassMember(TokenKind::Bang)),
-    ),
-    (
       "class C { m?() {} }",
       "?",
       unsupported(UnsupportedSyntax::ClassMember(TokenKind::Question)),
-    ),
-    (
-      "class C { x: number }",
-      ":",
-      unsupported(UnsupportedSyntax::TypeAnnotation),
-    ),
-    (
-      "class C { m(): void {} }",
-      ":",
-      unsupported(UnsupportedSyntax::TypeAnnotation),
     ),
     (
       "class C { [key: string]: number }",

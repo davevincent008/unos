@@ -10,9 +10,9 @@ use std::fmt;
 
 use crate::DEFAULT_TREE_DEPTH;
 use crate::ast::{
-  AssignmentOp, Ast, BinaryOp, ClassElementFlags, Cooked, CookedText, FunctionFlags, ImportPhase,
-  KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, Span,
-  StringRef, StringValue, TextRef, UnaryOp, UpdateOp, VariableKind,
+  AssignmentOp, Ast, BinaryOp, BindingFlags, ClassElementFlags, Cooked, CookedText, FunctionFlags,
+  ImportPhase, KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags,
+  Span, StringRef, StringValue, TextRef, UnaryOp, UpdateOp, VariableKind,
 };
 
 impl<'src, 'arena> Ast<'src, 'arena> {
@@ -187,6 +187,7 @@ scalar_tree_fields!(
   f64,
   FunctionFlags,
   ClassElementFlags,
+  BindingFlags,
   RegExpFlags,
   bool,
   BinaryOp,

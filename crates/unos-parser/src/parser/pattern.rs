@@ -145,7 +145,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// `target` 之后可选的 `= AssignmentExpression[+In]`。
   #[cfg_attr(not(debug_assertions), inline(always))]
-  fn binding_initializer(&mut self, start: u32, target: NodeId) -> Result<NodeId, Failed> {
+  pub(super) fn binding_initializer(
+    &mut self,
+    start: u32,
+    target: NodeId,
+  ) -> Result<NodeId, Failed> {
     if self.state.current_token.kind != TokenKind::Equal {
       return Ok(target);
     }
@@ -651,6 +655,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       NodeData::Property { value, .. } => self.push_bound_names(value),
       NodeData::AssignmentPattern { left, .. } => self.push_bound_names(left),
       NodeData::RestElement { argument } => self.push_bound_names(argument),
+      NodeData::AnnotatedBinding { binding, .. } => self.push_bound_names(binding),
       _ => {}
     }
   }

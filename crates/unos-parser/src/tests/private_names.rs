@@ -95,7 +95,7 @@ fn private_members() {
       "class C { get #a() {} set #a(v) {} static get #b() {} static set #b(v) {} }",
       "class C { set #a(v) {} get #a() {} }",
       // 计算属性名中的引用属于本类（类体内）。
-      "class C { #x; [this.#x]; }",
+      "class C { #x; [this.#x]() {} }",
     ] {
       assert_accepts(source, script(language));
     }

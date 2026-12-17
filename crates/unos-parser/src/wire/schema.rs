@@ -3,7 +3,7 @@
 
 use super::{WireField, WireTag};
 use crate::ast::{
-  AssignmentOp, BinaryOp, ClassElementFlags, CookedText, FunctionFlags, ImportPhase,
+  AssignmentOp, BinaryOp, BindingFlags, ClassElementFlags, CookedText, FunctionFlags, ImportPhase,
   KeywordTypeKind, MethodKind, NodeId, NodeRange, PropertyKind, RegExpFlags, StringRef, TextRef,
   UnaryOp, UpdateOp, VariableKind,
 };

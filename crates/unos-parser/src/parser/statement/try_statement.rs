@@ -1,7 +1,7 @@
 use super::BodyKind;
 use crate::ast::{NodeData, NodeId, VariableKind};
 use crate::parser::names::{NameKey, SHORT_NAME_LIST, contains_name, sort_by_name};
-use crate::parser::{Failed, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
+use crate::parser::{Failed, ParseError, ParseErrorKind, Parser, TokenKind};
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ES2026 §14.15 TryStatement：`try Block Catch`、`try Block Finally` 或
@@ -45,12 +45,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// ES2026 §14.15 Catch：`catch ( CatchParameter ) Block` 或省略绑定的 `catch Block`。
   ///
-  /// CatchParameter 是 BindingIdentifier 或 BindingPattern；TypeScript 的类型注解报尚未支持。初始值 `catch (e = 1)` 两种模式都是语法错误（JS 文法；tsc 的 TS1197），
+  /// CatchParameter 是 BindingIdentifier 或 BindingPattern，TypeScript 中可以带类型注解（见
+  /// [`ParseErrorKind::CatchTypeAnnotation`]）。初始值 `catch (e = 1)` 两种模式都是语法错误（JS 文法；tsc 的 TS1197），
   /// 由 `expect(RParen)` 报告。
   ///
   /// 参数与 catch 块的早期错误（§14.15.1）：
   /// - 与块直接声明的 `let`、`const` 同名是语法错误。tsc `checkCatchClause` 用
-  ///   `grammarErrorOnNode` 报 TS2492，只看块的 locals 中的块级变量，两种模式都报告。
+  ///   `grammarErrorOnNode` 报 TS2492，只看块的 locals 中的块级变量，两种模式都报告；参数带类型
+  ///   注解时 tsc 不做这项检查。
   /// - 与块中（含内层块）的 `var` 同名：参数是 BindingIdentifier 时按 Annex B.3.4 接受（支持
   ///   该特性的宿主中合法，不限严格性）；参数是绑定模式时是语法错误。tsc 不报语法诊断。
   /// - 绑定模式中的名称不能重复（JavaScript；tsc 的 TS2300 来自 binder）。
@@ -58,9 +60,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let start = self.expect(TokenKind::Catch)?.start;
     let param = if self.state.current_token.kind == TokenKind::LParen {
       self.advance()?;
-      let param = self.binding_target()?;
-      if self.is_ts() && self.state.current_token.kind == TokenKind::Colon {
-        return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
+      let param_start = self.state.current_token.span.start;
+      let mut param = self.binding_target()?;
+      if self.is_ts() {
+        param = self.annotated_catch_parameter(param_start, param)?;
       }
       self.expect(TokenKind::RParen)?;
       self.state.scope_rules = true;
@@ -80,6 +83,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let Some(param) = param else {
       return self.block_statement();
     };
+    let annotated = matches!(self.ast.data(param), NodeData::AnnotatedBinding { .. });
+    let param = self.ast.unannotated(param);
     let identifier = matches!(self.ast.data(param), NodeData::Identifier { .. });
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::LBrace)?.start;
@@ -95,7 +100,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       let top = parser.scratch.list.len();
       parser.statement_list(BodyKind::Block)?;
-      if parser.is_ts() {
+      if parser.is_ts() && !annotated {
         parser.check_catch_parameter_lexical(param, top)?;
       }
       if identifier {

@@ -1,5 +1,5 @@
 use super::{
-  Failed, NameRole, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
+  Context, Failed, NameRole, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
 };
 use crate::ast::{NodeData, NodeId};
 use crate::parser::Token;
@@ -400,16 +400,20 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Err(self.unsupported(UnsupportedSyntax::InterfaceHeritage));
     }
     self.expect(TokenKind::LBrace)?;
-    let top = self.scratch.list.len();
-    while !matches!(
-      self.state.current_token.kind,
-      TokenKind::RBrace | TokenKind::Eof
-    ) {
-      let member = self.property_signature()?;
-      self.scratch.list.push(member);
-    }
-    self.expect(TokenKind::RBrace)?;
-    let members = self.flush_list(top);
+    // 成员中的类型不在模块顶层，见 `Context::await_reserved_in_type`。
+    let context = self.state.context.without(Context::AWAIT);
+    let members = self.with_context(context, |parser| {
+      let top = parser.scratch.list.len();
+      while !matches!(
+        parser.state.current_token.kind,
+        TokenKind::RBrace | TokenKind::Eof
+      ) {
+        let member = parser.property_signature()?;
+        parser.scratch.list.push(member);
+      }
+      parser.expect(TokenKind::RBrace)?;
+      Ok(parser.flush_list(top))
+    })?;
     Ok(self.finish(start, NodeData::InterfaceDeclaration { name, members }))
   }
 

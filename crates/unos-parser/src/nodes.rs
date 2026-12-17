@@ -557,6 +557,21 @@ macro_rules! for_each_node {
       ParenthesizedType = 98 {
         ty: NodeId,
       },
+      /// TypeScript 中带类型注解或 `?`、`!` 标记的绑定，放在绑定原来的位置；没有标注时不产生，
+      /// JavaScript 的 AST 因此不变（TypeScript main `tsc/internal/parser/parser.go`
+      /// `parseVariableDeclarationWorker`、`parseParameterEx`、`parsePropertyDeclaration`）。
+      ///
+      /// - VariableDeclarator、CatchClause 与 AssignmentPattern（带默认值的参数）的绑定、参数列表中的
+      ///   一项、RestElement 的 `argument`：`binding` 是 Identifier、绑定模式，或 `this` 参数的
+      ///   ThisExpression。
+      /// - PropertyDefinition 的 `key`：`binding` 是字段名，Span 包括计算属性名的 `[`。
+      ///
+      /// `ty` 只在有 `?` 而没有注解时省略。Span 不含默认值与初始值。
+      AnnotatedBinding = 99 {
+        binding: NodeId,
+        ty: Option<NodeId>,
+        flags: BindingFlags,
+      },
     }
   };
 }

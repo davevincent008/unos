@@ -20,7 +20,9 @@ use super::{
   UnsupportedSyntax, is_name_token,
 };
 use crate::Proposals;
-use crate::ast::{ClassElementFlags, FunctionFlags, MethodKind, NodeData, NodeId, NodeRange};
+use crate::ast::{
+  ClassElementFlags, FunctionFlags, MethodKind, NodeData, NodeId, NodeRange, UnaryOp,
+};
 
 /// [`Parser::class`] 解析的形式：类名是否可以省略、是否声明到所在作用域、生成哪种节点。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,6 +49,8 @@ struct ElementHead {
   start: u32,
   /// DecoratorList 节点。
   decorators: Option<NodeId>,
+  /// 名称的起点，计算属性名从 `[` 算起。
+  key_start: u32,
   key: NodeId,
   flags: ClassElementFlags,
 }
@@ -273,6 +277,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       _ => {}
     }
     // ClassElementName：PropertyName 或 PrivateIdentifier（ES2026 §15.7）。
+    let key_start = self.state.current_token.span.start;
     let private = self.state.current_token.kind == TokenKind::PrivateName;
     let (key, computed) = if private {
       (self.private_identifier()?, false)
@@ -293,16 +298,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     {
       return Err(self.invalid_accessor(start));
     }
-    // TypeScript：可选成员 `x?`、确定赋值断言 `x!`（parser.go 的 `parsePropertyOrMethodDeclaration`）。
-    if self.is_ts()
-      && matches!(
-        self.state.current_token.kind,
-        TokenKind::Question | TokenKind::Bang
-      )
+    // TypeScript 的可选方法 `m?()`（parser.go 的 `parsePropertyOrMethodDeclaration`）。可选字段 `x?`
+    // 与确定赋值断言 `x!` 由 `class_field` 处理。
+    if self.state.current_token.kind == TokenKind::Question
+      && self.is_ts()
+      && matches!(shape, None | Some(MethodShape::Method))
+      && matches!(self.peek_token()?.kind, TokenKind::LParen | TokenKind::Less)
     {
-      return Err(self.unsupported(UnsupportedSyntax::ClassMember(
-        self.state.current_token.kind,
-      )));
+      return Err(self.unsupported(UnsupportedSyntax::ClassMember(TokenKind::Question)));
     }
     let shape = match shape {
       None
@@ -327,6 +330,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         ElementHead {
           start,
           decorators,
+          key_start,
           key,
           flags: element_flags,
         },
@@ -337,6 +341,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       None => self.class_field(ElementHead {
         start,
         decorators,
+        key_start,
         key,
         flags: element_flags,
       }),
@@ -408,6 +413,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       decorators,
       key,
       flags: element_flags,
+      ..
     } = head;
     let is_static = element_flags.is_static();
     let literal_name = !element_flags.is_computed();
@@ -446,6 +452,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     let super_call = kind == MethodKind::Constructor && body.derived;
     let value = self.method_function(function_flags, shape, true, super_call)?;
+    if kind == MethodKind::Constructor
+      && let Some(ty) = self
+        .ast
+        .function_signature(value)
+        .and_then(|signature| signature.return_type)
+    {
+      return Err(self.error_at(ty, ParseErrorKind::ReturnTypeNotAllowed));
+    }
     Ok(self.finish(
       start,
       NodeData::MethodDefinition {
@@ -469,6 +483,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let ElementHead {
       start,
       decorators,
+      key_start,
       key,
       flags: element_flags,
     } = head;
@@ -480,9 +495,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         return Err(self.error_at(key, ParseErrorKind::StaticPrototype));
       }
     }
-    if self.is_ts() && self.state.current_token.kind == TokenKind::Colon {
-      return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
-    }
+    let key = if self.is_ts() {
+      if element_flags.is_computed() && !self.is_static_field_name(key) {
+        return Err(self.fail(ParseError {
+          offset: key_start,
+          kind: ParseErrorKind::DynamicClassFieldName,
+        }));
+      }
+      self.annotated_field_name(key_start, key, element_flags.is_static())?
+    } else {
+      key
+    };
     let value = if self.state.current_token.kind == TokenKind::Equal {
       self.advance()?;
       Some(self.class_field_initializer()?)
@@ -499,6 +522,29 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         flags: element_flags,
       },
     ))
+  }
+
+  /// TypeScript 类字段的计算属性名 `[key]` 是否为允许的形式：字符串或数字字面量（数字可以带
+  /// `+`、`-`，见 ast/utilities.go `IsDynamicName`），或名称与 `a.b.c`（`IsEntityNameExpression`）。后者的
+  /// 类型不合适时 tsc 也不报语法类错误（grammarchecks.go `checkGrammarForInvalidDynamicName`）。
+  fn is_static_field_name(&self, mut key: NodeId) -> bool {
+    loop {
+      match self.ast.data(key) {
+        NodeData::StringLiteral { .. }
+        | NodeData::NumberLiteral { .. }
+        | NodeData::Identifier { .. } => return true,
+        NodeData::UnaryExpression {
+          operator: UnaryOp::Plus | UnaryOp::Minus,
+          argument,
+        } => return matches!(self.ast.data(argument), NodeData::NumberLiteral { .. }),
+        NodeData::TemplateLiteral { expressions, .. } => return expressions.len == 0,
+        NodeData::ChainExpression { expression } => key = expression,
+        NodeData::StaticMemberExpression {
+          object, property, ..
+        } if matches!(self.ast.data(property), NodeData::Identifier { .. }) => key = object,
+        _ => return false,
+      }
+    }
   }
 
   /// 字段的初始值 `AssignmentExpression[+In, ?Yield, ?Await]`。

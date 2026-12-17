@@ -172,7 +172,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// for-in/of 头部的声明（§14.7.5 `var ForBinding` 与 ForDeclaration）：恰好一个声明符，且不带
   /// 初始化。tsc checker `checkGrammarForInOrForOfStatement` 报 TS1091/TS1188（多个声明符，位置
-  /// 是第二个声明符）与 TS1189/TS1190（初始化，位置是绑定名）。
+  /// 是第二个声明符）与 TS1189/TS1190（初始化，位置是绑定名），以及 TS2404/TS2483（类型注解）。
   ///
   /// 例外是 Annex B.3.5 Initializers in ForIn Statement Heads：非严格 JavaScript 中
   /// `for (var BindingIdentifier Initializer in Expression)` 合法，初始值已按 `[~In]` 解析；
@@ -201,11 +201,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     let NodeData::VariableDeclarator {
       binding,
-      initializer: Some(_),
+      initializer,
     } = self.ast.data(declarators[0])
     else {
-      return Ok(());
+      unreachable!("declarations are declarators");
     };
+    if initializer.is_none() {
+      return match self.ast.data(binding) {
+        NodeData::AnnotatedBinding { .. } => {
+          Err(self.lexical_binding_error(binding, ParseErrorKind::ForInOfTypeAnnotation))
+        }
+        _ => Ok(()),
+      };
+    }
     if !of
       && kind == VariableKind::Var
       && !self.is_ts()
@@ -262,7 +270,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         initializer: None,
       } = self.ast.data(declarator)
       {
-        if !matches!(self.ast.data(binding), NodeData::Identifier { .. }) {
+        if !matches!(
+          self.ast.data(self.ast.unannotated(binding)),
+          NodeData::Identifier { .. }
+        ) {
           return Err(
             self.lexical_binding_error(binding, ParseErrorKind::MissingDestructuringInitializer),
           );

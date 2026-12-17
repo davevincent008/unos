@@ -88,6 +88,7 @@ fn bound_names(ast: &Ast<'_, '_>, declaration: NodeId, out: &mut Vec<NodeId>) {
           NodeData::Property { value, .. } => out[done] = value,
           NodeData::AssignmentPattern { left, .. } => out[done] = left,
           NodeData::RestElement { argument } => out[done] = argument,
+          NodeData::AnnotatedBinding { binding, .. } => out[done] = binding,
           NodeData::ArrayPattern { elements: children }
           | NodeData::ObjectPattern {
             properties: children,

@@ -1,3 +1,4 @@
+mod annotations;
 mod checkpoint;
 mod class;
 mod error;
@@ -376,6 +377,19 @@ impl Context {
     self.contains(Self::AWAIT.with(Self::MODULE))
   }
 
+  /// `await` 是否不能用作类型引用的名称。parser.go 的 `parseType` 清除 `[Await]`
+  /// （`NodeFlagsTypeExcludesFlags`），async 函数内的 `var v: await` 合法；binder.go 的
+  /// `checkContextualIdentifier` 只在模块顶层（函数、类成员与 interface 成员之外）拒绝它。
+  #[inline]
+  const fn await_reserved_in_type(self) -> bool {
+    self.contains(Self::AWAIT)
+      && !self.contains(
+        Self::FUNCTION
+          .with(Self::CLASS_FIELD)
+          .with(Self::STATIC_BLOCK),
+      )
+  }
+
   /// 是否含 `flag` 中的任意一位。
   #[inline]
   const fn contains(self, flag: Self) -> bool {
@@ -691,7 +705,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
       })
     })?;
     // 作名称的 `await`（含转义写法）若最终位于 async 箭头的参数中就是早期错误。
-    if name == "await" {
+    if role != NameRole::TypeReference && name == "await" {
       self.record_await(token.span.start);
     }
     Ok(text)

@@ -314,8 +314,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
       },
     }
   }
-  /// 函数的 TypeScript 签名部分（`Ast::function_signature`）目前不会出现：解析器在阶段四才产生
-  /// 它们，届时类型参数与返回类型要在这里随参数一起访问。
+  /// 函数的 TypeScript 签名部分（`Ast::function_signature`）只含类型，与其他类型一样不访问。
   fn function(&mut self, id: NodeId, kind: ScopeKind, parameters: NodeRange) {
     let strict = self.strict()
       || match Body::of(self.ast, id) {
@@ -501,6 +500,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           param: Some(param),
           body,
         } => {
+          let param = self.ast.unannotated(param);
           let simple = matches!(self.ast.data(param), Identifier { .. });
           self.enter(id, ScopeKind::Catch, simple.then_some(param), self.strict());
           self.todo.push(Event::Exit);
@@ -619,6 +619,11 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         }
         UpdateExpression { argument, .. } => {
           (id, role) = (argument, Role::Use(Access::ReadWrite));
+          continue;
+        }
+        // 类型注解不含值引用，绑定沿用所在位置的名称角色。
+        AnnotatedBinding { binding, .. } => {
+          id = binding;
           continue;
         }
         // 括号与非空断言中的名称仍是外层的赋值目标：`(x) = 1`、`x! = 1`。

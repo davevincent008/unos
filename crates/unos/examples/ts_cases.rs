@@ -117,7 +117,9 @@ impl Line {
   fn of(name: &str) -> Option<Self> {
     let name = name.to_ascii_lowercase();
     let ends = |suffixes: &[&str]| suffixes.iter().any(|s| name.ends_with(s));
-    if ends(&[".d.ts", ".d.mts", ".d.cts"]) {
+    // `a.d.css.ts` 也是声明文件（tspath/extension.go `getDeclarationFileExtensionFromNormalized`）。
+    let base = name.rsplit('/').next().unwrap_or(&name);
+    if ends(&[".d.ts", ".d.mts", ".d.cts"]) || (base.ends_with(".ts") && base.contains(".d.")) {
       Some(Self::Declaration)
     } else if ends(&[".ts", ".mts", ".cts"]) {
       Some(Self::TypeScript)

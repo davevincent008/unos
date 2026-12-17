@@ -109,24 +109,22 @@ fn reserved_words_cannot_be_binding_names() {
             ..crate::ParseOptions::default()
           };
           let arena = bumpalo::Bump::new();
-          let Err(error) = crate::parse_with_options(&source, &arena, options) else {
-            panic!("accepted {source}");
-          };
+          let result = crate::parse_with_options(&source, &arena, options);
           // TypeScript accepts an unescaped `this` parameter (tsc/internal/parser/parser.go,
-          // parseParameter); it is not supported yet.
-          let expected = if language == crate::Language::TypeScript
-            && raw == "this"
-            && prefix == "function f("
-          {
-            crate::ParseErrorKind::Unsupported(crate::UnsupportedSyntax::Parameter(
-              crate::TokenKind::This,
-            ))
-          } else {
-            crate::ParseErrorKind::ReservedWordAsIdentifier
+          // parseParameter).
+          if language == crate::Language::TypeScript && raw == "this" && prefix == "function f(" {
+            assert!(result.is_ok(), "{source}");
+            continue;
+          }
+          let Err(error) = result else {
+            panic!("accepted {source}");
           };
           assert_eq!(
             (error.offset as usize, error.kind),
-            (prefix.len(), expected),
+            (
+              prefix.len(),
+              crate::ParseErrorKind::ReservedWordAsIdentifier
+            ),
             "{source} {language:?}"
           );
         }

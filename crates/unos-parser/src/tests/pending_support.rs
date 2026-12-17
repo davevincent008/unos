@@ -92,24 +92,6 @@ fn typescript_assertions_in_case_tests() {
 }
 
 #[test]
-fn catch_parameter_type_annotations() {
-  // TypeScript main `parseCatchClause` 用 `parseVariableDeclaration` 解析参数，允许类型注解（`checkCatchClause`
-  // 只对 `any`、`unknown` 之外的类型报 TS1196，需要类型信息）。尚未支持。
-  let arena = Bump::new();
-  for source in ["try {} catch (e: unknown) {}", "try {} catch (e: any) {}"] {
-    let error = parse_with_options(source, &arena, ParseOptions::default()).unwrap_err();
-    assert_eq!(
-      (error.offset as usize, error.kind),
-      (
-        at(source, ":"),
-        ParseErrorKind::Unsupported(UnsupportedSyntax::TypeAnnotation)
-      ),
-      "{source:?}"
-    );
-  }
-}
-
-#[test]
 fn for_statement_forms_waiting_for_other_features() {
   let arena = Bump::new();
   // TypeScript Script 顶层的 `for await`：tsc 的 TS1431/TS1432 取决于文件是否为模块与

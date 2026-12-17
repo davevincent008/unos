@@ -1,9 +1,7 @@
 use super::BodyKind;
 use crate::ast::{NodeData, NodeId, NodeRange, VariableKind};
 use crate::parser::identifier::Contextual;
-use crate::parser::{
-  Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
-};
+use crate::parser::{Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind};
 use crate::{Proposals, SourceType};
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
@@ -160,9 +158,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.declare(binding, lexical);
       binding
     };
-    if self.is_ts() && self.state.current_token.kind == TokenKind::Colon {
-      return Err(self.unsupported(UnsupportedSyntax::TypeAnnotation));
-    }
+    let binding = if self.is_ts() {
+      self.annotated_variable(start, binding, !pattern && !for_head)?
+    } else {
+      binding
+    };
     let initializer = if self.state.current_token.kind == TokenKind::Equal {
       self.advance()?;
       Some(self.assignment_expression()?)

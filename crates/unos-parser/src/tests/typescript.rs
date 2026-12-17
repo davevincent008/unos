@@ -445,10 +445,10 @@ fn pending_typescript_forms() {
   // Valid TypeScript that this parser does not yet support. These are active
   // regressions for current diagnostics, not conformance passes; promote each
   // case to a positive test when its syntax lands.
-  use TokenKind::{Comma, Ident, LParen, Less, Number, RBrace, Semi, This};
+  use TokenKind::{Comma, Ident, LParen, Less, Number, RBrace, Semi};
   use UnsupportedSyntax::{
     ConditionalType, ExpressionStart, FunctionOverload, InterfaceHeritage, Parameter, Statement,
-    TopLevelStatement, TypeAnnotation, TypeAssertion, TypeMember, TypeParameters,
+    TopLevelStatement, TypeAssertion, TypeMember, TypeParameters,
   };
   for (source, offset, syntax) in [
     // Interfaces inside function bodies and blocks.
@@ -520,10 +520,6 @@ fn pending_typescript_forms() {
     ("++<T>a;", 2, ExpressionStart(Less)),
     // TypeScript main: tsc/internal/parser/parser.go (parseVariableDeclaration, parseTypeAnnotation,
     // parseParameter, parseFunctionDeclaration, parseAsExpression, parseSatisfiesExpression).
-    ("var a: string;", 5, TypeAnnotation),
-    ("function f(a: string) {}", 12, TypeAnnotation),
-    ("function f(): void {}", 12, TypeAnnotation),
-    ("function f(this) {}", 11, Parameter(This)),
     ("function f();", 12, FunctionOverload),
     ("function f()\nfunction f() {}", 13, FunctionOverload),
     ("function f()", 12, FunctionOverload),

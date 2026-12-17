@@ -354,7 +354,7 @@ pub(super) enum NameRole {
   /// 声明只引入类型的名称，例如接口名。允许使用 `eval` 或 `arguments`。
   TypeBinding,
   /// 类型引用的名称。保留字也可以（tsc parser.go `parseEntityNameOfTypeReference` 的
-  /// `allowReservedWords`），只有严格模式的保留词与上下文中的 `await`、`yield` 由 binder.go
+  /// `allowReservedWords`），只有严格模式的保留词与模块顶层的 `await` 由 binder.go
   /// `checkContextualIdentifier` 拒绝。
   TypeReference,
   /// 引用一个变量(需要检查保留字)
@@ -373,6 +373,8 @@ pub(super) fn validate_name(
 
   let strict = context.contains(Context::STRICT);
   let reserved = match name {
+    // 类型不在 `[Await]` 中解析，`await` 只在模块顶层是保留字，见 [`Context::await_reserved_in_type`]。
+    "await" if role == NameRole::TypeReference => context.await_reserved_in_type(),
     "await" => context.await_reserved(),
     "yield" => strict || context.contains(Context::YIELD),
     _ => role != NameRole::TypeReference && keyword_kind(name.as_bytes()).is_some(),

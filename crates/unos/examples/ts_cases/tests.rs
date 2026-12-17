@@ -259,6 +259,8 @@ fn lines_follow_extensions() {
   assert_eq!(Line::of("a.ts"), Some(Line::TypeScript));
   assert_eq!(Line::of("a.CTS"), Some(Line::TypeScript));
   assert_eq!(Line::of("a.d.mts"), Some(Line::Declaration));
+  assert_eq!(Line::of("/b.d.css.ts"), Some(Line::Declaration));
+  assert_eq!(Line::of("/b.d.x/a.ts"), Some(Line::TypeScript));
   assert_eq!(Line::of("a.jsx"), Some(Line::Jsx));
   assert_eq!(Line::of("a.cjs"), Some(Line::JavaScript));
   assert_eq!(Line::of("package.json"), None);

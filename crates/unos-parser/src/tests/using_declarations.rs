@@ -11,8 +11,8 @@
 use crate::ast::{Ast, NodeData, NodeId, VariableKind};
 use crate::semantic::{self, AnalyzeOptions};
 use crate::{
-  Language, ParseErrorKind, ParseOptions, Proposals, SourceType, TokenKind, UnsupportedSyntax,
-  parse_with_options, syntax,
+  Language, ParseErrorKind, ParseOptions, Proposals, SourceType, TokenKind, parse_with_options,
+  syntax,
 };
 use bumpalo::Bump;
 
@@ -344,17 +344,17 @@ fn disabled_proposal_rejects_declarations() {
   }
 }
 
-/// TypeScript 的类型注解待支持。
+/// TypeScript 的类型注解，JavaScript 中是语法错误。
 #[test]
-fn type_annotations_are_pending() {
+fn type_annotations() {
   for source in ["{ using x: T = a; }", "for (using of: T = a;;) ;"] {
     let arena = Bump::new();
-    let error = parse_with_options(source, &arena, ParseOptions::default()).unwrap_err();
-    assert_eq!(
-      error.kind,
-      ParseErrorKind::Unsupported(UnsupportedSyntax::TypeAnnotation),
-      "{source:?}"
-    );
+    parse_with_options(source, &arena, ParseOptions::default())
+      .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+    let javascript = options(Language::JavaScript, SourceType::Script)
+      .with_proposals(Proposals::EXPLICIT_RESOURCE_MANAGEMENT);
+    let error = parse_with_options(source, &arena, javascript).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
   }
 }
 

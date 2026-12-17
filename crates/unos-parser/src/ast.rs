@@ -684,6 +684,16 @@ bit_flags! {
 }
 
 bit_flags! {
+  /// [`NodeData::AnnotatedBinding`] 的标记。
+  pub struct BindingFlags {
+    /// 可选参数 `a?` 或可选字段 `x?`。
+    OPTIONAL = 1 => "optional",
+    /// 确定赋值断言 `x!: T`。
+    DEFINITE = 2 => "definite",
+  }
+}
+
+bit_flags! {
   /// 正则字面量的 flags（ES2026 §22.2.6.4 `get RegExp.prototype.flags` 列出的八个）。
   pub struct RegExpFlags {
     /// `d`：hasIndices。
@@ -720,6 +730,22 @@ impl RegExpFlags {
       'y' => Self::STICKY,
       _ => return None,
     })
+  }
+}
+
+impl BindingFlags {
+  /// 是否带 `?`。
+  #[inline]
+  #[must_use]
+  pub const fn is_optional(self) -> bool {
+    self.contains(Self::OPTIONAL)
+  }
+
+  /// 是否带 `!`。
+  #[inline]
+  #[must_use]
+  pub const fn is_definite(self) -> bool {
+    self.contains(Self::DEFINITE)
   }
 }
 
@@ -1014,6 +1040,15 @@ impl<'src, 'arena> Ast<'src, 'arena> {
     self.extras[index as usize]
   }
 
+  /// 去掉 `id` 外层的 [`NodeData::AnnotatedBinding`]，返回其中的绑定；其他节点原样返回。
+  #[must_use]
+  pub fn unannotated(&self, id: NodeId) -> NodeId {
+    match self.data(id) {
+      NodeData::AnnotatedBinding { binding, .. } => binding,
+      _ => id,
+    }
+  }
+
   /// 函数节点（FunctionDeclaration、FunctionExpression、ArrowFunctionExpression）的 TypeScript
   /// 签名部分；其他节点返回 `None`。
   ///
@@ -1066,13 +1101,6 @@ impl<'src, 'arena> Ast<'src, 'arena> {
 
   /// 追加函数的参数列表，签名节点放在它之前（布局见 [`Self::function_signature`]）。返回参数
   /// 列表，以及要并入函数节点 `flags` 的签名位。与 [`Self::add_children`] 一样，列表须已完整。
-  #[cfg_attr(
-    not(test),
-    expect(
-      dead_code,
-      reason = "first caller: TypeScript type parameters and return types (stage four)"
-    )
-  )]
   pub(crate) fn add_function_parameters(
     &mut self,
     signature: FunctionSignature,

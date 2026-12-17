@@ -79,7 +79,7 @@ fn super_properties_and_calls() {
       "class C { m() { return new super.x(); } }",
       // 嵌套 class 的 `extends` 子句与计算属性名属于外层方法（§15.7.2 ComputedPropertyContains）。
       "class C extends B { m() { return class extends super.m {}; } }",
-      "class C extends B { constructor() { super(); class D { [super.x] = 1; } } }",
+      "class C extends B { constructor() { super(); class D { [super.x]() {} } } }",
     ] {
       assert_accepts(source, script(language));
     }

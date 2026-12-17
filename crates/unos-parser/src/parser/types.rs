@@ -531,8 +531,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       | TokenKind::Question
       // JSDoc 的 `!T`
       | TokenKind::Bang
-      | TokenKind::QuestionQuestion => true,
-      TokenKind::Await => !self.state.context.await_reserved(),
+      | TokenKind::QuestionQuestion
+      // 保留与否由名称校验判断
+      | TokenKind::Await => true,
       TokenKind::Yield => !self.state.context.contains(Context::YIELD),
       // 负数字面量类型，如 `-1`、`-1n`（parser.go `nextTokenIsNumericOrBigIntLiteral`）
       TokenKind::Minus => matches!(

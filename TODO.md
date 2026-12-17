@@ -64,9 +64,11 @@
 ## 阶段四：TypeScript
 
 - [x] TS 官方用例运行器（`ts_cases` 示例，与 `test262` 共用 `examples/conformance/`）：按 `@filename` 拆成源文件、按扩展名选模式，与 `.errors.txt` 中的语法类诊断比较；诊断码的分类直接扫描检出中的 tsc 源码，不维护对照表。基线（TypeScript `main` `b7dbe4cb`，以源文件计）：TypeScript 4247/13631（31.16%；正例 3302/12035，反例 945/1596），JavaScript 1348/1366，JSX/TSX 0/489，声明文件 0/1111（后两者没有语言选项）；无 panic、无超时。运行命令：`cargo run --release --locked -p unos --example ts_cases -- [--filter <目录>] [--list-failures] [--staged]`
-- [ ] 运行器发现的 P0（合法 TypeScript 报成语法错误，应为 `Unsupported`，改前共 44 个源文件），随对应语法一起解决：带返回类型的箭头函数 `(): T => x`（12）、确定赋值断言 `let x!: T`（4）、`asyncArrowFunction11_es5.ts`（1）；`interface` 中的泛型签名（24）与 `readonly [key: string]: T`（3）已改报 `Unsupported`
-- [ ] 运行器发现的误收（11 个源文件），逐个核对后处理：setter 参数的初始值（TS1052）、async generator 中名为 `await` 的函数表达式（TS1359）、`await using [a] = null`（TS1005）、class 表达式的装饰器（TS1206，取决于 `experimentalDecorators`）、给私有方法赋值（TS2803）、动态 `import(x,)` 的尾逗号（TS1009，取决于 `module`）、按类型求值的重复计算属性名（TS1117）
-- [ ] 类型注解：类型参数与返回类型经 `Ast::add_function_parameters` 写入（2.2 的布局），`semantic/walk.rs` 的 `function` 随参数一起访问它们；变量（含 `using`/`await using`）、参数、返回值、类字段、确定赋值断言 `prop!: T`；可选参数、`this` 参数、参数属性修饰符、函数/方法/构造重载签名；带类型注解的 catch 参数
+- [ ] 运行器发现的 P0（合法 TypeScript 报成语法错误，应为 `Unsupported`，改前共 44 个源文件），随对应语法一起解决：带返回类型的箭头函数 `(): T => x`（12）、`asyncArrowFunction11_es5.ts`（1）；确定赋值断言 `let x!: T`（4）已支持；`interface` 中的泛型签名（24）与 `readonly [key: string]: T`（3）已改报 `Unsupported`
+- [ ] 运行器发现的误收，逐个核对后处理：async generator 中名为 `await` 的函数表达式（TS1359）、`await using [a] = null`（TS1005）、class 表达式的装饰器（TS1206，取决于 `experimentalDecorators`）、给私有方法赋值（TS2803）、动态 `import(x,)` 的尾逗号（TS1009，取决于 `module`）、按类型求值的重复计算属性名（TS1117）、`catch (e: Error)`（TS1196，取决于类型信息）。setter 参数的初始值（TS1052）已处理
+- [x] 类型注解（`parser/annotations.rs`，用例见 `tests/annotations.rs`）：变量（含 `using`）、函数与方法的参数（含 `?`、`this`）和返回类型、类字段（含 `?`、`!`）、catch 参数。带标注的绑定包成 `AnnotatedBinding`，没有时 AST 不变；返回类型在 extras 中参数列表之前
+- [ ] 箭头函数的参数注解、可选参数与返回类型
+- [ ] 类型参数、参数属性修饰符、可选方法 `m?()`、函数/方法/构造重载签名
 - [x] 基础类型（`parser/types.rs`，用例见 `tests/types.rs`）：全部关键字类型（`null` 是 `LiteralType`；`intrinsic` 只在类型别名中有意义，随 `type` 声明处理）、`this`、字面量（含负数与 BigInt、无替换的模板）、类型引用与限定名（保留字可作类型名，与 tsc 一致）、类型位置的类型实参、数组、元组（命名、可选、剩余元素及顺序检查 TS1257/TS1265/TS1266/TS5085）、联合与交叉、括号。`([…` 是括号还是函数类型的参数用 32 个 token 的有界前瞻，函数类型实现后改为真正解析
 - [ ] 复合类型：函数/构造（含泛型与 `abstract new`）、对象类型、`keyof`、`typeof`（含 `typeof import(...)` 与带类型实参的 `typeof a<T>`）、`unique`、`readonly`、索引访问、条件与 `infer`（含 `infer X extends Y`）、映射类型（`+`/`-` 修饰符与 `as` 键重映射）、模板字面量类型、`import()`（含 import attributes）、类型谓词与 `asserts`、JSDoc 兼容类型文法及 `.ts` 中的拒绝诊断（如 TS8020）
 - [ ] parser 驱动的重扫描：类型中 `<<` / `<<=` 与 `??`（JSDoc `?`）的拆分

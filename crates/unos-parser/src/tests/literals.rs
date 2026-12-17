@@ -523,10 +523,7 @@ fn methods_and_accessors() {
         options(language),
       );
     }
-    assert_parses(
-      "x = { set a([b, c]) {}, set d(e = 1) {} };",
-      options(language),
-    );
+    assert_parses("x = { set a([b, c]) {} };", options(language));
     // 方法体在函数边界内：`return` 合法，外层的标签不可见
     assert_parses("x = { a() { return 1; } };", options(language));
     assert!(
@@ -541,6 +538,15 @@ fn methods_and_accessors() {
     last(source, "b"),
     ParseErrorKind::DuplicateParameter,
     options(Language::JavaScript),
+  );
+  // setter 参数的默认值：ES2026 §15.4 的 PropertySetParameterList 允许，tsc 报 TS1052。
+  let source = "x = { set a(b = 1) {} };";
+  assert_parses(source, options(Language::JavaScript));
+  assert_syntax_error(
+    source,
+    at(source, "("),
+    ParseErrorKind::InvalidAccessorParameters,
+    options(Language::TypeScript),
   );
   // `async` 与属性名之间不能换行（ES2026 §15.8 AsyncMethod）
   assert!(
@@ -560,28 +566,16 @@ fn methods_and_accessors() {
 
 #[test]
 fn object_literal_forms_waiting_for_other_features() {
-  // TypeScript 方法的类型参数与返回类型。
-  let typescript = options(Language::TypeScript);
-  for (source, needle, syntax) in [
-    ("x = { a<T>() {} };", "<", UnsupportedSyntax::TypeParameters),
+  // TypeScript 方法的类型参数。
+  let source = "x = { a<T>() {} };";
+  let error = parse_error(source, options(Language::TypeScript));
+  assert_eq!(
+    (error.offset as usize, error.kind),
     (
-      "x = { a(): T {} };",
-      ": T",
-      UnsupportedSyntax::TypeAnnotation,
+      at(source, "<"),
+      ParseErrorKind::Unsupported(UnsupportedSyntax::TypeParameters)
     ),
-    (
-      "x = { get a(): T {} };",
-      ": T",
-      UnsupportedSyntax::TypeAnnotation,
-    ),
-  ] {
-    let error = parse_error(source, typescript);
-    assert_eq!(
-      (error.offset as usize, error.kind),
-      (at(source, needle), ParseErrorKind::Unsupported(syntax)),
-      "{source:?}"
-    );
-  }
+  );
 }
 
 #[test]

@@ -123,15 +123,33 @@ pub enum ParseErrorKind {
   ExpectedPropertyName,
   /// 当前位置缺少类型。
   ExpectedType,
-  /// TypeScript：元组的命名元素同时带 `...` 与 `?`（tsc checker.go `checkNamedTupleMember` 的 TS5085）；
-  /// 位置是 `?`。
+  /// TypeScript：剩余参数或元组的命名元素同时带 `...` 与 `?`（tsc `checkGrammarParameterList` 的 TS1047、
+  /// `checkNamedTupleMember` 的 TS5085）；位置是 `?`。
   OptionalRestElement,
-  /// TypeScript：必选的元组元素在可选元素之后（tsc checker.go `checkTupleType` 的 TS1257）；位置是
-  /// 该元素。
+  /// TypeScript：必选的参数或元组元素在可选的之后（tsc `checkGrammarParameterList` 的 TS1016、
+  /// `checkTupleType` 的 TS1257）；位置是该参数或元素。带默认值的参数不算必选。
   RequiredElementAfterOptional,
   /// TypeScript：元组的剩余元素 `...T[]` 之后还有剩余元素或可选元素（同一函数的 TS1265、TS1266）；
   /// 位置是后一个元素。`...T` 中的 `T` 不是数组类型时取决于类型信息，不报告。
   TupleElementAfterRest,
+  /// TypeScript：可选参数带默认值，如 `(a?: T = 1)`（tsc `checkGrammarParameterList` 的 TS1015）；位置是
+  /// 参数名。
+  OptionalParameterInitializer,
+  /// TypeScript：确定赋值断言 `!` 没有类型注解、带初始值，或用于 static 字段（tsc
+  /// `checkGrammarVariableDeclaration`、`checkGrammarProperty` 的 TS1264、TS1263、TS1255）；位置是 `!`。
+  InvalidDefiniteAssignment,
+  /// TypeScript：for-in/of 头部的声明带类型注解（tsc `checkGrammarForInOrForOfStatement` 的 TS2404、
+  /// TS2483）；位置是声明符。
+  ForInOfTypeAnnotation,
+  /// TypeScript：类字段的计算属性名既不是字符串、数字字面量，也不是 `a`、`a.b` 形式的名称（tsc
+  /// `checkGrammarProperty` 的 TS1166）；位置是 `[`。
+  DynamicClassFieldName,
+  /// TypeScript：catch 参数的类型注解不是 `any` 或 `unknown`（tsc checker.go `checkCatchClause` 的
+  /// TS1196）；位置是类型。只报告从语法上就能确定的类型，类型引用、联合等取决于类型信息，接受。
+  CatchTypeAnnotation,
+  /// TypeScript：constructor 或 setter 带返回类型注解（tsc `checkGrammarConstructorTypeAnnotation` 的
+  /// TS1093、`checkGrammarAccessor` 的 TS1095）；位置是类型。
+  ReturnTypeNotAllowed,
   /// 接口属性后缺少分隔符。
   ExpectedMemberSeparator,
   /// 函数体在源码末尾仍未闭合。
@@ -286,7 +304,8 @@ pub enum ParseErrorKind {
   /// （ES2026 §15.2.1、§15.3.1 等；tsc 的 TS1347）；位置是该指令。
   UseStrictWithNonSimpleParameters,
   /// getter 带参数，或 setter 不是恰好一个非剩余参数（ES2026 §15.4 的文法；tsc 的 TS1054、
-  /// TS1049、TS1053）；位置是参数列表的 `(`。
+  /// TS1049、TS1053）；位置是参数列表的 `(`。TypeScript 中 `this` 参数不计入个数，setter 的参数也
+  /// 不能可选或带默认值（TS1051、TS1052）。
   InvalidAccessorParameters,
   /// `new.` 之后不是未转义的 `target`，例如 `new.foo`（ES2026 §13.3 NewTarget 的文法；tsc 的
   /// TS17012）；位置是 `.` 之后的名称。TypeScript 按解码后的名称比较，接受 `new.t\u0061rget`。
@@ -575,10 +594,28 @@ impl fmt::Display for ParseErrorKind {
       Self::ExpectedType => f.write_str("expected a type"),
       Self::OptionalRestElement => f.write_str("a rest element cannot be optional"),
       Self::RequiredElementAfterOptional => {
-        f.write_str("a required element cannot follow an optional element")
+        f.write_str("a required parameter or tuple element cannot follow an optional one")
       }
       Self::TupleElementAfterRest => {
         f.write_str("a rest or optional tuple element cannot follow a rest element")
+      }
+      Self::OptionalParameterInitializer => {
+        f.write_str("a parameter cannot have a question mark and an initializer")
+      }
+      Self::InvalidDefiniteAssignment => f.write_str(
+        "a definite assignment assertion requires a type annotation and no initializer",
+      ),
+      Self::ForInOfTypeAnnotation => f.write_str(
+        "the variable declaration of a 'for...in' or 'for...of' statement cannot have a type annotation",
+      ),
+      Self::DynamicClassFieldName => f.write_str(
+        "a computed class field name must be a literal or a reference to a name",
+      ),
+      Self::CatchTypeAnnotation => {
+        f.write_str("a catch clause variable type annotation must be 'any' or 'unknown'")
+      }
+      Self::ReturnTypeNotAllowed => {
+        f.write_str("a constructor or a setter cannot have a return type annotation")
       }
       Self::ExpectedMemberSeparator => {
         f.write_str("expected a semicolon, comma, line break, or closing brace after property")

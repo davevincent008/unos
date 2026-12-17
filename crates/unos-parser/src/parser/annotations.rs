@@ -1,0 +1,262 @@
+//! TypeScript 的类型注解：变量、参数、返回值、类字段与 catch 参数。
+//!
+//! 对应 TypeScript main `tsc/internal/parser/parser.go` 的 `parseVariableDeclarationWorker`、
+//! `parseParameterEx`、`parseReturnType`、`parsePropertyDeclaration`，以及
+//! `tsc/internal/checker/grammarchecks.go` 中对它们的检查。带注解或标记的绑定包成
+//! [`NodeData::AnnotatedBinding`]，没有时原样返回；这里的函数只在 TypeScript 模式中调用。
+
+use super::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
+use crate::ast::{BindingFlags, FunctionFlags, FunctionSignature, NodeData, NodeId, NodeRange};
+
+impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+  /// 可选的 `: T`（parser.go `parseTypeAnnotation`）。
+  fn type_annotation(&mut self) -> Result<Option<NodeId>, Failed> {
+    if self.state.current_token.kind != TokenKind::Colon {
+      return Ok(None);
+    }
+    self.advance()?;
+    self.ts_type().map(Some)
+  }
+
+  /// 把 `binding` 连同可选的类型注解包成 AnnotatedBinding；没有注解也没有标记时原样返回。
+  fn annotated_binding(
+    &mut self,
+    start: u32,
+    binding: NodeId,
+    flags: BindingFlags,
+  ) -> Result<NodeId, Failed> {
+    let ty = self.type_annotation()?;
+    if ty.is_none() && flags == BindingFlags::NONE {
+      return Ok(binding);
+    }
+    Ok(self.finish(start, NodeData::AnnotatedBinding { binding, ty, flags }))
+  }
+
+  /// 当前 token 是确定赋值断言的 `!`：必须有类型注解，不能有初始值，`allowed` 为假的位置不能出现。
+  /// 三种错误都在 `!` 处报告。
+  fn definite_binding(
+    &mut self,
+    start: u32,
+    binding: NodeId,
+    allowed: bool,
+  ) -> Result<NodeId, Failed> {
+    let offset = self.state.current_token.span.start;
+    self.advance()?;
+    let annotated = self.annotated_binding(start, binding, BindingFlags::DEFINITE)?;
+    let typed = matches!(
+      self.ast.data(annotated),
+      NodeData::AnnotatedBinding { ty: Some(_), .. }
+    );
+    if !allowed || !typed || self.state.current_token.kind == TokenKind::Equal {
+      return Err(self.fail(ParseError {
+        offset,
+        kind: ParseErrorKind::InvalidDefiniteAssignment,
+      }));
+    }
+    Ok(annotated)
+  }
+
+  /// 同一行的 `!`。
+  fn at_definite_mark(&self) -> bool {
+    let token = self.state.current_token;
+    token.kind == TokenKind::Bang && !token.line_break_before
+  }
+
+  /// 声明符中绑定之后的 `!` 与类型注解。`allow_definite` 为真时（`for` 头部之外的标识符）可以有
+  /// `!`，其他位置的 `!` 留给调用方报多余的 token。
+  #[inline]
+  pub(super) fn annotated_variable(
+    &mut self,
+    start: u32,
+    binding: NodeId,
+    allow_definite: bool,
+  ) -> Result<NodeId, Failed> {
+    if self.state.current_token.kind == TokenKind::Colon {
+      return self.annotated_binding(start, binding, BindingFlags::NONE);
+    }
+    if allow_definite && self.at_definite_mark() {
+      return self.definite_binding(start, binding, true);
+    }
+    Ok(binding)
+  }
+
+  /// 类字段名之后的 `?`、`!` 与类型注解。`start` 是字段名的起点，计算属性名从 `[` 算起。
+  #[inline]
+  pub(super) fn annotated_field_name(
+    &mut self,
+    start: u32,
+    key: NodeId,
+    is_static: bool,
+  ) -> Result<NodeId, Failed> {
+    if !matches!(
+      self.state.current_token.kind,
+      TokenKind::Question | TokenKind::Bang | TokenKind::Colon
+    ) {
+      return Ok(key);
+    }
+    // 类成员中的类型不在模块顶层，见 `Context::await_reserved_in_type`。
+    let context = self.state.context.without(Context::AWAIT);
+    self.with_context(context, |parser| {
+      if parser.at_definite_mark() {
+        return parser.definite_binding(start, key, !is_static);
+      }
+      let flags = parser.optional_mark()?;
+      parser.annotated_binding(start, key, flags)
+    })
+  }
+
+  /// 可选的 `?`，有时消费它。
+  fn optional_mark(&mut self) -> Result<BindingFlags, Failed> {
+    if self.state.current_token.kind != TokenKind::Question {
+      return Ok(BindingFlags::NONE);
+    }
+    self.advance()?;
+    Ok(BindingFlags::OPTIONAL)
+  }
+
+  /// catch 参数的类型注解。只拒绝从语法上就能确定不是 `any`、`unknown` 的类型，见
+  /// [`ParseErrorKind::CatchTypeAnnotation`]。
+  pub(super) fn annotated_catch_parameter(
+    &mut self,
+    start: u32,
+    binding: NodeId,
+  ) -> Result<NodeId, Failed> {
+    use crate::ast::KeywordTypeKind::{Any, Unknown};
+    let param = self.annotated_binding(start, binding, BindingFlags::NONE)?;
+    if let NodeData::AnnotatedBinding { ty: Some(ty), .. } = self.ast.data(param) {
+      let invalid = match self.ast.data(ty) {
+        NodeData::KeywordType { kind } => !matches!(kind, Any | Unknown),
+        NodeData::LiteralType { .. }
+        | NodeData::ArrayType { .. }
+        | NodeData::TupleType { .. }
+        | NodeData::ThisType => true,
+        _ => false,
+      };
+      if invalid {
+        return Err(self.error_at(ty, ParseErrorKind::CatchTypeAnnotation));
+      }
+    }
+    Ok(param)
+  }
+
+  /// 剩余参数 `...a`，TypeScript 中可以带类型注解。当前 token 是 `...`，两种语言都调用。
+  ///
+  /// 剩余参数不能可选（TS1047），也不能有默认值。
+  pub(super) fn rest_parameter(&mut self) -> Result<NodeId, Failed> {
+    let start = self.expect(TokenKind::DotDotDot)?.start;
+    let argument_start = self.state.current_token.span.start;
+    let mut argument = self.binding_target()?;
+    if self.is_ts() {
+      if self.state.current_token.kind == TokenKind::Question {
+        return Err(self.error(ParseErrorKind::OptionalRestElement));
+      }
+      argument = self.annotated_binding(argument_start, argument, BindingFlags::NONE)?;
+    }
+    if self.state.current_token.kind == TokenKind::Equal {
+      return Err(self.error(ParseErrorKind::RestElementInitializer));
+    }
+    Ok(self.finish(start, NodeData::RestElement { argument }))
+  }
+
+  /// 剩余参数之外的一个 TypeScript 参数（parser.go `parseParameterEx`）。
+  ///
+  /// `this` 参数可以有类型注解，不能可选或带默认值；它是否是首个参数、能否用于 constructor 由
+  /// checker.go `checkParameter` 以普通诊断报告，接受。
+  pub(super) fn typescript_parameter(&mut self) -> Result<NodeId, Failed> {
+    let start = self.state.current_token.span.start;
+    match self.state.current_token.kind {
+      TokenKind::This => {
+        let span = self.expect(TokenKind::This)?;
+        let this = self.ast.add_node(NodeData::ThisExpression, span);
+        return self.annotated_binding(start, this, BindingFlags::NONE);
+      }
+      // 参数装饰器：tsc 只在 `experimentalDecorators` 下接受（utilities.go 的 `NodeCanBeDecorated`），
+      // 没有对应的选项，合法与否未知；提案没有这种形式。
+      TokenKind::At => return Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::At))),
+      TokenKind::Ident if self.at_parameter_modifier() => {
+        return Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::Ident)));
+      }
+      _ => {}
+    }
+    let binding = self.binding_target()?;
+    self.annotated_parameter(start, binding)
+  }
+
+  /// 参数的绑定目标 `binding` 之后的 `?`、类型注解与默认值。
+  #[inline]
+  pub(super) fn annotated_parameter(
+    &mut self,
+    start: u32,
+    mut binding: NodeId,
+  ) -> Result<NodeId, Failed> {
+    if matches!(
+      self.state.current_token.kind,
+      TokenKind::Question | TokenKind::Colon
+    ) {
+      let flags = self.optional_mark()?;
+      binding = self.annotated_binding(start, binding, flags)?;
+      if flags.is_optional() && self.state.current_token.kind == TokenKind::Equal {
+        return Err(self.error_at(binding, ParseErrorKind::OptionalParameterInitializer));
+      }
+    }
+    self.binding_initializer(start, binding)
+  }
+
+  /// 参数列表 `scratch.list[top..]` 中，可选参数之后不能有必选参数（grammarchecks.go
+  /// `checkGrammarParameterList` 的 TS1016）。带默认值的参数与剩余参数不算必选。
+  pub(super) fn check_optional_parameters(&self, top: usize) -> Result<(), Failed> {
+    if self.scratch.list.len() < top + 2 {
+      return Ok(());
+    }
+    let mut seen_optional = false;
+    for &parameter in &self.scratch.list[top..] {
+      match self.ast.data(parameter) {
+        NodeData::AnnotatedBinding { flags, .. } if flags.is_optional() => seen_optional = true,
+        NodeData::AssignmentPattern { .. } | NodeData::RestElement { .. } => {}
+        _ if seen_optional => {
+          return Err(self.error_at(parameter, ParseErrorKind::RequiredElementAfterOptional));
+        }
+        _ => {}
+      }
+    }
+    Ok(())
+  }
+
+  /// 参数列表之后可选的返回类型 `: T`（parser.go `parseReturnType`）；`:` 之前可以换行。
+  pub(super) fn return_type(&mut self) -> Result<Option<NodeId>, Failed> {
+    let Some(ty) = self.type_annotation()? else {
+      return Ok(None);
+    };
+    // 类型谓词 `x is T` 只能以单个名称开头（`parseTypeOrTypePredicate`）。
+    let name = match self.ast.data(ty) {
+      NodeData::KeywordType { .. } => true,
+      NodeData::TypeReference {
+        name,
+        type_arguments,
+      } => type_arguments.len == 0 && matches!(self.ast.data(name), NodeData::Identifier { .. }),
+      _ => false,
+    };
+    if name && self.at_type_predicate() {
+      return Err(self.unsupported(UnsupportedSyntax::Type));
+    }
+    Ok(Some(ty))
+  }
+
+  /// 把参数列表 `scratch.list[top..]` 连同返回类型写入 extras，截断回 `top`。返回参数列表与签名位，
+  /// 布局见 `Ast::function_signature`。
+  pub(super) fn flush_parameters(
+    &mut self,
+    top: usize,
+    return_type: Option<NodeId>,
+  ) -> (NodeRange, FunctionFlags) {
+    let signature = FunctionSignature {
+      type_parameters: None,
+      return_type,
+    };
+    let list = self
+      .ast
+      .add_function_parameters(signature, &self.scratch.list[top..]);
+    self.scratch.list.truncate(top);
+    list
+  }
+}

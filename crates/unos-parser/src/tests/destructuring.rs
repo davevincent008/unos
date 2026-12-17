@@ -691,17 +691,14 @@ fn arrow_parameter_pattern_errors() {
 }
 
 #[test]
-fn typescript_annotated_pattern_parameters_are_pending() {
-  // 类型注解尚未支持：参数、剩余参数和箭头的返回类型。
+fn typescript_annotated_arrow_pattern_parameters_are_pending() {
+  // 箭头函数的参数与返回类型注解尚未支持。
   let typescript = options(Language::TypeScript);
   for (source, needle) in [
-    ("function f({ a }: T) {}", ":"),
-    ("function f(...a: T) {}", ":"),
     ("var f = ({ a }: T) => a;", ":"),
     ("var f = ([a]: T) => a;", ":"),
     ("var f = (...a: T) => a;", ":"),
     ("var f = ({ a }): T => a;", ":"),
-    ("var { a }: T = b;", ":"),
   ] {
     let error = parse_error(source, typescript);
     assert_eq!(

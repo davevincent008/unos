@@ -539,11 +539,6 @@ fn typescript_optional_parameters_are_pending() {
   }
   for (source, needle, syntax) in [
     (
-      "function f(a?) {}",
-      "?",
-      UnsupportedSyntax::Parameter(TokenKind::Question),
-    ),
-    (
       "interface I { a?: string }",
       "?",
       UnsupportedSyntax::TypeMember(TokenKind::Question),

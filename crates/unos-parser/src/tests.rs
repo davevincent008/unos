@@ -1,3 +1,4 @@
+mod annotations;
 mod arena;
 mod asi;
 mod assignments;
