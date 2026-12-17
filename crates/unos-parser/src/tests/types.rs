@@ -360,3 +360,37 @@ fn nested_types_count_toward_the_nesting_depth() {
   let source = format!("{PREFIX}A{} }}", "[]".repeat(limit * 4));
   assert!(parse_type(&source, &Bump::new()).is_ok());
 }
+
+#[test]
+fn operator_types_start_at_their_first_operand() {
+  // `ts_type` 先解析开头的基本类型，再交给联合、交叉与后缀各层；各节点仍从首项或前导运算符开始。
+  for (ty, expected) in [
+    (
+      "string[][] | A",
+      &["string[][] | A", "string[][]", "string[]"][..],
+    ),
+    ("(A)[] & B | C", &["(A)[] & B | C", "(A)[] & B", "(A)[]"]),
+    ("A | B & C[]", &["A | B & C[]", "B & C[]", "C[]"]),
+    ("| A & B", &["| A & B", "A & B"]),
+    ("& A[] | B", &["& A[] | B", "& A[]", "A[]"]),
+    ("string.x[]", &["string.x[]"]),
+  ] {
+    let source = format!("let x: {ty};");
+    let arena = Bump::new();
+    let ast = parse_type(&source, &arena).unwrap_or_else(|e| panic!("{source:?}: {e}"));
+    let mut spans: Vec<_> = (0..ast.root().index() + 1)
+      .map(NodeId::new)
+      .filter(|&id| {
+        matches!(
+          ast.data(id),
+          NodeData::UnionType { .. }
+            | NodeData::IntersectionType { .. }
+            | NodeData::ArrayType { .. }
+        )
+      })
+      .map(|id| ast.source_text(ast.span(id)))
+      .collect();
+    spans.sort_by_key(|text| std::cmp::Reverse(text.len()));
+    assert_eq!(spans, expected, "{source:?}");
+  }
+}

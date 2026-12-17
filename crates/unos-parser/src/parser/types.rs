@@ -49,9 +49,33 @@ fn keyword_type(name: &str) -> Option<KeywordTypeKind> {
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 解析一个类型（parser.go `parseType`）。每层计一层嵌套深度，数组后缀与联合的各项不另计。
+  ///
+  /// 多数类型只是一个关键字或名称：先解析开头的基本类型，后面没有 `[`、`&`、`|` 时直接返回，有则
+  /// 交给 [`Self::union_type`] 接着解析，不经过联合、交叉与后缀各层。
   pub(super) fn ts_type(&mut self) -> Result<NodeId, Failed> {
     self.with_nesting_depth(|parser| {
-      let ty = parser.union_type()?;
+      let token = parser.state.current_token;
+      let first = match token.kind {
+        TokenKind::Pipe | TokenKind::Ampersand => None,
+        // 关键字类型最常见，在这里判断就不必进入 `primary_type` 的大栈帧。它们与 `named_type` 中的
+        // 类型运算符没有重名，先后判断结果相同。
+        TokenKind::Ident => match keyword_type(parser.ast.source_text(token.span)) {
+          Some(kind) => Some(parser.keyword(token, kind)?),
+          None => Some(parser.primary_type()?),
+        },
+        _ => Some(parser.primary_type()?),
+      };
+      let ty = match (first, parser.state.current_token.kind) {
+        (Some(ty), kind)
+          if !matches!(
+            kind,
+            TokenKind::LBracket | TokenKind::Ampersand | TokenKind::Pipe
+          ) =>
+        {
+          ty
+        }
+        _ => parser.union_type(first)?,
+      };
       let token = parser.state.current_token;
       if token.kind == TokenKind::Extends && !token.line_break_before {
         return Err(parser.unsupported(UnsupportedSyntax::ConditionalType));
@@ -60,15 +84,23 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     })
   }
 
-  fn union_type(&mut self) -> Result<NodeId, Failed> {
-    self.type_operands(TokenKind::Pipe, Self::intersection_type, |types| {
+  /// `first` 是已经解析的开头的基本类型，下同。
+  fn union_type(&mut self, first: Option<NodeId>) -> Result<NodeId, Failed> {
+    self.type_operands(TokenKind::Pipe, first, Self::intersection_type, |types| {
       NodeData::UnionType { types }
     })
   }
 
-  fn intersection_type(&mut self) -> Result<NodeId, Failed> {
-    self.type_operands(TokenKind::Ampersand, Self::postfix_type, |types| {
+  fn intersection_type(&mut self, first: Option<NodeId>) -> Result<NodeId, Failed> {
+    self.type_operands(TokenKind::Ampersand, first, Self::postfix_type, |types| {
       NodeData::IntersectionType { types }
+    })
+  }
+
+  /// 类型的起点：已解析的 `first` 的起点，否则是当前 token。
+  fn type_start(&self, first: Option<NodeId>) -> u32 {
+    first.map_or(self.state.current_token.span.start, |first| {
+      self.ast.span(first).start
     })
   }
 
@@ -78,15 +110,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   fn type_operands(
     &mut self,
     operator: TokenKind,
-    operand: impl Fn(&mut Self) -> Result<NodeId, Failed>,
+    first: Option<NodeId>,
+    operand: impl Fn(&mut Self, Option<NodeId>) -> Result<NodeId, Failed>,
     node: impl FnOnce(NodeRange) -> NodeData,
   ) -> Result<NodeId, Failed> {
-    let start = self.state.current_token.span.start;
-    let leading = self.state.current_token.kind == operator;
+    let start = self.type_start(first);
+    let leading = first.is_none() && self.state.current_token.kind == operator;
     if leading {
       self.advance()?;
     }
-    let first = operand(self)?;
+    let first = operand(self, first)?;
     if !leading && self.state.current_token.kind != operator {
       return Ok(first);
     }
@@ -94,7 +127,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.scratch.list.push(first);
     while self.state.current_token.kind == operator {
       self.advance()?;
-      let next = operand(self)?;
+      let next = operand(self, None)?;
       self.scratch.list.push(next);
     }
     let types = self.flush_list(top);
@@ -105,9 +138,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// JSDoc 后缀 `T?`、`T!` 在 `.ts` 中总是语法类错误（checker.go `checkJSDocTypeIsInJsFile`），这里
   /// 停在 `?`、`!`，由调用方报多余的 token；元组的可选元素 `T?` 由 [`Self::tuple_element`] 处理。
-  fn postfix_type(&mut self) -> Result<NodeId, Failed> {
-    let start = self.state.current_token.span.start;
-    let mut ty = self.primary_type()?;
+  fn postfix_type(&mut self, first: Option<NodeId>) -> Result<NodeId, Failed> {
+    let start = self.type_start(first);
+    let mut ty = match first {
+      Some(first) => first,
+      None => self.primary_type()?,
+    };
     while self.state.current_token.kind == TokenKind::LBracket
       && !self.state.current_token.line_break_before
     {
@@ -199,9 +235,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Err(self.unsupported(UnsupportedSyntax::Type));
     }
     // 含转义的原文带有 `\`，不会与关键字相同。
-    let Some(kind) = keyword_type(self.ast.source_text(token.span)) else {
-      return self.type_reference();
-    };
+    match keyword_type(self.ast.source_text(token.span)) {
+      Some(kind) => self.keyword(token, kind),
+      None => self.type_reference(),
+    }
+  }
+
+  /// 以关键字类型的拼写 `token` 开头的类型。
+  #[inline]
+  fn keyword(&mut self, token: Token, kind: KeywordTypeKind) -> Result<NodeId, Failed> {
     self.advance()?;
     if self.state.current_token.kind != TokenKind::Dot {
       return Ok(
