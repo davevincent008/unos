@@ -482,11 +482,19 @@ wire_enum! {
 }
 
 wire_enum! {
-  /// A primitive keyword in a TypeScript type annotation.
+  /// TypeScript 的关键字类型（tsc parser.go `parseKeywordTypeNode`）。`null` 是 LiteralType。
   pub enum KeywordTypeKind {
     String = 1 => "string",
     Number = 2 => "number",
     Boolean = 3 => "boolean",
+    Any = 4 => "any",
+    Unknown = 5 => "unknown",
+    BigInt = 6 => "bigint",
+    Symbol = 7 => "symbol",
+    Undefined = 8 => "undefined",
+    Never = 9 => "never",
+    Object = 10 => "object",
+    Void = 11 => "void",
   }
 }
 

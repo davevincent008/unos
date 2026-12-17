@@ -705,6 +705,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           (id, role) = (key, Role::READ);
           continue;
         }
+        // 类型只含类型名称，不是值引用；目前的模型只记录声明的类型名（`Role::Type`），不访问类型内部。
         StringLiteral { .. }
         | TemplateElement { .. }
         | RegExpLiteral { .. }
@@ -721,6 +722,18 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         | ImportAttribute { .. }
         | ExportSpecifier { .. }
         | KeywordType { .. }
+        | TypeReference { .. }
+        | QualifiedName { .. }
+        | ThisType
+        | LiteralType { .. }
+        | ArrayType { .. }
+        | TupleType { .. }
+        | NamedTupleMember { .. }
+        | OptionalType { .. }
+        | RestType { .. }
+        | UnionType { .. }
+        | IntersectionType { .. }
+        | ParenthesizedType { .. }
         | PropertySignature { .. }
         | Elision
         | EmptyStatement

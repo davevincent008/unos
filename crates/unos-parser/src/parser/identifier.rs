@@ -146,7 +146,6 @@ reserved_words! {
     b"as" => As,
     b"asserts" => Asserts,
     b"async" => Async,
-    b"boolean" => Boolean,
     b"eval" => Eval,
     b"get" => Get,
     b"implements" => Implements,
@@ -154,7 +153,6 @@ reserved_words! {
     b"interface" => Interface,
     b"keyof" => Keyof,
     b"let" => Let,
-    b"number" => Number,
     b"of" => Of,
     b"override" => Override,
     b"package" => Package,
@@ -165,7 +163,6 @@ reserved_words! {
     b"satisfies" => Satisfies,
     b"set" => Set,
     b"static" => Static,
-    b"string" => String,
     b"unique" => Unique,
     b"using" => Using,
   }
@@ -356,6 +353,10 @@ pub(super) enum NameRole {
   Binding,
   /// 声明只引入类型的名称，例如接口名。允许使用 `eval` 或 `arguments`。
   TypeBinding,
+  /// 类型引用的名称。保留字也可以（tsc parser.go `parseEntityNameOfTypeReference` 的
+  /// `allowReservedWords`），只有严格模式的保留词与上下文中的 `await`、`yield` 由 binder.go
+  /// `checkContextualIdentifier` 拒绝。
+  TypeReference,
   /// 引用一个变量(需要检查保留字)
   Reference,
 }
@@ -374,7 +375,7 @@ pub(super) fn validate_name(
   let reserved = match name {
     "await" => context.await_reserved(),
     "yield" => strict || context.contains(Context::YIELD),
-    _ => keyword_kind(name.as_bytes()).is_some(),
+    _ => role != NameRole::TypeReference && keyword_kind(name.as_bytes()).is_some(),
   };
 
   if reserved {

@@ -123,6 +123,15 @@ pub enum ParseErrorKind {
   ExpectedPropertyName,
   /// 当前位置缺少类型。
   ExpectedType,
+  /// TypeScript：元组的命名元素同时带 `...` 与 `?`（tsc checker.go `checkNamedTupleMember` 的 TS5085）；
+  /// 位置是 `?`。
+  OptionalRestElement,
+  /// TypeScript：必选的元组元素在可选元素之后（tsc checker.go `checkTupleType` 的 TS1257）；位置是
+  /// 该元素。
+  RequiredElementAfterOptional,
+  /// TypeScript：元组的剩余元素 `...T[]` 之后还有剩余元素或可选元素（同一函数的 TS1265、TS1266）；
+  /// 位置是后一个元素。`...T` 中的 `T` 不是数组类型时取决于类型信息，不报告。
+  TupleElementAfterRest,
   /// 接口属性后缺少分隔符。
   ExpectedMemberSeparator,
   /// 函数体在源码末尾仍未闭合。
@@ -564,6 +573,13 @@ impl fmt::Display for ParseErrorKind {
       Self::ExpectedExpression => f.write_str("expected expression"),
       Self::ExpectedPropertyName => f.write_str("expected a property name after `.`"),
       Self::ExpectedType => f.write_str("expected a type"),
+      Self::OptionalRestElement => f.write_str("a rest element cannot be optional"),
+      Self::RequiredElementAfterOptional => {
+        f.write_str("a required element cannot follow an optional element")
+      }
+      Self::TupleElementAfterRest => {
+        f.write_str("a rest or optional tuple element cannot follow a rest element")
+      }
       Self::ExpectedMemberSeparator => {
         f.write_str("expected a semicolon, comma, line break, or closing brace after property")
       }

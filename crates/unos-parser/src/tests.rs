@@ -49,6 +49,7 @@ mod super_expression;
 mod switch;
 mod templates;
 mod try_statement;
+mod types;
 mod typescript;
 mod unary;
 mod using_declarations;

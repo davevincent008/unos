@@ -262,7 +262,6 @@ fn reports_member_errors_at_the_offending_token_or_eof() {
   for (prefix, suffix, kind) in [
     ("interface 人 { 名: ", "}", ExpectedType),
     ("interface I { a: ", "-}", ExpectedType),
-    ("interface I { a: ", "var }", ExpectedType),
     (
       "interface I { a: number ",
       "b: string }",
@@ -449,7 +448,7 @@ fn pending_typescript_forms() {
   use TokenKind::{Comma, Ident, LParen, Less, Number, RBrace, Semi, This};
   use UnsupportedSyntax::{
     ConditionalType, ExpressionStart, FunctionOverload, InterfaceHeritage, Parameter, Statement,
-    TopLevelStatement, Type, TypeAnnotation, TypeAssertion, TypeMember, TypeParameters,
+    TopLevelStatement, TypeAnnotation, TypeAssertion, TypeMember, TypeParameters,
   };
   for (source, offset, syntax) in [
     // Interfaces inside function bodies and blocks.
@@ -479,6 +478,14 @@ fn pending_typescript_forms() {
     ("interface I { readonly a: string }", 23, TypeMember(Ident)),
     ("interface I { a(): void }", 15, TypeMember(LParen)),
     ("interface I { (): void }", 14, TypeMember(LParen)),
+    // Generic method and call signatures, and modifiers before computed names.
+    ("interface I { a<T>(): void }", 15, TypeMember(Less)),
+    ("interface I { <T>(x: T): T }", 14, TypeMember(Less)),
+    (
+      "interface I { readonly [k: string]: string }",
+      23,
+      TypeMember(TokenKind::LBracket),
+    ),
     (
       "interface I { 'a': string }",
       14,
@@ -496,27 +503,6 @@ fn pending_typescript_forms() {
       24,
       TypeMember(TokenKind::LBracket),
     ),
-    // parser.go (parsePostfixTypeOrHigher): a same-line `[` continues the type. parseNonArrayType:
-    // a keyword followed by `.` is a qualified type reference.
-    ("interface I { a: string[] }", 23, Type),
-    ("interface I { a: string.x }", 23, Type),
-    ("interface I { a: string\n.x }", 24, Type),
-    ("interface I { a: [string] }", 17, Type),
-    ("interface I { a: Foo }", 17, Type),
-    ("interface I { a: 'x' }", 17, Type),
-    ("interface I { a: -1 }", 17, Type),
-    // parser.go (parseUnionOrIntersectionType): leading operators are allowed, and a line break
-    // before `|` or `&` does not end the member.
-    ("interface I { a: string | number }", 24, Type),
-    ("interface I { a: string & number }", 24, Type),
-    ("interface I { a: string\n| number }", 24, Type),
-    ("interface I { a: string\n& number }", 24, Type),
-    ("interface I { a: | string }", 17, Type),
-    ("interface I { a: & string }", 17, Type),
-    // parser.go (parseNonArrayType) rescans `??` as a JSDoc prefix `?`.
-    ("interface I { a: ??string }", 17, Type),
-    // `await` is an identifier outside await contexts (parser.go isIdentifier), so it starts a type reference.
-    ("interface I { a: await }", 17, Type),
     // parser.go (parseType): a same-line `extends` starts a conditional type.
     (
       "interface I { a: string extends number ? 1 : 2 }",
@@ -527,9 +513,6 @@ fn pending_typescript_forms() {
     // parser.go (parseInterfaceDeclaration, parseFunctionDeclaration): type parameter lists.
     ("interface I<T> {}", 11, TypeParameters),
     ("function f<T>() {}", 10, TypeParameters),
-    // parser.go (parseTypeReference, isStartOfType): type arguments and generic function types.
-    ("interface I { a: Array<string> }", 17, Type),
-    ("interface I { a: <T>() => T }", 17, Type),
     // parser.go (parseSimpleUnaryExpression, isParenthesizedArrowFunctionExpressionWorker):
     // angle-bracket assertions and generic arrow functions.
     ("var a = <T>b;", 8, ExpressionStart(Less)),
@@ -705,26 +688,6 @@ fn typescript_only_forms_are_syntax_errors_in_javascript() {
     assert_eq!(
       (error.offset as usize, error.kind),
       (offset, ParseErrorKind::UnexpectedToken { expected, found }),
-      "{source:?}"
-    );
-  }
-}
-
-#[test]
-fn records_type_starts_that_typescript_rejects_later() {
-  // TypeScript main: tsc/internal/parser/parser.go (isStartOfType, isIdentifier) accepts both as
-  // the start of a type. The inputs are still invalid: checker.go (checkJSDocTypeIsInJsFile)
-  // reports TS8020 for a JSDoc `*` type in a .ts file, and binder.go (checkContextualIdentifier)
-  // rejects `yield` as a strict-mode reserved word. The current diagnostic only records that the
-  // type is not supported yet; it does not verify those rules.
-  let arena = Bump::new();
-  for source in ["interface I { a: * }", "interface I { a: yield }"] {
-    assert_eq!(
-      parse_ts(source, &arena).unwrap_err(),
-      ParseError {
-        offset: 17,
-        kind: ParseErrorKind::Unsupported(UnsupportedSyntax::Type)
-      },
       "{source:?}"
     );
   }

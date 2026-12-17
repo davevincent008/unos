@@ -61,7 +61,7 @@ cargo run --locked -p unos
 node js/read.mjs
 ```
 
-运行 `cargo run --locked -p unos --example ts_interface` 可查看 `interface Person { name: string }` 的 AST。TypeScript 模式可解析空接口，以及属性类型为 `string`、`number` 或 `boolean` 的接口。成员用分号、逗号或换行分隔。与 TypeScript 一致，`interface` 只有在同一行紧跟标识符时才开始声明。其他合法类型报告 `Unsupported(UnsupportedSyntax::Type)`，缺少类型时报告 `ExpectedType`。
+运行 `cargo run --locked -p unos --example ts_interface` 可查看 `interface Person { name: string }` 的 AST。TypeScript 模式可解析空接口，以及带类型注解的属性。成员用分号、逗号或换行分隔。与 TypeScript 一致，`interface` 只有在同一行紧跟标识符时才开始声明。尚未支持的合法类型报告 `Unsupported(UnsupportedSyntax::Type)`，缺少类型时报告 `ExpectedType`。
 
 `crates/unos/src/main.rs` 中的示例解析一小段源码，打印 Rust AST，并写入 `out/ast.bin` 和 `out/source.js`。`node js/read.mjs` 读取这两个文件，打印相同的树结构。
 
@@ -93,7 +93,8 @@ GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发�
 | 范围       | 已支持的子集                                                                                            |
 |------------|---------------------------------------------------------------------------------------------------------|
 | Program    | 空程序、顶层语句和具名 `function` 声明                                                                  |
-| TypeScript 接口 | 顶层具名接口，属性以标识符命名，类型注解为 `string`、`number` 或 `boolean`。可选属性、`readonly` 属性、无类型注解的属性、字符串属性名、方法签名、其他类型、泛型、`extends` 和函数体内的接口待支持。 |
+| TypeScript 接口 | 顶层具名接口，属性以标识符命名，必须带类型注解。可选属性、`readonly` 属性、无类型注解的属性、字符串属性名、方法签名、泛型、`extends` 和函数体内的接口待支持。 |
+| TypeScript 类型 | 关键字类型（`any`、`unknown`、`string`、`number`、`bigint`、`symbol`、`boolean`、`undefined`、`never`、`object`、`void`）、`this`、字面量（含 `null`、`-1`、`-1n` 和无替换的模板字面量）、带类型实参的类型引用和限定名（`A.B<C>`）、数组、元组（命名、可选和剩余元素，顺序错误报告 `RequiredElementAfterOptional`、`TupleElementAfterRest`）、联合、交叉（可带前导运算符）和括号。函数、对象、条件、映射类型，类型运算符，索引访问和类型谓词待支持。 |
 | 函数       | 标识符参数、带默认值的参数（`a = 1`）、解构参数、尾逗号和最后的 rest 参数（`...rest`）；函数体内的语句和 `return` 语句。函数表达式（`function () {}`、`async function f() {}`）与箭头函数（`a => a`、`(a, b) => { … }`、`async x => x`、`async (a) => a`）按 ES2026 的 cover grammar 解析：箭头参数先按括号表达式或 `async (…)` 调用读入，遇到 `=>` 后再改作参数。箭头参数同样可以带默认值、使用模式或以 rest 结尾；cover 按 ArrowFormalParameters 检查，所以 `(a + b) => c` 报告 `InvalidArrowParameter`。JavaScript 中箭头函数、方法和参数列表不简单的函数的参数总是不能重名（`DuplicateParameter`），参数列表不简单的函数体内不能有 `"use strict"` 指令（`UseStrictWithNonSimpleParameters`，tsc 的 TS1347）。箭头参数与 `=>` 之间不能换行（`LineTerminatorBeforeArrow`，tsc 的 TS1200）。函数声明（含 `async function`、`function*`、`async function*`）可以出现在任何语句列表中：顶层、函数体、块、`case` 子句和 `static {}` 块。名称按外层上下文校验，async 函数的参数和函数体在 await 上下文中解析。async 函数与 async 方法的参数，以及 await 上下文中箭头函数的参数，不能含 `await` 表达式；`async (…) =>` 的头部按 await 上下文重新解析，其中任何 `await`（包括嵌套箭头参数中作名称的 `await`）同样报告 `AwaitInParameters`。generator（`function* g() {}`、`async function* g() {}` 及对应的表达式）的参数和函数体在 yield 上下文中解析，其中 `yield`、`yield expression`、`yield* expression` 是赋值表达式：操作数必须在同一行开始，没有操作数时 `yield` 单独成立（`yield)`、`yield;`）。generator 表达式的名称按 yield 上下文校验，声明的名称按外层上下文校验。generator 的参数，以及 generator 内箭头函数的参数，不能含 `yield` 表达式（`YieldInParameters`，tsc 的 TS2523）。TypeScript 的参数和返回类型注解待支持。 |
 | 语句       | `var`、`let`、`const` 支持一个或多个逗号分隔的标识符或绑定模式，各项的初始值可省略，`const` 除外（`MissingConstInitializer`），`for` 头部之外的模式也除外（`MissingDestructuringInitializer`，tsc 的 TS1182）；`let`、`const` 不能绑定名称 `let`（`LetInLexicalBinding`）。JavaScript 模式下，`let`、`const`、块或 `case` 子句中的函数声明，以及 Module 顶层函数声明的名称不能在同一作用域再次声明，包括从内层块提升上来的 `var` 和函数参数（`Redeclaration`）；Script 顶层、函数体和 `static {}` 块中的函数声明按 `var` 处理。非严格代码中，块内只由普通函数声明绑定的同名声明不报错（Annex B.3.2.4）；TypeScript 模式接受这些输入，因为 tsc 由 binder 的符号表报告它们，不属于语法错误。表达式语句、空语句 `;` 和块语句 `{ … }`，块可以嵌套；`if`/`else`、`while`、`do`–`while`；带 `case`、`default` 子句的 `switch`，全部子句共用一个块作用域，第二个 `default` 报告 `DuplicateDefaultClause`（tsc 的 TS1113）；`try` 后接 `catch`、`finally` 或二者，`catch` 的绑定为标识符、绑定模式或省略（`catch {}`），两者都缺时报告 `MissingCatchOrFinally`（tsc 的 TS1472），catch 块直接声明的 `let`、`const` 与参数同名时两种模式都报告 `Redeclaration`（tsc 的 TS2492），catch 块中（含内层块与 `for` 头部）的 `var` 可以与标识符形式的参数同名（Annex B.3.4，不限严格性）；非严格 JavaScript Script 中的 `with (object) statement`，严格代码（JavaScript Module 和全部 TypeScript）报告 `WithInStrictMode`（tsc 的 TS1101）；各部分均可省略的 `for (init; test; update)`，以及 `for (left in right)`、`for (left of right)`：头部的 `let`、`const` 有自己的块作用域，for-in 与 for-of 的头部只能声明一个 `var`、`let` 或 `const` 绑定（`ForInOfMultipleDeclarations`，tsc 的 TS1091、TS1188），且不能带初始化（`ForInOfInitializer`，tsc 的 TS1189、TS1190；非严格 JavaScript 中 for-in 头部的 `var 标识符 = 初始值` 按 Annex B.3.5 接受），for-of 的左侧不能以 `let` 开头（`ForOfLeftStartsWithLet`），也不能是 `async`（`ForOfLeftIsAsync`，tsc 的 TS1106）；JavaScript 中左侧的表达式必须是赋值目标，TypeScript 接受任意表达式，因为 tsc 的 TS2406 来自 checker；`throw expression;`；`debugger;`；循环或 `switch` 内不带标签的 `break;`，以及循环内不带标签的 `continue;`；标签语句 `label: statement`（可以成串，如 `a: b: while (x) …`）以及带标签的 `break label;`、`continue label;`。函数体支持 `return;` 和 `return expression;`。`if`、`while`、`do`、`for`、`with` 的子句必须是语句：两种模式下子句为 `const`、`class` 或 `let [` 都是语法错误，JavaScript 中的 `function`、`async function` 和 TypeScript 中的 `let` 声明（tsc 的 TS1156）同样如此；例外是非严格 JavaScript 中 `if` 子句里的普通函数声明（Annex B.3.3），它如同独占一个块，名称不与外层声明冲突。循环和 `switch` 之外不带标签的 `break`、循环之外不带标签的 `continue` 分别报告 `BreakOutsideIteration`、`ContinueOutsideIteration`，跨越函数边界时同样如此。同一函数内，标签不能与外层标签同名（`DuplicateLabel`，按解码后的名称比较）；`break label` 的标签必须标记外层语句（`UndefinedBreakTarget`），`continue label` 的标签必须直接或经过一串标签标记外层循环（`UndefinedContinueTarget`）。JavaScript 严格代码中、循环体、`with` 的体和 `if` 子句中的带标签函数声明是语法错误，带标签的 generator、async 函数、class 和词法声明总是语法错误；非严格代码语句列表中的带标签普通函数声明按 Annex B.3.1 接受，名称按所在列表声明，与直接出现的函数声明相同。TypeScript 模式按 binder 的 `checkStrictModeLabeledStatement`，对标记声明或 `var` 语句的标签报告 `LabelNotAllowedHere`（tsc 的 TS1344），JavaScript 接受这类 `var` 语句。语句末尾的分号可按自动分号插入省略。非严格 JavaScript Script 或函数体的序言指令中出现严格模式指令 `"use strict"` 时，其后的代码按严格模式解析；函数体中的指令还会按严格规则追溯校验之前解析的函数名和参数（严格模式保留字、`eval`/`arguments` 绑定、参数重名）。其他指令，以及严格代码中的指令，按普通表达式语句解析。`for await (left of right)` 可以出现在 async 函数体与 Module 顶层，只有 of 形式（`ForAwaitWithoutOf`），左侧可以是 `async`。`using`、`await using` 声明（提案 explicit-resource-management，JavaScript 须开启提案开关）可以出现在语句列表、`for` 与 for-of 头部，作用域规则同 `const`：只能绑定标识符（`UsingBindingPattern`，tsc 的 TS1492），除 for-of 头部外必须有初始值（`MissingUsingInitializer`，tsc 的 TS1155），不能直接出现在 `case`、`default` 子句（`UsingInCaseClause`，tsc 的 TS1547、TS1548）或 for-in 头部（`UsingInForIn`，tsc 的 TS1493、TS1494）；JavaScript Script 的顶层不能有 `using`（`UsingAtScriptTopLevel`），tsc 没有相应诊断，TypeScript 接受；`await using` 只在 async 函数体与 Module 顶层。TypeScript 的 `const enum`、TypeScript Script 顶层的 `for await` 与 `await using`、带类型注解的 catch 参数，以及 TypeScript 语句位置的函数声明待支持。 |
 | 基本表达式 | 标识符、字符串、数字、`null`、`true`、`false`、`this`、括号表达式、数组和对象字面量，以及 class 表达式 |
@@ -197,7 +198,7 @@ extras_count 个 u32 子节点 ID
 | 12 | `UnaryExpression` | `[argument_id, operator]`；`1 = +`、`2 = -`、`3 = !`、`4 = ~`、`5 = typeof`、`6 = void`、`7 = delete` |
 | 13 | `InterfaceDeclaration` | `[name_id, members_start, members_count]` |
 | 14 | `PropertySignature` | `[name_id, type_id]` |
-| 15 | `KeywordType` | `[kind]`，其中 `1 = string`、`2 = number`、`3 = boolean` |
+| 15 | `KeywordType` | `[kind]`，其中 `1 = string`、`2 = number`、`3 = boolean`、`4 = any`、`5 = unknown`、`6 = bigint`、`7 = symbol`、`8 = undefined`、`9 = never`、`10 = object`、`11 = void` |
 | 16 | `UpdateExpression` | `[argument_id, operator]`，其中 `1 = 前置 ++`、`2 = 后置 ++`、`3 = 前置 --`、`4 = 后置 --` |
 | 17 | `VariableDeclarator` | `[binding_id, initializer_id]`，其中 `0xFFFFFFFF` 表示省略初始值；`binding_id` 是 `Identifier`、`ArrayPattern` 或 `ObjectPattern` |
 | 18 | `StaticMemberExpression` | `[object_id, property_id, optional]`，属性是 `Identifier` 或 `PrivateIdentifier`；这一环以 `?.` 开头时 `optional` 为 1 |
@@ -269,6 +270,18 @@ extras_count 个 u32 子节点 ID
 | 84 | `NonNullExpression` | `[expression_id]`，TypeScript 的 `expression!`；在可选链中时位于 `ChainExpression` 之内 |
 | 85 | `DecoratorList` | `[decorators_start, decorators_count]`；一个 class 或类元素的 `Decorator` 节点，按源码顺序排列，不为空 |
 | 86 | `Decorator` | `[expression_id]`；范围包括 `@` |
+| 87 | `TypeReference` | `[name_id, type_arguments_start, type_arguments_count]`；`name_id` 是 `Identifier` 或 `QualifiedName` |
+| 88 | `QualifiedName` | `[left_id, right_id]`，类型中的限定名 |
+| 89 | `ThisType` | `[]`，`this` 类型 |
+| 90 | `LiteralType` | `[literal_id]`；字面量节点，或操作数是数字、BigInt 的 `UnaryExpression` `-` |
+| 91 | `ArrayType` | `[element_id]` |
+| 92 | `TupleType` | `[elements_start, elements_count]`；各项是类型、`NamedTupleMember`、`OptionalType` 或 `RestType` |
+| 93 | `NamedTupleMember` | `[name_id, type_id, optional, rest]`；`name?: T` 的 `optional` 为 1，`...name: T` 的 `rest` 为 1 |
+| 94 | `OptionalType` | `[type_id]`，元组的可选元素 `T?` |
+| 95 | `RestType` | `[type_id]`，元组的剩余元素 `...T` |
+| 96 | `UnionType` | `[types_start, types_count]`；有前导 `\|` 时可以只有一项 |
+| 97 | `IntersectionType` | `[types_start, types_count]`；有前导 `&` 时可以只有一项 |
+| 98 | `ParenthesizedType` | `[type_id]` |
 
 tag 编号和 payload 布局以 `crates/unos-parser/src/nodes.rs` 中的节点清单为唯一来源。测试会核对本表每行开头的 payload 字名与清单生成的一致，以及 `js/read.mjs` 中的布局表和编码表与清单一致；设置 `UNOS_BLESS=1` 运行测试可重新生成读取器的表。JavaScript 读取器按这些表通过 `DataView` 遍历记录，遇到未知节点 tag 或枚举编码会报错。
 

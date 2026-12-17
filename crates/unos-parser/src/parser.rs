@@ -17,6 +17,7 @@ pub(crate) mod scope;
 mod statement;
 mod string_literal;
 mod token_kind;
+mod types;
 mod typescript;
 
 use crate::DEFAULT_MAX_NESTING_DEPTH;

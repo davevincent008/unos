@@ -553,7 +553,6 @@ fn typescript_optional_parameters_are_pending() {
       "?",
       UnsupportedSyntax::TypeMember(TokenKind::Question),
     ),
-    ("interface I { a: ?string }", "?", UnsupportedSyntax::Type),
     // 参数类型和返回类型注解
     (
       "var f = (a, b: number) => a;",

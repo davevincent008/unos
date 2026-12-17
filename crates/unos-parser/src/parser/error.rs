@@ -37,7 +37,8 @@ pub enum UnsupportedSyntax {
   TypeAnnotation,
   /// TypeScript 的函数重载签名。
   FunctionOverload,
-  /// `string`、`number`、`boolean` 以外的类型。
+  /// 尚未支持的类型：函数与构造类型、对象与映射类型、`keyof` 等类型运算符、`typeof`、索引访问、
+  /// 带替换的模板字面量类型、`import()`、类型谓词，以及 JSDoc 类型。
   Type,
   /// 接口的 `extends` 子句。
   InterfaceHeritage,

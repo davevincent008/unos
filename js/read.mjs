@@ -86,6 +86,14 @@ const ENUMS = Object.freeze({
         1: "string",
         2: "number",
         3: "boolean",
+        4: "any",
+        5: "unknown",
+        6: "bigint",
+        7: "symbol",
+        8: "undefined",
+        9: "never",
+        10: "object",
+        11: "void",
     }),
     UpdateOp: Object.freeze({
         1: "prefix ++",
@@ -246,6 +254,18 @@ const LAYOUT = Object.freeze({
     84: ["NonNullExpression", ["expression", "node"]],
     85: ["DecoratorList", ["decorators", "list"]],
     86: ["Decorator", ["expression", "node"]],
+    87: ["TypeReference", ["name", "node"], ["type_arguments", "list"]],
+    88: ["QualifiedName", ["left", "node"], ["right", "node"]],
+    89: ["ThisType"],
+    90: ["LiteralType", ["literal", "node"]],
+    91: ["ArrayType", ["element", "node"]],
+    92: ["TupleType", ["elements", "list"]],
+    93: ["NamedTupleMember", ["name", "node"], ["ty", "node"], ["optional", "bool"], ["rest", "bool"]],
+    94: ["OptionalType", ["ty", "node"]],
+    95: ["RestType", ["ty", "node"]],
+    96: ["UnionType", ["types", "list"]],
+    97: ["IntersectionType", ["types", "list"]],
+    98: ["ParenthesizedType", ["ty", "node"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

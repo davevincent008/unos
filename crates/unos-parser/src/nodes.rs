@@ -496,6 +496,67 @@ macro_rules! for_each_node {
       Decorator = 86 {
         expression: NodeId,
       },
+      /// TypeScript 的类型引用 `name<type_arguments>`（TypeScript main
+      /// `tsc/internal/parser/parser.go` `parseTypeReference`）。`name` 是 Identifier 或
+      /// QualifiedName；保留字也能作名称（tsc 只报普通诊断 TS2304）。没有类型实参时列表为空，
+      /// `<>` 是语法错误（TS1099）。
+      TypeReference = 87 {
+        name: NodeId,
+        type_arguments: NodeRange,
+      },
+      /// 类型中的限定名 `left.right`（同上 `parseEntityName`）。`left` 是 Identifier 或
+      /// QualifiedName，`right` 是按 IdentifierName 解析的 Identifier。
+      QualifiedName = 88 {
+        left: NodeId,
+        right: NodeId,
+      },
+      /// `this` 类型（同上 `parseThisTypeNode`）。
+      ThisType = 89,
+      /// 字面量类型（同上 `parseLiteralTypeNode`）。`literal` 是 StringLiteral、NumberLiteral、
+      /// BigIntLiteral、BooleanLiteral、NullLiteral、没有替换的 TemplateLiteral，或操作数是数字、
+      /// BigInt 字面量的 UnaryExpression `-`。
+      LiteralType = 90 {
+        literal: NodeId,
+      },
+      /// 数组类型 `element[]`（同上 `parsePostfixTypeOrHigher`），`[` 之前不能换行。
+      ArrayType = 91 {
+        element: NodeId,
+      },
+      /// 元组类型 `[elements]`（同上 `parseTupleType`）。`elements` 是类型、OptionalType、RestType 或
+      /// NamedTupleMember。
+      TupleType = 92 {
+        elements: NodeRange,
+      },
+      /// 元组的命名元素 `name: T`、`name?: T` 或 `...name: T`（同上
+      /// `parseTupleElementNameOrTupleElementType`）。`name` 是按 IdentifierName 解析的
+      /// Identifier；`optional` 与 `rest` 不会同时为真（TS5085）。
+      NamedTupleMember = 93 {
+        name: NodeId,
+        ty: NodeId,
+        optional: bool,
+        rest: bool,
+      },
+      /// 元组的可选元素 `T?`（同上 `parseTupleElementType`）。
+      OptionalType = 94 {
+        ty: NodeId,
+      },
+      /// 元组的剩余元素 `...T`（同上 `parseTupleElementType`）。
+      RestType = 95 {
+        ty: NodeId,
+      },
+      /// 联合类型 `A | B`（同上 `parseUnionOrIntersectionType`）。有前导 `|` 时 Span 从它开始，
+      /// 可以只有一项。
+      UnionType = 96 {
+        types: NodeRange,
+      },
+      /// 交叉类型 `A & B`，前导 `&` 的处理同 UnionType。
+      IntersectionType = 97 {
+        types: NodeRange,
+      },
+      /// 括号类型 `(T)`（同上 `parseParenthesizedType`）。
+      ParenthesizedType = 98 {
+        ty: NodeId,
+      },
     }
   };
 }
