@@ -36,17 +36,13 @@ use bumpalo::Bump;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
-use std::thread;
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
-use unos_parser::{
-  Language, ParseError, ParseOptions, Proposals, SourceType, parse_with_options, semantic, syntax,
-};
+use unos_parser::{Language, ParseOptions, Proposals, SourceType};
+
+#[path = "conformance/mod.rs"]
+mod conformance;
 
 #[path = "test262/meta.rs"]
 mod meta;
@@ -55,6 +51,7 @@ mod meta;
 #[path = "test262/tests.rs"]
 mod tests;
 
+use conformance::{Outcome, Pipeline, Tally, checkout_commit, dir_key, run_all, sorted_desc};
 use meta::{Features, Meta, Phase, Selection};
 
 /// `AGENTS.md` 固定的 Test262 基准提交。
@@ -72,24 +69,6 @@ struct Args {
   pipeline: Pipeline,
   /// 提案运行开启的提案；为空时是 ES2026 运行。
   proposals: Proposals,
-}
-
-/// 从源码到早期错误的解析管线。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pipeline {
-  /// `parse_with_options`：解析时一并检查作用域。
-  Full,
-  /// `syntax::parse` 后接 `semantic::check`。
-  Staged,
-}
-
-impl Pipeline {
-  fn parse(self, text: &str, arena: &Bump, options: ParseOptions) -> Result<(), ParseError> {
-    match self {
-      Self::Full => parse_with_options(text, arena, options).map(|_| ()),
-      Self::Staged => semantic::check(&syntax::parse(text, arena, options)?),
-    }
-  }
 }
 
 /// 一次运行中每个用例共用的设置。
@@ -179,42 +158,6 @@ impl Mode {
   }
 }
 
-/// 单个模式的结果。
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Outcome {
-  Pass,
-  /// 合法源码被当作语法错误拒绝。
-  WrongReject(String),
-  /// 应拒绝的源码被接受。
-  WrongAccept,
-  /// `Unsupported(..)`，载荷是尚未支持的语法种类。
-  Unsupported(String),
-  /// 实现上限：`SourceTooLarge`、`NestingTooDeep`。
-  Limit(String),
-  /// 解析器 panic，违反健壮性底线。
-  Panic(String),
-}
-
-impl Outcome {
-  fn reason(&self) -> &'static str {
-    match self {
-      Self::Pass => "通过",
-      Self::WrongReject(_) => "误拒（合法源码报语法错误）",
-      Self::WrongAccept => "误收（应拒绝却接受）",
-      Self::Unsupported(_) => "尚未支持（Unsupported）",
-      Self::Limit(_) => "实现上限",
-      Self::Panic(_) => "panic",
-    }
-  }
-
-  fn detail(&self) -> &str {
-    match self {
-      Self::Pass | Self::WrongAccept => "",
-      Self::WrongReject(d) | Self::Unsupported(d) | Self::Limit(d) | Self::Panic(d) => d,
-    }
-  }
-}
-
 /// 一个用例文件的处理结果。
 enum Record {
   Skipped(Skip),
@@ -286,7 +229,9 @@ fn main() -> ExitCode {
     pipeline: args.pipeline,
     proposals: args.proposals,
   };
-  let Some(records) = run_all(&test_root, &cases, &features, args.timeout, run) else {
+  let Some(records) = run_all(&cases, args.timeout, |rel, arena| {
+    run_case(&test_root.join(rel), &features, run, arena)
+  }) else {
     return ExitCode::FAILURE;
   };
   let report = Report::build(&cases, &records, args.depth);
@@ -342,19 +287,6 @@ fn gate(report: &Report, commit: Option<&str>) -> Vec<String> {
   unmet
 }
 
-fn checkout_commit(dir: &Path) -> Option<String> {
-  let output = Command::new("git")
-    .arg("-C")
-    .arg(dir)
-    .args(["rev-parse", "HEAD"])
-    .output()
-    .ok()?;
-  output
-    .status
-    .success()
-    .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-}
-
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
   let Ok(entries) = fs::read_dir(dir) else {
     return;
@@ -367,71 +299,6 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
       out.push(path);
     }
   }
-}
-
-/// 多线程跑全部用例；有用例超过 `timeout` 时打印路径并返回 `None`。
-///
-/// 工作线程使用默认的 2 MiB 栈，与 `DEFAULT_MAX_NESTING_DEPTH` 的设计余量一致。
-fn run_all(
-  root: &Path,
-  cases: &[String],
-  features: &Features,
-  timeout: Duration,
-  run: Run,
-) -> Option<Vec<Record>> {
-  // 解析 panic 由 catch_unwind 记入结果，不打印默认的 panic 信息
-  panic::set_hook(Box::new(|_| {}));
-  let workers = thread::available_parallelism().map_or(4, |n| n.get());
-  let next = AtomicUsize::new(0);
-  let running: Vec<Mutex<Option<(usize, Instant)>>> =
-    (0..workers).map(|_| Mutex::new(None)).collect();
-  let mut records: Vec<Option<Record>> = (0..cases.len()).map(|_| None).collect();
-  let (sender, receiver) = mpsc::channel();
-  let hung = thread::scope(|scope| {
-    for slot in &running {
-      let sender = sender.clone();
-      let next = &next;
-      scope.spawn(move || {
-        let mut arena = Bump::new();
-        loop {
-          let index = next.fetch_add(1, Ordering::Relaxed);
-          let Some(rel) = cases.get(index) else { break };
-          *slot.lock().unwrap() = Some((index, Instant::now()));
-          let record = run_case(&root.join(rel), features, run, &mut arena);
-          *slot.lock().unwrap() = None;
-          if sender.send((index, record)).is_err() {
-            break;
-          }
-        }
-      });
-    }
-    drop(sender);
-    let mut done = 0;
-    while done < cases.len() {
-      match receiver.recv_timeout(Duration::from_millis(200)) {
-        Ok((index, record)) => {
-          records[index] = Some(record);
-          done += 1;
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        Err(mpsc::RecvTimeoutError::Timeout) => {}
-      }
-      for slot in &running {
-        if let Some((index, since)) = *slot.lock().unwrap()
-          && since.elapsed() > timeout
-        {
-          return Some(index);
-        }
-      }
-    }
-    None
-  });
-  if let Some(index) = hung {
-    // 卡住的线程无法中止，直接退出进程
-    eprintln!("健壮性底线未达成：{} 解析超过 {timeout:?}", cases[index]);
-    std::process::exit(1);
-  }
-  records.into_iter().collect()
 }
 
 fn run_case(path: &Path, features: &Features, run: Run, arena: &mut Bump) -> Record {
@@ -478,57 +345,7 @@ fn run_mode(source: &str, mode: Mode, negative: bool, run: Run, arena: &Bump) ->
     .with_language(Language::JavaScript)
     .with_source_type(source_type)
     .with_proposals(run.proposals);
-  let result = panic::catch_unwind(AssertUnwindSafe(|| {
-    run.pipeline.parse(text, arena, options)
-  }));
-  match result {
-    Err(payload) => Outcome::Panic(panic_message(payload.as_ref())),
-    Ok(Ok(())) if negative => Outcome::WrongAccept,
-    Ok(Ok(())) => Outcome::Pass,
-    Ok(Err(error)) if error.kind.is_syntax_error() => {
-      if negative {
-        Outcome::Pass
-      } else {
-        Outcome::WrongReject(format!("{:?}: {}", error.kind, error.display_with(text)))
-      }
-    }
-    Ok(Err(error)) => match error.kind {
-      unos_parser::ParseErrorKind::Unsupported(kind) => Outcome::Unsupported(format!("{kind:?}")),
-      kind => Outcome::Limit(format!("{kind:?}")),
-    },
-  }
-}
-
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-  payload
-    .downcast_ref::<&str>()
-    .map(|s| (*s).to_owned())
-    .or_else(|| payload.downcast_ref::<String>().cloned())
-    .unwrap_or_else(|| "<非字符串 panic>".to_owned())
-}
-
-/// 通过数 / 计入数。
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-struct Tally {
-  passed: usize,
-  total: usize,
-}
-
-impl Tally {
-  fn add(&mut self, passed: bool) {
-    self.total += 1;
-    self.passed += usize::from(passed);
-  }
-
-  fn percent(self) -> f64 {
-    if self.total == 0 {
-      0.0
-    } else {
-      #[expect(clippy::cast_precision_loss, reason = "用例数远小于 2^52")]
-      let ratio = self.passed as f64 / self.total as f64;
-      ratio * 100.0
-    }
-  }
+  run.pipeline.judge(text, negative, options, arena)
 }
 
 #[derive(Default)]
@@ -624,15 +441,7 @@ impl Report {
       "# Test262 {commit}（JavaScript 模式，{target}，范围：{scope}）\n"
     );
     let _ = writeln!(out, "| 项目 | 通过 | 计入 | 通过率 |\n|---|---:|---:|---:|");
-    let row = |out: &mut String, name: &str, t: Tally| {
-      let _ = writeln!(
-        out,
-        "| {name} | {} | {} | {:.2}% |",
-        t.passed,
-        t.total,
-        t.percent()
-      );
-    };
+    let row = |out: &mut String, name: &str, t: Tally| t.write_row(out, name);
     row(&mut out, "**合计**", self.overall);
     row(&mut out, "正例（必须接受）", self.positive);
     row(&mut out, "反例（parse 阶段必须拒绝）", self.negative);
@@ -688,19 +497,6 @@ impl Report {
     }
     out
   }
-}
-
-fn sorted_desc<K: Clone + Ord>(map: &BTreeMap<K, usize>) -> Vec<(K, usize)> {
-  let mut entries: Vec<_> = map.iter().map(|(k, v)| (k.clone(), *v)).collect();
-  entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-  entries
-}
-
-/// `test/` 下的前 `depth` 层目录；文件直接位于更浅的目录时取其所在目录。
-fn dir_key(rel: &str, depth: usize) -> String {
-  let dirs: Vec<&str> = rel.split('/').collect();
-  let dirs = &dirs[..dirs.len() - 1];
-  dirs[..dirs.len().min(depth.max(1))].join("/")
 }
 
 fn render_failures(cases: &[String], records: &[Record]) -> String {

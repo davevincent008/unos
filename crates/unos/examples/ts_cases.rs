@@ -1,0 +1,672 @@
+//! TypeScript 官方用例运行器：解析 microsoft/TypeScript `main` 的编译器用例，与
+//! `.errors.txt` 基线中的语法类诊断比较，统计通过率。
+//!
+//! 用法：
+//!   `cargo run --release --locked -p unos --example ts_cases -- [选项]`
+//!
+//! 选项：
+//! - `--dir <路径>`：TypeScript 检出目录，默认 `target/typescript`；不存在时打印获取命令后退出。
+//! - `--filter <前缀>`：只跑 `tsc/testdata/tests/cases/` 下以该前缀开头的用例，例如
+//!   `conformance/types`。
+//! - `--depth <N>`：按目录汇总时取 `cases/` 下的前 N 层，默认 2。
+//! - `--list-failures`：逐个列出未通过的源文件、诊断码与原因。
+//! - `--timeout <秒>`：单个用例的超时，默认 10；超时视为卡死，立即以失败退出。
+//! - `--staged`：改用 `syntax::parse` 后接 `semantic::check`，同 `test262` 示例。
+//!
+//! 判定规则见 `AGENTS.md` 的“验收”与“怎样算语法错误”：
+//! - 以源文件为单位计数：一个用例可以用 `@filename` 拆成多个源文件。按扩展名分成 TypeScript、
+//!   JSX/TSX、声明文件与 JavaScript 四条线，分别统计，不合并。
+//! - 基线中该文件有语法类诊断时必须以语法错误拒绝，否则必须接受。诊断码的分类由检出中的 tsc
+//!   源码得出（见 `ts_cases/codes.rs`）。
+//! - `Unsupported(..)` 与实现上限的拒绝都计为未通过。JSX/TSX 与声明文件还没有对应的语言选项，
+//!   全部计为未通过；仍会按 TypeScript 解析一遍，只用来发现 panic。
+//! - 注释里的诊断（JSDoc 类型、三斜线指令）不计。
+//! - 没有基线（上游跳过）、没有参与编译、诊断可能被 `@ts-ignore` 等抑制、只有产生位置不明或取决于
+//!   编译选项的诊断、以及各选项组合结论不同的文件不计入，单独列出数量。
+//!
+//! 解析 panic 或超时使进程以非零状态退出；通过率不设门槛。
+
+use bumpalo::Bump;
+use std::collections::BTreeMap;
+use std::env;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+use unos_parser::{Language, ParseOptions, Proposals, SourceType};
+
+#[path = "ts_cases/case.rs"]
+mod case;
+#[path = "ts_cases/codes.rs"]
+mod codes;
+#[path = "conformance/mod.rs"]
+mod conformance;
+
+#[cfg(test)]
+#[path = "ts_cases/tests.rs"]
+mod tests;
+
+use case::{Case, Diagnostic, Unit};
+use codes::{Class, Codes};
+use conformance::{Outcome, Pipeline, Tally, checkout_commit, dir_key, run_all, sorted_desc};
+
+/// 计入统计的 `tests/cases/` 子目录，与 `baselines/reference/` 下的目录同名。
+const SUITES: &[&str] = &["compiler", "conformance"];
+
+struct Args {
+  dir: PathBuf,
+  filter: String,
+  depth: usize,
+  list_failures: bool,
+  timeout: Duration,
+  pipeline: Pipeline,
+}
+
+fn parse_args() -> Result<Args, String> {
+  let mut args = Args {
+    dir: PathBuf::from("target/typescript"),
+    filter: String::new(),
+    depth: 2,
+    list_failures: false,
+    timeout: Duration::from_secs(10),
+    pipeline: Pipeline::Full,
+  };
+  let mut iter = env::args().skip(1);
+  while let Some(arg) = iter.next() {
+    let mut value = |name: &str| iter.next().ok_or(format!("{name} 缺少参数值"));
+    match arg.as_str() {
+      "--dir" => args.dir = PathBuf::from(value("--dir")?),
+      "--filter" => args.filter = value("--filter")?.trim_matches('/').to_owned(),
+      "--depth" => {
+        args.depth = value("--depth")?
+          .parse()
+          .map_err(|_| "--depth 需要正整数".to_owned())?;
+      }
+      "--timeout" => {
+        let secs: u64 = value("--timeout")?
+          .parse()
+          .map_err(|_| "--timeout 需要秒数".to_owned())?;
+        args.timeout = Duration::from_secs(secs);
+      }
+      "--list-failures" => args.list_failures = true,
+      "--staged" => args.pipeline = Pipeline::Staged,
+      other => return Err(format!("未知参数 {other}")),
+    }
+  }
+  Ok(args)
+}
+
+/// 验收线，由源文件的扩展名决定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Line {
+  TypeScript,
+  Jsx,
+  Declaration,
+  JavaScript,
+}
+
+impl Line {
+  const ALL: [Self; 4] = [
+    Self::TypeScript,
+    Self::Jsx,
+    Self::Declaration,
+    Self::JavaScript,
+  ];
+
+  fn of(name: &str) -> Option<Self> {
+    let name = name.to_ascii_lowercase();
+    let ends = |suffixes: &[&str]| suffixes.iter().any(|s| name.ends_with(s));
+    if ends(&[".d.ts", ".d.mts", ".d.cts"]) {
+      Some(Self::Declaration)
+    } else if ends(&[".ts", ".mts", ".cts"]) {
+      Some(Self::TypeScript)
+    } else if ends(&[".tsx", ".jsx"]) {
+      Some(Self::Jsx)
+    } else if ends(&[".js", ".mjs", ".cjs"]) {
+      Some(Self::JavaScript)
+    } else {
+      None
+    }
+  }
+
+  fn label(self) -> &'static str {
+    match self {
+      Self::TypeScript => "TypeScript",
+      Self::Jsx => "JSX/TSX",
+      Self::Declaration => "声明文件",
+      Self::JavaScript => "JavaScript",
+    }
+  }
+
+  /// 解析器还没有语言选项的线，返回记入报告的原因。
+  fn missing(self) -> Option<&'static str> {
+    match self {
+      Self::TypeScript | Self::JavaScript => None,
+      Self::Jsx => Some("语言选项：JSX/TSX"),
+      Self::Declaration => Some("语言选项：声明文件"),
+    }
+  }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Skip {
+  /// 没有任何基线：上游跳过的用例。
+  NoBaseline,
+  /// 没有参与编译，基线没有它的诊断。
+  NotCompiled,
+  /// 只有产生位置不明的诊断。
+  Ambiguous,
+  /// 基线没有语法类诊断，但源文件或选项抑制了诊断。
+  Suppressed,
+  /// 只有取决于编译选项的语法类诊断，或各选项组合的结论不同。
+  Options,
+}
+
+impl Skip {
+  fn label(self) -> &'static str {
+    match self {
+      Self::NoBaseline => "上游没有基线",
+      Self::NotCompiled => "没有参与编译",
+      Self::Ambiguous => "诊断的产生位置不明",
+      Self::Suppressed => "诊断可能被抑制（@ts-ignore 等）",
+      Self::Options => "结论取决于编译选项",
+    }
+  }
+}
+
+/// 基线对一个源文件的预期。
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Expected {
+  Accept,
+  /// 必须拒绝，载荷是语法类诊断码（去重、升序）。
+  Reject(Vec<u32>),
+  /// 不计入；载荷是使它无法判定的诊断码。
+  Skip(Skip, Vec<u32>),
+}
+
+/// 源文件，以及判定预期和模式时重复用到的信息。
+struct Source<'a> {
+  unit: &'a Unit,
+  masked: Vec<u8>,
+  suppressed: bool,
+}
+
+impl<'a> Source<'a> {
+  fn new(unit: &'a Unit, case: &Case) -> Self {
+    Self {
+      unit,
+      masked: case::mask(&unit.text),
+      suppressed: case.has_option("nocheck", "true") || case::suppresses_diagnostics(&unit.text),
+    }
+  }
+}
+
+/// 一种选项组合的基线。
+struct Baseline {
+  errors: Vec<Diagnostic>,
+  /// 参与编译的文件；没有 `.types` 基线时为 `None`。
+  compiled: Option<Vec<String>>,
+}
+
+impl Baseline {
+  fn read(dir: &Path, name: &str) -> Self {
+    let read = |suffix: &str| fs::read(dir.join(format!("{name}{suffix}"))).ok();
+    Self {
+      errors: read(".errors.txt")
+        .map(|bytes| case::parse_errors(&case::decode(&bytes)))
+        .unwrap_or_default(),
+      compiled: read(".types").map(|bytes| {
+        let text = case::decode(&bytes);
+        case::parse_types(&text)
+          .into_iter()
+          .map(str::to_owned)
+          .collect()
+      }),
+    }
+  }
+
+  fn expect(&self, source: &Source, codes: &Codes) -> Expected {
+    let unit = &source.unit.name;
+    let mut reported = false;
+    let mut found = Vec::new();
+    for diagnostic in &self.errors {
+      if case::same_file(&diagnostic.file, unit) {
+        reported = true;
+        // 注释里的诊断（JSDoc、三斜线指令）不属于语法
+        if !case::in_comment(&source.unit.text, &source.masked, diagnostic) {
+          found.push(diagnostic.code);
+        }
+      }
+    }
+    found.sort_unstable();
+    found.dedup();
+    if !reported
+      && let Some(compiled) = &self.compiled
+      && !compiled.iter().any(|name| case::same_file(name, unit))
+    {
+      return Expected::Skip(Skip::NotCompiled, Vec::new());
+    }
+    let of = |class| -> Vec<u32> {
+      let matches = |code: &u32| codes.class(*code) == Some(class);
+      found.iter().copied().filter(matches).collect()
+    };
+    let syntax = of(Class::Syntax);
+    if !syntax.is_empty() {
+      return Expected::Reject(syntax);
+    }
+    let mixed = of(Class::Mixed);
+    if !mixed.is_empty() {
+      return Expected::Skip(Skip::Ambiguous, mixed);
+    }
+    let options = of(Class::Options);
+    if !options.is_empty() {
+      return Expected::Skip(Skip::Options, options);
+    }
+    if source.suppressed {
+      return Expected::Skip(Skip::Suppressed, Vec::new());
+    }
+    Expected::Accept
+  }
+}
+
+/// 合并各选项组合的预期：没有参与编译的组合不算，其余结论不同时不计入。
+fn combine(expected: impl IntoIterator<Item = Expected>) -> Expected {
+  let mut merged: Option<Expected> = None;
+  for next in expected {
+    merged = Some(match (merged, next) {
+      (None | Some(Expected::Skip(Skip::NotCompiled, _)), next) => next,
+      (Some(merged), Expected::Skip(Skip::NotCompiled, _)) => merged,
+      (Some(Expected::Accept), Expected::Accept) => Expected::Accept,
+      (Some(Expected::Reject(mut a)), Expected::Reject(b)) => {
+        a.extend(b);
+        a.sort_unstable();
+        a.dedup();
+        Expected::Reject(a)
+      }
+      (Some(Expected::Skip(a, codes)), Expected::Skip(b, _)) if a == b => Expected::Skip(a, codes),
+      _ => Expected::Skip(Skip::Options, Vec::new()),
+    });
+  }
+  merged.unwrap_or(Expected::Skip(Skip::NoBaseline, Vec::new()))
+}
+
+/// 一个源文件的结果。
+struct Record {
+  name: String,
+  line: Line,
+  expected: Expected,
+  /// 不计入的文件仍会解析，用来发现 panic。
+  outcome: Outcome,
+}
+
+/// 一次运行中每个用例共用的输入。
+struct Run {
+  root: PathBuf,
+  codes: Codes,
+  /// `SUITES` 各目录下按字典序排列的基线文件名。
+  baselines: BTreeMap<&'static str, Vec<String>>,
+  pipeline: Pipeline,
+}
+
+impl Run {
+  fn run_case(&self, rel: &str, arena: &mut Bump) -> Vec<Record> {
+    let base_name = rel.rsplit('/').next().unwrap_or(rel);
+    let stem = base_name.rsplit_once('.').map_or(base_name, |(s, _)| s);
+    let suite = rel.split('/').next().unwrap_or_default();
+    let dir = self.root.join("baselines/reference").join(suite);
+    let baselines: Vec<Baseline> = self
+      .baselines
+      .get(suite)
+      .map(|sorted| case::baseline_names(sorted, stem))
+      .unwrap_or_default()
+      .into_iter()
+      .map(|name| Baseline::read(&dir, name))
+      .collect();
+    let bytes = fs::read(self.root.join("tests/cases").join(rel)).unwrap_or_default();
+    let case = case::split(&case::decode(&bytes), base_name);
+    let records = case.units.iter().filter_map(|unit| {
+      let line = Line::of(&unit.name)?;
+      let source = Source::new(unit, &case);
+      let expected = combine(
+        baselines
+          .iter()
+          .map(|baseline| baseline.expect(&source, &self.codes)),
+      );
+      arena.reset();
+      let negative = matches!(expected, Expected::Reject(_));
+      let options = options_for(line, &source, &case);
+      let outcome = self.pipeline.judge(&unit.text, negative, options, arena);
+      let outcome = match (line.missing(), outcome) {
+        (_, panic @ Outcome::Panic(_)) => panic,
+        (Some(missing), _) => Outcome::Unsupported(missing.to_owned()),
+        (None, outcome) => outcome,
+      };
+      Some(Record {
+        name: unit.name.clone(),
+        line,
+        expected,
+        outcome,
+      })
+    });
+    records.collect()
+  }
+}
+
+fn options_for(line: Line, source: &Source, case: &Case) -> ParseOptions {
+  let name = &source.unit.name;
+  let module = case.has_option("moduledetection", "force")
+    || name.ends_with(".mts")
+    || name.ends_with(".mjs")
+    || case::looks_like_module(&source.masked);
+  ParseOptions::default()
+    .with_language(if line == Line::JavaScript {
+      Language::JavaScript
+    } else {
+      Language::TypeScript
+    })
+    .with_source_type(if module {
+      SourceType::Module
+    } else {
+      SourceType::Script
+    })
+    // tsc 对 JavaScript 文件同样无条件解析这些提案
+    .with_proposals(Proposals::ALL)
+}
+
+fn main() -> ExitCode {
+  let args = match parse_args() {
+    Ok(args) => args,
+    Err(message) => {
+      eprintln!("{message}");
+      return ExitCode::from(2);
+    }
+  };
+  let root = args.dir.join("tsc/testdata");
+  let codes = match Codes::scan(&args.dir.join("tsc/internal")) {
+    Ok(codes) if root.join("tests/cases").is_dir() => codes,
+    _ => {
+      eprintln!("{}", fetch_help(&args.dir));
+      return ExitCode::from(2);
+    }
+  };
+  let mut cases = Vec::new();
+  let mut baselines = BTreeMap::new();
+  for suite in SUITES {
+    let cases_root = root.join("tests/cases");
+    collect(&cases_root, &cases_root.join(suite), &mut cases);
+    baselines.insert(
+      *suite,
+      file_names(&root.join("baselines/reference").join(suite)),
+    );
+  }
+  cases.retain(|rel| rel.starts_with(args.filter.as_str()));
+  cases.sort();
+  if cases.is_empty() {
+    eprintln!("没有匹配的用例");
+    return ExitCode::from(2);
+  }
+
+  let started = Instant::now();
+  let run = Run {
+    root,
+    codes,
+    baselines,
+    pipeline: args.pipeline,
+  };
+  let Some(records) = run_all(&cases, args.timeout, |rel, arena| run.run_case(rel, arena)) else {
+    return ExitCode::FAILURE;
+  };
+  let report = Report::build(&cases, &records, args.depth);
+  let commit = checkout_commit(&args.dir);
+  print!(
+    "{}",
+    report.render(commit.as_deref(), &args.filter, &run.codes)
+  );
+  if args.list_failures {
+    print!("{}", render_failures(&cases, &records));
+  }
+  eprintln!("用时 {:.1} 秒", started.elapsed().as_secs_f64());
+  if report.panics.is_empty() {
+    ExitCode::SUCCESS
+  } else {
+    eprintln!("健壮性底线未达成，以下源文件使解析器 panic：");
+    for panic in &report.panics {
+      eprintln!("- {panic}");
+    }
+    ExitCode::FAILURE
+  }
+}
+
+fn fetch_help(dir: &Path) -> String {
+  let dir = dir.display();
+  format!(
+    "找不到 TypeScript 用例：{dir}\n获取 main 的最新提交（只取用例、基线与 Go 源码，约 430 MB）：\n  git init {dir}\n  git -C {dir} remote add origin https://github.com/microsoft/TypeScript.git\n  git -C {dir} sparse-checkout set --no-cone /tsc/internal/ /tsc/testdata/tests/cases/compiler/ /tsc/testdata/tests/cases/conformance/ /tsc/testdata/baselines/reference/compiler/ /tsc/testdata/baselines/reference/conformance/\n  git -C {dir} fetch --depth 1 --filter=blob:none origin main\n  git -C {dir} checkout FETCH_HEAD"
+  )
+}
+
+fn file_names(dir: &Path) -> Vec<String> {
+  let Ok(entries) = fs::read_dir(dir) else {
+    return Vec::new();
+  };
+  let mut names: Vec<String> = entries
+    .flatten()
+    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+    .collect();
+  names.sort_unstable();
+  names
+}
+
+/// 上游只把 `.ts`、`.tsx` 文件当作用例（`compiler_runner.go` 的 `compilerBaselineRegex`）。
+fn collect(root: &Path, dir: &Path, out: &mut Vec<String>) {
+  let Ok(entries) = fs::read_dir(dir) else {
+    return;
+  };
+  for entry in entries.flatten() {
+    let path = entry.path();
+    if path.is_dir() {
+      collect(root, &path, out);
+    } else if path.extension().is_some_and(|e| e == "ts" || e == "tsx")
+      && let Ok(rel) = path.strip_prefix(root)
+    {
+      out.push(rel.to_string_lossy().replace('\\', "/"));
+    }
+  }
+}
+
+/// 一条验收线的统计。
+#[derive(Default)]
+struct LineReport {
+  overall: Tally,
+  positive: Tally,
+  negative: Tally,
+  reasons: BTreeMap<&'static str, usize>,
+  unsupported: BTreeMap<String, usize>,
+  /// 误收文件的语法类诊断码；一个文件可计入多个诊断码。
+  missed: BTreeMap<u32, usize>,
+  dirs: BTreeMap<String, Tally>,
+}
+
+#[derive(Default)]
+struct Report {
+  lines: BTreeMap<Line, LineReport>,
+  skipped: BTreeMap<Skip, BTreeMap<Line, usize>>,
+  /// 使文件不计入的诊断码。
+  undecided: BTreeMap<u32, usize>,
+  panics: Vec<String>,
+}
+
+impl Report {
+  fn build(cases: &[String], records: &[Vec<Record>], depth: usize) -> Self {
+    let mut report = Self::default();
+    for (rel, records) in cases.iter().zip(records) {
+      for record in records {
+        report.add(rel, record, depth);
+      }
+    }
+    report
+  }
+
+  fn add(&mut self, rel: &str, record: &Record, depth: usize) {
+    if let Outcome::Panic(message) = &record.outcome {
+      self
+        .panics
+        .push(format!("{rel} [{}] {message}", record.name));
+    }
+    let codes = match &record.expected {
+      Expected::Skip(skip, codes) => {
+        let lines = self.skipped.entry(*skip).or_default();
+        *lines.entry(record.line).or_default() += 1;
+        for code in codes {
+          *self.undecided.entry(*code).or_default() += 1;
+        }
+        return;
+      }
+      Expected::Accept => None,
+      Expected::Reject(codes) => Some(codes),
+    };
+    let passed = record.outcome == Outcome::Pass;
+    let line = self.lines.entry(record.line).or_default();
+    line.overall.add(passed);
+    if codes.is_some() {
+      line.negative.add(passed);
+    } else {
+      line.positive.add(passed);
+    }
+    line
+      .dirs
+      .entry(dir_key(rel, depth))
+      .or_default()
+      .add(passed);
+    if passed {
+      return;
+    }
+    *line.reasons.entry(record.outcome.reason()).or_default() += 1;
+    if let Outcome::Unsupported(kind) = &record.outcome {
+      *line.unsupported.entry(kind.clone()).or_default() += 1;
+    }
+    if record.outcome == Outcome::WrongAccept {
+      for code in codes.into_iter().flatten() {
+        *line.missed.entry(*code).or_default() += 1;
+      }
+    }
+  }
+
+  fn render(&self, commit: Option<&str>, filter: &str, codes: &Codes) -> String {
+    let mut out = String::new();
+    let commit = commit.map_or("未知提交", |c| &c[..c.len().min(8)]);
+    let scope = if filter.is_empty() { "全部" } else { filter };
+    let _ = writeln!(
+      out,
+      "# TypeScript 官方用例（main {commit}，范围：{scope}）\n\n以源文件计数。诊断码分类：语法类 {}，产生位置不明 {}，取决于编译选项 {}。\n",
+      codes.count(Class::Syntax),
+      codes.count(Class::Mixed),
+      codes.count(Class::Options),
+    );
+    let _ = writeln!(
+      out,
+      "| 验收线 | 通过 | 计入 | 通过率 |\n|---|---:|---:|---:|"
+    );
+    for (line, report) in &self.lines {
+      let name = line.label();
+      report.overall.write_row(&mut out, &format!("**{name}**"));
+      report
+        .positive
+        .write_row(&mut out, &format!("{name}：正例（必须接受）"));
+      report
+        .negative
+        .write_row(&mut out, &format!("{name}：反例（必须拒绝）"));
+    }
+    if !self.skipped.is_empty() {
+      let _ = writeln!(out, "\n## 不计入的源文件\n");
+      let header: Vec<&str> = Line::ALL.iter().map(|line| line.label()).collect();
+      let _ = writeln!(
+        out,
+        "| 原因 | {} |\n|---|---:|---:|---:|---:|",
+        header.join(" | ")
+      );
+      for (skip, lines) in &self.skipped {
+        let counts: Vec<String> = Line::ALL
+          .iter()
+          .map(|line| lines.get(line).copied().unwrap_or(0).to_string())
+          .collect();
+        let _ = writeln!(out, "| {} | {} |", skip.label(), counts.join(" | "));
+      }
+      write_codes(
+        &mut out,
+        "使文件不计入的诊断码（最多 20 个）",
+        &self.undecided,
+      );
+    }
+    for (line, report) in &self.lines {
+      if line.missing().is_none() {
+        report.render(&mut out, line.label());
+      }
+    }
+    out
+  }
+}
+
+impl LineReport {
+  fn render(&self, out: &mut String, name: &str) {
+    let _ = writeln!(out, "\n## {name}：未通过原因\n");
+    let _ = writeln!(out, "| 原因 | 文件数 |\n|---|---:|");
+    for (reason, count) in sorted_desc(&self.reasons) {
+      let _ = writeln!(out, "| {reason} | {count} |");
+    }
+    if !self.unsupported.is_empty() {
+      let _ = writeln!(
+        out,
+        "\n### 尚未支持的语法（按首个诊断）\n\n| UnsupportedSyntax | 文件数 |\n|---|---:|"
+      );
+      for (kind, count) in sorted_desc(&self.unsupported) {
+        let _ = writeln!(out, "| `{kind}` | {count} |");
+      }
+    }
+    write_codes(out, "误收的诊断码（最多 20 个）", &self.missed);
+    let _ = writeln!(
+      out,
+      "\n### 按目录\n\n| 目录 | 通过 | 计入 | 通过率 |\n|---|---:|---:|---:|"
+    );
+    for (dir, tally) in &self.dirs {
+      tally.write_row(out, &format!("`{dir}`"));
+    }
+  }
+}
+
+fn write_codes(out: &mut String, title: &str, codes: &BTreeMap<u32, usize>) {
+  if codes.is_empty() {
+    return;
+  }
+  let _ = writeln!(out, "\n### {title}\n\n| 诊断码 | 文件数 |\n|---|---:|");
+  for (code, count) in sorted_desc(codes).into_iter().take(20) {
+    let _ = writeln!(out, "| TS{code} | {count} |");
+  }
+}
+
+/// 没有语言选项的线全部未通过，不逐个列出。
+fn render_failures(cases: &[String], records: &[Vec<Record>]) -> String {
+  let mut out = String::from("\n## 未通过的源文件\n\n");
+  for (rel, records) in cases.iter().zip(records) {
+    for record in records {
+      let expected = match &record.expected {
+        Expected::Skip(..) => continue,
+        Expected::Accept => "应接受".to_owned(),
+        Expected::Reject(codes) => {
+          let codes: Vec<String> = codes.iter().map(|code| format!("TS{code}")).collect();
+          format!("应拒绝 {}", codes.join(" "))
+        }
+      };
+      if record.outcome != Outcome::Pass && record.line.missing().is_none() {
+        let _ = writeln!(
+          out,
+          "- `{rel}` [{}] {expected}：{} {}",
+          record.name,
+          record.outcome.reason(),
+          record.outcome.detail()
+        );
+      }
+    }
+  }
+  out
+}

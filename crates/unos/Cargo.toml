@@ -19,6 +19,10 @@ name = "test262"
 test = true
 
 [[example]]
+name = "ts_cases"
+test = true
+
+[[example]]
 name = "rule_coverage"
 test = true
 

@@ -1,0 +1,360 @@
+use super::case::{
+  Case, Diagnostic, Unit, baseline_names, decode, in_comment, looks_like_module, mask,
+  parse_errors, parse_types, same_file, split,
+};
+use super::codes::{Class, Codes};
+use super::{Baseline, Expected, Line, Outcome, Record, Report, Skip, Source, combine};
+
+fn codes(sources: &[(&str, &str)]) -> Codes {
+  let sources: Vec<(String, String)> = sources
+    .iter()
+    .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+    .collect();
+  Codes::from_sources(&sources)
+}
+
+const MESSAGES: &str = r#"
+var A = &Message{code: 1, category: CategoryError, key: "A_1", text: "A"}
+var B = &Message{code: 2, category: CategoryError, key: "B_2", text: "B"}
+var Cannot_find_name_0 = &Message{code: 2304, category: CategoryError, key: "C", text: "C"}
+var Export_assignment = &Message{code: 1203, category: CategoryError, key: "D", text: "D"}
+"#;
+
+#[test]
+fn codes_follow_their_reporting_sites() {
+  let messages = ("diagnostics/diagnostics_generated.go", MESSAGES);
+  let parser = (
+    "parser/parser.go",
+    "func a() {\n\tp.error(diagnostics.A)\n}\n",
+  );
+  let found = codes(&[messages, parser]);
+  assert_eq!(found.class(1), Some(Class::Syntax));
+  assert_eq!(found.class(2), None);
+
+  // 只取诊断码的引用和注释不是产生位置
+  let references = (
+    "compiler/program.go",
+    "var x = []int32{\n\tdiagnostics.A.Code(),\n}\n// diagnostics.A\n",
+  );
+  let found = codes(&[messages, parser, references]);
+  assert_eq!(found.class(1), Some(Class::Syntax));
+
+  let plain = (
+    "checker/checker.go",
+    "func b() {\n\tc.error(node, diagnostics.A)\n}\n",
+  );
+  let found = codes(&[messages, parser, plain]);
+  assert_eq!(found.class(1), Some(Class::Mixed));
+}
+
+#[test]
+fn checker_codes_depend_on_the_call() {
+  let messages = ("diagnostics/diagnostics_generated.go", MESSAGES);
+  let class_of = |source: &str| {
+    let found = codes(&[messages, ("checker/checker.go", source)]);
+    (found.class(1), found.class(2))
+  };
+  let syntax = Some(Class::Syntax);
+  assert_eq!(
+    class_of(
+      "func f() {\n\tc.grammarErrorOnNode(g(\")\"), diagnostics.A)\n\tc.error(node, diagnostics.B)\n}\n"
+    ),
+    (syntax, None)
+  );
+  assert_eq!(
+    class_of("func f() {\n\tc.checkGrammarModuleElementContext(node, diagnostics.A)\n}\n"),
+    (syntax, None)
+  );
+  assert_eq!(
+    class_of("func (c *Checker) checkGrammarX() bool {\n\tc.error(node, diagnostics.A)\n}\n"),
+    (syntax, None)
+  );
+  // 诊断经变量传入
+  assert_eq!(
+    class_of(
+      "func f() {\n\tm := diagnostics.A\n\tc.checkGrammarModuleElementContext(node, m)\n\tc.error(node, diagnostics.B)\n}\n"
+    ),
+    (syntax, None)
+  );
+  assert_eq!(
+    class_of(
+      "func f() {\n\tm := core.IfElse(js,\n\t\tdiagnostics.A,\n\t\tdiagnostics.B)\n\tc.checkGrammarModuleElementContext(node, m)\n}\n"
+    ),
+    (syntax, syntax)
+  );
+  // 传入的变量来自函数调用：来源不明
+  assert_eq!(
+    class_of("func f() {\n\tc.error(node, diagnostics.A)\n\tc.grammarErrorOnNode(node, m)\n}\n"),
+    (Some(Class::Mixed), None)
+  );
+}
+
+#[test]
+fn codes_with_fixed_classes() {
+  let found = codes(&[
+    ("diagnostics/diagnostics_generated.go", MESSAGES),
+    (
+      "checker/grammarchecks.go",
+      "func (c *Checker) checkGrammarX() {\n\tf(diagnostics.Cannot_find_name_0, diagnostics.Export_assignment)\n}\n",
+    ),
+  ]);
+  assert_eq!(found.class(2304), None);
+  assert_eq!(found.class(1203), Some(Class::Options));
+  assert_eq!(found.count(Class::Options), 1);
+}
+
+#[test]
+fn split_single_file_drops_option_lines() {
+  let case = split(
+    "// @target: es5\r\nlet a;\r\n//@Strict: true;\r\nlet b;",
+    "x.ts",
+  );
+  assert_eq!(
+    case.units,
+    [Unit {
+      name: "x.ts".to_owned(),
+      text: "let a;\nlet b;".to_owned(),
+    }]
+  );
+  assert!(case.has_option("target", "ES5"));
+  assert!(case.has_option("strict", "true"));
+}
+
+#[test]
+fn split_multiple_files() {
+  let source = "// 说明\n// @Filename: a.ts\nlet a;\n// @filename: b.tsx\n\nlet b;\n";
+  let units: Vec<(String, String)> = split(source, "x.ts")
+    .units
+    .into_iter()
+    .map(|unit| (unit.name, unit.text))
+    .collect();
+  // 与上游一样丢掉每个文件开头的空行
+  assert_eq!(
+    units,
+    [
+      ("a.ts".to_owned(), "let a;".to_owned()),
+      ("b.tsx".to_owned(), "let b;\n".to_owned()),
+    ]
+  );
+}
+
+#[test]
+fn decode_reads_byte_order_marks() {
+  assert_eq!(decode(b"\xEF\xBB\xBFlet"), "let");
+  assert_eq!(decode(b"\xFF\xFEa\0b\0"), "ab");
+  assert_eq!(decode(b"\xFE\xFF\0a\0b"), "ab");
+  assert_eq!(decode(b"a\xFF"), "a\u{FFFD}");
+}
+
+fn diagnostic(file: &str, line: usize, column: usize, code: u32) -> Diagnostic {
+  Diagnostic {
+    file: file.to_owned(),
+    line,
+    column,
+    code,
+  }
+}
+
+#[test]
+fn errors_come_from_the_summary() {
+  let text = "error TS5101: global\r\na(1).ts(2,3): error TS1005: ';' expected.\r\n  nested\r\n\x1b[96mb.ts\x1b[0m:\x1b[93m4\x1b[0m:\x1b[93m5\x1b[0m - \x1b[91merror\x1b[0m\x1b[90m TS2304: \x1b[0mx\r\n\r\n==== a(1).ts (1 errors) ====\r\nc.ts(1,1): error TS1: source text\r\n";
+  assert_eq!(
+    parse_errors(text),
+    [
+      diagnostic("a(1).ts", 2, 3, 1005),
+      diagnostic("b.ts", 4, 5, 2304),
+    ]
+  );
+}
+
+#[test]
+fn types_list_compiled_files() {
+  let text =
+    "//// [tests/cases/compiler/a.ts] ////\r\n\r\n=== a.ts ===\r\nlet x;\r\n=== /b.ts ===\r\n";
+  assert_eq!(parse_types(text), ["a.ts", "/b.ts"]);
+}
+
+#[test]
+fn file_names_match_across_directories() {
+  assert!(same_file("a.ts", "./A.ts"));
+  assert!(same_file("/a.ts", "a.ts"));
+  assert!(same_file("/proj/src/a.ts", "src/a.ts"));
+  assert!(same_file("src/a.ts", "src/x/../a.ts"));
+  assert!(!same_file("ba.ts", "a.ts"));
+  assert!(!same_file("a.ts", "src/a.ts"));
+}
+
+#[test]
+fn baselines_include_every_configuration() {
+  let mut names: Vec<String> = [
+    "a(target=es2015).errors.txt",
+    "a(target=es2015).types",
+    "a(target=esnext).types",
+    "a.b.types",
+    "a.js",
+    "ab.types",
+  ]
+  .map(str::to_owned)
+  .to_vec();
+  names.sort_unstable();
+  assert_eq!(
+    baseline_names(&names, "a"),
+    ["a", "a(target=es2015)", "a(target=esnext)"]
+  );
+  assert_eq!(baseline_names(&names, "a.b"), ["a.b"]);
+  // 用例 `a.js.ts`：去掉后缀后比 stem 短，不能越界
+  assert!(baseline_names(&names, "a.js").is_empty());
+}
+
+#[test]
+fn module_detection() {
+  let detect = |text: &str| looks_like_module(&mask(text));
+  for text in [
+    "import a from 'a';",
+    "import 'a'",
+    "let a;\nexport { a };",
+    "/* import */ export default 1",
+    "f(import.meta.url)",
+    "{ }\nexport {};",
+    "@dec export class C {}",
+  ] {
+    assert!(detect(text), "{text:?}");
+  }
+  for text in [
+    "import('a')",
+    "// export {}\n/*\nexport {}\n*/ let a;",
+    "'\\'\\nexport {}'; `\nexport {}\n`;",
+    "namespace N {\n  export let a;\n}",
+    "a.export",
+    "'unterminated\\",
+  ] {
+    assert!(!detect(text), "{text:?}");
+  }
+}
+
+#[test]
+fn diagnostics_inside_comments() {
+  let text = "/**\n * @import\n */\nlet 名 = '/*'; // x\n";
+  let masked = mask(text);
+  assert_eq!(masked.len(), text.len());
+  let inside = |line, column| in_comment(text, &masked, &diagnostic("a.js", line, column, 1));
+  assert!(inside(2, 4));
+  // 行末的换行仍在注释中
+  assert!(inside(2, 11));
+  assert!(!inside(4, 1));
+  assert!(!inside(4, 10));
+  assert!(inside(4, 15));
+  assert!(!inside(9, 1));
+  // 源码中的 NUL 不是注释
+  let nul = "a\0b";
+  assert!(!in_comment(
+    nul,
+    &mask(nul),
+    &diagnostic("a.ts", 1, 2, 1127)
+  ));
+}
+
+#[test]
+fn lines_follow_extensions() {
+  assert_eq!(Line::of("a.ts"), Some(Line::TypeScript));
+  assert_eq!(Line::of("a.CTS"), Some(Line::TypeScript));
+  assert_eq!(Line::of("a.d.mts"), Some(Line::Declaration));
+  assert_eq!(Line::of("a.jsx"), Some(Line::Jsx));
+  assert_eq!(Line::of("a.cjs"), Some(Line::JavaScript));
+  assert_eq!(Line::of("package.json"), None);
+}
+
+#[test]
+fn expectation_uses_syntax_codes_first() {
+  let found = codes(&[
+    ("diagnostics/diagnostics_generated.go", MESSAGES),
+    (
+      "parser/parser.go",
+      "func a() {\n\tp.error(diagnostics.A)\n}\n",
+    ),
+  ]);
+  let expect = |text: &str, errors: Vec<Diagnostic>, compiled: &[&str]| {
+    let unit = Unit {
+      name: "a.ts".to_owned(),
+      text: text.to_owned(),
+    };
+    let baseline = Baseline {
+      errors,
+      compiled: Some(compiled.iter().map(|s| (*s).to_owned()).collect()),
+    };
+    baseline.expect(&Source::new(&unit, &Case::default()), &found)
+  };
+  let syntax = vec![diagnostic("a.ts", 1, 1, 1), diagnostic("a.ts", 1, 1, 2)];
+  assert_eq!(
+    expect("x", syntax.clone(), &["a.ts"]),
+    Expected::Reject(vec![1])
+  );
+  assert_eq!(expect("// x", syntax, &["a.ts"]), Expected::Accept);
+  let other = vec![diagnostic("a.ts", 1, 1, 2), diagnostic("b.ts", 1, 1, 1)];
+  assert_eq!(expect("x", other, &["a.ts"]), Expected::Accept);
+  assert_eq!(
+    expect("x", Vec::new(), &["b.ts"]),
+    Expected::Skip(Skip::NotCompiled, Vec::new())
+  );
+  assert_eq!(
+    expect("// @ts-ignore\nx", Vec::new(), &["a.ts"]),
+    Expected::Skip(Skip::Suppressed, Vec::new())
+  );
+}
+
+#[test]
+fn configurations_must_agree() {
+  let not_compiled = || Expected::Skip(Skip::NotCompiled, Vec::new());
+  assert_eq!(combine([]), Expected::Skip(Skip::NoBaseline, Vec::new()));
+  assert_eq!(
+    combine([not_compiled(), Expected::Accept]),
+    Expected::Accept
+  );
+  assert_eq!(
+    combine([Expected::Accept, not_compiled()]),
+    Expected::Accept
+  );
+  assert_eq!(
+    combine([Expected::Reject(vec![2]), Expected::Reject(vec![1, 2])]),
+    Expected::Reject(vec![1, 2])
+  );
+  assert_eq!(
+    combine([Expected::Accept, Expected::Reject(vec![1])]),
+    Expected::Skip(Skip::Options, Vec::new())
+  );
+}
+
+#[test]
+fn report_counts_lines_separately() {
+  let record = |name: &str, line, expected, outcome| Record {
+    name: name.to_owned(),
+    line,
+    expected,
+    outcome,
+  };
+  let records = vec![vec![
+    record("a.ts", Line::TypeScript, Expected::Accept, Outcome::Pass),
+    record(
+      "b.ts",
+      Line::TypeScript,
+      Expected::Reject(vec![1005]),
+      Outcome::WrongAccept,
+    ),
+    record("c.js", Line::JavaScript, Expected::Accept, Outcome::Pass),
+    // 不计入的文件 panic 时仍要报告
+    record(
+      "d.ts",
+      Line::TypeScript,
+      Expected::Skip(Skip::Ambiguous, vec![2300]),
+      Outcome::Panic("x".to_owned()),
+    ),
+  ]];
+  let report = Report::build(&["compiler/a.ts".to_owned()], &records, 2);
+  let line = &report.lines[&Line::TypeScript];
+  assert_eq!((line.overall.passed, line.overall.total), (1, 2));
+  assert_eq!(line.missed[&1005], 1);
+  assert_eq!(report.lines[&Line::JavaScript].overall.total, 1);
+  assert_eq!(report.skipped[&Skip::Ambiguous][&Line::TypeScript], 1);
+  assert_eq!(report.undecided[&2300], 1);
+  assert_eq!(report.panics.len(), 1);
+}

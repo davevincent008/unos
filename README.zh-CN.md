@@ -286,6 +286,6 @@ JavaScript 用 ECMA-262 确定预期，用 Test262 补充用例。本地 Rust �
 
 TypeScript 与 JSX/TSX 从 `main` 上的官方 [TypeScript 编译器测试](https://github.com/microsoft/TypeScript/tree/main/tsc/testdata/tests/cases)中筛选解析相关用例，包括声明文件用例。初期提取测试意图，手写最小 Rust 用例；不把纯类型检查诊断作为解析失败预期。
 
-Test262 由 `test262` 示例直接读取固定提交的原始 fixture 统计通过率，fixture 不进入仓库；判定规则见该示例的模块注释。ES2026 范围内的用例目前全部通过。规则覆盖由 `rule_coverage` 示例统计。TypeScript 官方用例尚无运行器。需要在仓库中保留上游用例时，应逐批引入上游 fixture（Test262 按固定提交，TypeScript 记录来源 `main` 的提交号），保留上游路径、原文和许可，并按 fixture 元数据选择语言模式及相关解析上下文。分别跟踪 JavaScript、TypeScript、JSX/TSX 和声明文件的适用规则覆盖、适用用例通过率和待支持项。Test262 与 TypeScript 官方用例的结果分开统计，Test262 通过率不代表 TypeScript 覆盖。各项最终规范验收均要求适用规则有验证、适用用例全部通过、待支持项清零；上游测试的覆盖缺口用本地用例补齐。
+Test262 由 `test262` 示例直接读取固定提交的原始 fixture 统计通过率，fixture 不进入仓库；判定规则见该示例的模块注释。ES2026 范围内的用例目前全部通过。规则覆盖由 `rule_coverage` 示例统计。TypeScript 官方用例由 `ts_cases` 示例读取 TypeScript `main` 的检出，与 `.errors.txt` 基线中的语法类诊断比较，按验收线分别统计通过率；判定规则与获取用例的命令见该示例。需要在仓库中保留上游用例时，应逐批引入上游 fixture（Test262 按固定提交，TypeScript 记录来源 `main` 的提交号），保留上游路径、原文和许可，并按 fixture 元数据选择语言模式及相关解析上下文。分别跟踪 JavaScript、TypeScript、JSX/TSX 和声明文件的适用规则覆盖、适用用例通过率和待支持项。Test262 与 TypeScript 官方用例的结果分开统计，Test262 通过率不代表 TypeScript 覆盖。各项最终规范验收均要求适用规则有验证、适用用例全部通过、待支持项清零；上游测试的覆盖缺口用本地用例补齐。
 
 后续性能对比需统一输入和实际工作量。原生解析与 AST 构建，应与 wire 序列化、传输及可能的 JavaScript 对象构建分别衡量；一条路径的成绩不能代替另一条路径的速度。
