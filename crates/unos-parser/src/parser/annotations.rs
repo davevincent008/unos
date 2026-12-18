@@ -274,15 +274,28 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 把参数列表 `scratch.list[top..]` 连同返回类型写入 extras，截断回 `top`。返回参数列表与签名位，
-  /// 布局见 `Ast::function_signature`。
+  /// 布局见 `Ast::function_signature`。没有返回类型时与 `flush_list` 相同，强制内联这一分支。
+  #[cfg_attr(not(debug_assertions), inline(always))]
   pub(super) fn flush_parameters(
     &mut self,
     top: usize,
     return_type: Option<NodeId>,
   ) -> (NodeRange, FunctionFlags) {
+    match return_type {
+      None => (self.flush_list(top), FunctionFlags::NONE),
+      Some(ty) => self.flush_signed_parameters(top, ty),
+    }
+  }
+
+  #[cold]
+  fn flush_signed_parameters(
+    &mut self,
+    top: usize,
+    return_type: NodeId,
+  ) -> (NodeRange, FunctionFlags) {
     let signature = FunctionSignature {
       type_parameters: None,
-      return_type,
+      return_type: Some(return_type),
     };
     let list = self
       .ast

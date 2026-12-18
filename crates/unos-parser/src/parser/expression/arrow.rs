@@ -187,7 +187,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           return Ok(cover);
         }
         let mut item = parser.pattern_candidate(item_bp, item_flags)?;
-        if parameters {
+        // 多数项是不带标注的名称或表达式，不必进入 `cover_parameter`
+        if parameters
+          && (parser.state.current_token.kind == TokenKind::Colon
+            || matches!(
+              parser.ast.data(item),
+              NodeData::AnnotatedBinding { .. } | NodeData::AssignmentPattern { .. }
+            ))
+        {
           item = parser.cover_parameter(item, top, &mut cover)?;
         }
         parser.scratch.list.push(item);
@@ -218,7 +225,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// TypeScript：cover 中刚解析、尚未压栈的 `item`（cover 的各项从 `scratch.list[top]` 开始）。其后是类型注解时接上注解与
   /// 默认值；是带标注的参数时记入 `cover`。
-  #[inline]
   fn cover_parameter(
     &mut self,
     item: NodeId,
@@ -249,7 +255,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// cover 括号之后：`=>`（TypeScript 中之前还可以有返回类型）表示它是箭头函数的参数，解析其余部分；
   /// 否则返回 `None`，由调用方建括号表达式或调用。
-  #[inline]
+  ///
+  /// 两个调用点，强制内联：独立调用时每个 cover 括号多约 37 条指令。
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn arrow_after_cover(
     &mut self,
     cover: Cover,
@@ -618,6 +626,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `{` 开始 `{ FunctionBody }`，在函数边界内解析；否则是 ExpressionBody[?In]：保留外层的
   /// `[In]`，`[~Yield]`，async 时 `[+Await]`、否则 `[~Await]`（ES2026 §15.3 ConciseBody、
   /// §15.9 AsyncConciseBody）。表达式体位于表达式的右边缘，沿用调用方的相应标志。
+  ///
+  /// 与 [`Self::arrow_parameters`] 一样只有 [`Self::arrow_function`] 一个调用点，强制内联：拆成独立调用
+  /// 后 arrows-ts 解析多约 3%。
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn arrow_body(
     &mut self,
     function_flags: FunctionFlags,
@@ -693,23 +705,33 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///   名称，记录只可能来自 AwaitExpression。
   /// - `[+Yield]` 中的箭头（§15.3.1、§15.9.1）：参数不能含 YieldExpression。只有那里才有
   ///   YieldExpression，`yield` 名称不受限（ArrowParameters 沿用外层的 `[Yield]`）。
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn arrow_parameters(&mut self, head: &ArrowHead) -> Result<(), Failed> {
     let ArrowHead { top, context, .. } = *head;
     let end = self.scratch.list.len();
     let mut simple = true;
+    let mut optional = false;
     for i in top..end {
       let item = self.scratch.list[i];
-      if let NodeData::Identifier { text } = self.ast.data(item) {
-        validate_name(self.ast.text(text), NameRole::Binding, context)
-          .map_err(|kind| self.error_at(item, kind))?;
-      } else if self.is_ts() && matches!(self.ast.data(item), NodeData::ThisExpression) {
-      } else {
-        simple = false;
-        self.rewrite_arrow_parameter(item, context, i + 1 == end)?;
+      match self.ast.data(item) {
+        NodeData::Identifier { text } => {
+          validate_name(self.ast.text(text), NameRole::Binding, context)
+            .map_err(|kind| self.error_at(item, kind))?;
+        }
+        NodeData::ThisExpression if self.is_ts() => {}
+        data => {
+          optional |=
+            matches!(data, NodeData::AnnotatedBinding { flags, .. } if flags.is_optional());
+          simple = false;
+          self.rewrite_arrow_parameter(item, context, i + 1 == end)?;
+        }
       }
     }
     if self.is_ts() {
-      self.check_optional_parameters(top)?;
+      // 没有可选参数时不可能出现 TS1016
+      if optional {
+        self.check_optional_parameters(top)?;
+      }
     } else if simple {
       self.check_duplicate_parameters(top)?;
     } else {
