@@ -94,6 +94,7 @@ const ENUMS = Object.freeze({
         9: "never",
         10: "object",
         11: "void",
+        12: "intrinsic",
     }),
     UpdateOp: Object.freeze({
         1: "prefix ++",
@@ -137,6 +138,11 @@ const ENUMS = Object.freeze({
         2: "source",
         3: "defer",
     }),
+    ModuleKeyword: Object.freeze({
+        1: "namespace",
+        2: "module",
+        3: "global",
+    }),
 });
 // Bit names by mask for each flags field kind.
 const FLAGS = Object.freeze({
@@ -145,6 +151,8 @@ const FLAGS = Object.freeze({
         [2, "generator"],
         [4, "type_parameters"],
         [8, "return_type"],
+        [16, "declare"],
+        [32, "no_body"],
     ]),
     ClassElementFlags: Object.freeze([
         [1, "static"],
@@ -176,7 +184,7 @@ const LAYOUT = Object.freeze({
     2: ["FunctionDeclaration", ["name", "node?"], ["parameters", "list"], ["body", "list"], ["flags", "FunctionFlags"]],
     3: ["Identifier", ["text", "text"]],
     4: ["StringLiteral", ["text", "text"]],
-    5: ["VariableDeclaration", ["kind", "VariableKind"], ["declarations", "list"]],
+    5: ["VariableDeclaration", ["kind", "VariableKind"], ["declarations", "list"], ["declare", "bool"]],
     6: ["BinaryExpression", ["left", "node"], ["right", "node"], ["operator", "BinaryOp"]],
     7: ["ReturnStatement", ["argument", "node?"]],
     8: ["NumberLiteral", ["value", "f64"]],
@@ -184,7 +192,7 @@ const LAYOUT = Object.freeze({
     10: ["BooleanLiteral", ["value", "bool"]],
     11: ["ParenthesizedExpression", ["expression", "node"]],
     12: ["UnaryExpression", ["argument", "node"], ["operator", "UnaryOp"]],
-    13: ["InterfaceDeclaration", ["name", "node"], ["members", "list"]],
+    13: ["InterfaceDeclaration", ["name", "node"], ["members", "list"], ["declare", "bool"]],
     14: ["PropertySignature", ["name", "node"], ["ty", "node"]],
     15: ["KeywordType", ["kind", "KeywordTypeKind"]],
     16: ["UpdateExpression", ["argument", "node"], ["operator", "UpdateOp"]],
@@ -271,6 +279,11 @@ const LAYOUT = Object.freeze({
     97: ["IntersectionType", ["types", "list"]],
     98: ["ParenthesizedType", ["ty", "node"]],
     99: ["AnnotatedBinding", ["binding", "node"], ["ty", "node?"], ["flags", "BindingFlags"]],
+    100: ["TypeAliasDeclaration", ["name", "node"], ["ty", "node"], ["declare", "bool"]],
+    101: ["EnumDeclaration", ["name", "node"], ["members", "list"], ["is_const", "bool"], ["declare", "bool"]],
+    102: ["EnumMember", ["name", "node"], ["initializer", "node?"], ["computed", "bool"]],
+    103: ["ModuleDeclaration", ["name", "node"], ["body", "node?"], ["keyword", "ModuleKeyword"], ["declare", "bool"]],
+    104: ["ModuleBlock", ["body", "list"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

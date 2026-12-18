@@ -149,6 +149,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     default_export: bool,
   ) -> Result<NodeId, Failed> {
     self.expect(TokenKind::Function)?;
+    // TypeScript 的 ambient 上下文：async 函数报 TS1040、generator 报 TS1221（grammarchecks.go
+    // `checkGrammarModifiers`、`checkGrammarForGenerator`）；函数名不受 `eval`、`arguments` 的
+    // 限制（binder.go `checkStrictModeFunctionName` 跳过 ambient 节点，见 `validate_name`）。
+    if self.state.context.contains(Context::AMBIENT) {
+      self.check_ambient_function(start, flags)?;
+    }
     let flags = self.generator_star(flags)?;
     let name = if default_export && !is_name_token(self.state.current_token.kind) {
       None
@@ -157,7 +163,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let name = self.identifier(NameRole::Binding)?;
       let lexical = match body_kind {
         BodyKind::Program => self.options.source_type == SourceType::Module,
-        BodyKind::FunctionBody | BodyKind::NonSimpleFunctionBody | BodyKind::StaticBlock => false,
+        BodyKind::FunctionBody
+        | BodyKind::NonSimpleFunctionBody
+        | BodyKind::StaticBlock
+        | BodyKind::ModuleBlock => false,
         BodyKind::Block | BodyKind::CaseClause => true,
       };
       self.state.scope_rules |= lexical;
@@ -183,6 +192,22 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         flags: flags.with(signature),
       },
     ))
+  }
+
+  /// ambient 上下文中函数声明的修饰符：`start` 是声明的起点，async 函数从 `async` 开始；当前
+  /// token 是 `function` 之后的 token。
+  #[cold]
+  fn check_ambient_function(&self, start: u32, flags: FunctionFlags) -> Result<(), Failed> {
+    if flags.is_async() {
+      return Err(self.fail(ParseError {
+        offset: start,
+        kind: ParseErrorKind::AsyncInAmbientContext,
+      }));
+    }
+    if self.state.current_token.kind == TokenKind::Star {
+      return Err(self.error(ParseErrorKind::GeneratorInAmbientContext));
+    }
+    Ok(())
   }
 
   /// ES2026 §15.2 FunctionExpression、§15.5 GeneratorExpression、§15.6
@@ -271,7 +296,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     inherited: Context,
     parse: impl FnOnce(&mut Self) -> Result<T, Failed>,
   ) -> Result<T, Failed> {
-    // 函数边界只保留严格模式与 JavaScript Module 两位，再设置 FUNCTION：
+    // 函数边界只保留严格模式、JavaScript Module 与 TypeScript 的 ambient 三位，再设置 FUNCTION：
     // - `break`、`continue` 不能跨越函数边界（ES2026 §14.8.1、§14.9.1 的
     //   ContainsUndefinedContinueTarget / ContainsUndefinedBreakTarget 不进入函数体）。
     // - 参数与函数体回到 `[+In]`；普通函数不在 `[Await]`、`[Yield]` 中，async 与 generator
@@ -281,7 +306,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let mut inner = self
       .state
       .context
-      .only(Context::STRICT.with(Context::MODULE))
+      .only(Context::STRICT.with(Context::MODULE).with(Context::AMBIENT))
       .with(Context::FUNCTION)
       .with(inherited);
     if flags.is_async() {
@@ -354,16 +379,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.check_optional_parameters(top)?;
       let return_type = self.return_type()?;
       let list = self.flush_parameters(top, return_type);
-      let token = self.state.current_token;
-      match token.kind {
-        // 没有函数体的重载签名，分号也可以由换行或源码末尾自动插入
-        TokenKind::Semi | TokenKind::Eof if declaration => {
-          return Err(self.unsupported(UnsupportedSyntax::FunctionOverload));
-        }
-        kind if declaration && token.line_break_before && kind != TokenKind::LBrace => {
-          return Err(self.unsupported(UnsupportedSyntax::FunctionOverload));
-        }
-        _ => {}
+      if declaration
+        && (self.state.current_token.kind != TokenKind::LBrace
+          || self.state.context.contains(Context::AMBIENT))
+        && let Some(body) = self.missing_function_body()?
+      {
+        return Ok((list.0, body, list.1.with(FunctionFlags::NO_BODY)));
       }
       list
     } else {
@@ -372,6 +393,28 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.expect(TokenKind::LBrace)?;
     let body = self.function_body(FunctionHead { name, parameters })?;
     Ok((parameters, body, signature))
+  }
+
+  /// TypeScript 函数声明的参数之后不是 `{`，或位于 ambient 上下文中：
+  /// - ambient 上下文中的函数没有函数体，以分号结束（parser.go `parseFunctionBlockOrSemicolon`），
+  ///   返回空的函数体；函数体由 grammarchecks.go `checkGrammarStatementInAmbientContext` 在 `{`
+  ///   处报 TS1183。
+  /// - 其他位置没有函数体的是重载签名，尚未支持；分号也可以由换行或源码末尾自动插入。
+  /// - 其余情形返回 `None`，由调用方按缺少 `{` 报错。
+  #[cold]
+  fn missing_function_body(&mut self) -> Result<Option<NodeRange>, Failed> {
+    let token = self.state.current_token;
+    if self.state.context.contains(Context::AMBIENT) {
+      if token.kind == TokenKind::LBrace {
+        return Err(self.error(ParseErrorKind::ImplementationInAmbientContext));
+      }
+      self.statement_semicolon()?;
+      return Ok(Some(self.ast.add_children(&[])));
+    }
+    if matches!(token.kind, TokenKind::Semi | TokenKind::Eof) || token.line_break_before {
+      return Err(self.unsupported(UnsupportedSyntax::FunctionOverload));
+    }
+    Ok(None)
   }
 
   /// 记录一处 AwaitExpression 或作名称的 `await`，只保留最早的一处。YieldExpression 另有记录

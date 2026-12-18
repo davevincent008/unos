@@ -44,9 +44,12 @@ macro_rules! for_each_node {
       StringLiteral = 4 {
         text: StringRef,
       },
+      /// `var`、`let`、`const`、`using` 或 `await using` 声明（ES2026 §14.3）。`declare` 表示
+      /// TypeScript 的 `declare` 修饰符。
       VariableDeclaration = 5 {
         kind: VariableKind,
         declarations: NodeRange,
+        declare: bool,
       },
       BinaryExpression = 6 {
         left: NodeId,
@@ -70,9 +73,11 @@ macro_rules! for_each_node {
         argument: NodeId,
         operator: UnaryOp,
       },
+      /// TypeScript 的接口声明，`declare` 表示带 `declare` 修饰符。
       InterfaceDeclaration = 13 {
         name: NodeId,
         members: NodeRange,
+        declare: bool,
       },
       PropertySignature = 14 {
         name: NodeId,
@@ -571,6 +576,49 @@ macro_rules! for_each_node {
         binding: NodeId,
         ty: Option<NodeId>,
         flags: BindingFlags,
+      },
+      /// TypeScript 的类型别名 `type name = ty;`（TypeScript main `tsc/internal/parser/parser.go`
+      /// `parseTypeAliasDeclaration`）。`name` 是 Identifier；`ty` 是类型，`type A = intrinsic` 中是
+      /// `intrinsic` 关键字类型。`declare` 表示带 `declare` 修饰符。
+      TypeAliasDeclaration = 100 {
+        name: NodeId,
+        ty: NodeId,
+        declare: bool,
+      },
+      /// TypeScript 的枚举 `enum name { members }`（同上 `parseEnumDeclaration`）。`members` 是
+      /// EnumMember；`is_const` 表示 `const enum`，`declare` 表示带 `declare` 修饰符。
+      EnumDeclaration = 101 {
+        name: NodeId,
+        members: NodeRange,
+        is_const: bool,
+        declare: bool,
+      },
+      /// 枚举成员 `name = initializer`（同上 `parseEnumMember`），初始值可以省略。`name` 是按
+      /// IdentifierName 解析的 Identifier、StringLiteral、NumberLiteral 或 BigIntLiteral；`computed`
+      /// 为真时是 `[ … ]` 中的表达式。数字名称与非字面量的计算名称由 checker 报普通诊断（TS2452、
+      /// TS1164），不是语法错误。
+      EnumMember = 102 {
+        name: NodeId,
+        initializer: Option<NodeId>,
+        computed: bool,
+      },
+      /// TypeScript 的模块声明（同上 `parseModuleDeclaration`）：`namespace N {}`、`module N {}`、
+      /// `module "m" {}` 与 `global {}`，由 `keyword` 区分。
+      ///
+      /// - `name` 是 Identifier（`global` 也是），`module` 之后还可以是 StringLiteral。
+      /// - `body` 是 ModuleBlock；点分的 `namespace A.B {}` 中外层的 `body` 是内层的
+      ///   ModuleDeclaration（名称为 `B`，按 IdentifierName 解析，Span 从 `B` 开始）；没有体的
+      ///   `declare module "m";` 与 `declare global;` 中省略。
+      /// - `declare` 表示带 `declare` 修饰符，内层的点分声明总是 `false`。
+      ModuleDeclaration = 103 {
+        name: NodeId,
+        body: Option<NodeId>,
+        keyword: ModuleKeyword,
+        declare: bool,
+      },
+      /// 模块声明的体 `{ body }`（同上 `parseModuleBlock`），`body` 是语句列表。
+      ModuleBlock = 104 {
+        body: NodeRange,
       },
     }
   };

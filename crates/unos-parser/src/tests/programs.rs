@@ -209,6 +209,7 @@ fn parses_var_lists_and_optional_initializers_in_both_modes() {
     let NodeData::VariableDeclaration {
       kind: VariableKind::Var,
       declarations,
+      ..
     } = ast.data(*list)
     else {
       panic!("var declaration expected");

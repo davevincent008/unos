@@ -127,7 +127,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     // 块直接声明的 `let`、`const` 名称，按源码顺序
     for i in top..end {
       let statement = self.scratch.list[i];
-      let NodeData::VariableDeclaration { kind, declarations } = self.ast.data(statement) else {
+      let NodeData::VariableDeclaration {
+        kind, declarations, ..
+      } = self.ast.data(statement)
+      else {
         continue;
       };
       if kind == VariableKind::Var {

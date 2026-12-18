@@ -80,7 +80,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           let declarations = parser.declaration_list(kind, true)?;
           let declaration = parser.finish(
             head_start,
-            NodeData::VariableDeclaration { kind, declarations },
+            NodeData::VariableDeclaration {
+              kind,
+              declarations,
+              declare: false,
+            },
           );
           Ok(Some((declaration, Some(kind))))
         }

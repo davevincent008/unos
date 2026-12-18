@@ -34,6 +34,7 @@ fn pretty_tree_nests_children_with_spans_and_decoded_text() {
     "                    ),\n",
     "                },\n",
     "            ],\n",
+    "            declare: false,\n",
     "        },\n",
     "    ],\n",
     "}",
@@ -68,15 +69,15 @@ fn compact_tree_covers_every_node_kind() {
     "flags: FunctionFlags[] }, ",
     "VariableDeclaration { span: 51..64, kind: Var, declarations: [",
     "VariableDeclarator { span: 55..63, binding: Identifier { span: 55..56, text: \"s\" }, ",
-    "initializer: Some(StringLiteral { span: 59..63, text: \"ok\" }) }] }, ",
+    "initializer: Some(StringLiteral { span: 59..63, text: \"ok\" }) }], declare: false }, ",
     "VariableDeclaration { span: 65..78, kind: Var, declarations: [",
     "VariableDeclarator { span: 69..77, binding: Identifier { span: 69..70, text: \"t\" }, ",
-    "initializer: Some(BooleanLiteral { span: 73..77, value: true }) }] }, ",
+    "initializer: Some(BooleanLiteral { span: 73..77, value: true }) }], declare: false }, ",
     "VariableDeclaration { span: 79..95, kind: Var, declarations: [",
     "VariableDeclarator { span: 83..91, binding: Identifier { span: 83..84, text: \"n\" }, ",
     "initializer: Some(NullLiteral { span: 87..91 }) }, ",
     "VariableDeclarator { span: 93..94, binding: Identifier { span: 93..94, text: \"m\" }, ",
-    "initializer: None }] }",
+    "initializer: None }], declare: false }",
     "] }",
   );
   assert_eq!(format!("{:?}", ast.tree()), expected);
@@ -117,7 +118,7 @@ fn deep_left_chain_is_truncated_without_hiding_the_next_declaration() {
           concat!(
             "VariableDeclaration {{ span: {}..{}, kind: Var, declarations: [",
             "VariableDeclarator {{ span: {}..{}, binding: Identifier {{ span: {}..{}, text: \"y\" }}, ",
-            "initializer: Some(NumberLiteral {{ span: {}..{}, value: 2.0 }}) }}] }}] }}",
+            "initializer: Some(NumberLiteral {{ span: {}..{}, value: 2.0 }}) }}], declare: false }}] }}",
           ),
           y,
           end,
@@ -153,6 +154,7 @@ fn deep_left_chain_is_truncated_without_hiding_the_next_declaration() {
             "                    ),\n",
             "                }},\n",
             "            ],\n",
+            "            declare: false,\n",
             "        }},\n",
             "    ],\n",
             "}}",
@@ -183,13 +185,13 @@ fn max_depth_sets_how_many_levels_expand() {
   assert_eq!(format!("{:?}", ast.tree().max_depth(0)), "…");
   assert_eq!(
     format!("{:?}", ast.tree().max_depth(2)),
-    "Program { span: 0..14, statements: [VariableDeclaration { span: 0..14, kind: Var, declarations: […] }] }"
+    "Program { span: 0..14, statements: [VariableDeclaration { span: 0..14, kind: Var, declarations: […], declare: false }] }"
   );
   assert_eq!(
     format!("{:?}", ast.tree().max_depth(3)),
     concat!(
       "Program { span: 0..14, statements: [VariableDeclaration { span: 0..14, kind: Var, ",
-      "declarations: [VariableDeclarator { span: 4..13, binding: …, initializer: Some(…) }] }] }",
+      "declarations: [VariableDeclarator { span: 4..13, binding: …, initializer: Some(…) }], declare: false }] }",
     )
   );
   assert_eq!(
@@ -197,7 +199,7 @@ fn max_depth_sets_how_many_levels_expand() {
     concat!(
       "Program { span: 0..14, statements: [VariableDeclaration { span: 0..14, kind: Var, ",
       "declarations: [VariableDeclarator { span: 4..13, binding: Identifier { span: 4..5, text: \"x\" }, ",
-      "initializer: Some(BinaryExpression { span: 8..13, left: …, right: …, operator: Add }) }] }] }",
+      "initializer: Some(BinaryExpression { span: 8..13, left: …, right: …, operator: Add }) }], declare: false }] }",
     )
   );
   // 最深的数字在第 4 层，5 层就能完整展开，与默认视图相同

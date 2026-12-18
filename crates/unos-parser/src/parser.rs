@@ -1,6 +1,7 @@
 mod annotations;
 mod checkpoint;
 mod class;
+mod declarations;
 mod error;
 mod error_kind;
 mod exports;
@@ -350,6 +351,11 @@ impl Context {
   /// `await` 不能作名称，但不能有 AwaitExpression 与 `for await`（ES2026 §15.7.1 ContainsAwait）。
   /// 嵌套 class 的字段初始值与方法清除它（Contains 不进入类体，计算属性名除外）。
   const STATIC_BLOCK: Self = Self(1 << 13);
+  /// TypeScript 的 ambient 上下文（tsc 的 `NodeFlagsAmbient`）：`declare` 修饰的声明与 ambient
+  /// 模块声明的体中，跨越函数边界保留。函数可以没有函数体、不能有函数体，初始值受限，严格模式的
+  /// 保留词可以作名称（binder.go 的 `checkContextualIdentifier` 跳过 ambient 节点）。以后的
+  /// `.d.ts` 也用这一位。
+  const AMBIENT: Self = Self(1 << 14);
   /// 箭头函数从外层沿用的位：箭头函数没有自己的 `new.target`、`arguments` 与 `super`（ES2026
   /// §15.3；Contains 进入箭头函数查找 NewTarget、SuperProperty 与 SuperCall）。
   const ARROW_INHERITED: Self =

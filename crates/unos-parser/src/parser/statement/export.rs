@@ -8,7 +8,7 @@
 
 use super::BodyKind;
 use crate::ast::source_offset;
-use crate::ast::{FunctionFlags, NodeData, NodeId, NodeRange, VariableKind};
+use crate::ast::{FunctionFlags, ModuleKeyword, NodeData, NodeId, NodeRange, VariableKind};
 use crate::parser::identifier::{Contextual, validate_name};
 use crate::parser::{
   ContextualKeyword, Failed, Language, NameRole, ParseError, ParseErrorKind, Parser, SourceType,
@@ -63,6 +63,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Default => self.export_default(start, decorators),
       _ => {
         let declaration = self.exported_declaration(decorators)?;
+        if self.is_ts() {
+          self.check_exported_ts_declaration(start, declaration)?;
+        }
         let specifiers = self.flush_list(self.scratch.list.len());
         Ok(self.finish(
           start,
@@ -87,6 +90,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       None
     };
     self.expect_keyword(ContextualKeyword::From)?;
+    // TypeScript 的 parser.go `parseModuleSpecifier` 接受任意表达式，非字符串由 checker 报错
+    // （compiler/exportDeclarationInInternalModule.ts 中的 `export * from Aaa;`），尚未支持。
+    if self.is_ts() && self.state.current_token.kind == TokenKind::Ident {
+      return Err(self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax));
+    }
     let source = self.module_specifier()?;
     let attributes = self.with_clause(true)?;
     self.statement_semicolon()?;
@@ -243,8 +251,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     match token.kind {
       TokenKind::Var => self.variable_declaration(VariableKind::Var),
       TokenKind::Const if self.is_ts() && self.peek_token()?.kind == TokenKind::Enum => {
-        Err(self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax))
+        self.advance()?;
+        self.enum_declaration(token.span.start, true, false)
       }
+      TokenKind::Enum if self.is_ts() => self.enum_declaration(token.span.start, false, false),
       TokenKind::Const => self.variable_declaration(VariableKind::Const),
       TokenKind::Function => self.function_declaration(
         token.span.start,
@@ -271,7 +281,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           );
         }
         if self.at_interface_declaration()? {
-          return self.interface_declaration();
+          return self.interface_declaration(token.span.start, false);
+        }
+        if self.is_ts() && self.at_type_alias_declaration()? {
+          return self.type_alias_declaration(token.span.start, false);
+        }
+        if self.is_ts()
+          && let Some(declaration) = self.exported_ts_declaration()?
+        {
+          return Ok(declaration);
         }
         if self.is_ts()
           && TS_EXPORT_WORDS
@@ -282,12 +300,40 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }
         Err(self.unexpected_after_export())
       }
-      // `export = …`、`export import a = …`、`export enum …`。
-      TokenKind::Equal | TokenKind::Import | TokenKind::Enum if self.is_ts() => {
+      // `export = …`、`export import a = …`。
+      TokenKind::Equal | TokenKind::Import if self.is_ts() => {
         Err(self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax))
       }
       _ => Err(self.unexpected_after_export()),
     }
+  }
+
+  /// `export` 不能修饰以字符串命名的模块与 `global`（tsc grammarchecks.go `checkGrammarModifiers`，
+  /// TS2668），诊断位于 `export`（`start`）。
+  fn check_exported_ts_declaration(&self, start: u32, declaration: NodeId) -> Result<(), Failed> {
+    if let NodeData::ModuleDeclaration { name, keyword, .. } = self.ast.data(declaration)
+      && (keyword == ModuleKeyword::Global
+        || matches!(self.ast.data(name), NodeData::StringLiteral { .. }))
+    {
+      return Err(self.fail(ParseError {
+        offset: start,
+        kind: ParseErrorKind::ExportOnAmbientModule,
+      }));
+    }
+    Ok(())
+  }
+
+  /// TypeScript 中 `export` 之后的 `namespace`、`module`、`global` 与 `declare` 声明。
+  #[inline(never)]
+  fn exported_ts_declaration(&mut self) -> Result<Option<NodeId>, Failed> {
+    let start = self.state.current_token.span.start;
+    if self.at_module_declaration()? {
+      return self.ts_declaration(BodyKind::Program);
+    }
+    if self.at_unescaped_word("declare") {
+      return self.declare_declaration(start, BodyKind::Program);
+    }
+    Ok(None)
   }
 
   /// `export` 或 `export default` 之后的装饰器，其后必须是 class 声明。TypeScript 的

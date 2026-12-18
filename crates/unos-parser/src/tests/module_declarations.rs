@@ -140,7 +140,11 @@ fn module_shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
       format!("(export default {})", module_shape(ast, declaration))
     }
     // 声明只写出种类与名称。
-    NodeData::VariableDeclaration { kind, declarations } => {
+    NodeData::VariableDeclaration {
+      kind,
+      declarations,
+      declare,
+    } => {
       let bindings: Vec<String> = ast
         .children(declarations)
         .iter()
@@ -151,7 +155,8 @@ fn module_shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
           shape(ast, binding)
         })
         .collect();
-      format!("({} {})", kind.symbol(), bindings.join(" "))
+      let declare = if declare { "declare " } else { "" };
+      format!("({declare}{} {})", kind.symbol(), bindings.join(" "))
     }
     NodeData::FunctionDeclaration { name, flags, .. } => {
       let keyword = match (flags.is_async(), flags.is_generator()) {
@@ -168,6 +173,11 @@ fn module_shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
       format!("(class{name})")
     }
     NodeData::InterfaceDeclaration { name, .. } => format!("(interface {})", shape(ast, name)),
+    NodeData::TypeAliasDeclaration { name, .. } => format!("(type {})", shape(ast, name)),
+    NodeData::EnumDeclaration { name, .. } => format!("(enum {})", shape(ast, name)),
+    NodeData::ModuleDeclaration { name, keyword, .. } => {
+      format!("({} {})", keyword.symbol(), shape(ast, name))
+    }
     NodeData::ExpressionStatement { expression } => shape(ast, expression),
     _ => shape(ast, id),
   }
@@ -1190,28 +1200,41 @@ fn export_declarations_only_at_the_top_level_of_a_module() {
 
 #[test]
 fn typescript_export_forms() {
-  // `export interface` 已经支持。
+  // `export interface`、`export type`、`export enum`、`export declare` 与 `export namespace` 已经支持。
   for options in [module(Language::TypeScript), script(Language::TypeScript)] {
     assert_eq!(
       statement_shapes("export interface I { a: string }", options),
       ["(export (interface I))"]
     );
+    assert_eq!(
+      statement_shapes("export type T = 1;", options),
+      ["(export (type T))"]
+    );
+    assert_eq!(
+      statement_shapes("export enum E {} export const enum F {}", options),
+      ["(export (enum E))", "(export (enum F))"]
+    );
+    assert_eq!(
+      statement_shapes(
+        "export declare var a; export namespace N {} export module M {}",
+        options
+      ),
+      [
+        "(export (declare var a))",
+        "(export (namespace N))",
+        "(export (module M))"
+      ]
+    );
   }
   // TypeScript 专有的导出形式（parser.go `parseDeclarationWorker`、`parseExportDeclaration`、
   // `parseExportAssignment`、`parseNamespaceExportDeclaration`）尚未支持；JavaScript 中都是语法错误。
   for source in [
-    "export type T = 1;",
     "export type { T };",
     "export type { T } from 'm';",
     "export type * from 'm';",
     "export { type T };",
     "export { type T } from 'm';",
-    "export declare var a;",
-    "export namespace N {}",
-    "export module M {}",
     "export abstract class C {}",
-    "export enum E {}",
-    "export const enum E {}",
     "export = a;",
     "export import a = b;",
     "export as namespace N;",

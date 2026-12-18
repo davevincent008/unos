@@ -488,6 +488,20 @@ wire_enum! {
     Never = 9 => "never",
     Object = 10 => "object",
     Void = 11 => "void",
+    /// `intrinsic`：只在类型别名的右侧作关键字（parser.go `parseTypeAliasDeclaration`）。
+    Intrinsic = 12 => "intrinsic",
+  }
+}
+
+wire_enum! {
+  /// TypeScript 模块声明的关键字（tsc 的 `ModuleDeclaration.Keyword`）。
+  pub enum ModuleKeyword {
+    /// `namespace N {}`
+    Namespace = 1 => "namespace",
+    /// `module N {}` 与 `module "m" {}`
+    Module = 2 => "module",
+    /// `global {}`（全局作用域增强）
+    Global = 3 => "global",
   }
 }
 
@@ -626,6 +640,11 @@ bit_flags! {
     TYPE_PARAMETERS = 4 => "type_parameters",
     /// TypeScript 返回类型 `: T`：extras 中参数列表之前有它的节点。
     RETURN_TYPE = 8 => "return_type",
+    /// TypeScript 的 `declare function`，只用于 FunctionDeclaration。
+    DECLARE = 16 => "declare",
+    /// TypeScript 中没有函数体：ambient 上下文中的函数声明（`declare function f();`，或
+    /// `declare namespace` 中的函数）。此时 `body` 为空列表。
+    NO_BODY = 32 => "no_body",
   }
 }
 

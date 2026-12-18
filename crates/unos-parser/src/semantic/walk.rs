@@ -1,5 +1,7 @@
 use super::model::{Access, Builder, ScopeKind, Semantic};
-use crate::ast::{AssignmentOp, Ast, FunctionFlags, NodeData, NodeId, NodeRange, VariableKind};
+use crate::ast::{
+  AssignmentOp, Ast, FunctionFlags, ModuleKeyword, NodeData, NodeId, NodeRange, VariableKind,
+};
 use crate::ast_children::ChildSink;
 use crate::parser::scope::{Declarations, ScopeMark};
 use crate::{Language, ParseError, SourceType, syntax::Parsed};
@@ -282,7 +284,8 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         | ScopeKind::Class
         | ScopeKind::FunctionBody
         | ScopeKind::CatchBody
-        | ScopeKind::With => {}
+        | ScopeKind::With
+        | ScopeKind::Namespace => {}
       }
     }
     Ok(())
@@ -308,7 +311,12 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
   fn function_role(&self, flags: FunctionFlags) -> Role {
     match self.scopes.last().map(|frame| frame.kind) {
       Some(ScopeKind::Program) if self.module => Role::LEXICAL,
-      Some(ScopeKind::Program | ScopeKind::FunctionBody | ScopeKind::StaticBlock) => Role::Function,
+      Some(
+        ScopeKind::Program
+        | ScopeKind::FunctionBody
+        | ScopeKind::StaticBlock
+        | ScopeKind::Namespace,
+      ) => Role::Function,
       _ => Role::BlockFunction {
         annex_b: flags.is_plain() && !self.strict(),
       },
@@ -426,7 +434,9 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         ArrowFunctionExpression { parameters, .. } => {
           self.function(id, ScopeKind::Arrow, parameters);
         }
-        VariableDeclaration { kind, declarations } => {
+        VariableDeclaration {
+          kind, declarations, ..
+        } => {
           // for-in/of 以写入角色访问头部，其中的声明没有初始值也会被写入。
           let write = role.access().is_write();
           self.list(
@@ -567,7 +577,43 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           }
           self.optional(decorators);
         }
-        InterfaceDeclaration { name, .. } => self.name(name, Role::Type),
+        InterfaceDeclaration { name, .. } | TypeAliasDeclaration { name, .. } => {
+          self.name(name, Role::Type);
+        }
+        // 枚举名是值；成员名不是引用，计算名称与初始值中的名称按读取访问。成员之间按名称互相
+        // 引用（`B = A`）属于枚举自身的名称空间，这里的单文件模型不解析它们。
+        EnumDeclaration { name, members, .. } => {
+          self.list(members, Role::READ);
+          self.name(name, Role::LEXICAL);
+        }
+        EnumMember {
+          name,
+          initializer,
+          computed,
+        } => {
+          self.optional(initializer);
+          if computed {
+            self.node(name);
+          }
+        }
+        // 命名空间名是值（tsc 中实例化的命名空间才是值，这里不区分）；字符串名称与 `global` 不是
+        // 绑定。体在自己的作用域中，点分名称的内层声明也在外层的作用域中。
+        ModuleDeclaration {
+          name,
+          body,
+          keyword,
+          ..
+        } => {
+          if keyword != ModuleKeyword::Global && matches!(self.ast.data(name), Identifier { .. }) {
+            self.name(name, Role::LEXICAL);
+          }
+          if let Some(body) = body {
+            self.enter(id, ScopeKind::Namespace, None, true);
+            self.todo.push(Event::Exit);
+            self.node(body);
+          }
+        }
+        ModuleBlock { body } => self.list(body, Role::READ),
         // 导入的绑定是 Module 顶层的词法名；导入名、模块说明符与 import attributes 都不是引用。
         ImportDeclaration { specifiers, .. } => self.list(specifiers, Role::READ),
         ImportSpecifier { local, .. }

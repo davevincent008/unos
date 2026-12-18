@@ -63,7 +63,7 @@
 
 ## 阶段四：TypeScript
 
-- [x] TS 官方用例运行器（`ts_cases` 示例，与 `test262` 共用 `examples/conformance/`）：按 `@filename` 拆成源文件、按扩展名选模式，与 `.errors.txt` 中的语法类诊断比较；诊断码的分类直接扫描检出中的 tsc 源码，不维护对照表。基线（TypeScript `main` `b7dbe4cb`，以源文件计）：TypeScript 5545/13604（40.76%；正例 4472/12008，反例 1073/1596），JavaScript 1348/1366，JSX/TSX 0/489，声明文件 0/1138（后两者没有语言选项）；类型注解之前为 4247/13631；无 panic、无超时。运行命令：`cargo run --release --locked -p unos --example ts_cases -- [--filter <目录>] [--list-failures] [--staged]`
+- [x] TS 官方用例运行器（`ts_cases` 示例，与 `test262` 共用 `examples/conformance/`）：按 `@filename` 拆成源文件、按扩展名选模式，与 `.errors.txt` 中的语法类诊断比较；诊断码的分类直接扫描检出中的 tsc 源码，不维护对照表。基线（TypeScript `main` `b7dbe4cb`，以源文件计）：TypeScript 6824/13604（50.16%；正例 5645/12008，反例 1179/1596），TS 声明之前为 5545/13604，JavaScript 1348/1366，JSX/TSX 0/489，声明文件 0/1138（后两者没有语言选项）；类型注解之前为 4247/13631；无 panic、无超时。运行命令：`cargo run --release --locked -p unos --example ts_cases -- [--filter <目录>] [--list-failures] [--staged]`
 - [x] 运行器发现的 P0（合法 TypeScript 报成语法错误，最初 44 个源文件）：带返回类型的箭头函数、`let x!: T` 与 `asyncArrowFunction11_es5.ts` 已支持，`interface` 中的泛型签名与 `readonly [key: string]: T` 改报 `Unsupported`。剩 `functionWithUseStrictAndSimpleParameterList.ts` 取决于 `target`（tsc 从 ES2016 起才报 TS1347），解析器没有这个选项，不处理
 - [ ] 运行器发现的误收，逐个核对后处理：async generator 中名为 `await` 的函数表达式（TS1359）、`await using [a] = null`（TS1005）、class 表达式的装饰器（TS1206，取决于 `experimentalDecorators`）、给私有方法赋值（TS2803）、动态 `import(x,)` 的尾逗号（TS1009，取决于 `module`）、按类型求值的重复计算属性名（TS1117）、`catch (e: Error)`（TS1196，取决于类型信息）。setter 参数的初始值（TS1052）已处理
 - [x] 类型注解（`parser/annotations.rs`，用例见 `tests/annotations.rs`）：变量（含 `using`）、函数与方法的参数（含 `?`、`this`）和返回类型、类字段（含 `?`、`!`）、catch 参数。带标注的绑定包成 `AnnotatedBinding`，没有时 AST 不变；返回类型在 extras 中参数列表之前
@@ -75,7 +75,8 @@
 - [ ] parser 驱动的重扫描：类型中 `<<` / `<<=` 与 `??`（JSDoc `?`）的拆分
 - [ ] `interface`：类型参数、`extends`、可选与 `readonly` 属性、无类型注解属性、方法/调用/构造/索引签名、访问器（`get`/`set`）、字符串/数字/计算属性名及成员分隔规则；函数体、块内与 `case` 子句中的接口
 - [ ] 泛型与表达式（依赖 2.2 回溯检查点）：类型参数（含 `const` 类型参数、`in`/`out` 变型、约束与默认值）、类型实参（完整解析替代现有的有界前瞻）、`as` / `as const`、`satisfies`（含条件括号与 `case` 测试中的断言）、尖括号断言 `<T>x`、实例化表达式 `f<T>`、泛型箭头 `<T>(x: T) => x`（含反退化测试）
-- [ ] TS 声明：`type`、`enum`（含 `const enum`）、`namespace`/`module`（含点分命名与简写模块）、`declare`、`global`、`abstract`；`Context` 新增 ambient 位（`declare` 与 `.d.ts` 共用，binder 的 `checkContextualIdentifier` 在 ambient 上下文中跳过）
+- [x] TS 声明（`parser/declarations.rs`，用例见 `tests/ts_declarations.rs`）：`type`、`enum`（含 `const enum`）、`namespace`/`module`（含点分命名、字符串名称与简写模块 `declare module "m";`）、`global`、`declare`（var/let/const/function/enum/type/interface/模块）；`Context::AMBIENT` 跨函数边界保留，按 tsc 的 `checkGrammarStatementInAmbientContext`、`checkAmbientInitializer`、`checkGrammarModifiers`、`checkGrammarModuleElementContext` 报 TS1036/TS1183/TS1040/TS1221/TS1038/TS1039/TS1254/TS1255/TS1184/TS1234/TS1235/TS1035/TS2668，ambient 中跳过严格模式保留词的名称检查。语义模型新增 `ScopeKind::Namespace`（var 作用域）
+- [ ] TS 声明的剩余部分：`declare class`、`abstract class`、类型别名的类型参数、语句位置与函数/块中的 `type`/`enum`/`interface`/`namespace`（tsc 对后者报 TS1235，前者无语法诊断）、命名空间中的 `export default`（非 ambient 报 TS1319）、`declare module "m" with { … }`、ambient `const` 初始值中的枚举成员引用（`isInitializerSimpleLiteralEnumReference` 需要类型）、ambient 中作名称的 `await`（取决于 `reparseTopLevelAwait`）、`export * from <表达式>`（checker 报错）；`.d.ts` 整体走 ambient 位
 - [ ] `class` 扩展：`public`/`private`/`protected`/`readonly`/`override`/`declare`/`abstract` 修饰符、`implements`、索引签名、参数装饰器；这些写法目前在成员位置报 `Unsupported(ClassMember(..))`
 - [ ] TS 模块语法：`import type` / `export type`（含内联 `type` 修饰符）、`import =`、`export =`、`export as namespace`
 - [ ] TS Script 顶层的 `await x`、`await using` 与 `for await`：tsc 的 TS1431/TS1432 取决于文件是否为模块与 `module`/`target` 选项，随模块检测确定

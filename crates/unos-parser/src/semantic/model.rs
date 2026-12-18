@@ -43,6 +43,9 @@ pub enum ScopeKind {
   Arrow,
   FunctionBody,
   With,
+  /// TypeScript 模块声明（`namespace N {}`、`module "m" {}`、`global {}`）的体：与函数一样是 var
+  /// 作用域，其中的函数声明是 var 名。点分名称的每一层各有一个作用域。
+  Namespace,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -469,7 +472,11 @@ impl<'tree> Builder<'tree> {
     let id = ScopeId::new(self.states.len());
     let parent = self.current.map(|id| self.states[id.index()]);
     let var_scope = match (kind, parent) {
-      (ScopeKind::Function | ScopeKind::Arrow | ScopeKind::StaticBlock, _) | (_, None) => id,
+      (
+        ScopeKind::Function | ScopeKind::Arrow | ScopeKind::StaticBlock | ScopeKind::Namespace,
+        _,
+      )
+      | (_, None) => id,
       (ScopeKind::FunctionBody, Some(p)) if p.parameter_expressions => id,
       (_, Some(p)) => p.var_scope,
     };

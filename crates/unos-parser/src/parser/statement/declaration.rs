@@ -11,11 +11,20 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 调用方已确认当前 token 开始这种声明：`let` 是上下文关键字，由
   /// [`Self::at_let_declaration`] 判断，因此这里直接跳过关键字。TypeScript main
   /// `tsc/internal/parser/parser.go` 的 `parseVariableStatement`。
+  ///
+  /// TypeScript 的 `declare var …` 另见 `Parser::declare_declaration`。
   pub(super) fn variable_declaration(&mut self, kind: VariableKind) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
     let declarations = self.declaration_list(kind, false)?;
     self.statement_semicolon()?;
-    Ok(self.finish(start, NodeData::VariableDeclaration { kind, declarations }))
+    Ok(self.finish(
+      start,
+      NodeData::VariableDeclaration {
+        kind,
+        declarations,
+        declare: false,
+      },
+    ))
   }
 
   /// 语句列表中的 `using`、`await using` 声明（提案 explicit-resource-management），调用方已用
@@ -105,7 +114,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// `for_head` 为真时位于 `for` 头部：`const` 缺少初始化的检查留给调用方，因为 for-in/of 的
   /// 声明不能有初始化（见 [`Self::for_statement`]）。
-  pub(super) fn declaration_list(
+  pub(in crate::parser) fn declaration_list(
     &mut self,
     kind: VariableKind,
     for_head: bool,
@@ -158,6 +167,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.declare(binding, lexical);
       binding
     };
+    // ambient 上下文中的名称、`!` 与初始值由 `Parser::check_ambient_declarations` 在声明结束后
+    // 检查。
     let binding = if self.is_ts() {
       self.annotated_variable(start, binding, !pattern && !for_head)?
     } else {
@@ -171,12 +182,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       None
     } else if pattern {
       // ES2026 §14.3.1 LexicalBinding、§14.3.2 VariableDeclaration : BindingPattern Initializer；
-      // tsc grammarchecks.go 的 `checkGrammarVariableDeclaration` 报 TS1182。
-      return Err(
-        self.lexical_binding_error(binding, ParseErrorKind::MissingDestructuringInitializer),
-      );
+      // tsc grammarchecks.go 的 `checkGrammarVariableDeclaration` 报 TS1182。ambient 上下文中的
+      // 声明不需要初始值，绑定模式与 `const` 也一样（tsc 只在非 ambient 时报 TS1182、TS1155）。
+      if !self.state.context.contains(Context::AMBIENT) {
+        return Err(
+          self.lexical_binding_error(binding, ParseErrorKind::MissingDestructuringInitializer),
+        );
+      }
+      None
     } else if let Some(missing) = missing_initializer(kind) {
-      return Err(self.lexical_binding_error(binding, missing));
+      if !self.state.context.contains(Context::AMBIENT) {
+        return Err(self.lexical_binding_error(binding, missing));
+      }
+      None
     } else {
       None
     };

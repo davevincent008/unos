@@ -35,7 +35,7 @@ fn parses_typescript_interface_by_default() {
       "Program { span: 0..33, statements: [InterfaceDeclaration { span: 0..33, ",
       "name: Identifier { span: 10..16, text: \"Person\" }, members: [",
       "PropertySignature { span: 19..31, name: Identifier { span: 19..23, text: \"name\" }, ",
-      "ty: KeywordType { span: 25..31, kind: String } }] }] }",
+      "ty: KeywordType { span: 25..31, kind: String } }], declare: false }] }",
     )
   );
 }
@@ -58,7 +58,7 @@ fn parses_primitive_properties_in_source_order() {
     ast.data(variable),
     NodeData::VariableDeclaration { .. }
   ));
-  let NodeData::InterfaceDeclaration { name, members } = ast.data(person) else {
+  let NodeData::InterfaceDeclaration { name, members, .. } = ast.data(person) else {
     panic!("expected 人")
   };
   assert_eq!(ast.source_text(ast.span(name)), "人");
@@ -449,14 +449,7 @@ fn pending_typescript_forms() {
     ("{ interface I {} }", 2, TopLevelStatement),
     // parser.go (isStartOfDeclaration): these contextual keywords start declarations when the
     // next token is on the same line.
-    ("type A = B;", 0, TopLevelStatement),
-    ("declare var a;", 0, TopLevelStatement),
-    ("namespace N {}", 0, TopLevelStatement),
-    ("module 'm' {}", 0, TopLevelStatement),
     ("abstract class C {}", 0, TopLevelStatement),
-    ("declare global {}", 0, TopLevelStatement),
-    ("function f() { type A = B; }", 15, Statement),
-    ("enum E {}", 0, TopLevelStatement),
     // TypeScript main: tsc/internal/parser/parser.go (parseTypeMemberSemicolon,
     // parsePropertyOrMethodSignature, parseSignatureMember).
     ("interface I { a }", 16, TypeMember(RBrace)),

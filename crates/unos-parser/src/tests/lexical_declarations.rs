@@ -31,7 +31,9 @@ fn outline(ast: &Ast<'_, '_>, id: NodeId) -> String {
     NodeData::Program { statements } => list(statements),
     NodeData::BlockStatement { body } => format!("{{ {} }}", list(body)),
     NodeData::FunctionDeclaration { body, .. } => format!("function{{ {} }}", list(body)),
-    NodeData::VariableDeclaration { kind, declarations } => {
+    NodeData::VariableDeclaration {
+      kind, declarations, ..
+    } => {
       let kind = match kind {
         VariableKind::Var => "var",
         VariableKind::Let => "let",
@@ -135,6 +137,7 @@ fn spans_cover_keyword_and_semicolon() {
     let NodeData::VariableDeclaration {
       kind: VariableKind::Let,
       declarations,
+      ..
     } = ast.data(*first)
     else {
       panic!("expected a let declaration");

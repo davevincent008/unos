@@ -1,0 +1,799 @@
+//! TypeScript 的声明语句：类型别名、枚举、模块声明与 `declare`。规则依据 TypeScript main（核对时为
+//! `b7dbe4cb744bcc727f304952257b598c750c3970`）的 `tsc/internal/parser/parser.go`
+//! （`isStartOfDeclaration`、`parseDeclarationWorker`、`parseTypeAliasDeclaration`、
+//! `parseEnumDeclaration`、`parseEnumMember`、`parseModuleDeclaration`），以及
+//! `tsc/internal/checker` 中的语法检查（`checkGrammarModifiers`、
+//! `checkGrammarModuleElementContext`、`checkGrammarStatementInAmbientContext`、
+//! `checkAmbientInitializer`）。
+
+use super::types::describe;
+use crate::ast::{Ast, FunctionFlags, NodeData, NodeId, NodeRange};
+use crate::semantic::{self, AnalyzeOptions, NameSpace, ScopeKind};
+use crate::{
+  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax,
+  parse_with_options, syntax,
+};
+use bumpalo::Bump;
+
+fn options(language: Language) -> ParseOptions {
+  ParseOptions::default().with_language(language)
+}
+
+/// 语句的紧凑写法：声明写成 `(种类 名称 …)`，类型用 [`describe`]，其余语句取源码原文。
+fn outline(ast: &Ast<'_, '_>, id: NodeId) -> String {
+  let list = |range: NodeRange| {
+    ast
+      .children(range)
+      .iter()
+      .map(|&id| format!(" {}", outline(ast, id)))
+      .collect::<String>()
+  };
+  match ast.data(id) {
+    NodeData::TypeAliasDeclaration { name, ty, declare } => format!(
+      "({}type {} {})",
+      if declare { "declare " } else { "" },
+      describe(ast, name),
+      describe(ast, ty)
+    ),
+    NodeData::EnumDeclaration {
+      name,
+      members,
+      is_const,
+      declare,
+    } => format!(
+      "({}{}enum {}{})",
+      if declare { "declare " } else { "" },
+      if is_const { "const " } else { "" },
+      describe(ast, name),
+      list(members)
+    ),
+    NodeData::EnumMember {
+      name,
+      initializer,
+      computed,
+    } => {
+      let name = ast.source_text(ast.span(name));
+      let name = if computed {
+        format!("[{name}]")
+      } else {
+        name.to_owned()
+      };
+      match initializer {
+        Some(initializer) => format!("{name}={}", ast.source_text(ast.span(initializer))),
+        None => name,
+      }
+    }
+    NodeData::ExportNamedDeclaration {
+      declaration: Some(declaration),
+      ..
+    } => format!("(export {})", outline(ast, declaration)),
+    NodeData::ModuleDeclaration {
+      name,
+      body,
+      keyword,
+      declare,
+    } => format!(
+      "({}{} {}{})",
+      if declare { "declare " } else { "" },
+      keyword.symbol(),
+      ast.source_text(ast.span(name)),
+      body.map_or(String::new(), |body| format!(" {}", outline(ast, body)))
+    ),
+    NodeData::ModuleBlock { body } => format!("{{{} }}", list(body)),
+    NodeData::VariableDeclaration {
+      declare: true,
+      kind,
+      declarations,
+    } => format!("(declare {}{})", kind.symbol(), list(declarations)),
+    NodeData::InterfaceDeclaration {
+      name,
+      declare: true,
+      ..
+    } => format!("(declare interface {})", describe(ast, name)),
+    NodeData::FunctionDeclaration { body, flags, .. } if flags.contains(FunctionFlags::NO_BODY) => {
+      assert!(ast.children(body).is_empty());
+      let declare = if flags.contains(FunctionFlags::DECLARE) {
+        "declare "
+      } else {
+        ""
+      };
+      format!("({declare}function;)")
+    }
+    NodeData::FunctionDeclaration { body, .. } => format!("(function{})", list(body)),
+    NodeData::BlockStatement { body } => format!("(block{})", list(body)),
+    NodeData::SwitchCase { consequent, .. } => format!("(case{})", list(consequent)),
+    NodeData::SwitchStatement { cases, .. } => format!("(switch{})", list(cases)),
+    _ => ast.source_text(ast.span(id)).to_owned(),
+  }
+}
+
+/// 顶层各语句的 [`outline`]，以空格分隔。
+fn program(ast: &Ast<'_, '_>) -> String {
+  let NodeData::Program { statements } = ast.data(ast.root()) else {
+    panic!("expected a program")
+  };
+  ast
+    .children(statements)
+    .iter()
+    .map(|&id| outline(ast, id))
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+/// TypeScript 解析得到 `expected`，独立的语法解析与语义建模也成功。
+#[track_caller]
+fn assert_ts(source: &str, expected: &str) {
+  let arena = Bump::new();
+  let ast = parse_with_options(source, &arena, options(Language::TypeScript))
+    .unwrap_or_else(|e| panic!("{source:?}: {e}"));
+  assert_eq!(program(&ast), expected, "{source:?}");
+  let parsed = syntax::parse(source, &arena, options(Language::TypeScript)).unwrap();
+  semantic::analyze(&parsed, AnalyzeOptions { check: true })
+    .unwrap_or_else(|e| panic!("{source:?}: {e}"));
+}
+
+/// TypeScript 在 `needle` 首次出现的位置报 `kind`。
+#[track_caller]
+fn assert_ts_error(source: &str, needle: &str, kind: ParseErrorKind) {
+  let arena = Bump::new();
+  let error = parse_with_options(source, &arena, options(Language::TypeScript)).unwrap_err();
+  let offset = source
+    .find(needle)
+    .unwrap_or_else(|| panic!("{needle:?} not in {source:?}"));
+  assert_eq!(
+    (error.offset as usize, error.kind),
+    (offset, kind),
+    "{source:?}"
+  );
+}
+
+/// JavaScript 把 `source` 报成语法错误。
+#[track_caller]
+fn assert_js_rejects(source: &str) {
+  let arena = Bump::new();
+  let error = parse_with_options(source, &arena, options(Language::JavaScript)).unwrap_err();
+  assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+}
+
+#[test]
+fn type_aliases() {
+  // parser.go parseTypeAliasDeclaration: `type` Identifier `=` Type, then parseSemicolon.
+  for (source, expected) in [
+    ("type A = B;", "(type A (ref B))"),
+    (
+      "type A = string | B[]",
+      "(type A (| string (array (ref B))))",
+    ),
+    (
+      "type A = B\ntype C = D",
+      "(type A (ref B)) (type C (ref D))",
+    ),
+    // `intrinsic` is a keyword type only when no `.` follows (parser.go nextIsNotDot).
+    ("type A = intrinsic;", "(type A intrinsic)"),
+    ("type A = intrinsic.B;", "(type A (ref intrinsic.B))"),
+    ("type A = (intrinsic);", "(type A (paren (ref intrinsic)))"),
+    // Contextual keywords and type names are ordinary names here; tsc reports
+    // `type string = …` from the checker (checkTypeNameIsReserved, TS2457).
+    ("type type = A;", "(type type (ref A))"),
+    ("type string = A;", "(type string (ref A))"),
+    ("export type A = B;", "(export (type A (ref B)))"),
+    // Type aliases may appear in every statement list.
+    (
+      "function f() { type A = B; }",
+      "(function (type A (ref B)))",
+    ),
+    ("{ type A = B; }", "(block (type A (ref B)))"),
+    (
+      "switch (a) { case 1: type A = B; }",
+      "(switch (case (type A (ref B))))",
+    ),
+  ] {
+    assert_ts(source, expected);
+    assert_js_rejects(source);
+  }
+}
+
+#[test]
+fn type_alias_spans() {
+  let arena = Bump::new();
+  let source = "type A = B;\ntype C = D\nexport type E = F;";
+  let ast = parse_with_options(source, &arena, options(Language::TypeScript)).unwrap();
+  let NodeData::Program { statements } = ast.data(ast.root()) else {
+    panic!("expected a program")
+  };
+  let spans: Vec<&str> = ast
+    .children(statements)
+    .iter()
+    .map(|&id| ast.source_text(ast.span(id)))
+    .collect();
+  assert_eq!(spans, ["type A = B;", "type C = D", "export type E = F;"]);
+}
+
+#[test]
+fn type_as_an_identifier() {
+  // parser.go scanStartOfDeclaration: `type` starts a declaration only when an identifier follows
+  // on the same line (nextTokenIsIdentifierOnSameLine); otherwise it is an identifier.
+  for (source, expected) in [
+    ("type = 1;", "type = 1;"),
+    ("type;", "type;"),
+    ("type\nA = B;", "type A = B;"),
+    ("type.A = 1;", "type.A = 1;"),
+  ] {
+    assert_ts(source, expected);
+  }
+}
+
+#[test]
+fn type_alias_errors() {
+  use ParseErrorKind::{ExpectedType, ReservedWordAsIdentifier, UnexpectedToken};
+  assert_ts_error(
+    "type A;",
+    ";",
+    UnexpectedToken {
+      expected: TokenKind::Equal,
+      found: TokenKind::Semi,
+    },
+  );
+  assert_ts_error("type A = ;", ";", ExpectedType);
+  // binder.go checkContextualIdentifier (TS1212); TypeScript is always strict.
+  assert_ts_error("type yield = A;", "yield", ReservedWordAsIdentifier);
+  assert_ts_error(
+    "type A = B C;",
+    "C",
+    ParseErrorKind::UnexpectedToken {
+      expected: TokenKind::Semi,
+      found: TokenKind::Ident,
+    },
+  );
+  // `intrinsic` stands alone; parseSemicolon then rejects the `|`.
+  assert_ts_error(
+    "type A = intrinsic | B;",
+    "|",
+    UnexpectedToken {
+      expected: TokenKind::Semi,
+      found: TokenKind::Pipe,
+    },
+  );
+}
+
+#[test]
+fn pending_type_aliases() {
+  use UnsupportedSyntax::{TopLevelStatement, TypeParameters};
+  for (source, needle, syntax) in [
+    ("type A<T> = T;", "<", TypeParameters),
+    // A declaration as the body of `if` (parser.go parseStatement parses it as a declaration).
+    ("if (a) type A = B;", "type", TopLevelStatement),
+  ] {
+    assert_ts_error(source, needle, ParseErrorKind::Unsupported(syntax));
+  }
+}
+
+#[test]
+fn type_alias_names_are_types() {
+  let arena = Bump::new();
+  let tree = syntax::parse("type T = number; T;", &arena, options(Language::TypeScript)).unwrap();
+  let model = semantic::analyze(&tree, AnalyzeOptions { check: true }).unwrap();
+  let declaration = model.names().iter().find(|n| n.is_declaration).unwrap();
+  assert_eq!(declaration.space, NameSpace::Type);
+  assert_eq!(model.names().len(), 2);
+}
+
+#[test]
+fn enums() {
+  // parser.go parseEnumDeclaration and parseEnumMember: a comma-separated list with an optional
+  // trailing comma; names come from parsePropertyName.
+  for (source, expected) in [
+    ("enum E {}", "(enum E)"),
+    ("enum E { A }", "(enum E A)"),
+    ("enum E { A, B = 1, C, }", "(enum E A B=1 C)"),
+    (
+      "enum E { 'a' = A | 1, b = a in b }",
+      "(enum E 'a'=A | 1 b=a in b)",
+    ),
+    ("enum E { A = B.A, B = (1, 2) }", "(enum E A=B.A B=(1, 2))"),
+    // Reserved words are property names; numeric and computed names are reported by the checker
+    // (computeEnumMemberValue: TS2452, TS1164), not as syntax errors.
+    ("enum E { class, if = 1 }", "(enum E class if=1)"),
+    (
+      "enum E { 1, 2n, ['a'], [a] = 1 }",
+      "(enum E 1 2n ['a'] [a]=1)",
+    ),
+    ("const enum E { A }", "(const enum E A)"),
+    ("export enum E { A }", "(export (enum E A))"),
+    ("export const enum E { A }", "(export (const enum E A))"),
+    // An enum ends at `}`; no semicolon is parsed.
+    ("enum E {} enum F {}", "(enum E) (enum F)"),
+    ("enum E {};", "(enum E) ;"),
+    ("function f() { enum E { A } }", "(function (enum E A))"),
+    ("{ const enum E {} }", "(block (const enum E))"),
+    (
+      "switch (a) { default: enum E {} }",
+      "(switch (case (enum E)))",
+    ),
+    // Names follow parseIdentifier; `eval` and `arguments` are not checked here.
+    ("enum eval {}", "(enum eval)"),
+    ("enum type {}", "(enum type)"),
+  ] {
+    assert_ts(source, expected);
+    assert_js_rejects(source);
+  }
+}
+
+#[test]
+fn enum_member_contexts() {
+  // parseEnumDeclaration clears [Yield] and [Await] for the members, so `await` and `yield` are
+  // names there even inside async functions and generators, and the strict-mode check rejects
+  // `yield`.
+  assert_ts(
+    "async function f() { enum E { A = await } }",
+    "(function (enum E A=await))",
+  );
+  assert_ts_error(
+    "function* g() { enum E { A = yield } }",
+    "yield }",
+    ParseErrorKind::ReservedWordAsIdentifier,
+  );
+  // `in` is allowed in an initializer even inside a `for` head initializer.
+  assert_ts(
+    "for (var a = () => { enum E { A = 'a' in b } }; ;) break;",
+    "for (var a = () => { enum E { A = 'a' in b } }; ;) break;",
+  );
+}
+
+#[test]
+fn enum_errors() {
+  use ParseErrorKind::{
+    EnumMemberSeparator, ExpectedPropertyName, ReservedWordAsIdentifier, UnexpectedToken,
+  };
+  // parser.go parseDelimitedList reports TS1357 for PCEnumMembers.
+  assert_ts_error("enum E { A B }", "B", EnumMemberSeparator);
+  assert_ts_error("enum E { A; B }", ";", EnumMemberSeparator);
+  assert_ts_error("enum E { A: 1 }", ":", EnumMemberSeparator);
+  assert_ts_error("enum E { , }", ",", ExpectedPropertyName);
+  assert_ts_error("enum E { A,, }", ", }", ExpectedPropertyName);
+  assert_ts_error(
+    "enum E;",
+    ";",
+    UnexpectedToken {
+      expected: TokenKind::LBrace,
+      found: TokenKind::Semi,
+    },
+  );
+  assert_ts_error("enum class {}", "class", ReservedWordAsIdentifier);
+  assert_ts_error("enum static {}", "static", ReservedWordAsIdentifier);
+  assert_ts_error("enum E { A = }", "}", ParseErrorKind::ExpectedExpression);
+}
+
+#[test]
+fn pending_enums() {
+  use UnsupportedSyntax::{EnumMember, TopLevelStatement};
+  for (source, needle, syntax) in [
+    // The checker reports private names in enums (TS18024).
+    ("enum E { #a }", "#a", EnumMember(TokenKind::PrivateName)),
+    ("if (a) enum E {}", "enum", TopLevelStatement),
+    ("if (a) const enum E {}", "const", TopLevelStatement),
+  ] {
+    assert_ts_error(source, needle, ParseErrorKind::Unsupported(syntax));
+  }
+}
+
+#[test]
+fn enum_names_are_values() {
+  let arena = Bump::new();
+  let tree = syntax::parse(
+    "enum E { A = x, [y] = 1 } E;",
+    &arena,
+    options(Language::TypeScript),
+  )
+  .unwrap();
+  let model = semantic::analyze(&tree, AnalyzeOptions { check: true }).unwrap();
+  let names: Vec<(&str, NameSpace, bool)> = model
+    .names()
+    .iter()
+    .map(|n| {
+      (
+        tree.ast().source_text(tree.ast().span(n.node)),
+        n.space,
+        n.is_declaration,
+      )
+    })
+    .collect();
+  let mut names = names;
+  names.sort_unstable_by_key(|&(name, ..)| name);
+  assert_eq!(
+    names,
+    [
+      ("E", NameSpace::Value, true),
+      ("E", NameSpace::Value, false),
+      ("x", NameSpace::Value, false),
+      ("y", NameSpace::Value, false),
+    ]
+  );
+}
+
+#[test]
+fn namespaces() {
+  for (source, expected) in [
+    ("namespace N {}", "(namespace N { })"),
+    ("module M { var a; }", "(module M { var a; })"),
+    (
+      "namespace A.B.C { function f() {} }",
+      "(namespace A (namespace B (namespace C { (function) })))",
+    ),
+    // 点分名称之后的部分是 IdentifierName（`parseIdentifierName`）
+    (
+      "namespace A.class {}",
+      "(namespace A (namespace class { }))",
+    ),
+    (
+      "namespace N { namespace M { export const a = 1; } }",
+      "(namespace N { (namespace M { (export const a = 1;) }) })",
+    ),
+    (
+      "namespace N { type T = 1; enum E {} interface I {} }",
+      "(namespace N { (type T (lit 1)) (enum E) interface I {} })",
+    ),
+    // 体中的 import、export 声明在 checker 中检查（TS1147、TS1194 等），解析器接受
+    (
+      "namespace N { import a from 'a'; export { a }; }",
+      "(namespace N { import a from 'a'; export { a }; })",
+    ),
+    ("export namespace N {}", "(export (namespace N { }))"),
+    ("export module M.N {}", "(export (module M (module N { })))"),
+    // `global` 之外没有 `declare` 时的 TS2669、TS2670 是普通诊断
+    ("global {}", "(global global { })"),
+    // `namespace` 之后同一行不是名称时是标识符（`scanStartOfDeclaration`）
+    ("namespace\nN\n{}", "namespace N (block)"),
+    ("module;", "module;"),
+    ("namespace = 1;", "namespace = 1;"),
+    ("global;", "global;"),
+  ] {
+    assert_ts(source, expected);
+  }
+}
+
+#[test]
+fn namespace_spans() {
+  let source = "namespace A.B {}";
+  let arena = Bump::new();
+  let ast = parse_with_options(source, &arena, options(Language::TypeScript)).unwrap();
+  let NodeData::Program { statements } = ast.data(ast.root()) else {
+    unreachable!()
+  };
+  let outer = ast.children(statements)[0];
+  let NodeData::ModuleDeclaration {
+    body: Some(inner), ..
+  } = ast.data(outer)
+  else {
+    panic!("expected a namespace")
+  };
+  assert_eq!(ast.source_text(ast.span(outer)), "namespace A.B {}");
+  assert_eq!(ast.source_text(ast.span(inner)), "B {}");
+}
+
+#[test]
+fn namespace_errors() {
+  for (source, needle, kind) in [
+    // checker.go `checkGrammarModuleElementContext`（TS1235、TS1234）
+    (
+      "function f() { namespace N {} }",
+      "namespace",
+      ParseErrorKind::NamespaceNotAtTopLevel,
+    ),
+    (
+      "{ module M {} }",
+      "module",
+      ParseErrorKind::NamespaceNotAtTopLevel,
+    ),
+    (
+      "{ declare module 'm' {} }",
+      "declare",
+      ParseErrorKind::NamespaceNotAtTopLevel,
+    ),
+    // `checkModuleDeclaration` 的 TS1035
+    ("module 'm' {}", "'m'", ParseErrorKind::QuotedModuleName),
+    (
+      "namespace N { module 'm' {} }",
+      "'m'",
+      ParseErrorKind::QuotedModuleName,
+    ),
+    // `namespace` 之后的字符串按 `parseIdentifier` 报 TS1003
+    (
+      "namespace 'm' {}",
+      "'m'",
+      ParseErrorKind::UnexpectedToken {
+        expected: TokenKind::Ident,
+        found: TokenKind::String,
+      },
+    ),
+    ("namespace A. {}", "{", ParseErrorKind::ExpectedPropertyName),
+    (
+      "namespace N { return; }",
+      "return",
+      ParseErrorKind::ReturnOutsideFunction,
+    ),
+    (
+      "namespace N {",
+      "{",
+      ParseErrorKind::UnexpectedToken {
+        expected: TokenKind::RBrace,
+        found: TokenKind::Eof,
+      },
+    ),
+  ] {
+    let offset = source.rfind(needle).unwrap();
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, options(Language::TypeScript)).unwrap_err();
+    let offset = if needle == "{" && kind != ParseErrorKind::ExpectedPropertyName {
+      source.len()
+    } else {
+      offset
+    };
+    assert_eq!(
+      (error.offset as usize, error.kind),
+      (offset, kind),
+      "{source:?}"
+    );
+  }
+  for source in ["namespace N {}", "declare module 'm';", "module M {}"] {
+    assert_js_rejects(source);
+  }
+}
+
+#[test]
+fn pending_namespaces() {
+  for (source, needle) in [
+    ("namespace N { export default 1; }", "export"),
+    ("declare module 'm' { export default 1; }", "export"),
+  ] {
+    assert_ts_error(
+      source,
+      needle,
+      ParseErrorKind::Unsupported(UnsupportedSyntax::TypeScriptModuleSyntax),
+    );
+  }
+}
+
+#[test]
+fn namespace_scopes() {
+  let source = "namespace N { var a; function f() {} } a; N;";
+  let arena = Bump::new();
+  let tree = syntax::parse(source, &arena, options(Language::TypeScript)).unwrap();
+  let model = semantic::analyze(&tree, AnalyzeOptions { check: true }).unwrap();
+  let kinds: Vec<ScopeKind> = model.scopes().iter().map(|scope| scope.kind).collect();
+  assert_eq!(
+    kinds,
+    [
+      ScopeKind::Program,
+      ScopeKind::Namespace,
+      ScopeKind::Function,
+      ScopeKind::FunctionBody,
+    ]
+  );
+  // `a`、`f` 都绑定在命名空间中，外面的 `a` 不引用它；`N` 是顶层的值。
+  let namespace = model
+    .names()
+    .iter()
+    .filter(|name| name.is_declaration && name.scope.index() == 1)
+    .map(|name| tree.ast().source_text(tree.ast().span(name.node)))
+    .collect::<Vec<_>>();
+  assert_eq!(namespace, ["a", "f"]);
+}
+
+#[test]
+fn declare_declarations() {
+  for (source, expected) in [
+    ("declare var a;", "(declare var a)"),
+    ("declare let a: number, b;", "(declare let a: number b)"),
+    // ambient 中的 `const` 与绑定模式不需要初始值（`checkGrammarVariableDeclaration`）
+    ("declare const a, { b } : T;", "(declare const a { b } : T)"),
+    (
+      "declare function f(a: number): void;",
+      "(declare function;)",
+    ),
+    (
+      "declare function f()\ndeclare var a",
+      "(declare function;) (declare var a)",
+    ),
+    ("declare enum E { A }", "(declare enum E A)"),
+    ("declare const enum E { A }", "(declare const enum E A)"),
+    ("declare type T = 1;", "(declare type T (lit 1))"),
+    // `declare type` 不看换行（`scanStartOfDeclaration`），名称前的换行另报 TS1142
+    ("declare interface I {}", "(declare interface I)"),
+    (
+      "declare namespace N { var a; }",
+      "(declare namespace N { var a; })",
+    ),
+    (
+      "declare namespace N { function f(); let x: T; }",
+      "(declare namespace N { (function;) let x: T; })",
+    ),
+    ("declare module 'm' {}", "(declare module 'm' { })"),
+    ("declare module 'm';", "(declare module 'm')"),
+    (
+      "declare module 'm' { export function f(); }",
+      "(declare module 'm' { (export (function;)) })",
+    ),
+    (
+      "declare global { var a; }",
+      "(declare global global { var a; })",
+    ),
+    // `global` 之后同一行的标识符不必隔开（`parseAmbientExternalModuleDeclaration` 的分号可自动插入）
+    ("declare global\nx", "(declare global global) x"),
+    (
+      "declare namespace A.B {}",
+      "(declare namespace A (namespace B { }))",
+    ),
+    // ambient 中的 `module "m"`（嵌套的 ambient 模块）
+    (
+      "declare namespace N { module 'm' {} }",
+      "(declare namespace N { (module 'm' { }) })",
+    ),
+    ("export declare var a;", "(export (declare var a))"),
+    (
+      "export declare function f();",
+      "(export (declare function;))",
+    ),
+    (
+      "namespace N { declare var a; }",
+      "(namespace N { (declare var a) })",
+    ),
+    // 初始值（`checkAmbientInitializer`）
+    (
+      "declare const a = 1, b = 'b', c = -1, d = 1n, e = true, f = `x`, g = -1n;",
+      "(declare const a = 1 b = 'b' c = -1 d = 1n e = true f = `x` g = -1n)",
+    ),
+    // ambient 中可以用严格模式的保留词作名称，函数名与参数也可以是 `eval`、`arguments`
+    ("declare var package;", "(declare var package)"),
+    ("declare function eval(arguments);", "(declare function;)"),
+    // `declare` 之后换行，或不是声明时，`declare` 是标识符
+    ("declare\nvar a;", "declare var a;"),
+    ("declare;", "declare;"),
+    ("declare = 1;", "declare = 1;"),
+  ] {
+    assert_ts(source, expected);
+  }
+}
+
+#[test]
+fn declare_errors() {
+  use ParseErrorKind::*;
+  for (source, needle, kind) in [
+    // grammarchecks.go `findFirstIllegalModifier`（TS1184）
+    (
+      "function f() { declare var a; }",
+      "declare",
+      ModifierNotAllowedHere,
+    ),
+    (
+      "{ declare function f(); }",
+      "declare",
+      ModifierNotAllowedHere,
+    ),
+    (
+      "if (a) { declare type T = 1; }",
+      "declare",
+      ModifierNotAllowedHere,
+    ),
+    // `checkGrammarModifiers`（TS1038）
+    (
+      "declare namespace N { declare var a; }",
+      "declare var",
+      DeclareInAmbientContext,
+    ),
+    (
+      "declare module 'm' { export declare var a; }",
+      "declare var",
+      DeclareInAmbientContext,
+    ),
+    // `checkGrammarStatementInAmbientContext`（TS1036、TS1183）
+    (
+      "declare namespace N { a; }",
+      "a;",
+      StatementInAmbientContext,
+    ),
+    ("declare namespace N { ; }", ";", StatementInAmbientContext),
+    (
+      "declare module 'm' { if (a) {} }",
+      "if",
+      StatementInAmbientContext,
+    ),
+    (
+      "declare function f() {}",
+      "{",
+      ImplementationInAmbientContext,
+    ),
+    (
+      "declare namespace N { function f() {} }",
+      "{} }",
+      ImplementationInAmbientContext,
+    ),
+    // TS1040、TS1221
+    (
+      "declare async function f();",
+      "async",
+      AsyncInAmbientContext,
+    ),
+    (
+      "declare namespace N { async function f(); }",
+      "async",
+      AsyncInAmbientContext,
+    ),
+    ("declare function* f();", "*", GeneratorInAmbientContext),
+    // `using` 不能在 ambient 中
+    ("declare using a;", "declare", UsingInAmbientContext),
+    (
+      "declare namespace N { using a = b; }",
+      "using",
+      UsingInAmbientContext,
+    ),
+    // `checkAmbientInitializer`（TS1039、TS1254）
+    ("declare var a = 1;", "1", AmbientInitializer),
+    ("declare let a = 1;", "1", AmbientInitializer),
+    ("declare const a: number = 1;", "1", AmbientInitializer),
+    ("declare const a = x;", "x", AmbientConstInitializer),
+    ("declare const a = `${x}`;", "`", AmbientConstInitializer),
+    ("declare const a = +1;", "+", AmbientConstInitializer),
+    ("declare const a = !0;", "!", AmbientConstInitializer),
+    // TS1255
+    ("declare let a!: number;", "!", InvalidDefiniteAssignment),
+    // 变量名仍不能是 `eval`、`arguments`（`bindVariableDeclarationOrBindingElement`）
+    ("declare var eval;", "eval", RestrictedBindingIdentifier),
+    // `checkGrammarModifiers`（TS2668）
+    (
+      "export declare module 'm' {}",
+      "export",
+      ExportOnAmbientModule,
+    ),
+    ("export declare global {}", "export", ExportOnAmbientModule),
+    (
+      "namespace N { export declare module 'm' {} }",
+      "export",
+      ExportOnAmbientModule,
+    ),
+    // `parseTypeAliasDeclaration`（TS1142）
+    ("declare type\nT = 1;", "T", LineBreakNotPermitted),
+  ] {
+    assert_ts_error(source, needle, kind);
+  }
+  for source in ["declare var a;", "declare function f();"] {
+    assert_js_rejects(source);
+  }
+}
+
+#[test]
+fn pending_declarations() {
+  use UnsupportedSyntax::{AmbientEnumReference, TopLevelStatement};
+  for (source, needle, syntax) in [
+    ("declare const a = E.A;", "E.A", AmbientEnumReference),
+    ("declare const a = E['A'];", "E[", AmbientEnumReference),
+    ("declare class C {}", "declare", TopLevelStatement),
+    ("export declare class C {}", "declare", TopLevelStatement),
+    ("declare abstract class C {}", "declare", TopLevelStatement),
+    (
+      "declare namespace N { class C {} }",
+      "class",
+      TopLevelStatement,
+    ),
+    // compiler/exportDeclarationInInternalModule.ts：模块说明符是表达式，由 checker 报错
+    (
+      "namespace N { export * from M; }",
+      "M;",
+      UnsupportedSyntax::TypeScriptModuleSyntax,
+    ),
+  ] {
+    assert_ts_error(source, needle, ParseErrorKind::Unsupported(syntax));
+  }
+  // conformance/externalModules/topLevelAwait.2.ts：Module 顶层的 ambient 声明中作名称的 `await`
+  let source = "declare namespace N { const await: any; }";
+  let arena = Bump::new();
+  let options = options(Language::TypeScript).with_source_type(SourceType::Module);
+  let error = parse_with_options(source, &arena, options).unwrap_err();
+  assert_eq!(
+    (error.offset as usize, error.kind),
+    (
+      source.find("await").unwrap(),
+      ParseErrorKind::Unsupported(UnsupportedSyntax::AmbientAwait)
+    )
+  );
+}

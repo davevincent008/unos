@@ -38,6 +38,9 @@ pub(super) enum BodyKind {
   StaticBlock,
   /// 块语句，以 `}` 结束，没有序言指令（ES2026 §11.2.1 只列出脚本、模块和函数体）。
   Block,
+  /// TypeScript 模块声明的体 `{ … }`（parser.go `parseModuleBlock`）：以 `}` 结束、没有序言
+  /// 指令，与顶层一样可以有 import、export 与模块声明，其中的函数声明是 var 名。
+  ModuleBlock,
   /// `switch` 的 `case`/`default` 子句，在下一个 `case`、`default` 或 `}` 前结束，没有序言指令。
   CaseClause,
 }
@@ -71,9 +74,11 @@ impl BodyKind {
   fn at_end(self, kind: TokenKind) -> bool {
     match self {
       Self::Program => kind == TokenKind::Eof,
-      Self::FunctionBody | Self::NonSimpleFunctionBody | Self::Block | Self::StaticBlock => {
-        kind == TokenKind::RBrace
-      }
+      Self::FunctionBody
+      | Self::NonSimpleFunctionBody
+      | Self::Block
+      | Self::StaticBlock
+      | Self::ModuleBlock => kind == TokenKind::RBrace,
       Self::CaseClause => matches!(
         kind,
         TokenKind::RBrace | TokenKind::Case | TokenKind::Default
@@ -180,7 +185,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Eof
         if matches!(
           body_kind,
-          BodyKind::Block | BodyKind::CaseClause | BodyKind::StaticBlock
+          BodyKind::Block | BodyKind::CaseClause | BodyKind::StaticBlock | BodyKind::ModuleBlock
         ) =>
       {
         Err(self.error(ParseErrorKind::UnexpectedToken {
@@ -194,9 +199,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         expected: TokenKind::Eof,
         found: TokenKind::RBrace,
       })),
-      // TypeScript 的 `const enum` 尚未支持。
+      // TypeScript 的枚举（parser.go `parseDeclarationWorker`），`const enum` 以 `const` 开始。
       TokenKind::Const if self.is_ts() && self.peek_token()?.kind == TokenKind::Enum => {
-        Err(self.unsupported_statement())
+        let start = self.state.current_token.span.start;
+        self.advance()?;
+        self.enum_declaration(start, true, false)
+      }
+      TokenKind::Enum if self.is_ts() => {
+        let start = self.state.current_token.span.start;
+        self.enum_declaration(start, false, false)
       }
       TokenKind::Const => self.variable_declaration(VariableKind::Const),
       // class 声明可以出现在任何语句列表中（ES2026 §14 Declaration）。
@@ -204,13 +215,28 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::At => self.decorated_declaration(body_kind),
       // 顶层的 import 声明（ES2026 §16.2 ModuleItem）；`import(…)`、`import.meta` 开始表达式语句，
       // 其他位置的 import 声明由 [`Self::statement`] 报错。
-      TokenKind::Import if body_kind == BodyKind::Program => self.top_level_import(),
+      // TypeScript 模块声明的体中也可以有 import、export 声明（parser.go `parseModuleBlock` 按
+      // `parseStatement` 解析，其中的诊断大多在 checker 中报告，见 [`Self::module_block_export`]）。
+      TokenKind::Import if matches!(body_kind, BodyKind::Program | BodyKind::ModuleBlock) => {
+        self.top_level_import()
+      }
       TokenKind::Export if body_kind == BodyKind::Program => self.export_declaration(None),
+      TokenKind::Export if body_kind == BodyKind::ModuleBlock => self.module_block_export(),
       TokenKind::Await if self.at_await_using_declaration()? => {
         self.using_declaration(VariableKind::AwaitUsing, body_kind)
       }
       _ => self.statement(StatementPosition::ListItem(body_kind)),
     }
+  }
+
+  /// TypeScript 模块声明的体中的 export 声明，当前 token 是 `export`。`export default` 在 ambient
+  /// 上下文之外报 TS1319（grammarchecks.go），ambient 上下文中允许，尚未支持。
+  #[inline(never)]
+  fn module_block_export(&mut self) -> Result<NodeId, Failed> {
+    if self.peek_token()?.kind == TokenKind::Default {
+      return Err(self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax));
+    }
+    self.export_declaration(None)
   }
 
   /// 语句列表中以装饰器开头的声明，当前 token 是 `@`：class 声明，或顶层的 `@d export class C {}`
@@ -335,7 +361,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 按所在位置报告尚未支持的语句。
   #[cold]
-  fn unsupported_statement(&self) -> Failed {
+  pub(super) fn unsupported_statement(&self) -> Failed {
     self.unsupported(if self.state.context.contains(Context::FUNCTION) {
       UnsupportedSyntax::Statement
     } else {
@@ -343,7 +369,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     })
   }
 
-  /// 以标识符开头的语句：TypeScript 接口声明、`let` 声明，或表达式语句。
+  /// 以标识符开头的语句：TypeScript 的声明（见 [`Self::ts_declaration`]）、`let` 声明，或表达式语句。
   ///
   /// `body_kind` 为 `None` 表示 Statement 位置（[`Self::statement`]：子句或标签语句的体），那里不能有声明。
   fn identifier_statement(
@@ -353,11 +379,22 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ) -> Result<NodeId, Failed> {
     if self.at_interface_declaration()? {
       // 函数体、块和子句中的接口声明待支持。
-      return if body_kind == Some(BodyKind::Program) {
-        self.interface_declaration()
+      return if matches!(body_kind, Some(BodyKind::Program | BodyKind::ModuleBlock)) {
+        let start = self.state.current_token.span.start;
+        self.interface_declaration(start, false)
       } else {
         Err(self.unsupported_statement())
       };
+    }
+    // 其他 TypeScript 声明以 `type`、`namespace`、`module`、`global`、`declare` 开始，先按长度
+    // （4、6、7、9）粗筛，见 [`Self::ts_declaration`]。
+    let span = self.state.current_token.span;
+    if self.is_ts()
+      && matches!(span.end - span.start, 4 | 6 | 7 | 9)
+      && let Some(body_kind) = body_kind
+      && let Some(declaration) = self.ts_declaration(body_kind)?
+    {
+      return Ok(declaration);
     }
     if let Some(body_kind) = body_kind {
       if self.at_let_declaration()? {

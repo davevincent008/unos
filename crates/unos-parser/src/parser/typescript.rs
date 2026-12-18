@@ -388,8 +388,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 调用前须由 [`Self::at_interface_declaration`] 确认当前位置是接口声明。
-  pub(super) fn interface_declaration(&mut self) -> Result<NodeId, Failed> {
-    let start = self.state.current_token.span.start;
+  /// 声明从 `start` 开始，`declare` 表示带 `declare` 修饰符（`start` 位于 `declare`）。
+  pub(super) fn interface_declaration(
+    &mut self,
+    start: u32,
+    declare: bool,
+  ) -> Result<NodeId, Failed> {
     self.advance()?;
     let name = self.identifier(NameRole::TypeBinding)?;
     // parser.go 的 `parseInterfaceDeclaration` 调用 `parseTypeParameters`。
@@ -414,7 +418,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       parser.expect(TokenKind::RBrace)?;
       Ok(parser.flush_list(top))
     })?;
-    Ok(self.finish(start, NodeData::InterfaceDeclaration { name, members }))
+    Ok(self.finish(
+      start,
+      NodeData::InterfaceDeclaration {
+        name,
+        members,
+        declare,
+      },
+    ))
   }
 
   fn property_signature(&mut self) -> Result<NodeId, Failed> {

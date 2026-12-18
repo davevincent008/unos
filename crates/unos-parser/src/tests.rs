@@ -50,6 +50,7 @@ mod super_expression;
 mod switch;
 mod templates;
 mod try_statement;
+mod ts_declarations;
 mod types;
 mod typescript;
 mod unary;
@@ -156,6 +157,7 @@ fn only_var_declarator(ast: &Ast<'_, '_>, statement: NodeId) -> (NodeId, Option<
   let NodeData::VariableDeclaration {
     kind: VariableKind::Var,
     declarations,
+    ..
   } = ast.data(statement)
   else {
     panic!("expected a var declaration");

@@ -1,4 +1,4 @@
-use super::{Context, ParseError, ParseErrorKind, TokenKind};
+use super::{Context, ParseError, ParseErrorKind, TokenKind, UnsupportedSyntax};
 use crate::ast::source_offset;
 use bumpalo::collections::String as ArenaString;
 
@@ -371,7 +371,10 @@ pub(super) fn validate_name(
     return Ok(());
   }
 
-  let strict = context.contains(Context::STRICT);
+  // TypeScript 的 ambient 上下文中，binder.go 的 `checkContextualIdentifier` 不检查严格模式的保留词与
+  // `yield`，`checkStrictModeFunctionName`、参数的检查也跳过 `eval`、`arguments`；变量名的检查在
+  // `variable_declarator` 中。
+  let strict = context.only(Context::STRICT.with(Context::AMBIENT)) == Context::STRICT;
   let reserved = match name {
     // 类型不在 `[Await]` 中解析，`await` 只在模块顶层是保留字，见 [`Context::await_reserved_in_type`]。
     "await" if role == NameRole::TypeReference => context.await_reserved_in_type(),
@@ -381,13 +384,17 @@ pub(super) fn validate_name(
   };
 
   if reserved {
+    // ambient 上下文中 binder 不检查 `await`，模块顶层的 `await` 是否保留还取决于 tsc 对顶层 await
+    // 的重新解析（parser.go `reparseTopLevelAwait`），尚未支持。
+    if name == "await" && context.contains(Context::AMBIENT) {
+      return Err(ParseErrorKind::Unsupported(UnsupportedSyntax::AmbientAwait));
+    }
     return Err(ParseErrorKind::ReservedWordAsIdentifier);
   }
 
   if strict {
     return validate_strict_name(name, role).or_else(|kind| arguments_allowed(kind, context));
   }
-
   Ok(())
 }
 

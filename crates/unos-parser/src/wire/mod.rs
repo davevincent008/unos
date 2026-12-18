@@ -21,8 +21,8 @@ mod tests;
 pub(crate) use self::wire_tag::WireTag;
 use crate::ast::{
   AssignmentOp, Ast, BinaryOp, BindingFlags, ClassElementFlags, Cooked, CookedText, FunctionFlags,
-  ImportPhase, KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags,
-  Span, StringRef, TextRef, UnaryOp, UpdateOp, VariableKind,
+  ImportPhase, KeywordTypeKind, MethodKind, ModuleKeyword, NodeData, NodeId, NodeRange,
+  PropertyKind, RegExpFlags, Span, StringRef, TextRef, UnaryOp, UpdateOp, VariableKind,
 };
 use std::collections::TryReserveError;
 use std::error::Error;
@@ -321,6 +321,7 @@ enum_wire_fields!(
   ImportPhase,
   PropertyKind,
   MethodKind,
+  ModuleKeyword,
 );
 
 /// 编译期检查用；写成函数是为了让无字段节点的 `0 <= 6` 不触发 `unused_comparisons`。

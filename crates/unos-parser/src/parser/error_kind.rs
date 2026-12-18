@@ -152,6 +152,41 @@ pub enum ParseErrorKind {
   ReturnTypeNotAllowed,
   /// 接口属性后缺少分隔符。
   ExpectedMemberSeparator,
+  /// 枚举成员之后不是 `,`、`=` 或 `}`（tsc parser.go `parseDelimitedList` 对 `PCEnumMembers` 报的
+  /// TS1357）。
+  EnumMemberSeparator,
+  /// 这里不能换行：`declare type` 之后的名称（tsc parser.go `parseTypeAliasDeclaration`，TS1142）。
+  LineBreakNotPermitted,
+  /// 模块声明不在顶层或模块声明的体中（tsc checker.go `checkModuleDeclaration` 调用
+  /// `checkGrammarModuleElementContext`：命名空间 TS1235，字符串名称的模块 TS1234）。
+  NamespaceNotAtTopLevel,
+  /// ambient 上下文之外以字符串命名的模块 `module "m" {}`（tsc `checkModuleDeclaration`，TS1035）。
+  QuotedModuleName,
+  /// `export` 修饰以字符串命名的模块或 `global`（tsc grammarchecks.go `checkGrammarModifiers`，
+  /// TS2668）。
+  ExportOnAmbientModule,
+  /// 修饰符不能用在这里：顶层与模块声明的体之外的 `declare`（tsc grammarchecks.go
+  /// `findFirstIllegalModifier`，TS1184）。
+  ModifierNotAllowedHere,
+  /// ambient 模块声明的体中的 `declare`（tsc `checkGrammarModifiers`，TS1038）。
+  DeclareInAmbientContext,
+  /// ambient 上下文中的非声明语句（tsc `checkGrammarStatementInAmbientContext`，TS1036）。
+  StatementInAmbientContext,
+  /// ambient 上下文中的函数体（tsc `checkGrammarStatementInAmbientContext`，TS1183）。
+  ImplementationInAmbientContext,
+  /// ambient 上下文中的 `async` 函数（tsc `checkGrammarModifiers`，TS1040）。
+  AsyncInAmbientContext,
+  /// ambient 上下文中的 generator（tsc `checkGrammarForGenerator`，TS1221）。
+  GeneratorInAmbientContext,
+  /// ambient 上下文中的 `using`、`await using` 声明，包括 `declare using`（tsc
+  /// `checkGrammarVariableDeclarationList` 的 TS1545、TS1546 与 `checkGrammarModifiers`）。
+  UsingInAmbientContext,
+  /// ambient 上下文中 `var`、`let` 或带类型注解的变量的初始值（tsc `checkAmbientInitializer`，
+  /// TS1039）。
+  AmbientInitializer,
+  /// ambient 上下文中没有类型注解的 `const` 的初始值不是字符串、数字、BigInt 或布尔字面量（tsc
+  /// `checkAmbientInitializer`，TS1254）。
+  AmbientConstInitializer,
   /// 函数体在源码末尾仍未闭合。
   UnterminatedFunctionBody,
   /// `return` 出现在函数体之外。
@@ -620,6 +655,40 @@ impl fmt::Display for ParseErrorKind {
       Self::ExpectedMemberSeparator => {
         f.write_str("expected a semicolon, comma, line break, or closing brace after property")
       }
+      Self::EnumMemberSeparator => {
+        f.write_str("an enum member name must be followed by ',', '=', or '}'")
+      }
+      Self::LineBreakNotPermitted => f.write_str("line break not permitted here"),
+      Self::NamespaceNotAtTopLevel => f.write_str(
+        "a namespace or module declaration is only allowed at the top level of a file, namespace, or module",
+      ),
+      Self::QuotedModuleName => f.write_str("only ambient modules can use quoted names"),
+      Self::ExportOnAmbientModule => f.write_str(
+        "'export' modifier cannot be applied to ambient modules and module augmentations",
+      ),
+      Self::ModifierNotAllowedHere => f.write_str("modifiers cannot appear here"),
+      Self::DeclareInAmbientContext => {
+        f.write_str("a 'declare' modifier cannot be used in an already ambient context")
+      }
+      Self::StatementInAmbientContext => {
+        f.write_str("statements are not allowed in ambient contexts")
+      }
+      Self::ImplementationInAmbientContext => {
+        f.write_str("an implementation cannot be declared in ambient contexts")
+      }
+      Self::AsyncInAmbientContext => {
+        f.write_str("the 'async' modifier cannot be used in an ambient context")
+      }
+      Self::GeneratorInAmbientContext => {
+        f.write_str("generators are not allowed in an ambient context")
+      }
+      Self::UsingInAmbientContext => {
+        f.write_str("'using' and 'await using' declarations are not allowed in ambient contexts")
+      }
+      Self::AmbientInitializer => f.write_str("initializers are not allowed in ambient contexts"),
+      Self::AmbientConstInitializer => f.write_str(
+        "a 'const' initializer in an ambient context must be a string or numeric literal or literal enum reference",
+      ),
       Self::UnterminatedFunctionBody => f.write_str("unterminated function body"),
       Self::ReturnOutsideFunction => f.write_str("return is only valid inside a function"),
       Self::UnaryBeforeExponentiation => {
