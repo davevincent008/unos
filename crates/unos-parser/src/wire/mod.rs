@@ -22,7 +22,8 @@ pub(crate) use self::wire_tag::WireTag;
 use crate::ast::{
   AssignmentOp, Ast, BinaryOp, BindingFlags, ClassElementFlags, Cooked, CookedText, FunctionFlags,
   ImportPhase, KeywordTypeKind, MethodKind, ModuleKeyword, NodeData, NodeId, NodeRange,
-  PropertyKind, RegExpFlags, Span, StringRef, TextRef, UnaryOp, UpdateOp, VariableKind,
+  PropertyKind, RegExpFlags, Span, StringRef, TextRef, TypeParameterFlags, UnaryOp, UpdateOp,
+  VariableKind,
 };
 use std::collections::TryReserveError;
 use std::error::Error;
@@ -289,7 +290,13 @@ macro_rules! flags_wire_fields {
   };
 }
 
-flags_wire_fields!(FunctionFlags, ClassElementFlags, BindingFlags, RegExpFlags);
+flags_wire_fields!(
+  FunctionFlags,
+  ClassElementFlags,
+  BindingFlags,
+  TypeParameterFlags,
+  RegExpFlags
+);
 
 /// `ast.rs` 里用 `wire_enum!` 声明的枚举：写入一个字的 `wire_code()`。
 macro_rules! enum_wire_fields {

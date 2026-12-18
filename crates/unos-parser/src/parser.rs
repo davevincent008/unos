@@ -19,6 +19,7 @@ pub(crate) mod scope;
 mod statement;
 mod string_literal;
 mod token_kind;
+mod type_parameters;
 mod types;
 mod typescript;
 

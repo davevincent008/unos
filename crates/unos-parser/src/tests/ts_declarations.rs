@@ -29,10 +29,16 @@ fn outline(ast: &Ast<'_, '_>, id: NodeId) -> String {
       .collect::<String>()
   };
   match ast.data(id) {
-    NodeData::TypeAliasDeclaration { name, ty, declare } => format!(
-      "({}type {} {})",
+    NodeData::TypeAliasDeclaration {
+      name,
+      type_parameters,
+      ty,
+      declare,
+    } => format!(
+      "({}type {}{} {})",
       if declare { "declare " } else { "" },
       describe(ast, name),
+      type_parameters.map_or(String::new(), |list| format!(" {}", describe(ast, list))),
       describe(ast, ty)
     ),
     NodeData::EnumDeclaration {
@@ -258,14 +264,12 @@ fn type_alias_errors() {
 
 #[test]
 fn pending_type_aliases() {
-  use UnsupportedSyntax::{TopLevelStatement, TypeParameters};
-  for (source, needle, syntax) in [
-    ("type A<T> = T;", "<", TypeParameters),
-    // A declaration as the body of `if` (parser.go parseStatement parses it as a declaration).
-    ("if (a) type A = B;", "type", TopLevelStatement),
-  ] {
-    assert_ts_error(source, needle, ParseErrorKind::Unsupported(syntax));
-  }
+  // A declaration as the body of `if` (parser.go parseStatement parses it as a declaration).
+  assert_ts_error(
+    "if (a) type A = B;",
+    "type",
+    ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelStatement),
+  );
 }
 
 #[test]

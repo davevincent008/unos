@@ -9,8 +9,7 @@
 use super::expressions::shape;
 use crate::ast::{Ast, NodeData, NodeId, Span};
 use crate::{
-  Language, ParseError, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax,
-  parse_with_options,
+  Language, ParseError, ParseErrorKind, ParseOptions, SourceType, TokenKind, parse_with_options,
 };
 use bumpalo::Bump;
 
@@ -561,20 +560,6 @@ fn methods_and_accessors() {
     at(source, "await"),
     ParseErrorKind::ReservedWordAsIdentifier,
     options(Language::JavaScript),
-  );
-}
-
-#[test]
-fn object_literal_forms_waiting_for_other_features() {
-  // TypeScript 方法的类型参数。
-  let source = "x = { a<T>() {} };";
-  let error = parse_error(source, options(Language::TypeScript));
-  assert_eq!(
-    (error.offset as usize, error.kind),
-    (
-      at(source, "<"),
-      ParseErrorKind::Unsupported(UnsupportedSyntax::TypeParameters)
-    ),
   );
 }
 

@@ -785,11 +785,6 @@ fn typescript_class_members_are_unsupported() {
       unsupported(UnsupportedSyntax::ClassMember(TokenKind::LBracket)),
     ),
     (
-      "class C { m<T>() {} }",
-      "<",
-      unsupported(UnsupportedSyntax::TypeParameters),
-    ),
-    (
       "class C<T> {}",
       "<",
       unsupported(UnsupportedSyntax::TypeParameters),

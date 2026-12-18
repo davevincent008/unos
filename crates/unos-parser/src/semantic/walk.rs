@@ -785,6 +785,8 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         | UnionType { .. }
         | IntersectionType { .. }
         | ParenthesizedType { .. }
+        | TypeParameterList { .. }
+        | TypeParameter { .. }
         | PropertySignature { .. }
         | Elision
         | EmptyStatement
