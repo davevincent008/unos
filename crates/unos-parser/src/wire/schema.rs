@@ -5,7 +5,7 @@ use super::{WireField, WireTag};
 use crate::ast::{
   AssignmentOp, BinaryOp, BindingFlags, ClassElementFlags, CookedText, FunctionFlags, ImportPhase,
   KeywordTypeKind, MethodKind, ModuleKeyword, NodeId, NodeRange, PropertyKind, RegExpFlags,
-  StringRef, TextRef, TypeParameterFlags, UnaryOp, UpdateOp, VariableKind,
+  StringRef, TextRef, TypeMemberFlags, TypeParameterFlags, UnaryOp, UpdateOp, VariableKind,
 };
 use std::fmt::Write;
 

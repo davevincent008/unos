@@ -40,10 +40,14 @@ pub enum UnsupportedSyntax {
   /// 尚未支持的类型：函数与构造类型、对象与映射类型、`keyof` 等类型运算符、`typeof`、索引访问、
   /// 带替换的模板字面量类型、`import()`、类型谓词，以及 JSDoc 类型。
   Type,
-  /// 接口的 `extends` 子句。
+  /// 接口 `extends` 子句中名称与类型实参之外的表达式，例如 `extends f()`、`extends a?.b`。
   InterfaceHeritage,
-  /// 接口中的其他成员形式，例如无类型注解的属性、方法签名、修饰符、字符串属性名；字段是遇到的 token。
+  /// 接口与对象类型中尚未核对的成员形式：访问器签名前的修饰符，以及作修饰符的 `export`、
+  /// `default`；字段是遇到的 token。
   TypeMember(TokenKind),
+  /// 索引签名参数的类型是否合法取决于类型信息，例如类型引用（grammarchecks.go
+  /// `checkGrammarIndexSignatureParameters` 的 TS1337、TS1268）。
+  IndexSignatureParameterType,
   /// 条件类型 `A extends B ? C : D`。
   ConditionalType,
   /// TypeScript 表达式中的类型实参，如 `f<T>(x)`、`a<T>`；包括有界前瞻无法排除类型实参的 `<`。
@@ -244,8 +248,11 @@ impl fmt::Display for UnsupportedSyntax {
       Self::Type => f.write_str("type is not supported yet (only string, number, and boolean)"),
       Self::InterfaceHeritage => f.write_str("interface extends clauses are not supported yet"),
       Self::TypeMember(found) => {
-        write!(f, "interface members with {found} are not supported yet")
+        write!(f, "type members with {found} are not supported yet")
       }
+      Self::IndexSignatureParameterType => f.write_str(
+        "index signature parameter types that depend on type information are not supported yet",
+      ),
       Self::ConditionalType => f.write_str("conditional types are not supported yet"),
       Self::TypeArguments => f.write_str("type arguments are not supported yet"),
       Self::TypeParameters => f.write_str("type parameters are not supported yet"),

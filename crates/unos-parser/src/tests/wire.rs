@@ -189,11 +189,32 @@ fn encodes_interface_members_and_primitive_types() {
   assert_eq!(record(5), [15, 28, 34, 2, 0, 0, 0, 0, 0]);
   assert_eq!(record(8), [15, 39, 46, 3, 0, 0, 0, 0, 0]);
   assert_eq!(record(3), [14, 14, 24, 1, 2, 0, 0, 0, 0]);
-  assert_eq!(record(10), [13, 0, 48, 0, u32::MAX, 0, 3, 0, 0]);
+  assert_eq!(record(10), [13, 0, 48, 0, u32::MAX, u32::MAX, 0, 3, 0]);
   let extras = 24 + ast.node_count() * 36;
   for (i, id) in [3, 6, 9, 10].into_iter().enumerate() {
     assert_eq!(read_u32(&bytes, extras + i * 4), id);
   }
+}
+
+#[test]
+fn encodes_type_member_flags_and_signatures() {
+  // TypeMemberFlags 写作一个字的位掩码：optional 1、readonly 2、computed 4。
+  let source = "interface I extends J { readonly a?; [b]?(): T }";
+  let arena = Bump::new();
+  let options = crate::ParseOptions::default().with_language(crate::Language::TypeScript);
+  let ast = crate::parse_with_options(source, &arena, options).unwrap();
+  let bytes = ast.to_wire_bytes().unwrap();
+  let record =
+    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 24 + id * 36 + i * 4)) };
+  // 0 I、1 J、2 TypeReference、3 HeritageClause、4 a、5 PropertySignature、6 b、7 T、
+  // 8 TypeReference、9 MethodSignature、10 InterfaceDeclaration。
+  assert_eq!(record(3), [115, 12, 21, 0, 1, 0, 0, 0, 0]);
+  assert_eq!(record(5), [14, 24, 36, 4, u32::MAX, 3, 0, 0, 0]);
+  // 方法签名：key、参数列表（返回类型在 extras 中参数之前）、kind method、computed | optional、
+  // FunctionFlags::RETURN_TYPE。
+  assert_eq!(record(9), [110, 37, 46, 6, 2, 0, 2, 5, 8]);
+  assert_eq!(read_u32(&bytes, 24 + ast.node_count() * 36 + 4), 8);
+  assert_eq!(record(10), [13, 0, 48, 0, u32::MAX, 3, 2, 2, 0]);
 }
 
 #[test]

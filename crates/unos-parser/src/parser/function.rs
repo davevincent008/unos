@@ -87,7 +87,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// getter、setter 的参数个数与形式，见 [`Self::method_function`]。TypeScript 的规则在
   /// grammarchecks.go `checkGrammarAccessor` 与 `doesAccessorHaveCorrectParameterCount`：首个参数是
   /// `this` 时不计入个数；setter 的参数不能可选（TS1051）、不能有默认值（TS1052）。
-  fn accessor_parameters_are_valid(&self, shape: MethodShape, parameters: NodeRange) -> bool {
+  #[inline(always)]
+  pub(super) fn accessor_parameters_are_valid(
+    &self,
+    shape: MethodShape,
+    parameters: NodeRange,
+  ) -> bool {
     let expected = usize::from(shape == MethodShape::Setter);
     let mut parameters = self.ast.children(parameters);
     if let [first, rest @ ..] = parameters
@@ -406,6 +411,31 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     Ok((parameters, body, signature))
   }
 
+  /// 没有函数体的 TypeScript 签名：可选的类型参数、`( 参数 )` 与可选的返回类型（parser.go
+  /// `parseSignatureMember`、`parsePropertyOrMethodSignature` 与 `parseAccessorDeclaration` 中的
+  /// `parseTypeParameters`、`parseParameters`、`parseReturnType`）。返回参数列表与签名位，布局同
+  /// [`Self::parameters_and_body`]。
+  ///
+  /// 调用方负责上下文：类型成员不在表达式上下文中，没有 `[Yield]` 与 `[Await]`。参数的重名是
+  /// binder 的 TS2300，参数初始值是 checker.go `checkParameter` 的 TS2371，都不是语法诊断。
+  pub(super) fn signature(&mut self) -> Result<(NodeRange, FunctionFlags), Failed> {
+    let type_parameters = self.optional_type_parameters(TypeParameterOwner::Function)?;
+    self.expect(TokenKind::LParen)?;
+    let top = self.scratch.list.len();
+    while self.state.current_token.kind != TokenKind::RParen {
+      let parameter = self.parameter()?;
+      self.scratch.list.push(parameter);
+      match self.state.current_token.kind {
+        TokenKind::Comma => self.advance()?,
+        _ => break,
+      }
+    }
+    self.expect(TokenKind::RParen)?;
+    self.check_optional_parameters(top)?;
+    let return_type = self.return_type()?;
+    Ok(self.flush_parameters(top, type_parameters, return_type))
+  }
+
   /// TypeScript 函数声明的参数之后不是 `{`，或位于 ambient 上下文中：
   /// - ambient 上下文中的函数没有函数体，以分号结束（parser.go `parseFunctionBlockOrSemicolon`），
   ///   返回空的函数体；函数体由 grammarchecks.go `checkGrammarStatementInAmbientContext` 在 `{`
@@ -640,7 +670,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// （ES2026 §15.1 FormalParameter、FunctionRestParameter）。
   ///
   /// TypeScript 的参数还可以带 `?` 与类型注解，见 [`Self::typescript_parameter`]。
-  fn parameter(&mut self) -> Result<NodeId, Failed> {
+  // 有 `parameters_and_body` 与 `signature` 两个调用方后 LLVM 不再自动内联，`typescript_parameter`
+  // 同理；两处都内联时 `functions-ts` 的指令数与只有一个调用方时相同。
+  #[cfg_attr(not(debug_assertions), inline(always))]
+  pub(super) fn parameter(&mut self) -> Result<NodeId, Failed> {
     match self.state.current_token.kind {
       TokenKind::DotDotDot => {
         let rest = self.rest_parameter()?;

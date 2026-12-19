@@ -6,7 +6,8 @@
 use crate::ast::{
   AssignmentOp, BinaryOp, BindingFlags, ClassElementFlags, CookedText, FunctionFlags, ImportPhase,
   KeywordTypeKind, MethodKind, ModuleKeyword, NodeData, NodeId, NodeRange, PropertyKind,
-  RegExpFlags, StringRef, TextRef, TypeParameterFlags, UnaryOp, UpdateOp, VariableKind,
+  RegExpFlags, StringRef, TextRef, TypeMemberFlags, TypeParameterFlags, UnaryOp, UpdateOp,
+  VariableKind,
 };
 
 /// 接收节点直接子节点的一方，由 [`NodeData::children_rev`] 调用。
@@ -66,6 +67,7 @@ leaf_child_fields!(
   ClassElementFlags,
   BindingFlags,
   TypeParameterFlags,
+  TypeMemberFlags,
   RegExpFlags,
   BinaryOp,
   AssignmentOp,

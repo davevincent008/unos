@@ -804,6 +804,12 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         | TypeParameterList { .. }
         | TypeParameter { .. }
         | PropertySignature { .. }
+        | MethodSignature { .. }
+        | CallSignature { .. }
+        | ConstructSignature { .. }
+        | IndexSignature { .. }
+        | TypeLiteral { .. }
+        | HeritageClause { .. }
         | Elision
         | EmptyStatement
         | DebuggerStatement

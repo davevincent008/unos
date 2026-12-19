@@ -1,12 +1,13 @@
 //! TypeScript 的类型文法，对应 TypeScript main `tsc/internal/parser/parser.go` 的 `parseType` 与
 //! 它调用的各函数，以及 `tsc/internal/checker` 中对类型的语法检查。
 //!
-//! 已支持：关键字类型、`this`、字面量、带类型实参的类型引用与限定名、数组、元组、联合、交叉和
+//! 已支持：关键字类型、`this`、字面量、带类型实参的类型引用与限定名、数组、元组、对象类型、联合、交叉和
 //! 括号。其余类型在开头处报 [`UnsupportedSyntax::Type`] 或 [`UnsupportedSyntax::ConditionalType`]。
 //!
 //! 一遍解析，不回溯。`(` 是括号还是函数类型的参数，用克隆的 lexer 有界前瞻判断。lexer 总是把 `>`
 //! 单独切出，嵌套类型实参末尾的 `>>` 不需要拆分。
 
+use super::type_members::TypeMemberOwner;
 use super::{
   Context, Failed, NameRole, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
 };
@@ -198,7 +199,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         self.expect(TokenKind::RParen)?;
         Ok(self.finish(token.span.start, NodeData::ParenthesizedType { ty }))
       }
-      // 对象与映射类型、泛型函数类型、构造类型、`typeof`、`import()`、模板字面量类型；`*`、`?`、`!`
+      TokenKind::LBrace if !self.at_mapped_type()? => {
+        let members = self.type_members(TypeMemberOwner::TypeLiteral)?;
+        Ok(self.finish(token.span.start, NodeData::TypeLiteral { members }))
+      }
+      // 映射类型、泛型函数类型、构造类型、`typeof`、`import()`、模板字面量类型；`*`、`?`、`!`
       // 开头的 JSDoc 类型在 `.ts` 中由 checker.go `checkJSDocTypeIsInJsFile` 拒绝。
       TokenKind::LBrace
       | TokenKind::Less
@@ -214,6 +219,28 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       kind if is_name_token(kind) => self.type_reference(),
       _ => Err(self.error(ParseErrorKind::ExpectedType)),
     }
+  }
+
+  /// 当前的 `{` 是否开始映射类型（parser.go `isStartOfMappedType`）：`{` 之后是 `+`/`-` 加
+  /// `readonly`，或可选的 `readonly` 之后是 `[名称 in`。否则是对象类型。
+  fn at_mapped_type(&self) -> Result<bool, Failed> {
+    let mut lexer = self.lexer.clone();
+    let mut next = || lexer.next().map_err(|error| self.fail(error));
+    let mut token = next()?;
+    if matches!(token.kind, TokenKind::Plus | TokenKind::Minus) {
+      return Ok(next()?.contextual == Contextual::Readonly);
+    }
+    if token.contextual == Contextual::Readonly {
+      token = next()?;
+    }
+    Ok(
+      token.kind == TokenKind::LBracket
+        && matches!(
+          next()?.kind,
+          TokenKind::Ident | TokenKind::Yield | TokenKind::Await
+        )
+        && next()?.kind == TokenKind::In,
+    )
   }
 
   /// 以标识符开头的类型：类型运算符、关键字类型或类型引用。含转义的拼写一律按类型引用处理。
@@ -265,7 +292,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 类型引用中首个名称 `name` 之后的部分。
-  fn type_reference_rest(&mut self, name: NodeId) -> Result<NodeId, Failed> {
+  pub(super) fn type_reference_rest(&mut self, name: NodeId) -> Result<NodeId, Failed> {
     let start = self.ast.span(name).start;
     // 多数类型引用没有 `.`，不进入限定名的循环（单独成函数后不内联）。
     let name = if self.state.current_token.kind == TokenKind::Dot {

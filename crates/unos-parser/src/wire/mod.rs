@@ -22,8 +22,8 @@ pub(crate) use self::wire_tag::WireTag;
 use crate::ast::{
   AssignmentOp, Ast, BinaryOp, BindingFlags, ClassElementFlags, Cooked, CookedText, FunctionFlags,
   ImportPhase, KeywordTypeKind, MethodKind, ModuleKeyword, NodeData, NodeId, NodeRange,
-  PropertyKind, RegExpFlags, Span, StringRef, TextRef, TypeParameterFlags, UnaryOp, UpdateOp,
-  VariableKind,
+  PropertyKind, RegExpFlags, Span, StringRef, TextRef, TypeMemberFlags, TypeParameterFlags,
+  UnaryOp, UpdateOp, VariableKind,
 };
 use std::collections::TryReserveError;
 use std::error::Error;
@@ -295,6 +295,7 @@ flags_wire_fields!(
   ClassElementFlags,
   BindingFlags,
   TypeParameterFlags,
+  TypeMemberFlags,
   RegExpFlags
 );
 

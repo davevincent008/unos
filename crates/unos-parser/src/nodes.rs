@@ -14,7 +14,7 @@
 //!
 //! 字段类型按 trait 分派编码、调试视图和子节点遍历（`wire::WireField`、`ast_tree::TreeField`、`ast_children::ChildField`），
 //! 可用的类型有 `NodeId`、`Option<NodeId>`、`NodeRange`、`TextRef`、`StringRef`、`CookedText`、`f64`、`bool`、位标志 `FunctionFlags`、
-//! `ClassElementFlags` 和
+//! `ClassElementFlags`、`TypeMemberFlags` 和
 //! `ast.rs` 里用 `wire_enum!` 声明的运算符与种类枚举。
 //!
 //! tag 编号是对外契约：已有编号不能修改或复用，新节点取下一个未用的编号。
@@ -73,17 +73,26 @@ macro_rules! for_each_node {
         argument: NodeId,
         operator: UnaryOp,
       },
-      /// TypeScript 的接口声明。`type_parameters` 是 TypeParameterList，`declare` 表示带 `declare`
-      /// 修饰符。
+      /// TypeScript 的接口声明 `interface name<…> extends … { members }`（TypeScript main
+      /// `tsc/internal/parser/parser.go` `parseInterfaceDeclaration`）。`type_parameters` 是
+      /// TypeParameterList，`extends` 是 HeritageClause；`members` 是 PropertySignature、
+      /// MethodSignature、CallSignature、ConstructSignature 或 IndexSignature。`declare` 表示带
+      /// `declare` 修饰符。
       InterfaceDeclaration = 13 {
         name: NodeId,
         type_parameters: Option<NodeId>,
+        extends: Option<NodeId>,
         members: NodeRange,
         declare: bool,
       },
+      /// 接口或对象类型的属性 `key?: ty`（同上 `parsePropertyOrMethodSignature`）。`key` 是按
+      /// IdentifierName 解析的 Identifier、StringLiteral、NumberLiteral、BigIntLiteral 或
+      /// PrivateIdentifier，`modifiers` 含 `computed` 时是 `[ … ]` 中的表达式；`ty` 在没有类型注解时
+      /// 省略。
       PropertySignature = 14 {
-        name: NodeId,
-        ty: NodeId,
+        key: NodeId,
+        ty: Option<NodeId>,
+        modifiers: TypeMemberFlags,
       },
       KeywordType = 15 {
         kind: KeywordTypeKind,
@@ -667,6 +676,45 @@ macro_rules! for_each_node {
       /// AssignmentExpression，与 `export default` 的表达式形式相同。
       ExportAssignment = 109 {
         expression: NodeId,
+      },
+      /// 接口或对象类型的方法签名 `key?<T>(parameters): R`，以及访问器签名 `get key(): R`、
+      /// `set key(value)`（TypeScript main `tsc/internal/parser/parser.go`
+      /// `parsePropertyOrMethodSignature`、`parseAccessorDeclaration`）。`key` 同
+      /// PropertySignature；`kind` 是 `method`、`get` 或 `set`。类型参数与返回类型由 `flags` 标出，
+      /// 存放在 extras 中参数列表之前（`Ast::function_signature`），`flags` 不含 `async` 与
+      /// `generator`。
+      MethodSignature = 110 {
+        key: NodeId,
+        parameters: NodeRange,
+        kind: MethodKind,
+        modifiers: TypeMemberFlags,
+        flags: FunctionFlags,
+      },
+      /// 调用签名 `<T>(parameters): R`（同上 `parseSignatureMember`），签名部分同 MethodSignature。
+      CallSignature = 111 {
+        parameters: NodeRange,
+        flags: FunctionFlags,
+      },
+      /// 构造签名 `new <T>(parameters): R`，同 CallSignature。
+      ConstructSignature = 112 {
+        parameters: NodeRange,
+        flags: FunctionFlags,
+      },
+      /// 索引签名 `readonly [parameter]: ty`（同上 `parseIndexSignatureDeclaration`）。`parameter`
+      /// 是唯一的参数，带类型注解的 AnnotatedBinding（其余形式由 grammarchecks.go
+      /// `checkGrammarIndexSignatureParameters` 拒绝）；`ty` 在没有类型注解时省略。
+      IndexSignature = 113 {
+        parameter: NodeId,
+        ty: Option<NodeId>,
+        modifiers: TypeMemberFlags,
+      },
+      /// 对象类型 `{ members }`（同上 `parseTypeLiteral`），`members` 同 InterfaceDeclaration。
+      TypeLiteral = 114 {
+        members: NodeRange,
+      },
+      /// 接口的 `extends types`（同上 `parseHeritageClause`）。`types` 是 TypeReference，不为空。
+      HeritageClause = 115 {
+        types: NodeRange,
       },
     }
   };

@@ -1,7 +1,9 @@
 //! TypeScript 的类型文法。规则依据 TypeScript main（核对时为 `b7dbe4cb`）的
 //! `tsc/internal/parser/parser.go`（`parseType` 及它调用的函数）与 `tsc/internal/checker` 的语法检查。
 
-use crate::ast::{Ast, NodeData, NodeId, NodeRange, TypeParameterFlags};
+use crate::ast::{
+  Ast, MethodKind, NodeData, NodeId, NodeRange, TypeMemberFlags, TypeParameterFlags,
+};
 use crate::{Language, ParseError, ParseErrorKind, ParseOptions, TokenKind, UnsupportedSyntax};
 use bumpalo::Bump;
 
@@ -83,9 +85,95 @@ pub(super) fn describe(ast: &Ast<'_, '_>, id: NodeId) -> String {
       }
       out + ")"
     }
+    NodeData::TypeLiteral { members } => format!("({{}}{})", list(members)),
+    NodeData::HeritageClause { types } => format!("(extends{})", list(types)),
+    NodeData::PropertySignature { key, ty, modifiers } => {
+      let mut out = format!("(prop {}", member_key(ast, key, modifiers));
+      if let Some(ty) = ty {
+        out += &format!(": {}", describe(ast, ty));
+      }
+      out + ")"
+    }
+    NodeData::MethodSignature {
+      key,
+      kind,
+      modifiers,
+      ..
+    } => {
+      let word = match kind {
+        MethodKind::Get => "get",
+        MethodKind::Set => "set",
+        _ => "method",
+      };
+      format!(
+        "({word} {}{})",
+        member_key(ast, key, modifiers),
+        signature(ast, id)
+      )
+    }
+    NodeData::CallSignature { .. } => format!("(call{})", signature(ast, id)),
+    NodeData::ConstructSignature { .. } => format!("(new{})", signature(ast, id)),
+    NodeData::IndexSignature {
+      parameter,
+      ty,
+      modifiers,
+    } => {
+      let mut out = "(index".to_owned();
+      if modifiers.is_readonly() {
+        out += " readonly";
+      }
+      out += &format!(" {}", ast.source_text(ast.span(parameter)));
+      if let Some(ty) = ty {
+        out += &format!(": {}", describe(ast, ty));
+      }
+      out + ")"
+    }
     NodeData::Identifier { text } => ast.text(text).to_owned(),
     _ => ast.source_text(ast.span(id)).to_owned(),
   }
+}
+
+/// 成员名连同 `readonly`、`[ ]` 与 `?`。
+fn member_key(ast: &Ast<'_, '_>, key: NodeId, modifiers: TypeMemberFlags) -> String {
+  let mut out = String::new();
+  if modifiers.is_readonly() {
+    out += "readonly ";
+  }
+  let name = describe(ast, key);
+  if modifiers.is_computed() {
+    out += &format!("[{name}]");
+  } else {
+    out += &name;
+  }
+  if modifiers.is_optional() {
+    out += "?";
+  }
+  out
+}
+
+/// 签名成员的类型参数、参数（取源码原文）与返回类型。
+fn signature(ast: &Ast<'_, '_>, id: NodeId) -> String {
+  let (NodeData::MethodSignature { parameters, .. }
+  | NodeData::CallSignature { parameters, .. }
+  | NodeData::ConstructSignature { parameters, .. }) = ast.data(id)
+  else {
+    unreachable!()
+  };
+  let signature = ast.function_signature(id).unwrap();
+  let mut out = String::new();
+  if let Some(list) = signature.type_parameters {
+    out += &format!(" {}", describe(ast, list));
+  }
+  let parameters: Vec<_> = ast
+    .children(parameters)
+    .iter()
+    .map(|&p| ast.source_text(ast.span(p)))
+    .collect();
+  out += &format!(" ({})", parameters.join(", "));
+  if let Some(ty) = signature.return_type {
+    out += &format!(": {}", describe(ast, ty));
+  }
+  out
 }
 
 /// 唯一一个接口属性的类型。
@@ -96,7 +184,7 @@ fn member_type(ast: &Ast<'_, '_>) -> NodeId {
   let NodeData::InterfaceDeclaration { members, .. } = ast.data(ast.children(statements)[0]) else {
     panic!("expected an interface")
   };
-  let NodeData::PropertySignature { ty, .. } = ast.data(ast.children(members)[0]) else {
+  let NodeData::PropertySignature { ty: Some(ty), .. } = ast.data(ast.children(members)[0]) else {
     panic!("expected a property")
   };
   ty
@@ -278,14 +366,25 @@ fn union_and_intersection_types() {
 #[test]
 fn a_line_break_ends_postfix_types_and_type_arguments() {
   // `parsePostfixTypeOrHigher`、`parseTypeArgumentsOfTypeReference`：换行后的 `[`、`<` 开始下一个成员。
-  for (source, offset, token) in [
-    ("A\n[k: string]: B", 2, TokenKind::LBracket),
-    ("A\n<T>(): T", 2, TokenKind::Less),
+  for (source, expected) in [
+    ("A\n[k: string]: B", "(index k: string: (ref B))"),
+    ("A\n<T>(): T", "(call (<> (tp T)) (): (ref T))"),
   ] {
-    assert_type_error(
-      source,
-      offset,
-      ParseErrorKind::Unsupported(UnsupportedSyntax::TypeMember(token)),
+    let arena = Bump::new();
+    let program = format!("{PREFIX}{source} }}");
+    let ast = parse_type(&program, &arena).unwrap_or_else(|error| panic!("{source:?}: {error}"));
+    assert_eq!(describe(&ast, member_type(&ast)), "(ref A)", "{source:?}");
+    let NodeData::Program { statements } = ast.data(ast.root()) else {
+      unreachable!()
+    };
+    let NodeData::InterfaceDeclaration { members, .. } = ast.data(ast.children(statements)[0])
+    else {
+      unreachable!()
+    };
+    assert_eq!(
+      describe(&ast, ast.children(members)[1]),
+      expected,
+      "{source:?}"
     );
   }
 }
@@ -331,7 +430,10 @@ fn parentheses_start_a_type_or_function_parameters() {
 fn pending_types() {
   // 合法但尚未支持的类型，以及 tsc 接受语法、由 checker 拒绝的 JSDoc 类型。
   for (source, offset) in [
-    ("{ a: A }", 0),
+    ("{ [K in A]: B }", 0),
+    ("{ readonly [K in A]: B }", 0),
+    ("{ -readonly [K in A]: B }", 0),
+    ("{ +readonly [K in A]?: B }", 0),
     ("A[K]", 2),
     ("keyof A", 0),
     ("readonly A[]", 0),
@@ -369,7 +471,7 @@ fn pending_types() {
 fn nested_types_count_toward_the_nesting_depth() {
   let options = ParseOptions::default();
   let limit = options.max_nesting_depth as usize;
-  for (open, close) in [("(", ")"), ("[", "]"), ("A<", ">")] {
+  for (open, close) in [("(", ")"), ("[", "]"), ("A<", ">"), ("{ a: ", " }")] {
     for (depth, ok) in [(limit - 1, true), (limit + 1, false)] {
       let source = format!("{PREFIX}{}A{} }}", open.repeat(depth), close.repeat(depth));
       let arena = Bump::new();

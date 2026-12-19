@@ -766,6 +766,11 @@ fn nested_return_type_speculation_is_bounded() {
     "a ? (b): T => c ? (d) : e : f;",
     "(? a (b=>(ref T) (? c (d) e)) f)",
   );
+  // 对象类型的返回类型（parser.go `parseTypeLiteral`）。
+  assert_arrow(
+    "a ? (b): { c: D } => b : c;",
+    "(? a (b=>({} (prop c: (ref D))) b) c)",
+  );
   assert_arrow(
     "a ? (b) : T => c ? (d): U => e : g;",
     "(? a (b) (T=> (? c (d=>(ref U) e) g)))",
@@ -775,7 +780,6 @@ fn nested_return_type_speculation_is_bounded() {
     "a ? (b): T => c ? (d): U[] => e : f : g;",
     "a ? (b): T => { return c ? (d): U | V => e : f; } : g;",
     // 返回类型尚未支持
-    "a ? (b): { c: D } => b : c;",
     "a ? (b): ((c) => D) => b : c;",
     "a ? (b): keyof D => b : c;",
     // 函数体含尚未支持的语法

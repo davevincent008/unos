@@ -1,6 +1,7 @@
+use super::type_members::TypeMemberOwner;
 use super::type_parameters::TypeParameterOwner;
 use super::{
-  Context, Failed, NameRole, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
+  Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
 };
 use crate::ast::{NodeData, NodeId};
 use crate::parser::Token;
@@ -388,8 +389,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     )
   }
 
-  /// 调用前须由 [`Self::at_interface_declaration`] 确认当前位置是接口声明。
-  /// 声明从 `start` 开始，`declare` 表示带 `declare` 修饰符（`start` 位于 `declare`）。
+  /// 调用前须由 [`Self::at_interface_declaration`] 确认当前位置是接口声明（parser.go
+  /// `parseInterfaceDeclaration`）。声明从 `start` 开始，`declare` 表示带 `declare` 修饰符（`start`
+  /// 位于 `declare`）。
   pub(super) fn interface_declaration(
     &mut self,
     start: u32,
@@ -398,83 +400,76 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.advance()?;
     let name = self.identifier(NameRole::TypeBinding)?;
     let type_parameters = self.optional_type_parameters(TypeParameterOwner::Declaration)?;
-    if self.state.current_token.kind == TokenKind::Extends {
-      return Err(self.unsupported(UnsupportedSyntax::InterfaceHeritage));
-    }
-    self.expect(TokenKind::LBrace)?;
-    // 成员中的类型不在模块顶层，见 `Context::await_reserved_in_type`。
-    let context = self.state.context.without(Context::AWAIT);
-    let members = self.with_context(context, |parser| {
-      let top = parser.scratch.list.len();
-      while !matches!(
-        parser.state.current_token.kind,
-        TokenKind::RBrace | TokenKind::Eof
-      ) {
-        let member = parser.property_signature()?;
-        parser.scratch.list.push(member);
+    let extends = if self.state.current_token.kind == TokenKind::Extends {
+      Some(self.heritage_clause()?)
+    } else {
+      None
+    };
+    // parser.go `parseHeritageClauses` 接受任意多个 `extends` 与 `implements` 子句，
+    // grammarchecks.go `checkGrammarInterfaceDeclaration` 拒绝重复的 `extends`（TS1172）与
+    // `implements`（TS1176）。
+    match self.state.current_token.kind {
+      TokenKind::Extends if extends.is_some() => {
+        return Err(self.error(ParseErrorKind::DuplicateHeritageClause));
       }
-      parser.expect(TokenKind::RBrace)?;
-      Ok(parser.flush_list(top))
-    })?;
+      TokenKind::Ident if self.at_contextual(Contextual::Implements) => {
+        return Err(self.error(ParseErrorKind::InterfaceImplements));
+      }
+      _ => {}
+    }
+    let members = self.type_members(TypeMemberOwner::Interface)?;
     Ok(self.finish(
       start,
       NodeData::InterfaceDeclaration {
         name,
         type_parameters,
+        extends,
         members,
         declare,
       },
     ))
   }
 
-  fn property_signature(&mut self) -> Result<NodeId, Failed> {
-    // 字符串或数字属性名、（泛型）调用签名、计算属性名或索引签名
-    if matches!(
-      self.state.current_token.kind,
-      TokenKind::String
-        | TokenKind::Number
-        | TokenKind::BigInt
-        | TokenKind::LParen
-        | TokenKind::Less
-        | TokenKind::LBracket
-    ) {
-      return Err(self.unsupported(UnsupportedSyntax::TypeMember(self.state.current_token.kind)));
+  /// 接口的 `extends` 子句，当前 token 是 `extends`（parser.go `parseHeritageClause`）。
+  ///
+  /// 每一项由 `parseExpressionWithTypeArguments` 按 LeftHandSideExpression 解析，名称与 `a.b.c`
+  /// 形式的成员访问再由 `parseTypeHeritageClauseElement` 转成类型引用，这里直接按类型引用解析：
+  /// 首个名称按标识符引用校验，`.` 之后是 IdentifierName，同一行的 `<` 开始类型实参。其他表达式
+  /// （调用、`this`、`a?.b` 等）是否合法取决于 checker（TS2499），报尚未支持。空列表与尾逗号由
+  /// grammarchecks.go `checkGrammarHeritageClause` 拒绝（TS1097、TS1009）。
+  fn heritage_clause(&mut self) -> Result<NodeId, Failed> {
+    let start = self.expect(TokenKind::Extends)?.start;
+    let top = self.scratch.list.len();
+    let mut comma = None;
+    loop {
+      let token = self.state.current_token;
+      match token.kind {
+        TokenKind::LBrace => {
+          let offset = comma.unwrap_or(token.span.start);
+          return Err(self.fail(ParseError {
+            offset,
+            kind: ParseErrorKind::InvalidHeritageList,
+          }));
+        }
+        TokenKind::Ident | TokenKind::Yield | TokenKind::Await => {}
+        _ => return Err(self.unsupported(UnsupportedSyntax::InterfaceHeritage)),
+      }
+      let name = self.identifier(NameRole::Reference)?;
+      let ty = self.type_reference_rest(name)?;
+      self.scratch.list.push(ty);
+      let token = self.state.current_token;
+      match token.kind {
+        TokenKind::Comma => {
+          comma = Some(token.span.start);
+          self.advance()?;
+        }
+        TokenKind::LBrace | TokenKind::Extends | TokenKind::Eof => break,
+        TokenKind::Ident if self.at_contextual(Contextual::Implements) => break,
+        // 表达式的后续部分：调用、成员访问、非空断言、模板等。
+        _ => return Err(self.unsupported(UnsupportedSyntax::InterfaceHeritage)),
+      }
     }
-    let readonly = self.at_contextual(Contextual::Readonly);
-    let name = self.identifier(NameRole::IdentifierName)?;
-    let token = self.state.current_token;
-    // 泛型方法签名 `f<T>(): T`，以及 `readonly` 之后的计算属性名或索引签名；
-    // 没有类型注解的属性、方法签名、可选成员 `a?`、`readonly` 等修饰符后的名称，
-    // 或靠换行分隔的下一个成员
-    if token.kind != TokenKind::Colon
-      && token.kind != TokenKind::Eof
-      && (token.line_break_before
-        || is_name_token(token.kind)
-        || matches!(
-          token.kind,
-          TokenKind::RBrace
-            | TokenKind::Semi
-            | TokenKind::Comma
-            | TokenKind::LParen
-            | TokenKind::Less
-            | TokenKind::Question
-        )
-        || (token.kind == TokenKind::LBracket && readonly))
-    {
-      return Err(self.unsupported(UnsupportedSyntax::TypeMember(token.kind)));
-    }
-    self.expect(TokenKind::Colon)?;
-    let ty = self.ts_type()?;
-    // 显式的分隔符计入成员；靠 `}`、源码末尾或换行分隔时成员结束于类型。
-    match self.state.current_token.kind {
-      TokenKind::Comma | TokenKind::Semi => self.advance()?,
-      TokenKind::RBrace | TokenKind::Eof => {}
-      _ if self.state.current_token.line_break_before => {}
-      _ => return Err(self.error(ParseErrorKind::ExpectedMemberSeparator)),
-    }
-    Ok(self.finish(
-      self.ast.span(name).start,
-      NodeData::PropertySignature { name, ty },
-    ))
+    let types = self.flush_list(top);
+    Ok(self.finish(start, NodeData::HeritageClause { types }))
   }
 }

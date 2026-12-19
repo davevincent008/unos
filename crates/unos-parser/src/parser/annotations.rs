@@ -10,7 +10,8 @@ use crate::ast::{BindingFlags, FunctionFlags, FunctionSignature, NodeData, NodeI
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 可选的 `: T`（parser.go `parseTypeAnnotation`）。
-  fn type_annotation(&mut self) -> Result<Option<NodeId>, Failed> {
+  #[inline]
+  pub(super) fn type_annotation(&mut self) -> Result<Option<NodeId>, Failed> {
     if self.state.current_token.kind != TokenKind::Colon {
       return Ok(None);
     }
@@ -162,6 +163,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// `this` 参数可以有类型注解，不能可选或带默认值；它是否是首个参数、能否用于 constructor 由
   /// checker.go `checkParameter` 以普通诊断报告，接受。
+  #[cfg_attr(not(debug_assertions), inline(always))]
   pub(super) fn typescript_parameter(&mut self) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
     match self.state.current_token.kind {
@@ -183,7 +185,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 参数的绑定目标 `binding` 之后的 `?`、类型注解与默认值。
-  #[inline]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   pub(super) fn annotated_parameter(
     &mut self,
     start: u32,

@@ -155,6 +155,11 @@ const FLAGS = Object.freeze({
         [16, "declare"],
         [32, "no_body"],
     ]),
+    TypeMemberFlags: Object.freeze([
+        [1, "optional"],
+        [2, "readonly"],
+        [4, "computed"],
+    ]),
     ClassElementFlags: Object.freeze([
         [1, "static"],
         [2, "computed"],
@@ -198,8 +203,8 @@ const LAYOUT = Object.freeze({
     10: ["BooleanLiteral", ["value", "bool"]],
     11: ["ParenthesizedExpression", ["expression", "node"]],
     12: ["UnaryExpression", ["argument", "node"], ["operator", "UnaryOp"]],
-    13: ["InterfaceDeclaration", ["name", "node"], ["type_parameters", "node?"], ["members", "list"], ["declare", "bool"]],
-    14: ["PropertySignature", ["name", "node"], ["ty", "node"]],
+    13: ["InterfaceDeclaration", ["name", "node"], ["type_parameters", "node?"], ["extends", "node?"], ["members", "list"], ["declare", "bool"]],
+    14: ["PropertySignature", ["key", "node"], ["ty", "node?"], ["modifiers", "TypeMemberFlags"]],
     15: ["KeywordType", ["kind", "KeywordTypeKind"]],
     16: ["UpdateExpression", ["argument", "node"], ["operator", "UpdateOp"]],
     17: ["VariableDeclarator", ["binding", "node"], ["initializer", "node?"]],
@@ -295,6 +300,12 @@ const LAYOUT = Object.freeze({
     107: ["ImportEqualsDeclaration", ["name", "node"], ["reference", "node"], ["type_only", "bool"]],
     108: ["ExternalModuleReference", ["source", "node"]],
     109: ["ExportAssignment", ["expression", "node"]],
+    110: ["MethodSignature", ["key", "node"], ["parameters", "list"], ["kind", "MethodKind"], ["modifiers", "TypeMemberFlags"], ["flags", "FunctionFlags"]],
+    111: ["CallSignature", ["parameters", "list"], ["flags", "FunctionFlags"]],
+    112: ["ConstructSignature", ["parameters", "list"], ["flags", "FunctionFlags"]],
+    113: ["IndexSignature", ["parameter", "node"], ["ty", "node?"], ["modifiers", "TypeMemberFlags"]],
+    114: ["TypeLiteral", ["members", "list"]],
+    115: ["HeritageClause", ["types", "list"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;
