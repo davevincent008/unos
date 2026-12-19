@@ -353,7 +353,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     })
   }
 
-  /// ambient 模块声明的体中的一项只能是声明。其他语句由 checker.go
+  /// ambient 模块声明的体中的一项只能是声明（含 `import a = …` 与 `export = a`）。其他语句由 checker.go
   /// `checkGrammarStatementInAmbientContext` 在首个 token 处报 TS1036，空语句 `;` 也是；`using`
   /// 与 `await using` 由 `checkGrammarVariableDeclarationList` 报 TS1545、TS1546。ambient 中的
   /// class 尚未支持。变量的初始值见 [`Self::check_ambient_declarations`]。
@@ -376,7 +376,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       | NodeData::EnumDeclaration { .. }
       | NodeData::ModuleDeclaration { .. }
       | NodeData::ImportDeclaration { .. }
-      | NodeData::ExportAllDeclaration { .. } => Ok(()),
+      | NodeData::ImportEqualsDeclaration { .. }
+      | NodeData::ExportAllDeclaration { .. }
+      | NodeData::ExportAssignment { .. } => Ok(()),
       _ => Err(self.error_at(statement, ParseErrorKind::StatementInAmbientContext)),
     }
   }

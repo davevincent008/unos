@@ -619,6 +619,21 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         ImportSpecifier { local, .. }
         | ImportDefaultSpecifier { local }
         | ImportNamespaceSpecifier { local } => self.name(local, Role::LEXICAL),
+        // `import a = N.b` 的名称同样是导入的绑定；实体名的首个名称按读取访问（tsc 按值与命名空间
+        // 解析它），`.` 之后的名称与 `require("m")` 都不是引用。
+        ImportEqualsDeclaration {
+          name, reference, ..
+        } => {
+          let mut first = reference;
+          while let QualifiedName { left, .. } = self.ast.data(first) {
+            first = left;
+          }
+          if matches!(self.ast.data(first), Identifier { .. }) {
+            self.name(first, Role::READ);
+          }
+          self.name(name, Role::LEXICAL);
+        }
+        ExportAssignment { expression } => self.node(expression),
         // 导出名不是引用；没有 `from` 时 ExportSpecifier 的本地名引用模块中的绑定。
         ExportNamedDeclaration {
           declaration,
@@ -772,6 +787,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         | WithClause { .. }
         | ImportAttribute { .. }
         | ExportSpecifier { .. }
+        | ExternalModuleReference { .. }
         | KeywordType { .. }
         | TypeReference { .. }
         | QualifiedName { .. }

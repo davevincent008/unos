@@ -2,8 +2,9 @@
 //!
 //! 只在顶层的语句列表中解析，见 `statement_list_item` 的分派；其他位置的 `import` 声明由
 //! [`Parser::module_declaration_not_at_top_level`] 报错。TypeScript 按 tsc parser.go 的
-//! `parseImportDeclarationOrImportEqualsDeclaration` 解析同样的形状，TS 专有的 `import type`、
-//! `import x = …` 报尚未支持。phase import（提案 source-phase-imports、import-defer）两种语言共用。
+//! `parseImportDeclarationOrImportEqualsDeclaration` 解析同样的形状，另有 TS 专有的 `import type`、
+//! 内联 `type` 修饰符与 `import x = …`。phase import（提案 source-phase-imports、import-defer）两种
+//! 语言共用。
 
 use crate::ast::{ImportPhase, NodeData, NodeId, StringRef};
 use crate::parser::identifier::Contextual;
@@ -12,6 +13,14 @@ use crate::parser::{
   Context, ContextualKeyword, Failed, Language, NameRole, ParseError, ParseErrorKind, Parser,
   Proposals, SourceType, TokenKind, UnsupportedSyntax, is_name_token,
 };
+
+/// [`Parser::import_clause`] 的结果。
+enum ImportHead {
+  /// ImportClause 已压入 `scratch.list`，之后是 FromClause。
+  Clause(ImportPhase),
+  /// TypeScript 的 `import x = …`，整条声明已解析完。
+  Equals(NodeId),
+}
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ES2026 §16.2.2 ImportDeclaration，当前 token 是 `import`，之后不是 `(` 或 `.`。
@@ -38,8 +47,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if self.state.current_token.kind != TokenKind::String {
       // ImportedBinding 是 `BindingIdentifier[~Yield, +Await]`：TypeScript Script 的顶层没有
       // `[Await]`，在这里补上（tsc 在模块中按 await 上下文重新解析，`import await from` 报错）。
+      // tsc 同样在 await 上下文中解析 `import x = …`。
       let context = self.state.context.with(Context::AWAIT);
-      phase = self.with_context(context, Self::import_clause)?;
+      match self.with_context(context, |parser| parser.import_clause(start))? {
+        ImportHead::Clause(clause_phase) => phase = clause_phase,
+        ImportHead::Equals(declaration) => return Ok(declaration),
+      }
       self.expect_keyword(ContextualKeyword::From)?;
     }
     let specifiers = self.flush_list(top);
@@ -58,34 +71,61 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// ImportClause，连同之前可能有的阶段修饰符，把各项压入 `scratch.list`。当前 token 是 `import`
-  /// 之后的第一个 token。
+  /// 之后的第一个 token，`start` 是 `import` 的位置。
   ///
   /// `source` 之后只能是一个 ImportedBinding，`defer` 之后只能是 NameSpaceImport。tsc 先按普通的
   /// ImportClause 解析，再由 grammarchecks.go 的 `checkGrammarImportClause` 报告其他形式。
-  fn import_clause(&mut self) -> Result<ImportPhase, Failed> {
-    if is_name_token(self.state.current_token.kind) {
-      if self.is_ts() || self.options.proposals != Proposals::NONE {
-        let phase = self.import_phase()?;
-        match phase {
-          ImportPhase::Evaluation => {}
-          ImportPhase::Source => {
-            self.advance()?;
-            self.default_import()?;
-            return Ok(phase);
-          }
-          ImportPhase::Defer => {
-            self.advance()?;
-            self.namespace_import()?;
-            return Ok(phase);
-          }
+  ///
+  /// TypeScript 按 parser.go 的 `parseImportDeclarationOrImportEqualsDeclaration` 另外识别：
+  ///
+  /// - `import type …`（见 [`Self::at_type_only_import`]）：不能同时有默认导入与具名绑定（TS1363），
+  ///   具名导入不能再带 `type`（TS2206）；
+  /// - 名称之后是 `=`：`import x = …` 与 `import type x = …`，见 [`Self::import_equals`]。
+  fn import_clause(&mut self, start: u32) -> Result<ImportHead, Failed> {
+    let top = self.scratch.list.len();
+    let mut phase = ImportPhase::Evaluation;
+    let mut type_start = 0;
+    if is_name_token(self.state.current_token.kind)
+      && (self.is_ts() || self.options.proposals != Proposals::NONE)
+    {
+      match self.import_phase()? {
+        ImportPhase::Source => {
+          self.advance()?;
+          self.default_import()?;
+          return Ok(ImportHead::Clause(ImportPhase::Source));
         }
-        if self.is_ts() {
-          self.reject_ts_import_head()?;
+        ImportPhase::Defer => {
+          self.advance()?;
+          self.namespace_import()?;
+          return Ok(ImportHead::Clause(ImportPhase::Defer));
         }
+        ImportPhase::Evaluation | ImportPhase::Type => {}
       }
-      self.default_import()?;
+      if self.is_ts() && self.at_unescaped_word("type") && self.at_type_only_import()? {
+        type_start = self.state.current_token.span.start;
+        phase = ImportPhase::Type;
+        self.advance()?;
+      }
+    }
+    if is_name_token(self.state.current_token.kind) {
+      let local_start = self.state.current_token.span.start;
+      let local = self.imported_binding()?;
+      if self.is_ts() && self.state.current_token.kind == TokenKind::Equal {
+        let type_only = phase == ImportPhase::Type;
+        return self
+          .import_equals(start, local, type_only)
+          .map(ImportHead::Equals);
+      }
+      let specifier = self.finish(local_start, NodeData::ImportDefaultSpecifier { local });
+      self.scratch.list.push(specifier);
       if self.state.current_token.kind != TokenKind::Comma {
-        return Ok(ImportPhase::Evaluation);
+        return Ok(ImportHead::Clause(phase));
+      }
+      if phase == ImportPhase::Type {
+        return Err(self.fail(ParseError {
+          offset: type_start,
+          kind: ParseErrorKind::TypeOnlyImportWithDefaultAndNamed,
+        }));
       }
       self.advance()?;
     }
@@ -99,7 +139,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }));
       }
     }
-    Ok(ImportPhase::Evaluation)
+    if phase == ImportPhase::Type {
+      self.check_type_only_list(top)?;
+    }
+    Ok(ImportHead::Clause(phase))
   }
 
   /// ImportedDefaultBinding，压入 `scratch.list`。
@@ -122,38 +165,78 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     Ok(())
   }
 
-  /// TypeScript：`import` 之后的名称开始 TS 专有的形式时报尚未支持（parser.go 的
-  /// `parseImportDeclarationOrImportEqualsDeclaration`）：
+  /// TypeScript：当前 token 是 `import` 之后未转义的 `type`，判断它是不是 `import type` 的修饰符
+  /// （不消费）。按 parser.go 的 `parseImportDeclarationOrImportEqualsDeclaration`，设 `type` 之后的
+  /// token 为 N：
   ///
-  /// - 名称后是 `=`：`import x = …`。
-  /// - `type` 之后不是 `,`、`from` 时是 `import type …`；`import type from 'm'` 是名为 `type` 的
-  ///   默认导入，但 `from` 之后再是 `from` 或 `=` 时仍是 type-only（`import type from from 'm'`）。
-  ///
-  /// 其余名称照常作默认导入，之后不是 `,` 或 `from` 时由调用方报错。
-  fn reject_ts_import_head(&self) -> Result<(), Failed> {
+  /// - N 是 `{` 或 `*`：修饰符（`import type { a } from 'm'`）；
+  /// - N 是 `from` 以外的名称：修饰符（`import type a from 'm'`、`import type a = require('m')`）；
+  /// - N 是 `from`：再后一个 token 是 `from` 或 `=` 时 `from` 是绑定名，`type` 是修饰符
+  ///   （`import type from from 'm'`）；否则 `type` 是默认导入名（`import type from 'm'`）；
+  /// - 其余（`,`、`=` 等）：`type` 是绑定名。
+  fn at_type_only_import(&self) -> Result<bool, Failed> {
     let mut lexer = self.lexer.clone();
     let next = lexer.next().map_err(|error| self.fail(error))?;
-    let is_from = |token: crate::parser::Token| {
-      token.kind == TokenKind::Ident
-        && !token.contains_escape
-        && self.ast.source_text(token.span) == "from"
-    };
-    let ts_only = if next.kind == TokenKind::Equal {
-      true
-    } else if next.kind == TokenKind::Comma {
-      false
-    } else if self.at_unescaped_word("type") {
-      !is_from(next) || {
+    Ok(match next.kind {
+      TokenKind::LBrace | TokenKind::Star => true,
+      TokenKind::Ident if !next.contains_escape && self.ast.source_text(next.span) == "from" => {
         let after = lexer.next().map_err(|error| self.fail(error))?;
-        is_from(after) || after.kind == TokenKind::Equal
+        after.kind == TokenKind::Equal
+          || (after.kind == TokenKind::Ident
+            && !after.contains_escape
+            && self.ast.source_text(after.span) == "from")
       }
-    } else {
-      false
-    };
-    if ts_only {
+      TokenKind::Ident => true,
+      _ => false,
+    })
+  }
+
+  /// TypeScript 的 `import name = reference;`（parser.go `parseImportEqualsDeclaration`），当前 token
+  /// 是 `=`；`start` 是 `import` 的位置，`name` 已作为导入的绑定声明。
+  ///
+  /// `reference` 是 `require("m")`（`parseModuleReference` 要求 `require` 后紧跟 `(`），或首个名称
+  /// 不能是保留字的实体名（`parseEntityName`）。`import type a = N.b` 由 checker.go
+  /// `checkImportEqualsDeclaration` 报语法类诊断 TS1392；`import a = require("m")` 在 ES 模块输出时的
+  /// TS1202 取决于 `module` 选项，按 tsc 7 的默认选项接受。
+  fn import_equals(&mut self, start: u32, name: NodeId, type_only: bool) -> Result<NodeId, Failed> {
+    self.expect(TokenKind::Equal)?;
+    let reference =
+      if self.at_unescaped_word("require") && self.peek_token()?.kind == TokenKind::LParen {
+        self.external_module_reference()?
+      } else {
+        let first = self.identifier(NameRole::Reference)?;
+        let reference = self.entity_name_rest(first, false)?;
+        if type_only {
+          return Err(self.fail(ParseError {
+            offset: start,
+            kind: ParseErrorKind::TypeOnlyImportAlias,
+          }));
+        }
+        reference
+      };
+    self.statement_semicolon()?;
+    Ok(self.finish(
+      start,
+      NodeData::ImportEqualsDeclaration {
+        name,
+        reference,
+        type_only,
+      },
+    ))
+  }
+
+  /// `require(source)`（parser.go `parseExternalModuleReference`），当前 token 是 `require`。tsc 的
+  /// `parseModuleSpecifier` 接受任意表达式、由 checker 报普通诊断，非字符串的形式尚未支持。
+  fn external_module_reference(&mut self) -> Result<NodeId, Failed> {
+    let start = self.state.current_token.span.start;
+    self.advance()?;
+    self.expect(TokenKind::LParen)?;
+    if self.state.current_token.kind != TokenKind::String {
       return Err(self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax));
     }
-    Ok(())
+    let source = self.string_literal()?;
+    self.expect(TokenKind::RParen)?;
+    Ok(self.finish(start, NodeData::ExternalModuleReference { source }))
   }
 
   /// 当前 token 是 `import` 之后的名称，判断它是不是阶段修饰符（不消费）。
@@ -207,12 +290,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// ImportSpecifier：`ImportedBinding`，或 `ModuleExportName as ImportedBinding`。没有 `as` 时
   /// 名称必须是合法的绑定名（`import { if } from 'm'` 是语法错误），StringLiteral 必须带 `as`。
+  /// TypeScript 中可以带内联 `type` 修饰符，见 [`Self::type_modifier`]。
   fn import_specifier(&mut self) -> Result<NodeId, Failed> {
+    let start = self.state.current_token.span.start;
+    let type_only = self.at_type_word() && self.type_modifier()?;
     let token = self.state.current_token;
-    let start = token.span.start;
-    if self.is_ts() && self.at_unescaped_word("type") {
-      self.reject_ts_type_specifier()?;
-    }
     let (imported, local) = if token.kind == TokenKind::String {
       let imported = self.module_export_name()?;
       self.expect_keyword(ContextualKeyword::As)?;
@@ -225,15 +307,30 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let local = self.imported_binding()?;
       (local, local)
     };
-    Ok(self.finish(start, NodeData::ImportSpecifier { imported, local }))
+    Ok(self.finish(
+      start,
+      NodeData::ImportSpecifier {
+        imported,
+        local,
+        type_only,
+      },
+    ))
   }
 
-  /// TypeScript：以 `type` 开头的 import 或 export 说明符是内联 `type` 修饰符时报尚未支持。按 tsc
-  /// parser.go `parseImportOrExportSpecifier` 的前瞻：
+  /// TypeScript：当前 token 是否为未转义的 `type`，即 [`Self::type_modifier`] 的前件。先判断语言，
+  /// JavaScript 的说明符不多付函数调用。
+  #[inline]
+  pub(super) fn at_type_word(&self) -> bool {
+    self.is_ts() && self.at_unescaped_word("type")
+  }
+
+  /// TypeScript：import 或 export 说明符开头的 `type`（[`Self::at_type_word`]）是内联修饰符时消费它并
+  /// 返回 `true`。按 tsc parser.go `parseImportOrExportSpecifier` 的前瞻：
   ///
   /// - `{ type }`、`{ type as x }`、`{ type as as }`：名为 `type`（或以 `type` 为导入名）的普通说明符；
-  /// - `{ type x }`、`{ type as }`、`{ type as as x }`：type-only 说明符。
-  pub(super) fn reject_ts_type_specifier(&self) -> Result<(), Failed> {
+  /// - `{ type x }`、`{ type as }`、`{ type as as x }`：type-only 说明符，`type` 之后照常解析。
+  #[inline(never)]
+  pub(super) fn type_modifier(&mut self) -> Result<bool, Failed> {
     let can_be_name =
       |token: crate::parser::Token| is_name_token(token.kind) || token.kind == TokenKind::String;
     let mut lexer = self.lexer.clone();
@@ -249,7 +346,27 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       can_be_name(next)
     };
     if type_only {
-      return Err(self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax));
+      self.advance()?;
+    }
+    Ok(type_only)
+  }
+
+  /// `import type { … }` 与 `export type { … }` 中的说明符不能再带 `type` 修饰符（tsc grammarchecks.go
+  /// `checkGrammarTypeOnlyNamedImportsOrExports`，TS2206、TS2207），位置是首个这样的说明符。
+  /// `scratch.list[top..]` 是这条声明的说明符。
+  pub(super) fn check_type_only_list(&self, top: usize) -> Result<(), Failed> {
+    for &specifier in &self.scratch.list[top..] {
+      let type_only = match self.ast.data(specifier) {
+        NodeData::ImportSpecifier { type_only, .. }
+        | NodeData::ExportSpecifier { type_only, .. } => type_only,
+        _ => false,
+      };
+      if type_only {
+        return Err(self.fail(ParseError {
+          offset: self.ast.span(specifier).start,
+          kind: ParseErrorKind::TypeModifierInTypeOnlyList,
+        }));
+      }
     }
     Ok(())
   }

@@ -530,6 +530,10 @@ wire_enum! {
     Source = 2 => "source",
     /// `import defer * as ns from …`、`import.defer(…)`（提案 import-defer）。
     Defer = 3 => "defer",
+    /// TypeScript 的 `import type …`（tsc 同样把 `type` 记作 ImportClause 的 phaseModifier，TypeScript
+    /// main `tsc/internal/parser/parser.go` `parseImportDeclarationOrImportEqualsDeclaration`），只出现在
+    /// ImportDeclaration 中。
+    Type = 4 => "type",
   }
 }
 

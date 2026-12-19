@@ -66,7 +66,9 @@ fn scan_scope_rules(parsed: &Parsed<'_, '_>) -> bool {
       NodeData::ImportDeclaration { .. }
       | NodeData::ExportNamedDeclaration { .. }
       | NodeData::ExportDefaultDeclaration { .. }
-      | NodeData::ExportAllDeclaration { .. } => true,
+      | NodeData::ExportAllDeclaration { .. }
+      | NodeData::ImportEqualsDeclaration { .. }
+      | NodeData::ExportAssignment { .. } => true,
       NodeData::BlockStatement { body } => {
         arrow_bodies.binary_search(&index).is_err() && has_function(body)
       }

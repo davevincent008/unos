@@ -4,7 +4,12 @@
 //! `tryParseImportClause`、`parseImportOrExportSpecifier`、`tryParseImportAttributes`、
 //! `parseExportDeclaration`、`parseExportAssignment` 与 `parseDeclarationWorker`，checker.go 的
 //! `checkImportDeclaration`、`checkImportBinding`、`checkImportAttributes`、`checkExportSpecifier`
-//! 与 `checkModuleExportName`，grammarchecks.go 的 `checkGrammarModuleElementContext`。
+//! 与 `checkModuleExportName`，grammarchecks.go 的 `checkGrammarModuleElementContext`。TS 专有的模块语法
+//! （`import type`、内联 `type`、`import x = …`、`export type`、`export =`、`export as namespace`）
+//! 按 `main` `fa381208` 核对：parser.go 的 `parseImportEqualsDeclaration`、`parseModuleReference`、
+//! `parseNamespaceExportDeclaration`，grammarchecks.go 的 `checkGrammarImportClause`、
+//! `checkGrammarTypeOnlyNamedImportsOrExports`，checker.go 的 `checkImportEqualsDeclaration`，binder.go 的
+//! `bindNamespaceExportDeclaration`。
 //! import attributes 与字符串导入名在 tsc 中按 `module` 选项报语法类诊断，按 tsc 7 的默认选项接受
 //! （与 `import()` 的第二个实参相同）。
 
@@ -86,12 +91,11 @@ fn module_shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
     }
     NodeData::ImportDefaultSpecifier { local } => format!("(default {})", shape(ast, local)),
     NodeData::ImportNamespaceSpecifier { local } => format!("(* {})", shape(ast, local)),
-    NodeData::ImportSpecifier { imported, local } if imported == local => {
-      format!("({})", shape(ast, local))
-    }
-    NodeData::ImportSpecifier { imported, local } => {
-      format!("({} as {})", shape(ast, imported), shape(ast, local))
-    }
+    NodeData::ImportSpecifier {
+      imported,
+      local,
+      type_only,
+    } => specifier_shape(ast, imported, local, type_only),
     NodeData::WithClause { attributes } => {
       let items: Vec<String> = ast
         .children(attributes)
@@ -111,31 +115,57 @@ fn module_shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
       specifiers,
       source,
       attributes,
+      type_only,
       ..
     } => {
       let from = source.map_or(String::new(), |source| format!(" {}", shape(ast, source)));
       let attributes = attributes.map_or(String::new(), |clause| {
         format!(" {}", module_shape(ast, clause))
       });
-      format!("(export {}{from}{attributes})", list(ast, specifiers))
+      let type_only = if type_only { "type " } else { "" };
+      format!(
+        "(export {type_only}{}{from}{attributes})",
+        list(ast, specifiers)
+      )
     }
-    NodeData::ExportSpecifier { local, exported } if local == exported => {
-      format!("({})", shape(ast, local))
-    }
-    NodeData::ExportSpecifier { local, exported } => {
-      format!("({} as {})", shape(ast, local), shape(ast, exported))
-    }
+    NodeData::ExportSpecifier {
+      local,
+      exported,
+      type_only,
+    } => specifier_shape(ast, local, exported, type_only),
     NodeData::ExportAllDeclaration {
       exported,
       source,
       attributes,
+      type_only,
     } => {
       let exported = exported.map_or(String::new(), |name| format!(" as {}", shape(ast, name)));
       let attributes = attributes.map_or(String::new(), |clause| {
         format!(" {}", module_shape(ast, clause))
       });
-      format!("(export *{exported} {}{attributes})", shape(ast, source))
+      let type_only = if type_only { "type " } else { "" };
+      format!(
+        "(export {type_only}*{exported} {}{attributes})",
+        shape(ast, source)
+      )
     }
+    NodeData::ImportEqualsDeclaration {
+      name,
+      reference,
+      type_only,
+    } => {
+      let type_only = if type_only { "type " } else { "" };
+      format!(
+        "(import {type_only}{} = {})",
+        shape(ast, name),
+        module_shape(ast, reference)
+      )
+    }
+    NodeData::ExternalModuleReference { source } => format!("(require {})", shape(ast, source)),
+    NodeData::QualifiedName { left, right } => {
+      format!("{}.{}", module_shape(ast, left), shape(ast, right))
+    }
+    NodeData::ExportAssignment { expression } => format!("(export = {})", shape(ast, expression)),
     NodeData::ExportDefaultDeclaration { declaration } => {
       format!("(export default {})", module_shape(ast, declaration))
     }
@@ -180,6 +210,21 @@ fn module_shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
     }
     NodeData::ExpressionStatement { expression } => shape(ast, expression),
     _ => shape(ast, id),
+  }
+}
+
+/// import 或 export 说明符：`(a)`（两个名称是同一节点）或 `(a as b)`，内联 `type` 修饰符写作
+/// `(type a)`。
+fn specifier_shape(ast: &Ast<'_, '_>, first: NodeId, second: NodeId, type_only: bool) -> String {
+  let type_only = if type_only { "type " } else { "" };
+  if first == second {
+    format!("({type_only}{})", shape(ast, first))
+  } else {
+    format!(
+      "({type_only}{} as {})",
+      shape(ast, first),
+      shape(ast, second)
+    )
   }
 }
 
@@ -699,29 +744,381 @@ fn import_declarations_only_at_the_top_level_of_a_module() {
   }
 }
 
+/// TypeScript 的两种上下文：Module 与 Script（tsc 按内容检测模块）。
+fn ts_contexts() -> [ParseOptions; 2] {
+  [module(Language::TypeScript), script(Language::TypeScript)]
+}
+
+fn assert_ts_shapes(source: &str, expected: &[&str]) {
+  for options in ts_contexts() {
+    assert_eq!(statement_shapes(source, options), expected, "{options:?}");
+  }
+}
+
+/// TypeScript 中报 `kind`，位置是 `source` 中第一次出现的 `needle`；JavaScript Module 中也是语法错误。
+fn assert_ts_error(source: &str, needle: &str, kind: ParseErrorKind) {
+  for options in ts_contexts() {
+    assert_source_error(source, options, at(source, needle), kind);
+  }
+  assert_js_syntax_error(source);
+}
+
+fn assert_js_syntax_error(source: &str) {
+  let arena = Bump::new();
+  let error = parse_with_options(source, &arena, module(Language::JavaScript)).unwrap_err();
+  assert!(error.kind.is_syntax_error(), "{source:?}: {error:?}");
+}
+
 #[test]
-fn typescript_only_import_forms_are_pending() {
-  // TypeScript 专有的 import 形式（parser.go `parseImportDeclarationOrImportEqualsDeclaration`、
-  // `parseImportOrExportSpecifier`）尚未支持；JavaScript 中都是语法错误。phase import 见
-  // `phase_imports`。
-  for source in [
-    "import type T from 'm';",
-    "import type { T } from 'm';",
-    "import type * as ns from 'm';",
-    "import type from from 'm';",
-    "import { type T } from 'm';",
-    "import { type 'a' as T } from 'm';",
-    "import { a, type as } from 'm';",
-    "import { type as as T } from 'm';",
-    "import x = require('m');",
-    "import type x = require('m');",
+fn typescript_type_only_imports() {
+  // parser.go `parseImportDeclarationOrImportEqualsDeclaration`：`import` 之后的 `type` 在其后是
+  // `{`、`*` 或名称时是修饰符，tsc 把它记作 ImportClause 的 phaseModifier，这里是 ImportPhase::Type。
+  // `type` 之后是 `from` 时，只有再后一个 token 是 `from` 或 `=` 才是修饰符。JavaScript 中都是语法错误
+  // （tsc 的 `getAdditionalJSSyntacticDiagnostics` 报 TS8006）。用例取自
+  // conformance/externalModules/typeOnly/importClause_default.ts、importClause_namedImports.ts、
+  // importClause_namespaceImport.ts 与 importDefaultNamedType.ts。
+  for (source, expected) in [
+    (
+      "import type T from 'm';",
+      "(import type [(default T)] \"m\")",
+    ),
+    ("import type { T } from 'm';", "(import type [(T)] \"m\")"),
+    (
+      "import type { T as U, 'a b' as V, } from 'm';",
+      "(import type [(T as U) (\"a b\" as V)] \"m\")",
+    ),
+    ("import type {} from 'm';", "(import type [] \"m\")"),
+    (
+      "import type * as ns from 'm';",
+      "(import type [(* ns)] \"m\")",
+    ),
+    (
+      "import type from from 'm';",
+      "(import type [(default from)] \"m\")",
+    ),
+    (
+      "import type { T } from 'm' with { type: 'json' };",
+      "(import type [(T)] \"m\" {type: \"json\"})",
+    ),
   ] {
-    for options in [module(Language::TypeScript), script(Language::TypeScript)] {
-      assert_unsupported(source, options);
+    assert_ts_shapes(source, &[expected]);
+    assert_js_syntax_error(source);
+  }
+  // `type` 是默认导入名。JavaScript 中同样如此。
+  for (source, expected) in [
+    ("import type from 'm';", "(import [(default type)] \"m\")"),
+    (
+      "import type, { a } from 'm';",
+      "(import [(default type) (a)] \"m\")",
+    ),
+    (
+      "import type, * as ns from 'm';",
+      "(import [(default type) (* ns)] \"m\")",
+    ),
+  ] {
+    assert_shape(source, expected);
+  }
+  // 含转义的 `type` 不是修饰符。
+  for options in ts_contexts() {
+    assert!(parse_with_options("import typ\\u0065 T from 'm';", &Bump::new(), options).is_err());
+  }
+}
+
+#[test]
+fn typescript_type_only_import_errors() {
+  use ParseErrorKind::{TypeModifierInTypeOnlyList, TypeOnlyImportWithDefaultAndNamed};
+  // grammarchecks.go `checkGrammarImportClause`：type-only 导入不能同时有默认导入与具名绑定（TS1363，
+  // 位置是 ImportClause 的开头 `type`，conformance/externalModules/typeOnly/grammarErrors.ts）；
+  // `checkGrammarTypeOnlyNamedImportsOrExports`：其中的具名导入不能再带 `type`（TS2206，位置是该
+  // 说明符的 `type`，importSpecifiers1.ts 的 /g.ts）。
+  assert_ts_error(
+    "import type A, { B, C } from './a';",
+    "type",
+    TypeOnlyImportWithDefaultAndNamed,
+  );
+  assert_ts_error(
+    "import type A, * as ns from './a';",
+    "type",
+    TypeOnlyImportWithDefaultAndNamed,
+  );
+  assert_ts_error(
+    "import type { a, type something } from 'm';",
+    "type something",
+    TypeModifierInTypeOnlyList,
+  );
+  // TS1363 先于 TS2206 检查。
+  assert_ts_error(
+    "import type A, { type B } from 'm';",
+    "type",
+    TypeOnlyImportWithDefaultAndNamed,
+  );
+  // 语法错误。
+  for (source, needle) in [
+    ("import type;", ";"),
+    ("import type 'm';", "'m'"),
+    ("import type T, from 'm';", "T"),
+    ("import type { T } 'm';", "'m'"),
+  ] {
+    for options in ts_contexts() {
+      let arena = Bump::new();
+      let error = parse_with_options(source, &arena, options).unwrap_err();
+      assert!(error.kind.is_syntax_error(), "{source:?}: {error:?}");
+      if needle != "T" {
+        assert_eq!(error.offset as usize, at(source, needle), "{source:?}");
+      }
     }
+  }
+}
+
+#[test]
+fn typescript_inline_type_specifiers() {
+  // parser.go `parseImportOrExportSpecifier` 对以 `type` 开头的说明符的前瞻，用例取自
+  // conformance/externalModules/typeOnly/importSpecifiers1.ts 与 exportSpecifiers.ts：
+  //
+  // - `{ type }`、`{ type as x }`、`{ type as as }`：名为 `type`（或以 `type` 为导入名）的普通说明符；
+  // - `{ type x }`、`{ type as }`、`{ type as as x }`、`{ type type as as }`：type-only 说明符。
+  for (source, expected) in [
+    ("import { type } from 'm';", "(import [(type)] \"m\")"),
+    (
+      "import { type as x } from 'm';",
+      "(import [(type as x)] \"m\")",
+    ),
+    (
+      "import { type as as } from 'm';",
+      "(import [(type as as)] \"m\")",
+    ),
+    (
+      "import { type as type } from 'm';",
+      "(import [(type as type)] \"m\")",
+    ),
+  ] {
+    assert_shape(source, expected);
+  }
+  for (source, expected) in [
+    ("import { type T } from 'm';", "(import [(type T)] \"m\")"),
+    ("import { type as } from 'm';", "(import [(type as)] \"m\")"),
+    (
+      "import { type as as as } from 'm';",
+      "(import [(type as as as)] \"m\")",
+    ),
+    (
+      "import { type type as as } from 'm';",
+      "(import [(type type as as)] \"m\")",
+    ),
+    (
+      "import { type 'a' as T, b } from 'm';",
+      "(import [(type \"a\" as T) (b)] \"m\")",
+    ),
+    (
+      "import a, { type T as U } from 'm';",
+      "(import [(default a) (type T as U)] \"m\")",
+    ),
+    ("export { type T };", "(export [(type T)])"),
+    (
+      "export { type T as U } from 'm';",
+      "(export [(type T as U)] \"m\")",
+    ),
+    ("export { type as };", "(export [(type as)])"),
+    (
+      "export { type 'a' } from 'm';",
+      "(export [(type \"a\")] \"m\")",
+    ),
+    (
+      "export { type type as foo };",
+      "(export [(type type as foo)])",
+    ),
+  ] {
+    assert_ts_shapes(source, &[expected]);
+    assert_js_syntax_error(source);
+  }
+  // 说明符的 Span 从 `type` 开始。
+  let source = "import { a, type T as U } from 'm';";
+  for options in ts_contexts() {
     let arena = Bump::new();
-    let error = parse_with_options(source, &arena, module(Language::JavaScript)).unwrap_err();
-    assert!(error.kind.is_syntax_error(), "{source:?}: {error:?}");
+    let ast = parse_with_options(source, &arena, options).unwrap();
+    let NodeData::Program { statements } = ast.data(ast.root()) else {
+      unreachable!()
+    };
+    let NodeData::ImportDeclaration { specifiers, .. } = ast.data(ast.children(statements)[0])
+    else {
+      panic!()
+    };
+    let start = at(source, "type");
+    assert_eq!(
+      ast.span(ast.children(specifiers)[1]),
+      Span::new(start, start + "type T as U".len())
+    );
+  }
+  // `type` 之后的名称仍按导入的绑定校验（importSpecifiers1.ts 的 /f.ts，TS1003）。
+  for (source, needle) in [
+    ("import { type import } from 'm';", "import }"),
+    ("import { type as as export } from 'm';", "export"),
+    ("import { type as as as as } from 'm';", "as }"),
+  ] {
+    for options in ts_contexts() {
+      let arena = Bump::new();
+      let error = parse_with_options(source, &arena, options).unwrap_err();
+      assert!(error.kind.is_syntax_error(), "{source:?}: {error:?}");
+      assert_eq!(
+        error.offset as usize,
+        source.rfind(needle).unwrap(),
+        "{source:?}"
+      );
+    }
+  }
+}
+
+#[test]
+fn typescript_import_equals() {
+  // parser.go `parseImportEqualsDeclaration` 与 `parseModuleReference`：`require` 后紧跟 `(` 时是
+  // `parseExternalModuleReference`，否则是 `parseEntityName`（首个名称不能是保留字）。`export import`
+  // 生成以它为声明的导出（conformance/internalModules/importDeclarations/exportImportAlias.ts）。
+  // JavaScript 中都是语法错误（tsc 报 TS8002）。
+  for (source, expected) in [
+    ("import a = require('m');", "(import a = (require \"m\"))"),
+    ("import a = N;", "(import a = N)"),
+    ("import a = N.b.c;", "(import a = N.b.c)"),
+    (
+      "import type a = require('m');",
+      "(import type a = (require \"m\"))",
+    ),
+    (
+      "import type = require('m');",
+      "(import type = (require \"m\"))",
+    ),
+    (
+      "import type from = require('m');",
+      "(import type from = (require \"m\"))",
+    ),
+    // `require` 之后不是 `(` 时是实体名。
+    ("import a = require;", "(import a = require)"),
+    ("import a = require.b;", "(import a = require.b)"),
+    ("export import a = N.b;", "(export (import a = N.b))"),
+  ] {
+    assert_ts_shapes(source, &[expected]);
+    assert_js_syntax_error(source);
+  }
+  // 模块声明的体中；ambient 模块中也是声明（grammarchecks.go `checkGrammarStatementInAmbientContext`
+  // 的声明种类包括 ImportEqualsDeclaration 与 ExportAssignment，
+  // compiler/importDeclWithExportModifierAndExportAssignmentInAmbientContext.ts）。
+  assert_ts_shapes(
+    "namespace C { export import a = A; import b = A.B; }",
+    &["(namespace C)"],
+  );
+  assert_ts_shapes(
+    "declare module 'm' { import a = require('n'); export import b = a.b; export = a; }",
+    &["(module \"m\")"],
+  );
+  // 靠 ASI 结束。
+  assert_ts_shapes(
+    "import a = N\nimport b = require('m')\na",
+    &["(import a = N)", "(import b = (require \"m\"))", "a"],
+  );
+  // Span 覆盖整条声明，`require(…)` 从 `require` 开始。
+  let source = "import a = require('m');";
+  for options in ts_contexts() {
+    let arena = Bump::new();
+    let ast = parse_with_options(source, &arena, options).unwrap();
+    let NodeData::Program { statements } = ast.data(ast.root()) else {
+      unreachable!()
+    };
+    let declaration = ast.children(statements)[0];
+    assert_eq!(ast.span(declaration), Span::new(0, source.len()));
+    let NodeData::ImportEqualsDeclaration { reference, .. } = ast.data(declaration) else {
+      panic!()
+    };
+    assert_eq!(
+      ast.span(reference),
+      Span::new(at(source, "require"), source.len() - 1)
+    );
+  }
+  // tsc 的 `parseModuleSpecifier` 接受任意表达式，checker 报普通诊断（TS1141）：尚未支持。
+  for options in ts_contexts() {
+    assert_unsupported("import a = require(b);", options);
+  }
+}
+
+#[test]
+fn typescript_import_equals_errors() {
+  use ParseErrorKind::{ImportDeclarationWithModifiers, TypeOnlyImportAlias};
+  // checker.go `checkImportEqualsDeclaration` 的 `grammarErrorOnNode`：实体名的别名不能是 type-only
+  // （TS1392，位置是 `import`，conformance/externalModules/typeOnly/grammarErrors.ts 的 /c.ts）。
+  assert_ts_error("import type Foo = ns.Foo;", "import", TypeOnlyImportAlias);
+  assert_ts_error("import type Foo = ns;", "import", TypeOnlyImportAlias);
+  // `checkImportDeclaration`：import 声明不能带 `export`（TS1191，位置是 `export`）。
+  assert_ts_error(
+    "export import a from 'm';",
+    "export",
+    ImportDeclarationWithModifiers,
+  );
+  assert_ts_error(
+    "export import { a } from 'm';",
+    "export",
+    ImportDeclarationWithModifiers,
+  );
+  // 语法错误。
+  for (source, needle) in [
+    ("import a = ;", ";"),
+    ("import a = 1;", "1"),
+    ("import a = if.b;", "if"),
+    ("import a = b.if;", "if"),
+    ("import a = b.;", ";"),
+    ("import a = require('m'", "require"),
+    ("import a = require('m') b;", "b;"),
+    ("import if = b;", "if"),
+  ] {
+    for options in ts_contexts() {
+      let arena = Bump::new();
+      let error = parse_with_options(source, &arena, options).unwrap_err();
+      assert!(error.kind.is_syntax_error(), "{source:?}: {error:?}");
+      if needle != "require" {
+        assert_eq!(error.offset as usize, at(source, needle), "{source:?}");
+      }
+    }
+  }
+  // 与其他 import 声明一样，只在顶层与模块声明的体中。
+  for options in ts_contexts() {
+    for source in [
+      "{ import a = b; }",
+      "function f() { import a = require('m'); }",
+    ] {
+      assert_source_error(
+        source,
+        options,
+        at(source, "import"),
+        ParseErrorKind::ModuleDeclarationNotAtTopLevel,
+      );
+    }
+  }
+}
+
+#[test]
+fn typescript_import_equals_in_the_model() {
+  // 名称是导入的绑定；实体名的首个名称按读取访问，`.` 之后的名称与 `require(…)` 都不是引用。
+  let source = "namespace N { export var b; } import a = N.b; import c = require('m'); a; c;";
+  for options in ts_contexts() {
+    let arena = Bump::new();
+    let tree = syntax::parse(source, &arena, options).unwrap();
+    let model = semantic::analyze(&tree, AnalyzeOptions { check: true }).unwrap();
+    let ast = tree.ast();
+    let resolution = |offset: usize| {
+      model
+        .names()
+        .iter()
+        .find(|n| ast.span(n.node).start as usize == offset)
+        .map(|n| binding(&model, n))
+    };
+    let Some(Binding::Declaration(namespace)) = resolution(at(source, "N.b")) else {
+      panic!("`N` in `N.b` resolves to the namespace");
+    };
+    assert_eq!(ast.span(namespace).start as usize, at(source, "N {"));
+    assert_eq!(resolution(at(source, "N.b") + 2), None, "`b` after `.`");
+    for (reference, declaration) in [("a;", "a ="), ("c;", "c =")] {
+      let Some(Binding::Declaration(local)) = resolution(source.rfind(reference).unwrap()) else {
+        panic!("{reference}");
+      };
+      assert_eq!(ast.span(local).start as usize, at(source, declaration));
+    }
   }
 }
 
@@ -1226,31 +1623,142 @@ fn typescript_export_forms() {
       ]
     );
   }
-  // TypeScript 专有的导出形式（parser.go `parseDeclarationWorker`、`parseExportDeclaration`、
-  // `parseExportAssignment`、`parseNamespaceExportDeclaration`）尚未支持；JavaScript 中都是语法错误。
+  // 尚未支持的导出形式（parser.go `parseDeclarationWorker`）；JavaScript 中都是语法错误。
   for source in [
-    "export type { T };",
-    "export type { T } from 'm';",
-    "export type * from 'm';",
-    "export { type T };",
-    "export { type T } from 'm';",
     "export abstract class C {}",
-    "export = a;",
-    "export import a = b;",
-    "export as namespace N;",
     "export default interface I {}",
     "export default abstract class C {}",
   ] {
-    for options in [module(Language::TypeScript), script(Language::TypeScript)] {
+    for options in ts_contexts() {
       assert_unsupported(source, options);
     }
-    let arena = Bump::new();
-    let error = parse_with_options(source, &arena, module(Language::JavaScript)).unwrap_err();
-    assert!(error.kind.is_syntax_error(), "{source:?}: {error:?}");
+    assert_js_syntax_error(source);
   }
   // 这些词在 JavaScript 中只是标识符时的写法。
   for source in ["var type; export { type };", "var as; export { as as as };"] {
     assert_accepts(source, module(Language::JavaScript));
+  }
+}
+
+#[test]
+fn typescript_type_only_exports() {
+  // parser.go `parseExportDeclaration`：`export` 之后的 `type` 在其后是 `{` 或 `*` 时是修饰符
+  // （`nextTokenCanFollowExportModifier`），否则开始类型别名。用例取自
+  // conformance/externalModules/typeOnly/exportDeclaration.ts 与 exportNamespace1.ts。JavaScript 中
+  // 都是语法错误（tsc 报 TS8006）。
+  for (source, expected) in [
+    (
+      "var T; export type { T };",
+      ["(var T)", "(export type [(T)])"],
+    ),
+    (
+      "var T; export type { T as U, };",
+      ["(var T)", "(export type [(T as U)])"],
+    ),
+    ("var T; export type {};", ["(var T)", "(export type [])"]),
+  ] {
+    assert_ts_shapes(source, &expected);
+    assert_js_syntax_error(source);
+  }
+  for (source, expected) in [
+    ("export type { T } from 'm';", "(export type [(T)] \"m\")"),
+    (
+      "export type { default as T, 'a' } from 'm' with {};",
+      "(export type [(default as T) (\"a\")] \"m\" {})",
+    ),
+    ("export type * from 'm';", "(export type * \"m\")"),
+    (
+      "export type * as ns from 'm';",
+      "(export type * as ns \"m\")",
+    ),
+    // 类型别名。
+    ("export type T = 1;", "(export (type T))"),
+    ("export type type = 1;", "(export (type type))"),
+  ] {
+    assert_ts_shapes(source, &[expected]);
+    assert_js_syntax_error(source);
+  }
+  // grammarchecks.go `checkGrammarTypeOnlyNamedImportsOrExports`：其中的说明符不能再带 `type`
+  // （TS2207，位置是该说明符的 `type`，exportSpecifiers.ts）。
+  assert_ts_error(
+    "export type { a, type b } from 'm';",
+    "type b",
+    ParseErrorKind::TypeModifierInTypeOnlyList,
+  );
+  // 语法错误。
+  for (source, needle) in [
+    ("export type { T } 'm';", "'m'"),
+    ("export type * as from 'm';", "'m'"),
+    ("export type *;", ";"),
+  ] {
+    for options in ts_contexts() {
+      let arena = Bump::new();
+      let error = parse_with_options(source, &arena, options).unwrap_err();
+      assert!(error.kind.is_syntax_error(), "{source:?}: {error:?}");
+      assert_eq!(error.offset as usize, at(source, needle), "{source:?}");
+    }
+  }
+}
+
+#[test]
+fn typescript_export_assignment() {
+  // parser.go `parseExportAssignment`：`export =` 之后是 AssignmentExpression。namespace 中的 TS1063
+  // 由 checker 的普通诊断报告，取决于 `module` 选项的 TS1203 按 tsc 7 的默认选项接受
+  // （conformance/externalModules/exportAssignDottedName.ts、exportAssignNonIdentifier.ts）。
+  // JavaScript 中是语法错误。
+  for (source, expected) in [
+    ("export = a;", "(export = a)"),
+    ("export = a.b;", "(export = (. a b))"),
+    ("export = a = b;", "(export = (= a b))"),
+    ("export = function () {};", "(export = (function () {0}))"),
+    ("export = class {};", "(export = (class))"),
+  ] {
+    assert_ts_shapes(source, &[expected]);
+    assert_js_syntax_error(source);
+  }
+  assert_ts_shapes(
+    "export = a
+b",
+    &["(export = a)", "b"],
+  );
+  assert_ts_shapes("namespace N { export = a; }", &["(namespace N)"]);
+  for (source, needle) in [
+    ("export = ;", ";"),
+    ("export = a, b;", ","),
+    ("export = a b;", "b"),
+  ] {
+    for options in ts_contexts() {
+      let arena = Bump::new();
+      let error = parse_with_options(source, &arena, options).unwrap_err();
+      assert!(error.kind.is_syntax_error(), "{source:?}: {error:?}");
+      assert_eq!(error.offset as usize, at(source, needle), "{source:?}");
+    }
+  }
+  for options in ts_contexts() {
+    assert_source_error(
+      "{ export = a; }",
+      options,
+      2,
+      ParseErrorKind::ModuleDeclarationNotAtTopLevel,
+    );
+  }
+}
+
+#[test]
+fn typescript_global_module_export() {
+  // parser.go `parseNamespaceExportDeclaration` 解析 `export as namespace N;`，binder.go 的
+  // `bindNamespaceExportDeclaration` 只允许它出现在作为模块的声明文件的顶层（TS1314、TS1315、TS1316），
+  // `.ts` 中总有其一（compiler/exportAsNamespace_augment.ts 用声明文件）。位置是 `export`。
+  for source in [
+    "export as namespace N;",
+    "export {}; export as namespace N;",
+    "namespace M { export as namespace N; }",
+  ] {
+    assert_ts_error(
+      source,
+      "export as",
+      ParseErrorKind::GlobalModuleExportOutsideDeclarationFile,
+    );
   }
 }
 

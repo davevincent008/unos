@@ -265,17 +265,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 类型引用中首个名称 `name` 之后的部分。
-  fn type_reference_rest(&mut self, mut name: NodeId) -> Result<NodeId, Failed> {
+  fn type_reference_rest(&mut self, name: NodeId) -> Result<NodeId, Failed> {
     let start = self.ast.span(name).start;
-    while self.state.current_token.kind == TokenKind::Dot {
-      self.advance()?;
-      let token = self.state.current_token;
-      if !is_name_token(token.kind) {
-        return Err(self.error(ParseErrorKind::ExpectedPropertyName));
-      }
-      let right = self.property_name(token)?;
-      name = self.finish(start, NodeData::QualifiedName { left: name, right });
-    }
+    // 多数类型引用没有 `.`，不进入限定名的循环（单独成函数后不内联）。
+    let name = if self.state.current_token.kind == TokenKind::Dot {
+      self.entity_name_rest(name, true)?
+    } else {
+      name
+    };
     let token = self.state.current_token;
     let type_arguments = match token.kind {
       TokenKind::Less if !token.line_break_before => self.type_arguments()?,
@@ -292,6 +289,32 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         type_arguments,
       },
     ))
+  }
+
+  /// 实体名中首个名称 `name` 之后的 `.` 链（parser.go `parseEntityName`），返回 Identifier 或
+  /// QualifiedName。`identifier_names` 为真时 `.` 之后按 IdentifierName 解析，可以是保留字（类型引用）；
+  /// 否则按 Identifier 解析（`import a = b.c` 的 module reference，`parseRightSideOfDot` 的
+  /// `allowIdentifierNames` 为假）。
+  pub(super) fn entity_name_rest(
+    &mut self,
+    mut name: NodeId,
+    identifier_names: bool,
+  ) -> Result<NodeId, Failed> {
+    let start = self.ast.span(name).start;
+    while self.state.current_token.kind == TokenKind::Dot {
+      self.advance()?;
+      let right = if identifier_names {
+        let token = self.state.current_token;
+        if !is_name_token(token.kind) {
+          return Err(self.error(ParseErrorKind::ExpectedPropertyName));
+        }
+        self.property_name(token)?
+      } else {
+        self.identifier(NameRole::Reference)?
+      };
+      name = self.finish(start, NodeData::QualifiedName { left: name, right });
+    }
+    Ok(name)
   }
 
   /// 类型位置的类型实参 `<A, B>`，当前 token 是 `<`。空列表与尾逗号是语法类错误（grammarchecks.go

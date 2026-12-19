@@ -417,7 +417,9 @@ macro_rules! for_each_node {
       /// ImportDefaultSpecifier、ImportNamespaceSpecifier 与 ImportSpecifier，`import 'm'` 与
       /// `import {} from 'm'` 的都为空，按 Span 区分。`source` 是 StringLiteral，`attributes` 是
       /// WithClause。提案的 `import source x from …` 恰有一个 ImportDefaultSpecifier，
-      /// `import defer * as ns from …` 恰有一个 ImportNamespaceSpecifier，由 `phase` 区分。
+      /// `import defer * as ns from …` 恰有一个 ImportNamespaceSpecifier，由 `phase` 区分。TypeScript 的
+      /// `import type …` 的 `phase` 是 `Type`（TypeScript main `tsc/internal/parser/parser.go`
+      /// `parseImportDeclarationOrImportEqualsDeclaration`）。
       ImportDeclaration = 74 {
         phase: ImportPhase,
         specifiers: NodeRange,
@@ -426,10 +428,12 @@ macro_rules! for_each_node {
       },
       /// `{ imported as local }` 中的一项（ES2026 §16.2.2 ImportSpecifier）。`imported` 是按
       /// IdentifierName 解析的 Identifier 或 StringLiteral（ModuleExportName）；省略 `as` 时
-      /// `local` 与 `imported` 是同一个 Identifier 节点。
+      /// `local` 与 `imported` 是同一个 Identifier 节点。`type_only` 表示 TypeScript 的内联 `type` 修饰符
+      /// `{ type a }`（同上 `parseImportOrExportSpecifier`），Span 从 `type` 开始。
       ImportSpecifier = 75 {
         imported: NodeId,
         local: NodeId,
+        type_only: bool,
       },
       /// `import local from …` 中的默认导入（ES2026 §16.2.2 ImportedDefaultBinding）。
       ImportDefaultSpecifier = 76 {
@@ -454,12 +458,16 @@ macro_rules! for_each_node {
       /// attributes;`（ES2026 §16.2.3 ExportDeclaration）。有 `declaration`（VariableDeclaration、
       /// FunctionDeclaration、ClassDeclaration，TypeScript 中还有 InterfaceDeclaration）时
       /// `specifiers` 为空、没有 `source`；否则 `specifiers` 是 ExportSpecifier 节点，`source` 是
-      /// StringLiteral，`attributes` 是 WithClause，只在有 `source` 时出现。
+      /// StringLiteral，`attributes` 是 WithClause，只在有 `source` 时出现。TypeScript 中 `declaration`
+      /// 还可以是 TypeAliasDeclaration、EnumDeclaration、ModuleDeclaration 与 ImportEqualsDeclaration
+      /// （`export import a = b`）；`type_only` 表示 `export type { … }`（TypeScript main
+      /// `tsc/internal/parser/parser.go` `parseExportDeclaration`）。
       ExportNamedDeclaration = 80 {
         declaration: Option<NodeId>,
         specifiers: NodeRange,
         source: Option<NodeId>,
         attributes: Option<NodeId>,
+        type_only: bool,
       },
       /// `export default declaration`（ES2026 §16.2.3）：`declaration` 是 FunctionDeclaration、
       /// ClassDeclaration（两者的名称可以省略），或 AssignmentExpression。
@@ -468,18 +476,20 @@ macro_rules! for_each_node {
       },
       /// `export * from source` 或 `export * as exported from source`，后接可选的 WithClause
       /// （ES2026 §16.2.3 ExportFromClause）。`exported` 是按 IdentifierName 解析的 Identifier 或
-      /// StringLiteral。
+      /// StringLiteral。`type_only` 表示 TypeScript 的 `export type * …`（同上 `parseExportDeclaration`）。
       ExportAllDeclaration = 82 {
         exported: Option<NodeId>,
         source: NodeId,
         attributes: Option<NodeId>,
+        type_only: bool,
       },
       /// `{ local as exported }` 中的一项（ES2026 §16.2.3 ExportSpecifier）。两者都是按
       /// IdentifierName 解析的 Identifier 或 StringLiteral（ModuleExportName）；省略 `as` 时是同一个
-      /// 节点。没有 `from` 时 `local` 引用模块中的绑定，只能是 Identifier。
+      /// 节点。没有 `from` 时 `local` 引用模块中的绑定，只能是 Identifier。`type_only` 同 ImportSpecifier。
       ExportSpecifier = 83 {
         local: NodeId,
         exported: NodeId,
+        type_only: bool,
       },
       /// TypeScript 的非空断言 `expression!`（TypeScript main `tsc/internal/parser/parser.go`
       /// `parseMemberExpressionRest`），`!` 与 `expression` 之间不能换行。在可选链中时位于
@@ -619,6 +629,26 @@ macro_rules! for_each_node {
       /// 模块声明的体 `{ body }`（同上 `parseModuleBlock`），`body` 是语句列表。
       ModuleBlock = 104 {
         body: NodeRange,
+      },
+      /// TypeScript 的 `import name = reference;`（TypeScript main `tsc/internal/parser/parser.go`
+      /// `parseImportEqualsDeclaration`）。`name` 是 Identifier；`reference` 是 ExternalModuleReference
+      /// （`require("m")`），或 Identifier、QualifiedName 组成的实体名（`parseEntityName`，首个名称不能是
+      /// 保留字）。`type_only` 表示 `import type name = …`。`export import a = b` 是以它为 `declaration` 的
+      /// ExportNamedDeclaration。
+      ImportEqualsDeclaration = 105 {
+        name: NodeId,
+        reference: NodeId,
+        type_only: bool,
+      },
+      /// `require(source)`（同上 `parseExternalModuleReference`），只作 ImportEqualsDeclaration 的
+      /// `reference`。`source` 是 StringLiteral。
+      ExternalModuleReference = 106 {
+        source: NodeId,
+      },
+      /// TypeScript 的 `export = expression;`（同上 `parseExportAssignment`），`expression` 是
+      /// AssignmentExpression，与 `export default` 的表达式形式相同。
+      ExportAssignment = 107 {
+        expression: NodeId,
       },
     }
   };
