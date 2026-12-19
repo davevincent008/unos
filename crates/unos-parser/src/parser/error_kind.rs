@@ -159,8 +159,38 @@ pub enum ParseErrorKind {
   /// TypeScript：constructor 或访问器带类型参数（tsc `checkGrammarConstructorTypeParameters` 的
   /// TS1092、`checkGrammarAccessor` 的 TS1094）；位置是类型参数列表。
   TypeParametersNotAllowed,
-  /// 接口属性后缺少分隔符。
+  /// 接口或对象类型的成员后缺少分隔符（tsc parser.go `parseTypeMemberSemicolon` 的 TS1005）。
   ExpectedMemberSeparator,
+  /// TypeScript：接口或对象类型成员的修饰符不合法（tsc grammarchecks.go `checkGrammarModifiers`：
+  /// 属性与方法签名上 `readonly` 之外的修饰符 TS1070，索引签名上 TS1071，方法签名上的 `readonly`
+  /// TS1024，重复的 `readonly` TS1030）；位置是修饰符。
+  InvalidTypeMemberModifier,
+  /// TypeScript：索引签名的参数不合法（tsc `checkGrammarIndexSignatureParameters`：参数不是恰好一个
+  /// TS1096，尾逗号 TS1025，剩余参数 TS1017，修饰符 TS1018，`?` TS1019，初始值 TS1020，缺少类型
+  /// 注解 TS1022）。
+  InvalidIndexSignatureParameter,
+  /// TypeScript：索引签名参数的类型含字面量类型（TS1337），或不是 `string`、`number`、`symbol`
+  /// （TS1268）；只报告从语法上就能确定的类型（tsc `checkGrammarIndexSignatureParameters`）。位置是
+  /// 参数名。
+  InvalidIndexSignatureParameterType,
+  /// TypeScript：接口或对象类型的属性带初始值（tsc `checkGrammarProperty` 的 TS1246、TS1247）；
+  /// 位置是初始值。
+  PropertySignatureInitializer,
+  /// TypeScript：接口或对象类型成员的计算属性名既不是字面量，也不是 `a`、`a.b` 形式的名称（tsc
+  /// `checkGrammarForInvalidDynamicName`：接口 TS1169，对象类型 TS1170）；位置是 `[`。
+  DynamicTypeMemberName,
+  /// TypeScript：接口或对象类型中形如映射类型的成员 `[k in K]: T`（tsc `checkGrammarProperty` 的
+  /// TS7061）；位置是首个成员。
+  MappedTypeMember,
+  /// TypeScript：接口的第二个 `extends` 子句（tsc `checkGrammarInterfaceDeclaration`，TS1172）；
+  /// 位置是 `extends`。
+  DuplicateHeritageClause,
+  /// TypeScript：接口的 `implements` 子句（tsc `checkGrammarInterfaceDeclaration`，TS1176）；位置是
+  /// `implements`。
+  InterfaceImplements,
+  /// TypeScript：空的 `extends` 列表（tsc `checkGrammarHeritageClause` 的 TS1097，位置是列表之后的
+  /// token）或列表的尾逗号（TS1009，位置是逗号）。
+  InvalidHeritageList,
   /// 枚举成员之后不是 `,`、`=` 或 `}`（tsc parser.go `parseDelimitedList` 对 `PCEnumMembers` 报的
   /// TS1357）。
   EnumMemberSeparator,
@@ -685,7 +715,32 @@ impl fmt::Display for ParseErrorKind {
         f.write_str("a constructor or an accessor cannot have type parameters")
       }
       Self::ExpectedMemberSeparator => {
-        f.write_str("expected a semicolon, comma, line break, or closing brace after property")
+        f.write_str("expected a semicolon, comma, line break, or closing brace after member")
+      }
+      Self::InvalidTypeMemberModifier => {
+        f.write_str("this modifier cannot appear on this type member")
+      }
+      Self::InvalidIndexSignatureParameter => f.write_str(
+        "an index signature must have exactly one parameter with a type annotation and no modifier, '?', '...', initializer, or trailing comma",
+      ),
+      Self::InvalidIndexSignatureParameterType => f.write_str(
+        "an index signature parameter type must be 'string', 'number', 'symbol', or a template literal type",
+      ),
+      Self::PropertySignatureInitializer => {
+        f.write_str("an interface or type literal property cannot have an initializer")
+      }
+      Self::DynamicTypeMemberName => f.write_str(
+        "a computed property name in an interface or type literal must be a literal or a reference to a name",
+      ),
+      Self::MappedTypeMember => {
+        f.write_str("a mapped type may not declare properties or methods")
+      }
+      Self::DuplicateHeritageClause => f.write_str("'extends' clause already seen"),
+      Self::InterfaceImplements => {
+        f.write_str("interface declaration cannot have 'implements' clause")
+      }
+      Self::InvalidHeritageList => {
+        f.write_str("'extends' list cannot be empty or have a trailing comma")
       }
       Self::EnumMemberSeparator => {
         f.write_str("an enum member name must be followed by ',', '=', or '}'")

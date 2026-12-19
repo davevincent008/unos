@@ -534,7 +534,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// TypeScript 类字段的计算属性名 `[key]` 是否为允许的形式：字符串或数字字面量（数字可以带
   /// `+`、`-`，见 ast/utilities.go `IsDynamicName`），或名称与 `a.b.c`（`IsEntityNameExpression`）。后者的
   /// 类型不合适时 tsc 也不报语法类错误（grammarchecks.go `checkGrammarForInvalidDynamicName`）。
-  fn is_static_field_name(&self, mut key: NodeId) -> bool {
+  #[inline]
+  pub(super) fn is_static_field_name(&self, mut key: NodeId) -> bool {
     loop {
       match self.ast.data(key) {
         NodeData::StringLiteral { .. }

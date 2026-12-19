@@ -722,6 +722,42 @@ bit_flags! {
 }
 
 bit_flags! {
+  /// 接口与对象类型成员（[`NodeData::PropertySignature`]、[`NodeData::MethodSignature`]、
+  /// [`NodeData::IndexSignature`]）的标记。
+  pub struct TypeMemberFlags {
+    /// 可选成员 `a?: T`、`m?(): T`。
+    OPTIONAL = 1 => "optional",
+    /// `readonly` 修饰符：只用于属性与索引签名。
+    READONLY = 2 => "readonly",
+    /// 计算属性名 `[expression]`。
+    COMPUTED = 4 => "computed",
+  }
+}
+
+impl TypeMemberFlags {
+  /// 是否带 `?`。
+  #[inline]
+  #[must_use]
+  pub const fn is_optional(self) -> bool {
+    self.contains(Self::OPTIONAL)
+  }
+
+  /// 是否带 `readonly`。
+  #[inline]
+  #[must_use]
+  pub const fn is_readonly(self) -> bool {
+    self.contains(Self::READONLY)
+  }
+
+  /// 成员名是否为计算属性名。
+  #[inline]
+  #[must_use]
+  pub const fn is_computed(self) -> bool {
+    self.contains(Self::COMPUTED)
+  }
+}
+
+bit_flags! {
   /// 正则字面量的 flags（ES2026 §22.2.6.4 `get RegExp.prototype.flags` 列出的八个）。
   pub struct RegExpFlags {
     /// `d`：hasIndices。
@@ -1063,8 +1099,9 @@ impl<'src, 'arena> Ast<'src, 'arena> {
     }
   }
 
-  /// 函数节点（FunctionDeclaration、FunctionExpression、ArrowFunctionExpression）的 TypeScript
-  /// 签名部分；其他节点返回 `None`。
+  /// 函数节点（FunctionDeclaration、FunctionExpression、ArrowFunctionExpression）与签名成员
+  /// （MethodSignature、CallSignature、ConstructSignature）的 TypeScript 签名部分；其他节点返回
+  /// `None`。
   ///
   /// 签名节点存放在 extras 中参数列表之前，由 [`FunctionFlags`] 的
   /// [`TYPE_PARAMETERS`](FunctionFlags::TYPE_PARAMETERS) 与
@@ -1085,7 +1122,12 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       }
       | NodeData::ArrowFunctionExpression {
         parameters, flags, ..
-      } => (parameters, flags),
+      }
+      | NodeData::MethodSignature {
+        parameters, flags, ..
+      }
+      | NodeData::CallSignature { parameters, flags }
+      | NodeData::ConstructSignature { parameters, flags } => (parameters, flags),
       _ => return None,
     };
     Some(self.signature_before(parameters, flags))

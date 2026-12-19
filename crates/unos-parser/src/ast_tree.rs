@@ -12,8 +12,8 @@ use crate::DEFAULT_TREE_DEPTH;
 use crate::ast::{
   AssignmentOp, Ast, BinaryOp, BindingFlags, ClassElementFlags, Cooked, CookedText, FunctionFlags,
   ImportPhase, KeywordTypeKind, MethodKind, ModuleKeyword, NodeData, NodeId, NodeRange,
-  PropertyKind, RegExpFlags, Span, StringRef, StringValue, TextRef, TypeParameterFlags, UnaryOp,
-  UpdateOp, VariableKind,
+  PropertyKind, RegExpFlags, Span, StringRef, StringValue, TextRef, TypeMemberFlags,
+  TypeParameterFlags, UnaryOp, UpdateOp, VariableKind,
 };
 
 impl<'src, 'arena> Ast<'src, 'arena> {
@@ -190,6 +190,7 @@ scalar_tree_fields!(
   ClassElementFlags,
   BindingFlags,
   TypeParameterFlags,
+  TypeMemberFlags,
   RegExpFlags,
   bool,
   BinaryOp,
@@ -270,7 +271,12 @@ fn signature_fields(
   }
   | NodeData::ArrowFunctionExpression {
     parameters, flags, ..
-  }) = data
+  }
+  | NodeData::MethodSignature {
+    parameters, flags, ..
+  }
+  | NodeData::CallSignature { parameters, flags }
+  | NodeData::ConstructSignature { parameters, flags }) = data
   else {
     return;
   };

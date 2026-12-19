@@ -318,6 +318,17 @@ pub fn build_workloads() -> Vec<Workload> {
       options: typescript,
     },
     Workload {
+      // 接口与对象类型的各种成员：可选、`readonly`、方法、调用、构造、索引与访问器签名，以及 `extends`。
+      name: "type-members-ts",
+      source: concat!(
+        "interface I<T> extends A.B<T>, C { readonly a?: string; 'b': { c: T[]; d?(): void };",
+        " m<U>(x: U, y?: T): U; (a: T): void; new (): I<T>; [k: string]: unknown;",
+        " get e(): number; set e(v: number) }\n",
+      )
+      .repeat(4_000),
+      options: typescript,
+    },
+    Workload {
       name: "functions-js",
       source: functions.clone(),
       options: javascript,

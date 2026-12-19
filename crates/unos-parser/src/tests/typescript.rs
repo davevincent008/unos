@@ -33,9 +33,10 @@ fn parses_typescript_interface_by_default() {
     format!("{:?}", ast.tree()),
     concat!(
       "Program { span: 0..33, statements: [InterfaceDeclaration { span: 0..33, ",
-      "name: Identifier { span: 10..16, text: \"Person\" }, type_parameters: None, members: [",
-      "PropertySignature { span: 19..31, name: Identifier { span: 19..23, text: \"name\" }, ",
-      "ty: KeywordType { span: 25..31, kind: String } }], declare: false }] }",
+      "name: Identifier { span: 10..16, text: \"Person\" }, type_parameters: None, extends: None, ",
+      "members: [PropertySignature { span: 19..31, key: Identifier { span: 19..23, text: \"name\" }, ",
+      "ty: Some(KeywordType { span: 25..31, kind: String }), modifiers: TypeMemberFlags[] }], ",
+      "declare: false }] }",
     )
   );
 }
@@ -76,7 +77,12 @@ fn parses_primitive_properties_in_source_order() {
   let members = ast.children(members);
   assert_eq!(members.len(), expected.len());
   for (&id, (key, spelling, kind, signature)) in members.iter().zip(expected) {
-    let NodeData::PropertySignature { name, ty } = ast.data(id) else {
+    let NodeData::PropertySignature {
+      key: name,
+      ty: Some(ty),
+      ..
+    } = ast.data(id)
+    else {
       panic!("expected property {key}")
     };
     assert_eq!(ast.source_text(ast.span(id)), signature);
@@ -268,16 +274,10 @@ fn reports_member_errors_at_the_offending_token_or_eof() {
         found: TokenKind::Eof,
       },
     ),
-    // A name token after the member name may be a modifier such as `readonly a`, so only
-    // tokens that cannot follow a member name are syntax errors.
-    (
-      "interface I { a ",
-      "1 }",
-      UnexpectedToken {
-        expected: TokenKind::Colon,
-        found: TokenKind::Number,
-      },
-    ),
+    // parser.go `parseTypeMemberSemicolon`: a property without a type annotation still needs a
+    // separator before a token on the same line.
+    ("interface I { a ", "1 }", ExpectedMemberSeparator),
+    ("interface I { a ", "b: string }", ExpectedMemberSeparator),
   ] {
     let source = format!("{prefix}{suffix}");
     let error = parse_ts(&source, &arena).unwrap_err();
@@ -438,10 +438,10 @@ fn pending_typescript_forms() {
   // Valid TypeScript that this parser does not yet support. These are active
   // regressions for current diagnostics, not conformance passes; promote each
   // case to a positive test when its syntax lands.
-  use TokenKind::{Comma, Ident, LParen, Less, Number, RBrace, Semi};
+  use TokenKind::{Ident, Less};
   use UnsupportedSyntax::{
     ConditionalType, ExpressionStart, FunctionOverload, InterfaceHeritage, Parameter, Statement,
-    TopLevelStatement, TypeAssertion, TypeMember, TypeParameters,
+    TopLevelStatement, TypeAssertion, TypeParameters,
   };
   for (source, offset, syntax) in [
     // Interfaces inside function bodies and blocks.
@@ -450,52 +450,15 @@ fn pending_typescript_forms() {
     // parser.go (isStartOfDeclaration): these contextual keywords start declarations when the
     // next token is on the same line.
     ("abstract class C {}", 0, TopLevelStatement),
-    // TypeScript main: tsc/internal/parser/parser.go (parseTypeMemberSemicolon,
-    // parsePropertyOrMethodSignature, parseSignatureMember).
-    ("interface I { a }", 16, TypeMember(RBrace)),
-    ("interface I { a; b: string }", 15, TypeMember(Semi)),
-    ("interface I { a, b: string }", 15, TypeMember(Comma)),
-    ("interface I { a\n b: string }", 17, TypeMember(Ident)),
-    (
-      "interface I { a?: string }",
-      15,
-      TypeMember(TokenKind::Question),
-    ),
-    ("interface I { readonly a: string }", 23, TypeMember(Ident)),
-    ("interface I { a(): void }", 15, TypeMember(LParen)),
-    ("interface I { (): void }", 14, TypeMember(LParen)),
-    // Generic method and call signatures, and modifiers before computed names.
-    ("interface I { a<T>(): void }", 15, TypeMember(Less)),
-    ("interface I { <T>(x: T): T }", 14, TypeMember(Less)),
-    (
-      "interface I { readonly [k: string]: string }",
-      23,
-      TypeMember(TokenKind::LBracket),
-    ),
-    (
-      "interface I { 'a': string }",
-      14,
-      TypeMember(TokenKind::String),
-    ),
-    ("interface I { 0: string }", 14, TypeMember(Number)),
-    // parser.go (parseIndexSignatureDeclaration, parsePropertyName with a computed name).
-    (
-      "interface I { [k: string]: number }",
-      14,
-      TypeMember(TokenKind::LBracket),
-    ),
-    (
-      "interface I { a: string\n[k: string]: number }",
-      24,
-      TypeMember(TokenKind::LBracket),
-    ),
     // parser.go (parseType): a same-line `extends` starts a conditional type.
     (
       "interface I { a: string extends number ? 1 : 2 }",
       24,
       ConditionalType,
     ),
-    ("interface I extends J {}", 12, InterfaceHeritage),
+    // parser.go (parseExpressionWithTypeArguments): heritage elements other than entity names
+    // depend on the checker (TS2499).
+    ("interface I extends f() {}", 21, InterfaceHeritage),
     // parser.go (parseClassDeclarationOrExpression): class type parameters.
     ("class C<T> {}", 7, TypeParameters),
     // parser.go (parseSimpleUnaryExpression, isParenthesizedArrowFunctionExpressionWorker):

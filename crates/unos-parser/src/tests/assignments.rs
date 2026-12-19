@@ -10,8 +10,7 @@
 use super::expressions::{assert_error_with_options, assert_shapes_with_options, shape};
 use crate::ast::{Ast, NodeData, NodeId, Span};
 use crate::{
-  Language, ParseError, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax,
-  parse_with_options,
+  Language, ParseError, ParseErrorKind, ParseOptions, SourceType, TokenKind, parse_with_options,
 };
 use bumpalo::Bump;
 
@@ -70,31 +69,6 @@ fn assert_parses(source: &str, options: ParseOptions) {
   if let Err(error) = parse_with_options(source, &arena, options) {
     panic!("{source:?} with {options:?}: {error}");
   }
-}
-
-/// 合法但尚未支持的输入：必须报 `Unsupported(syntax)`，不能报语法错误。
-fn assert_unsupported(
-  source: &str,
-  offset: usize,
-  syntax: UnsupportedSyntax,
-  options: ParseOptions,
-) {
-  let error = parse_error(source, options);
-  assert!(
-    !error.kind.is_syntax_error(),
-    "valid input {source:?} reported as a syntax error: {error}"
-  );
-  assert_eq!(
-    (error.offset as usize, error.kind),
-    (offset, ParseErrorKind::Unsupported(syntax)),
-    "{source:?} with {options:?}"
-  );
-}
-
-fn at(source: &str, needle: &str) -> usize {
-  source
-    .find(needle)
-    .unwrap_or_else(|| panic!("{needle:?} not in {source:?}"))
 }
 
 #[test]
@@ -512,15 +486,10 @@ fn arrow_and_function_expressions_in_assignment_positions() {
 }
 
 #[test]
-fn typescript_optional_members_are_pending() {
-  // parser.go 的 `parsePropertyOrMethodSignature` 读取可选成员的 `?`。
+fn typescript_optional_members_are_not_conditionals() {
+  // parser.go 的 `parsePropertyOrMethodSignature` 把成员名之后的 `?` 读作可选标记，见 `tests::type_members`。
   for source in ["interface I { a?: string }", "interface I { a?(): void }"] {
-    assert_unsupported(
-      source,
-      at(source, "?"),
-      UnsupportedSyntax::TypeMember(TokenKind::Question),
-      options(Language::TypeScript),
-    );
+    assert_parses(source, options(Language::TypeScript));
   }
 }
 
