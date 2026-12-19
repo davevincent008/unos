@@ -189,7 +189,7 @@ fn encodes_interface_members_and_primitive_types() {
   assert_eq!(record(5), [15, 28, 34, 2, 0, 0, 0, 0, 0]);
   assert_eq!(record(8), [15, 39, 46, 3, 0, 0, 0, 0, 0]);
   assert_eq!(record(3), [14, 14, 24, 1, 2, 0, 0, 0, 0]);
-  assert_eq!(record(10), [13, 0, 48, 0, 0, 3, 0, 0, 0]);
+  assert_eq!(record(10), [13, 0, 48, 0, u32::MAX, 0, 3, 0, 0]);
   let extras = 24 + ast.node_count() * 36;
   for (i, id) in [3, 6, 9, 10].into_iter().enumerate() {
     assert_eq!(read_u32(&bytes, extras + i * 4), id);

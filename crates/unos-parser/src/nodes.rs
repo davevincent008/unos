@@ -73,9 +73,11 @@ macro_rules! for_each_node {
         argument: NodeId,
         operator: UnaryOp,
       },
-      /// TypeScript 的接口声明，`declare` 表示带 `declare` 修饰符。
+      /// TypeScript 的接口声明。`type_parameters` 是 TypeParameterList，`declare` 表示带 `declare`
+      /// 修饰符。
       InterfaceDeclaration = 13 {
         name: NodeId,
+        type_parameters: Option<NodeId>,
         members: NodeRange,
         declare: bool,
       },
@@ -336,7 +338,7 @@ macro_rules! for_each_node {
       },
       /// class 中的方法、getter、setter 或 constructor（ES2026 §15.7 ClassElement :
       /// MethodDefinition 与 `static MethodDefinition`）。`key` 与 Property 的相同，计算属性名由
-      /// `flags` 标出；`value` 是没有名称的 FunctionExpression，Span 从 `(` 开始。
+      /// `flags` 标出；`value` 是没有名称的 FunctionExpression，Span 从 `(` 开始（TypeScript 中有类型参数时从 `<`）。
       MethodDefinition = 61 {
         decorators: Option<NodeId>,
         key: NodeId,
@@ -579,9 +581,11 @@ macro_rules! for_each_node {
       },
       /// TypeScript 的类型别名 `type name = ty;`（TypeScript main `tsc/internal/parser/parser.go`
       /// `parseTypeAliasDeclaration`）。`name` 是 Identifier；`ty` 是类型，`type A = intrinsic` 中是
-      /// `intrinsic` 关键字类型。`declare` 表示带 `declare` 修饰符。
+      /// `intrinsic` 关键字类型。`type_parameters` 是 TypeParameterList。`declare` 表示带 `declare`
+      /// 修饰符。
       TypeAliasDeclaration = 100 {
         name: NodeId,
+        type_parameters: Option<NodeId>,
         ty: NodeId,
         declare: bool,
       },
@@ -619,6 +623,20 @@ macro_rules! for_each_node {
       /// 模块声明的体 `{ body }`（同上 `parseModuleBlock`），`body` 是语句列表。
       ModuleBlock = 104 {
         body: NodeRange,
+      },
+      /// 类型参数列表 `<parameters>`（同上 `parseTypeParameters`），`parameters` 是 TypeParameter，
+      /// 不为空（空列表是 TS1098）。Span 包括 `<` 与 `>`。函数的类型参数列表在
+      /// `Ast::function_signature` 中，类型别名、接口的在各自的 `type_parameters` 字段。
+      TypeParameterList = 105 {
+        parameters: NodeRange,
+      },
+      /// 类型参数 `const in out name extends constraint = default`（同上 `parseTypeParameter`）。
+      /// `name` 是 Identifier；`flags` 是修饰符，各自能出现的位置见 `TypeParameterFlags`。
+      TypeParameter = 106 {
+        name: NodeId,
+        constraint: Option<NodeId>,
+        default: Option<NodeId>,
+        flags: TypeParameterFlags,
       },
     }
   };

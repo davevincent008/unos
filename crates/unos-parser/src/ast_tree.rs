@@ -12,8 +12,8 @@ use crate::DEFAULT_TREE_DEPTH;
 use crate::ast::{
   AssignmentOp, Ast, BinaryOp, BindingFlags, ClassElementFlags, Cooked, CookedText, FunctionFlags,
   ImportPhase, KeywordTypeKind, MethodKind, ModuleKeyword, NodeData, NodeId, NodeRange,
-  PropertyKind, RegExpFlags, Span, StringRef, StringValue, TextRef, UnaryOp, UpdateOp,
-  VariableKind,
+  PropertyKind, RegExpFlags, Span, StringRef, StringValue, TextRef, TypeParameterFlags, UnaryOp,
+  UpdateOp, VariableKind,
 };
 
 impl<'src, 'arena> Ast<'src, 'arena> {
@@ -189,6 +189,7 @@ scalar_tree_fields!(
   FunctionFlags,
   ClassElementFlags,
   BindingFlags,
+  TypeParameterFlags,
   RegExpFlags,
   bool,
   BinaryOp,

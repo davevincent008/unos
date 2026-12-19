@@ -51,6 +51,7 @@ mod switch;
 mod templates;
 mod try_statement;
 mod ts_declarations;
+mod type_parameters;
 mod types;
 mod typescript;
 mod unary;

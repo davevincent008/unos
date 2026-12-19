@@ -7,6 +7,7 @@
 //! `checkGrammarStatementInAmbientContext`、`checkAmbientInitializer`）。这些声明都以上下文关键字
 //! 开始，只在 TypeScript 模式中由 [`Parser::ts_declaration`] 识别，JavaScript 的热路径不经过这里。
 
+use super::type_parameters::TypeParameterOwner;
 use super::{
   Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
   is_name_token,
@@ -101,9 +102,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Err(self.error(ParseErrorKind::LineBreakNotPermitted));
     }
     let name = self.identifier(NameRole::TypeBinding)?;
-    if self.state.current_token.kind == TokenKind::Less {
-      return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
-    }
+    let type_parameters = self.optional_type_parameters(TypeParameterOwner::Declaration)?;
     self.expect(TokenKind::Equal)?;
     let token = self.state.current_token;
     let ty = if self.at_unescaped_word("intrinsic") && self.peek_token()?.kind != TokenKind::Dot {
@@ -118,7 +117,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.ts_type()?
     };
     self.statement_semicolon()?;
-    Ok(self.finish(start, NodeData::TypeAliasDeclaration { name, ty, declare }))
+    Ok(self.finish(
+      start,
+      NodeData::TypeAliasDeclaration {
+        name,
+        type_parameters,
+        ty,
+        declare,
+      },
+    ))
   }
 
   /// 枚举 `const? enum Name { Member (= Initializer)?, … }`，当前 token 是 `enum`，声明从 `start`

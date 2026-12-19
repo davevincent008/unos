@@ -706,6 +706,18 @@ bit_flags! {
 }
 
 bit_flags! {
+  /// [`NodeData::TypeParameter`] 的修饰符（parser.go `parseTypeParameter` 的 `modifiers`）。
+  pub struct TypeParameterFlags {
+    /// `const T`：函数、方法与 class 的类型参数。
+    CONST = 1 => "const",
+    /// 变型标注 `in T`：class、interface 与类型别名的类型参数。
+    IN = 2 => "in",
+    /// 变型标注 `out T`，同 [`Self::IN`]。
+    OUT = 4 => "out",
+  }
+}
+
+bit_flags! {
   /// 正则字面量的 flags（ES2026 §22.2.6.4 `get RegExp.prototype.flags` 列出的八个）。
   pub struct RegExpFlags {
     /// `d`：hasIndices。

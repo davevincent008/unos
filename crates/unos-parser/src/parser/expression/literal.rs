@@ -14,8 +14,7 @@ use crate::parser::identifier::Contextual;
 use crate::parser::names::{NameKey, name_groups, name_hash_bytes, sort_by_name};
 use crate::parser::pattern::CoverErrorKind;
 use crate::parser::{
-  Failed, NameRole, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
-  validate_name,
+  Failed, NameRole, ParseErrorKind, Parser, TokenKind, is_name_token, validate_name,
 };
 use std::fmt::Write as _;
 
@@ -400,6 +399,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           },
         ))
       }
+      // parser.go 的 `parseObjectLiteralElement`：TypeScript 中属性名后的 `<` 开始方法的类型参数。
       TokenKind::LParen => self.method_property(
         start,
         key,
@@ -407,8 +407,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         PropertyKind::Method,
         FunctionFlags::NONE,
       ),
-      // parser.go 的 `parseObjectLiteralElement`：属性名后的 `<` 开始方法的类型参数。
-      TokenKind::Less if self.is_ts() => Err(self.unsupported(UnsupportedSyntax::TypeParameters)),
+      TokenKind::Less if self.is_ts() => self.method_property(
+        start,
+        key,
+        computed,
+        PropertyKind::Method,
+        FunctionFlags::NONE,
+      ),
       TokenKind::Comma | TokenKind::RBrace | TokenKind::Equal
         if !computed && matches!(self.ast.data(key), NodeData::Identifier { .. }) =>
       {
