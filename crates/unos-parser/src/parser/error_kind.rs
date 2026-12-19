@@ -174,6 +174,22 @@ pub enum ParseErrorKind {
   /// `export` 修饰以字符串命名的模块或 `global`（tsc grammarchecks.go `checkGrammarModifiers`，
   /// TS2668）。
   ExportOnAmbientModule,
+  /// `import type` 同时有默认导入与具名绑定，例如 `import type a, { b } from "m"`（tsc grammarchecks.go
+  /// `checkGrammarImportClause`，TS1363）；位置是 `type`。
+  TypeOnlyImportWithDefaultAndNamed,
+  /// `import type { … }` 或 `export type { … }` 中的说明符又带 `type` 修饰符（tsc grammarchecks.go
+  /// `checkGrammarTypeOnlyNamedImportsOrExports`，TS2206、TS2207）；位置是该说明符的 `type`。
+  TypeModifierInTypeOnlyList,
+  /// `import type a = N.b`：import 别名不能是 type-only（tsc checker.go `checkImportEqualsDeclaration`
+  /// 的 `grammarErrorOnNode`，TS1392）；位置是 `import`。`require(…)` 不受限制。
+  TypeOnlyImportAlias,
+  /// `export as namespace N;` 只能出现在作为模块的声明文件的顶层（tsc binder.go
+  /// `bindNamespaceExportDeclaration` 的 TS1314、TS1315、TS1316，`.ts` 中总有其中之一）；位置是
+  /// `export`。
+  GlobalModuleExportOutsideDeclarationFile,
+  /// import 声明带 `export` 修饰符，例如 `export import a from "m"`（tsc checker.go
+  /// `checkImportDeclaration`，TS1191）；位置是 `export`。`export import a = b` 是合法的。
+  ImportDeclarationWithModifiers,
   /// 修饰符不能用在这里：顶层与模块声明的体之外的 `declare`（tsc grammarchecks.go
   /// `findFirstIllegalModifier`，TS1184）。
   ModifierNotAllowedHere,
@@ -682,6 +698,19 @@ impl fmt::Display for ParseErrorKind {
       Self::ExportOnAmbientModule => f.write_str(
         "'export' modifier cannot be applied to ambient modules and module augmentations",
       ),
+      Self::TypeOnlyImportWithDefaultAndNamed => f.write_str(
+        "a type-only import can specify a default import or named bindings, but not both",
+      ),
+      Self::TypeModifierInTypeOnlyList => f.write_str(
+        "the 'type' modifier cannot be used on a named import or export when 'import type' or 'export type' is used on its statement",
+      ),
+      Self::TypeOnlyImportAlias => f.write_str("an import alias cannot use 'import type'"),
+      Self::GlobalModuleExportOutsideDeclarationFile => f.write_str(
+        "global module exports may only appear at the top level of declaration files that are modules",
+      ),
+      Self::ImportDeclarationWithModifiers => {
+        f.write_str("an import declaration cannot have modifiers")
+      }
       Self::ModifierNotAllowedHere => f.write_str("modifiers cannot appear here"),
       Self::DeclareInAmbientContext => {
         f.write_str("a 'declare' modifier cannot be used in an already ambient context")

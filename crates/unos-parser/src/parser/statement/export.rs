@@ -4,7 +4,8 @@
 //! 不重复与 ExportedBindings 都已声明两条早期错误（§16.2.1.1）依赖整个模块的声明，在退出顶层时由
 //! [`Declarations::exit_module_scope`](crate::parser::scope::Declarations::exit_module_scope)
 //! 检查；这里只做不依赖作用域的检查。TypeScript 按 tsc parser.go 的 `parseExportDeclaration`、
-//! `parseExportAssignment` 与 `parseDeclarationWorker` 解析同样的形状，TS 专有的形式报尚未支持。
+//! `parseExportAssignment` 与 `parseDeclarationWorker` 解析同样的形状，另有 `export type`、内联
+//! `type` 修饰符、`export =` 与 `export import a = b`。
 
 use super::BodyKind;
 use crate::ast::source_offset;
@@ -17,15 +18,14 @@ use crate::parser::{
 
 /// TypeScript 中 `export` 之后开始 TS 专有声明的上下文关键字（parser.go 的
 /// `parseDeclarationWorker`）：`export type`、`export declare`、`export namespace`、
-/// `export module`、`export abstract class`、`export global`，以及 `export as namespace`。
-const TS_EXPORT_WORDS: [&str; 7] = [
+/// `export module`、`export abstract class` 与 `export global`。
+const TS_EXPORT_WORDS: [&str; 6] = [
   "type",
   "declare",
   "namespace",
   "module",
   "abstract",
   "global",
-  "as",
 ];
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
@@ -57,10 +57,27 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if let Some(decorators) = decorators {
       self.check_decorated_export(decorators)?;
     }
+    // `export type { … }` 与 `export type * …` 与普通形式共用一处调用：`export_all`、`export_named`
+    // 多一个调用方就不再内联。
+    let type_only = self.state.current_token.kind == TokenKind::Ident
+      && self.is_ts()
+      && self.at_export_type_list()?;
+    if type_only {
+      self.advance()?;
+    }
     match self.state.current_token.kind {
-      TokenKind::Star => self.export_all(start),
-      TokenKind::LBrace => self.export_named(start),
+      TokenKind::Star => self.export_all(start, type_only),
+      TokenKind::LBrace => self.export_named(start, type_only),
       TokenKind::Default => self.export_default(start, decorators),
+      TokenKind::Equal if self.is_ts() => self.export_assignment(start),
+      // parser.go `parseDeclarationWorker` 把 `export as` 交给 `parseNamespaceExportDeclaration`；
+      // binder.go 的 `bindNamespaceExportDeclaration` 只允许它出现在作为模块的声明文件的顶层。
+      TokenKind::Ident if self.is_ts() && self.at_unescaped_word("as") => {
+        Err(self.fail(ParseError {
+          offset: start,
+          kind: ParseErrorKind::GlobalModuleExportOutsideDeclarationFile,
+        }))
+      }
       _ => {
         let declaration = self.exported_declaration(decorators)?;
         if self.is_ts() {
@@ -74,14 +91,35 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
             specifiers,
             source: None,
             attributes: None,
+            type_only: false,
           },
         ))
       }
     }
   }
 
-  /// `export * from source` 与 `export * as name from source`，当前 token 是 `*`。
-  fn export_all(&mut self, start: u32) -> Result<NodeId, Failed> {
+  /// TypeScript：当前 token 是不是 `export type { … }` 或 `export type * …` 的 `type`（parser.go
+  /// `nextTokenCanFollowExportModifier` 之后不是 `{`、`*` 时，`type` 开始类型别名）。
+  fn at_export_type_list(&self) -> Result<bool, Failed> {
+    Ok(
+      self.at_unescaped_word("type")
+        && matches!(self.peek_token()?.kind, TokenKind::LBrace | TokenKind::Star),
+    )
+  }
+
+  /// TypeScript 的 `export = expression;`（parser.go `parseExportAssignment`），当前 token 是 `=`。
+  /// 与 `export default` 的表达式形式相同，按 AssignmentExpression 解析。namespace 中的 TS1063 与
+  /// 取决于 `module` 选项的 TS1203 都是普通诊断或取决于选项，接受。
+  fn export_assignment(&mut self, start: u32) -> Result<NodeId, Failed> {
+    self.advance()?;
+    let expression = self.assignment_expression()?;
+    self.statement_semicolon()?;
+    Ok(self.finish(start, NodeData::ExportAssignment { expression }))
+  }
+
+  /// `export * from source` 与 `export * as name from source`，当前 token 是 `*`。`type_only` 表示
+  /// TypeScript 的 `export type * …`。
+  fn export_all(&mut self, start: u32, type_only: bool) -> Result<NodeId, Failed> {
     self.advance()?;
     let exported = if self.at_contextual(Contextual::As) {
       self.advance()?;
@@ -104,12 +142,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         exported,
         source,
         attributes,
+        type_only,
       },
     ))
   }
 
-  /// `export { ExportsList? ,? }`，后接可选的 `from source with …`，当前 token 是 `{`。
-  fn export_named(&mut self, start: u32) -> Result<NodeId, Failed> {
+  /// `export { ExportsList? ,? }`，后接可选的 `from source with …`，当前 token 是 `{`。`type_only`
+  /// 表示 TypeScript 的 `export type { … }`，其中的说明符不能再带 `type`（TS2207）。
+  fn export_named(&mut self, start: u32, type_only: bool) -> Result<NodeId, Failed> {
     self.advance()?;
     let top = self.scratch.list.len();
     while self.state.current_token.kind != TokenKind::RBrace {
@@ -121,6 +161,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.advance()?;
     }
     self.expect(TokenKind::RBrace)?;
+    if type_only {
+      self.check_type_only_list(top)?;
+    }
     let specifiers = self.flush_list(top);
     let (source, attributes) = if self.at_unescaped_word(ContextualKeyword::From.as_str()) {
       self.advance()?;
@@ -138,18 +181,18 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         specifiers,
         source,
         attributes,
+        type_only,
       },
     ))
   }
 
   /// ExportSpecifier：`ModuleExportName` 或 `ModuleExportName as ModuleExportName`。两侧都按
   /// IdentifierName 解析；本地名是否合法要等看到有没有 `from` 才知道，见
-  /// [`Self::check_local_exports`]。
+  /// [`Self::check_local_exports`]。TypeScript 中可以带内联 `type` 修饰符（见
+  /// [`Self::type_modifier`]）。
   fn export_specifier(&mut self) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
-    if self.is_ts() && self.at_unescaped_word("type") {
-      self.reject_ts_type_specifier()?;
-    }
+    let type_only = self.at_type_word() && self.type_modifier()?;
     let local = self.module_export_name()?;
     let exported = if self.at_contextual(Contextual::As) {
       self.advance()?;
@@ -157,7 +200,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     } else {
       local
     };
-    Ok(self.finish(start, NodeData::ExportSpecifier { local, exported }))
+    Ok(self.finish(
+      start,
+      NodeData::ExportSpecifier {
+        local,
+        exported,
+        type_only,
+      },
+    ))
   }
 
   /// 没有 `from` 的 `export { … }`：本地名是 ReferencedBindings，按 IdentifierReference 处理
@@ -300,27 +350,33 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }
         Err(self.unexpected_after_export())
       }
-      // `export = …`、`export import a = …`。
-      TokenKind::Equal | TokenKind::Import if self.is_ts() => {
-        Err(self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax))
-      }
+      // `export import a = …`；其余 import 声明由 [`Self::check_exported_ts_declaration`] 报错。
+      TokenKind::Import if self.is_ts() => self.import_declaration(),
       _ => Err(self.unexpected_after_export()),
     }
   }
 
-  /// `export` 不能修饰以字符串命名的模块与 `global`（tsc grammarchecks.go `checkGrammarModifiers`，
-  /// TS2668），诊断位于 `export`（`start`）。
+  /// 诊断都位于 `export`（`start`）：
+  ///
+  /// - `export` 不能修饰以字符串命名的模块与 `global`（tsc grammarchecks.go `checkGrammarModifiers`，
+  ///   TS2668）；
+  /// - `export` 只能修饰 `import x = …`，不能修饰 import 声明（tsc checker.go `checkImportDeclaration`，
+  ///   TS1191）。
   fn check_exported_ts_declaration(&self, start: u32, declaration: NodeId) -> Result<(), Failed> {
-    if let NodeData::ModuleDeclaration { name, keyword, .. } = self.ast.data(declaration)
-      && (keyword == ModuleKeyword::Global
-        || matches!(self.ast.data(name), NodeData::StringLiteral { .. }))
-    {
-      return Err(self.fail(ParseError {
-        offset: start,
-        kind: ParseErrorKind::ExportOnAmbientModule,
-      }));
-    }
-    Ok(())
+    let kind = match self.ast.data(declaration) {
+      NodeData::ModuleDeclaration { name, keyword, .. }
+        if keyword == ModuleKeyword::Global
+          || matches!(self.ast.data(name), NodeData::StringLiteral { .. }) =>
+      {
+        ParseErrorKind::ExportOnAmbientModule
+      }
+      NodeData::ImportDeclaration { .. } => ParseErrorKind::ImportDeclarationWithModifiers,
+      _ => return Ok(()),
+    };
+    Err(self.fail(ParseError {
+      offset: start,
+      kind,
+    }))
   }
 
   /// TypeScript 中 `export` 之后的 `namespace`、`module`、`global` 与 `declare` 声明。

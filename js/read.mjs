@@ -137,6 +137,7 @@ const ENUMS = Object.freeze({
         1: "evaluation",
         2: "source",
         3: "defer",
+        4: "type",
     }),
     ModuleKeyword: Object.freeze({
         1: "namespace",
@@ -259,15 +260,15 @@ const LAYOUT = Object.freeze({
     72: ["ImportExpression", ["phase", "ImportPhase"], ["source", "node"], ["options", "node?"]],
     73: ["ImportMeta"],
     74: ["ImportDeclaration", ["phase", "ImportPhase"], ["specifiers", "list"], ["source", "node"], ["attributes", "node?"]],
-    75: ["ImportSpecifier", ["imported", "node"], ["local", "node"]],
+    75: ["ImportSpecifier", ["imported", "node"], ["local", "node"], ["type_only", "bool"]],
     76: ["ImportDefaultSpecifier", ["local", "node"]],
     77: ["ImportNamespaceSpecifier", ["local", "node"]],
     78: ["WithClause", ["attributes", "list"]],
     79: ["ImportAttribute", ["key", "node"], ["value", "node"]],
-    80: ["ExportNamedDeclaration", ["declaration", "node?"], ["specifiers", "list"], ["source", "node?"], ["attributes", "node?"]],
+    80: ["ExportNamedDeclaration", ["declaration", "node?"], ["specifiers", "list"], ["source", "node?"], ["attributes", "node?"], ["type_only", "bool"]],
     81: ["ExportDefaultDeclaration", ["declaration", "node"]],
-    82: ["ExportAllDeclaration", ["exported", "node?"], ["source", "node"], ["attributes", "node?"]],
-    83: ["ExportSpecifier", ["local", "node"], ["exported", "node"]],
+    82: ["ExportAllDeclaration", ["exported", "node?"], ["source", "node"], ["attributes", "node?"], ["type_only", "bool"]],
+    83: ["ExportSpecifier", ["local", "node"], ["exported", "node"], ["type_only", "bool"]],
     84: ["NonNullExpression", ["expression", "node"]],
     85: ["DecoratorList", ["decorators", "list"]],
     86: ["Decorator", ["expression", "node"]],
@@ -291,6 +292,9 @@ const LAYOUT = Object.freeze({
     104: ["ModuleBlock", ["body", "list"]],
     105: ["TypeParameterList", ["parameters", "list"]],
     106: ["TypeParameter", ["name", "node"], ["constraint", "node?"], ["default", "node?"], ["flags", "TypeParameterFlags"]],
+    107: ["ImportEqualsDeclaration", ["name", "node"], ["reference", "node"], ["type_only", "bool"]],
+    108: ["ExternalModuleReference", ["source", "node"]],
+    109: ["ExportAssignment", ["expression", "node"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;
