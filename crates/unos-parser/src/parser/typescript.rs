@@ -1,3 +1,4 @@
+use super::type_parameters::TypeParameterOwner;
 use super::{
   Context, Failed, NameRole, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
 };
@@ -396,10 +397,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ) -> Result<NodeId, Failed> {
     self.advance()?;
     let name = self.identifier(NameRole::TypeBinding)?;
-    // parser.go 的 `parseInterfaceDeclaration` 调用 `parseTypeParameters`。
-    if self.state.current_token.kind == TokenKind::Less {
-      return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
-    }
+    let type_parameters = self.optional_type_parameters(TypeParameterOwner::Declaration)?;
     if self.state.current_token.kind == TokenKind::Extends {
       return Err(self.unsupported(UnsupportedSyntax::InterfaceHeritage));
     }
@@ -422,6 +420,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       start,
       NodeData::InterfaceDeclaration {
         name,
+        type_parameters,
         members,
         declare,
       },

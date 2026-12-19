@@ -174,6 +174,11 @@ const FLAGS = Object.freeze({
         [1, "optional"],
         [2, "definite"],
     ]),
+    TypeParameterFlags: Object.freeze([
+        [1, "const"],
+        [2, "in"],
+        [4, "out"],
+    ]),
 });
 // LAYOUT[tag] = [name, ...fields]; each field is [name, kind] where kind is "node",
 // "node?" (0xFFFFFFFF when absent), "list" ([start, count] in extras), "text"
@@ -193,7 +198,7 @@ const LAYOUT = Object.freeze({
     10: ["BooleanLiteral", ["value", "bool"]],
     11: ["ParenthesizedExpression", ["expression", "node"]],
     12: ["UnaryExpression", ["argument", "node"], ["operator", "UnaryOp"]],
-    13: ["InterfaceDeclaration", ["name", "node"], ["members", "list"], ["declare", "bool"]],
+    13: ["InterfaceDeclaration", ["name", "node"], ["type_parameters", "node?"], ["members", "list"], ["declare", "bool"]],
     14: ["PropertySignature", ["name", "node"], ["ty", "node"]],
     15: ["KeywordType", ["kind", "KeywordTypeKind"]],
     16: ["UpdateExpression", ["argument", "node"], ["operator", "UpdateOp"]],
@@ -280,14 +285,16 @@ const LAYOUT = Object.freeze({
     97: ["IntersectionType", ["types", "list"]],
     98: ["ParenthesizedType", ["ty", "node"]],
     99: ["AnnotatedBinding", ["binding", "node"], ["ty", "node?"], ["flags", "BindingFlags"]],
-    100: ["TypeAliasDeclaration", ["name", "node"], ["ty", "node"], ["declare", "bool"]],
+    100: ["TypeAliasDeclaration", ["name", "node"], ["type_parameters", "node?"], ["ty", "node"], ["declare", "bool"]],
     101: ["EnumDeclaration", ["name", "node"], ["members", "list"], ["is_const", "bool"], ["declare", "bool"]],
     102: ["EnumMember", ["name", "node"], ["initializer", "node?"], ["computed", "bool"]],
     103: ["ModuleDeclaration", ["name", "node"], ["body", "node?"], ["keyword", "ModuleKeyword"], ["declare", "bool"]],
     104: ["ModuleBlock", ["body", "list"]],
-    105: ["ImportEqualsDeclaration", ["name", "node"], ["reference", "node"], ["type_only", "bool"]],
-    106: ["ExternalModuleReference", ["source", "node"]],
-    107: ["ExportAssignment", ["expression", "node"]],
+    105: ["TypeParameterList", ["parameters", "list"]],
+    106: ["TypeParameter", ["name", "node"], ["constraint", "node?"], ["default", "node?"], ["flags", "TypeParameterFlags"]],
+    107: ["ImportEqualsDeclaration", ["name", "node"], ["reference", "node"], ["type_only", "bool"]],
+    108: ["ExternalModuleReference", ["source", "node"]],
+    109: ["ExportAssignment", ["expression", "node"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

@@ -1,7 +1,7 @@
 //! TypeScript 的类型文法。规则依据 TypeScript main（核对时为 `b7dbe4cb`）的
 //! `tsc/internal/parser/parser.go`（`parseType` 及它调用的函数）与 `tsc/internal/checker` 的语法检查。
 
-use crate::ast::{Ast, NodeData, NodeId, NodeRange};
+use crate::ast::{Ast, NodeData, NodeId, NodeRange, TypeParameterFlags};
 use crate::{Language, ParseError, ParseErrorKind, ParseOptions, TokenKind, UnsupportedSyntax};
 use bumpalo::Bump;
 
@@ -57,6 +57,32 @@ pub(super) fn describe(ast: &Ast<'_, '_>, id: NodeId) -> String {
     NodeData::UnionType { types } => format!("(|{})", list(types)),
     NodeData::IntersectionType { types } => format!("(&{})", list(types)),
     NodeData::ParenthesizedType { ty } => format!("(paren {})", describe(ast, ty)),
+    NodeData::TypeParameterList { parameters } => format!("(<>{})", list(parameters)),
+    NodeData::TypeParameter {
+      name,
+      constraint,
+      default,
+      flags,
+    } => {
+      let mut out = "(tp".to_owned();
+      for (flag, word) in [
+        (TypeParameterFlags::CONST, " const"),
+        (TypeParameterFlags::IN, " in"),
+        (TypeParameterFlags::OUT, " out"),
+      ] {
+        if flags.contains(flag) {
+          out += word;
+        }
+      }
+      out += &format!(" {}", describe(ast, name));
+      if let Some(constraint) = constraint {
+        out += &format!(" extends {}", describe(ast, constraint));
+      }
+      if let Some(default) = default {
+        out += &format!(" = {}", describe(ast, default));
+      }
+      out + ")"
+    }
     NodeData::Identifier { text } => ast.text(text).to_owned(),
     _ => ast.source_text(ast.span(id)).to_owned(),
   }

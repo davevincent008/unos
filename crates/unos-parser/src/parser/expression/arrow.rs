@@ -606,7 +606,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.arrow_parameters(&head)?;
     self.resolve_cover_errors(head.start);
     let (parameters, signature) = if head.return_type.is_some() {
-      self.flush_parameters(head.top, head.return_type)
+      self.flush_parameters(head.top, None, head.return_type)
     } else {
       (self.flush_list(head.top), FunctionFlags::NONE)
     };

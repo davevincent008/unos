@@ -453,6 +453,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let super_call = kind == MethodKind::Constructor && body.derived;
     let value = self.method_function(function_flags, shape, true, super_call)?;
     if kind == MethodKind::Constructor
+      && let NodeData::FunctionExpression {
+        parameters, flags, ..
+      } = self.ast.data(value)
+    {
+      self.check_no_type_parameters(parameters, flags)?;
+    }
+    if kind == MethodKind::Constructor
       && let Some(ty) = self
         .ast
         .function_signature(value)

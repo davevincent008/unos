@@ -33,7 +33,7 @@ fn parses_typescript_interface_by_default() {
     format!("{:?}", ast.tree()),
     concat!(
       "Program { span: 0..33, statements: [InterfaceDeclaration { span: 0..33, ",
-      "name: Identifier { span: 10..16, text: \"Person\" }, members: [",
+      "name: Identifier { span: 10..16, text: \"Person\" }, type_parameters: None, members: [",
       "PropertySignature { span: 19..31, name: Identifier { span: 19..23, text: \"name\" }, ",
       "ty: KeywordType { span: 25..31, kind: String } }], declare: false }] }",
     )
@@ -496,9 +496,8 @@ fn pending_typescript_forms() {
       ConditionalType,
     ),
     ("interface I extends J {}", 12, InterfaceHeritage),
-    // parser.go (parseInterfaceDeclaration, parseFunctionDeclaration): type parameter lists.
-    ("interface I<T> {}", 11, TypeParameters),
-    ("function f<T>() {}", 10, TypeParameters),
+    // parser.go (parseClassDeclarationOrExpression): class type parameters.
+    ("class C<T> {}", 7, TypeParameters),
     // parser.go (parseSimpleUnaryExpression, isParenthesizedArrowFunctionExpressionWorker):
     // angle-bracket assertions and generic arrow functions.
     ("var a = <T>b;", 8, ExpressionStart(Less)),

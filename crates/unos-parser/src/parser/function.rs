@@ -1,5 +1,6 @@
 use super::identifier::validate_strict_binding;
 use super::names::first_duplicate_identifier;
+use super::type_parameters::TypeParameterOwner;
 use super::{
   BodyKind, Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, SourceType, TokenKind,
   UnsupportedSyntax, is_name_token, validate_name,
@@ -29,9 +30,9 @@ pub(super) enum MethodShape {
 }
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
-  /// 方法、getter 或 setter 的 `( 参数 ) { 函数体 }`，当前 token 应为 `(`（ES2026 §15.4
-  /// MethodDefinition、§15.8 AsyncMethod）。返回没有名称的 FunctionExpression，Span 从 `(` 开始。
-  /// 对象字面量与 class 共用。
+  /// 方法、getter 或 setter 的 `( 参数 ) { 函数体 }`，当前 token 应为 `(`，TypeScript 中也可以是
+  /// 类型参数的 `<`（ES2026 §15.4 MethodDefinition、§15.8 AsyncMethod）。返回没有名称的
+  /// FunctionExpression，Span 从 `(` 或 `<` 开始。对象字面量与 class 共用。
   ///
   /// 方法的参数是 UniqueFormalParameters，不论严格性都不能重名。getter 没有参数，setter 恰好
   /// 一个非剩余参数（PropertySetParameterList）；tsc 由 grammarchecks.go 的 `checkGrammarAccessor`
@@ -45,11 +46,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     declaration: bool,
     super_call: bool,
   ) -> Result<NodeId, Failed> {
-    if self.state.current_token.kind == TokenKind::Less && self.is_ts() {
-      return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
-    }
-    let function_start = self.state.current_token.span.start;
-    if self.state.current_token.kind != TokenKind::LParen {
+    let token = self.state.current_token;
+    let function_start = token.span.start;
+    if token.kind != TokenKind::LParen && !(token.kind == TokenKind::Less && self.is_ts()) {
       return Err(self.unexpected_after_expression(TokenKind::LParen));
     }
     // 方法中可以使用 `super.x`；只有派生类的 constructor 可以调用 `super(…)`（ES2026 §15.7.1
@@ -62,6 +61,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       parser.parameters_and_body(None, declaration, true)
     })?;
     if shape != MethodShape::Method {
+      self.check_no_type_parameters(parameters, signature)?;
       if !self.accessor_parameters_are_valid(shape, parameters) {
         return Err(self.fail(ParseError {
           offset: function_start,
@@ -108,6 +108,18 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       NodeData::AnnotatedBinding { flags, .. } => !flags.is_optional(),
       _ => true,
     })
+  }
+
+  /// constructor 与访问器不能有类型参数（[`ParseErrorKind::TypeParametersNotAllowed`]）。
+  pub(super) fn check_no_type_parameters(
+    &self,
+    parameters: NodeRange,
+    flags: FunctionFlags,
+  ) -> Result<(), Failed> {
+    match self.ast.signature_before(parameters, flags).type_parameters {
+      Some(list) => Err(self.error_at(list, ParseErrorKind::TypeParametersNotAllowed)),
+      None => Ok(()),
+    }
   }
 
   /// constructor 与 setter 不能有返回类型注解（[`ParseErrorKind::ReturnTypeNotAllowed`]）。
@@ -176,10 +188,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.declare_function(name, lexical, annex_b);
       Some(name)
     };
-    // parser.go 的 `parseFunctionDeclaration` 调用 `parseTypeParameters`。
-    if self.state.current_token.kind == TokenKind::Less && self.is_ts() {
-      return Err(self.unsupported(UnsupportedSyntax::TypeParameters));
-    }
     let (parameters, body, signature) = self.in_function(flags, |parser| {
       parser.parameters_and_body(name, true, false)
     })?;
@@ -231,10 +239,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       } else {
         None
       };
-      // parser.go 的 `parseFunctionExpression` 调用 `parseTypeParameters`。
-      if parser.state.current_token.kind == TokenKind::Less && parser.is_ts() {
-        return Err(parser.unsupported(UnsupportedSyntax::TypeParameters));
-      }
       let (parameters, body, signature) = parser.parameters_and_body(name, false, false)?;
       Ok((name, parameters, body, signature))
     })?;
@@ -325,8 +329,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     result
   }
 
-  /// 解析 `(参数) { 函数体 }`，返回参数列表、函数体语句列表，以及要并入函数节点 `flags` 的
-  /// TypeScript 签名位（见 `Ast::function_signature`）。
+  /// 解析 `<类型参数>(参数) { 函数体 }`，返回参数列表、函数体语句列表，以及要并入函数节点 `flags`
+  /// 的 TypeScript 签名位（见 `Ast::function_signature`）。类型参数只在 TypeScript 中出现（parser.go
+  /// 的 `parseFunctionDeclaration`、`parseFunctionExpression`、`parseMethodDeclaration` 在参数之前
+  /// 调用 `parseTypeParameters`）。
   ///
   /// `declaration` 为true时是函数声明：TypeScript 中没有函数体的重载签名只能是声明
   /// （parser.go 的 `parseFunctionBlockOrSemicolon`）；函数表达式必须有函数体。
@@ -341,8 +347,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     declaration: bool,
     unique: bool,
   ) -> Result<(NodeRange, NodeRange, FunctionFlags), Failed> {
-    self.expect(TokenKind::LParen)?;
     let typescript = self.is_ts();
+    let type_parameters = if typescript {
+      self.optional_type_parameters(TypeParameterOwner::Function)?
+    } else {
+      None
+    };
+    self.expect(TokenKind::LParen)?;
     let top = self.scratch.list.len();
     while self.state.current_token.kind != TokenKind::RParen {
       let parameter = self.parameter()?;
@@ -378,7 +389,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let (parameters, signature) = if typescript {
       self.check_optional_parameters(top)?;
       let return_type = self.return_type()?;
-      let list = self.flush_parameters(top, return_type);
+      let list = self.flush_parameters(top, type_parameters, return_type);
       if declaration
         && (self.state.current_token.kind != TokenKind::LBrace
           || self.state.context.contains(Context::AMBIENT))

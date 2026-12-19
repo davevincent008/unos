@@ -150,6 +150,15 @@ pub enum ParseErrorKind {
   /// TypeScript：constructor 或 setter 带返回类型注解（tsc `checkGrammarConstructorTypeAnnotation` 的
   /// TS1093、`checkGrammarAccessor` 的 TS1095）；位置是类型。
   ReturnTypeNotAllowed,
+  /// TypeScript：空的类型参数列表 `<>`（tsc `checkGrammarTypeParameterList`，TS1098）；位置是 `<`。
+  EmptyTypeParameterList,
+  /// TypeScript：类型参数的修饰符不能用在这里（tsc `checkGrammarModifiers`：其他修饰符 TS1273，
+  /// 函数的 `in`/`out` TS1274，接口与类型别名的 `const` TS1277，重复 TS1030，`out in` TS1029）；
+  /// 位置是修饰符。
+  InvalidTypeParameterModifier,
+  /// TypeScript：constructor 或访问器带类型参数（tsc `checkGrammarConstructorTypeParameters` 的
+  /// TS1092、`checkGrammarAccessor` 的 TS1094）；位置是类型参数列表。
+  TypeParametersNotAllowed,
   /// 接口属性后缺少分隔符。
   ExpectedMemberSeparator,
   /// 枚举成员之后不是 `,`、`=` 或 `}`（tsc parser.go `parseDelimitedList` 对 `PCEnumMembers` 报的
@@ -667,6 +676,13 @@ impl fmt::Display for ParseErrorKind {
       }
       Self::ReturnTypeNotAllowed => {
         f.write_str("a constructor or a setter cannot have a return type annotation")
+      }
+      Self::EmptyTypeParameterList => f.write_str("type parameter list cannot be empty"),
+      Self::InvalidTypeParameterModifier => {
+        f.write_str("this modifier cannot appear on this type parameter")
+      }
+      Self::TypeParametersNotAllowed => {
+        f.write_str("a constructor or an accessor cannot have type parameters")
       }
       Self::ExpectedMemberSeparator => {
         f.write_str("expected a semicolon, comma, line break, or closing brace after property")
