@@ -631,17 +631,15 @@ fn for_heads_form_a_lexical_scope() {
 
 #[test]
 fn for_await_outside_await_context_is_a_syntax_error() {
-  // `for await` 只在 `[+Await]` 中（§14.7.5）。Script 和非 async 函数中 `await` 之后缺少 `(`；
-  // tsc 在函数中报 TS1103。Module 与 TS 顶层见 pending_support.rs。
+  // `for await` 只在 `[+Await]` 中（§14.7.5）。JavaScript Script 和非 async 函数中 `await` 之后
+  // 缺少 `(`。TypeScript 在任何上下文中解析它，见 `tests/await_expression.rs`。
   let expected = || ParseErrorKind::UnexpectedToken {
     expected: TokenKind::LParen,
     found: TokenKind::Await,
   };
   assert_error("for await (x of xs) ;", script(), 4, expected());
-  for options in [module(), typescript()] {
-    let source = "function f() { for await (x of xs) ; }";
-    assert_error(source, options, at(source, "await"), expected());
-  }
+  let source = "function f() { for await (x of xs) ; }";
+  assert_error(source, module(), at(source, "await"), expected());
 }
 
 #[test]

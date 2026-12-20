@@ -328,6 +328,18 @@ pub enum ParseErrorKind {
   /// TypeScript：不是模块的文件的顶层 `await using` 声明（tsc `checkGrammarAwaitOrAwaitUsing` 的
   /// TS2853；是否为模块见 `ast/parseoptions.go` 的 `isFileProbablyExternalModule`）；位置是 `await`。
   AwaitUsingAtScriptTopLevel,
+  /// TypeScript：非 async 函数（含普通箭头函数）中的 AwaitExpression（tsc 在 `[~Await]` 中按前瞻
+  /// 解析，checker `checkGrammarAwaitOrAwaitUsing` 报 TS1308）；位置是 `await`。
+  AwaitExpressionOutsideAsyncFunction,
+  /// TypeScript：不是模块的文件顶层的 AwaitExpression（tsc `checkGrammarAwaitOrAwaitUsing` 的
+  /// TS1375）；位置是 `await`。
+  AwaitExpressionAtScriptTopLevel,
+  /// TypeScript：非 async 函数中的 `for await`（tsc `checkGrammarForInOrForOfStatement` 的 TS1103）；
+  /// 位置是 `await`。
+  ForAwaitOutsideAsyncFunction,
+  /// TypeScript：不是模块的文件顶层的 `for await`（tsc `checkGrammarForInOrForOfStatement` 的
+  /// TS1431）；位置是 `await`。
+  ForAwaitAtScriptTopLevel,
   /// for-in 头部的 `using`、`await using` 声明（提案的 ForDeclaration 只在 for-of 中带
   /// `[+Using]`；tsc 的 TS1493、TS1494）；位置是声明的开头。
   UsingInForIn,
@@ -855,6 +867,18 @@ impl fmt::Display for ParseErrorKind {
       ),
       Self::AwaitUsingAtScriptTopLevel => f.write_str(
         "'await using' statements are only allowed at the top level of a file when that file is a module",
+      ),
+      Self::AwaitExpressionOutsideAsyncFunction => f.write_str(
+        "'await' expressions are only allowed within async functions and at the top levels of modules",
+      ),
+      Self::AwaitExpressionAtScriptTopLevel => f.write_str(
+        "'await' expressions are only allowed at the top level of a file when that file is a module",
+      ),
+      Self::ForAwaitOutsideAsyncFunction => f.write_str(
+        "'for await' loops are only allowed within async functions and at the top levels of modules",
+      ),
+      Self::ForAwaitAtScriptTopLevel => f.write_str(
+        "'for await' loops are only allowed at the top level of a file when that file is a module",
       ),
       Self::UsingInForIn => f.write_str(
         "the left side of a 'for...in' statement cannot be a 'using' or 'await using' declaration",

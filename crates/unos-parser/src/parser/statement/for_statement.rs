@@ -2,9 +2,7 @@ use super::declaration::missing_initializer;
 use crate::ast::source_offset;
 use crate::ast::{AssignmentOp, NodeData, NodeId, VariableKind};
 use crate::parser::identifier::Contextual;
-use crate::parser::{
-  Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
-};
+use crate::parser::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind};
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ES2026 §14.7.4 ForStatement 与 §14.7.5 ForInOfStatement。
@@ -17,10 +15,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - 整条语句是一个词法作用域：§14.7.4.1、§14.7.5.1 要求 `let`/`const` 的绑定名不重复、不与
   ///   体的 VarDeclaredNames 相交，由 `scope` 模块在体结束时检查；`var` 名照常上传到外层。
   /// - 体按 [`StatementPosition::Body`] 解析，IsLabelledFunction 与声明都被拒绝。
-  /// - `for await ( … of … )` 只在 `[+Await]` 中（ES2026 §14.7.5：async 函数体与 Module 顶层），
-  ///   只有 of 形式。TypeScript 非 await 上下文的顶层报尚未支持（tsc 是否接受取决于文件是否为
-  ///   模块）；其他位置的 `await` 处报缺少 `(`（tsc checker `checkGrammarForInOrForOfStatement`
-  ///   在函数内报 TS1103）。
+  /// - `for await ( … of … )` 只有 of 形式。JavaScript 只在 `[+Await]` 中（ES2026 §14.7.5：async
+  ///   函数体与 Module 顶层），其他位置的 `await` 处报缺少 `(`。TypeScript 与 tsc
+  ///   `parseForOrForInOrForOfStatement` 一样在任何上下文中解析，`[~Await]` 中的由
+  ///   [`Self::script_await`] 判定：函数中报 TS1103，顶层的在文件结束时按是否为模块判定（TS1431）。
   pub(super) fn for_statement(&mut self) -> Result<NodeId, Failed> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::For)?.start;
@@ -31,8 +29,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         } else if parser.state.context.contains(Context::AWAIT) {
           is_await = true;
           parser.advance()?;
-        } else if parser.is_ts() && !parser.state.context.contains(Context::FUNCTION) {
-          return Err(parser.unsupported(UnsupportedSyntax::ForAwait));
+        } else if parser.is_ts() {
+          parser.script_await(
+            ParseErrorKind::ForAwaitOutsideAsyncFunction,
+            ParseErrorKind::ForAwaitAtScriptTopLevel,
+          )?;
+          is_await = true;
+          parser.advance()?;
         }
       }
       parser.expect(TokenKind::LParen)?;
