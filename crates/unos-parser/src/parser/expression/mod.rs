@@ -580,6 +580,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::PlusPlus => self.prefix_update(UpdateOp::PrefixIncrement),
       TokenKind::MinusMinus => self.prefix_update(UpdateOp::PrefixDecrement),
       TokenKind::Await if self.state.context.contains(Context::AWAIT) => self.await_expression(),
+      TokenKind::Await => self.await_outside_await_context(),
       TokenKind::PrivateName => self.private_name_in(min_bp),
       _ => {
         let argument = self.left_hand_side()?;
@@ -651,6 +652,40 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Err(self.unsupported(UnsupportedSyntax::AwaitOrYieldInClassField));
     }
     let start = self.state.current_token.span.start;
+    self.record_await(start);
+    self.advance()?;
+    let argument = self.expression_bp(PREFIX_BINDING_POWER, ExpressionFlags::NONE)?;
+    Ok(self.finish(start, NodeData::AwaitExpression { argument }))
+  }
+
+  /// `[~Await]` 中的 `await`：TypeScript 按前瞻可能是 AwaitExpression（见
+  /// [`Self::at_ts_await_expression`]），否则与 JavaScript 一样是标识符。不内联，保持 [`Self::prefix`]
+  /// 的分支与改动前相同。
+  #[inline(never)]
+  fn await_outside_await_context(&mut self) -> Result<NodeId, Failed> {
+    if self.at_ts_await_expression()? {
+      return self.ts_await_expression();
+    }
+    let argument = self.left_hand_side()?;
+    self.postfix_update(argument)
+  }
+
+  /// TypeScript `[~Await]` 中的 AwaitExpression：函数中报 TS1308，顶层的由 [`Self::script_await`]
+  /// 记下、在文件结束时按是否为模块判定（TS1375）。字段初始值中的同 [`Self::await_expression`]，
+  /// 报尚未支持。
+  #[cold]
+  fn ts_await_expression(&mut self) -> Result<NodeId, Failed> {
+    if self.state.context.contains(Context::CLASS_FIELD) {
+      return Err(self.unsupported(UnsupportedSyntax::AwaitOrYieldInClassField));
+    }
+    self.script_await(
+      ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+      ParseErrorKind::AwaitExpressionAtScriptTopLevel,
+    )?;
+    // 不调用 `await_expression`：它只有 `prefix` 一个调用方，才能内联进二元运算链（多一个调用方
+    // 时不再内联，解析全部场景 Ir 多约 0.1%）。static 块在 `[+Await]` 中，不会到这里。
+    let start = self.state.current_token.span.start;
+    self.state.last_script_await_expression = start;
     self.record_await(start);
     self.advance()?;
     let argument = self.expression_bp(PREFIX_BINDING_POWER, ExpressionFlags::NONE)?;

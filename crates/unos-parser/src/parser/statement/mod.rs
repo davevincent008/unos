@@ -541,7 +541,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///   `abstract`、`global`，对应
   ///   `tsc/internal/parser/parser.go` 的 `isStartOfDeclaration`，它们之后的 token 须与关键字
   ///   位于同一行（`nextTokenIsIdentifierOrKeywordOnSameLine` 等）。TypeScript `[~Await]` 中的
-  ///   `await x` 同样报尚未支持（`await using x` 已由 [`Self::statement_list_item`] 按声明解析）。
+  ///   `await x` 按 AwaitExpression 解析（`Parser::at_ts_await_expression`），不会到这里。
   ///
   /// 只在出错时调用，不增加成功路径的开销。
   #[cold]
@@ -577,7 +577,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let declaration = self.is_ts()
       && matches!(
         word(expression),
-        Some("await" | "type" | "declare" | "namespace" | "module" | "abstract" | "global")
+        Some("type" | "declare" | "namespace" | "module" | "abstract" | "global")
       );
     if declaration {
       // 指向关键字本身，而不是它之后的 token。

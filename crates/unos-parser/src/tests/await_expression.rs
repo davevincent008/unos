@@ -344,3 +344,238 @@ fn for_await_of() {
     script(Language::JavaScript),
   );
 }
+
+/// 第一条语句是表达式语句时，其表达式的节点种类名（`AwaitExpression`、`CallExpression` 等）。
+fn first_expression(source: &str, options: ParseOptions) -> String {
+  let arena = Bump::new();
+  let ast = parse_with_options(source, &arena, options)
+    .unwrap_or_else(|error| panic!("{source:?} with {options:?}: {error}"));
+  let NodeData::Program { statements } = ast.data(ast.root()) else {
+    unreachable!();
+  };
+  match ast.data(ast.children(statements)[0]) {
+    NodeData::ExpressionStatement { expression } => {
+      let debug = format!("{:?}", ast.data(expression));
+      debug[..debug.find([' ', '{', '(']).unwrap_or(debug.len())].to_owned()
+    }
+    other => panic!("{source:?}: expected an expression statement, got {other:?}"),
+  }
+}
+
+/// TypeScript 的 `[~Await]` 中，`await` 之后是同一行的标识符、关键字、私有名称或数字、字符串字面量时
+/// 是 AwaitExpression：TypeScript main（`fa381208a351c8293d38ea796aed80374e92b87a`）
+/// `tsc/internal/parser/parser.go` 的 `isAwaitExpression`；`parseForOrForInOrForOfStatement` 在任何
+/// 上下文中接受 `for await`。函数（含普通箭头函数与方法）中由 `tsc/internal/checker/grammarchecks.go`
+/// 的 `checkGrammarAwaitOrAwaitUsing` 报 TS1308、`checkGrammarForInOrForOfStatement` 报 TS1103，与文件
+/// 是否为模块无关。JavaScript 中这些 `await` 是标识符或缺少 `(`，见 `await_expression_errors`、
+/// `for_await_of`。
+#[test]
+fn typescript_await_outside_async_functions() {
+  for (source, kind) in [
+    (
+      "function f() { await x; }",
+      ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    ),
+    (
+      "function f() { return await 1; }",
+      ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    ),
+    (
+      "function f() { g(await 'a'); }",
+      ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    ),
+    (
+      "async function f() { () => await this; }",
+      ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    ),
+    (
+      "class C { m() { await x; } }",
+      ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    ),
+    (
+      "class C { static { () => { await x; }; } }",
+      ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    ),
+    // 枚举也是 `getThisContainer` 的容器（`parseEnumDeclaration` 清除 await 上下文）。
+    (
+      "enum E { A = await x }",
+      ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    ),
+    (
+      "function f() { for await (x of xs) ; }",
+      ParseErrorKind::ForAwaitOutsideAsyncFunction,
+    ),
+    (
+      "async function f() { function g() { for await (const x of xs) ; } }",
+      ParseErrorKind::ForAwaitOutsideAsyncFunction,
+    ),
+  ] {
+    for options in [script(Language::TypeScript), module(Language::TypeScript)] {
+      assert_rejects(source, "await", kind, options);
+    }
+    // 文件是模块时同样拒绝。
+    let detected = format!("{source} export {{}};");
+    assert_rejects(&detected, "await", kind, script(Language::TypeScript));
+  }
+  // 箭头函数的参数在 cover 括号中按顶层解析，成为普通箭头的参数时改报 TS1308（Module 中是
+  // ES2026 §15.3.1 的 AwaitInParameters，见 `await_is_not_allowed_in_parameters`）。顶层更早的
+  // AwaitExpression 不影响判定；括号中有多处时报最后一处。
+  for source in [
+    "(a = await x) => a;",
+    "f((a, b = [await x]) => a);",
+    "(a = await x) => a; export {};",
+  ] {
+    assert_rejects(
+      source,
+      "await",
+      ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+      script(Language::TypeScript),
+    );
+  }
+  assert_rejects(
+    "await y; (a = await x, b = await z) => 0; export {};",
+    "await z",
+    ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    script(Language::TypeScript),
+  );
+}
+
+/// TypeScript Script 顶层（函数之外，含块、`for` 头部与 class 的计算属性名）的 AwaitExpression 与
+/// `for await`：文件不是模块时 `checkGrammarAwaitOrAwaitUsing` 报 TS1375、`checkGrammarForInOrForOfStatement`
+/// 报 TS1431，位置是 `await`。是否为模块要看完整个文件（`tsc/internal/ast/parseoptions.go` 的
+/// `isFileProbablyExternalModule`），所以在文件结束时判定，报最早的一处；与 `await using` 的 TS2853
+/// 一起比较（`tests/using_declarations.rs`）。
+#[test]
+fn typescript_await_at_script_top_level() {
+  let script = script(Language::TypeScript);
+  for (source, needle, kind) in [
+    (
+      "await x;",
+      "await",
+      ParseErrorKind::AwaitExpressionAtScriptTopLevel,
+    ),
+    (
+      "var y = await 1n;",
+      "await",
+      ParseErrorKind::AwaitExpressionAtScriptTopLevel,
+    ),
+    (
+      "if (a) { f(await null); }",
+      "await",
+      ParseErrorKind::AwaitExpressionAtScriptTopLevel,
+    ),
+    (
+      "class C { [await x]() {} }",
+      "await",
+      ParseErrorKind::AwaitExpressionAtScriptTopLevel,
+    ),
+    (
+      "for await (x of xs) ;",
+      "await",
+      ParseErrorKind::ForAwaitAtScriptTopLevel,
+    ),
+    (
+      "{ for await (const x of xs) await x; }",
+      "await",
+      ParseErrorKind::ForAwaitAtScriptTopLevel,
+    ),
+    (
+      "await x; for await (y of ys) ;",
+      "await x",
+      ParseErrorKind::AwaitExpressionAtScriptTopLevel,
+    ),
+    (
+      "for (await using x of xs) ; await y;",
+      "await using",
+      ParseErrorKind::AwaitUsingAtScriptTopLevel,
+    ),
+    // `import a = N.b` 不引用外部模块，不使文件成为模块。
+    (
+      "import a = N.b; await x;",
+      "await",
+      ParseErrorKind::AwaitExpressionAtScriptTopLevel,
+    ),
+  ] {
+    assert_rejects(source, needle, kind, script);
+  }
+  // 先报其他语法错误（tsc 只在没有解析诊断时报这些诊断）。
+  assert_rejects(
+    "await x; let let = 1;",
+    "let =",
+    ParseErrorKind::ReservedWordAsIdentifier,
+    script,
+  );
+}
+
+/// 文件是模块时接受顶层的 AwaitExpression 与 `for await`：tsc 再按 `module`、`target` 选项报
+/// TS1378、TS1432，取决于选项。复现 `topLevelAwait.1.ts` 一类用法。
+#[test]
+fn typescript_await_in_detected_modules() {
+  let script = script(Language::TypeScript);
+  for source in [
+    "export {}; await x;",
+    "await x; export {};",
+    "import 'm'; for await (const x of xs) await x;",
+    "for await (x of xs) ; export default 1;",
+    "await x; f(() => import.meta);",
+    "export const y = await 1, z = await 'z';",
+  ] {
+    assert_accepts(source, script);
+  }
+  assert_eq!(
+    first_expression("await x; export {};", script),
+    "AwaitExpression"
+  );
+}
+
+/// 后面不是同一行的标识符、关键字或字面量时，TypeScript `[~Await]` 中的 `await` 仍是标识符
+/// （`isAwaitExpression`），不是模块的文件照常接受。
+#[test]
+fn typescript_await_names_in_scripts() {
+  let script = script(Language::TypeScript);
+  for source in [
+    "await;",
+    "await(x);",
+    "await [x];",
+    "await\nx;",
+    "await ``;",
+    "var await = 1; await += 2;",
+    "f(await, await + 1);",
+    "function f() { await(x); }",
+  ] {
+    assert_accepts(source, script);
+  }
+  assert_eq!(first_expression("await(x);", script), "CallExpression");
+  assert_eq!(
+    first_expression("await [x];", script),
+    "ComputedMemberExpression"
+  );
+}
+
+/// 文件是模块时，tsc 在 await 上下文中重新解析含作名称的 `await` 的顶层语句（parser.go
+/// `reparseTopLevelAwait`）：`await (x)` 成为 AwaitExpression，`var await` 成为错误。一遍解析做不到，
+/// 报尚未支持，位置是该 `await`；函数中的名称、属性名与方法名不受影响。
+#[test]
+fn typescript_await_names_in_detected_modules() {
+  let script = script(Language::TypeScript);
+  for (source, needle) in [
+    ("export {}; await(x);", "await"),
+    ("var await; export {};", "await"),
+    ("export {}; ({ await });", "await"),
+    ("await x; await [y]; export {};", "await ["),
+  ] {
+    assert_rejects(
+      source,
+      needle,
+      ParseErrorKind::Unsupported(crate::UnsupportedSyntax::TopLevelAwaitReparse),
+      script,
+    );
+  }
+  for source in [
+    "export {}; function f() { var await; return await; }",
+    "export {}; class C { await() {} }",
+    "export {}; a.await; ({ await: 1 });",
+  ] {
+    assert_accepts(source, script);
+  }
+}

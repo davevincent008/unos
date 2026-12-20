@@ -441,12 +441,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 早期错误，位置是 `=`；它在 AST 中先是以 `key` 为左侧的赋值表达式，改写为模式时成为
   /// AssignmentPattern。
   fn shorthand_property(&mut self, start: u32, key: NodeId) -> Result<NodeId, Failed> {
-    validate_name(
-      self.ast.identifier_name(key),
-      NameRole::Reference,
-      self.state.context,
-    )
-    .map_err(|kind| self.error_at(key, kind))?;
+    let name = self.ast.identifier_name(key);
+    let is_await = name == "await";
+    validate_name(name, NameRole::Reference, self.state.context)
+      .map_err(|kind| self.error_at(key, kind))?;
+    if is_await {
+      self.record_await_name(start);
+    }
     let value = if self.state.current_token.kind == TokenKind::Equal {
       let equal = self.state.current_token.span.start;
       self.advance()?;

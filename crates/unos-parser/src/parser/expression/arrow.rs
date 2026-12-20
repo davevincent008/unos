@@ -742,6 +742,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         head.flags.is_async() || context.contains(Context::AWAIT),
         context.contains(Context::YIELD),
       )?;
+      self.check_script_await_in_arrow_parameters(head.start)?;
     }
     Ok(())
   }

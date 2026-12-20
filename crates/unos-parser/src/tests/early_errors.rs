@@ -433,7 +433,9 @@ mod module_code {
   #[test]
   fn top_level_await_only_in_modules() {
     // ES2026 §16.2.1 and §15.8: Module code allows `await` expressions at the top level.
-    // The same input is a syntax error in a Script, where `await` is an identifier.
+    // The same input is a syntax error in a Script, where `await` is an identifier. TypeScript
+    // parses it as an AwaitExpression and rejects it because the file is not a module (tsc TS1375,
+    // see `tests/await_expression.rs`).
     for language in [Language::JavaScript, Language::TypeScript] {
       let arena = Bump::new();
       parse_with_options(
@@ -443,15 +445,19 @@ mod module_code {
       )
       .unwrap_or_else(|error| panic!("{language:?}: {error}"));
       let error = parse_error("var x = await y;", options(language, SourceType::Script));
-      assert_eq!(
-        (error.offset as usize, error.kind),
-        (
+      let expected = match language {
+        Language::JavaScript => (
           14,
           ParseErrorKind::UnexpectedToken {
             expected: TokenKind::Semi,
-            found: TokenKind::Ident
-          }
+            found: TokenKind::Ident,
+          },
         ),
+        Language::TypeScript => (8, ParseErrorKind::AwaitExpressionAtScriptTopLevel),
+      };
+      assert_eq!(
+        (error.offset as usize, error.kind),
+        expected,
         "{language:?}"
       );
     }

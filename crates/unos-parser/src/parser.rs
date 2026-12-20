@@ -17,6 +17,7 @@ mod pattern;
 mod private_names;
 mod regexp;
 pub(crate) mod scope;
+mod script_await;
 mod statement;
 mod string_literal;
 mod token_kind;
@@ -309,7 +310,8 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
 struct Context(u32);
 
 impl Context {
-  /// 位于函数的参数或函数体内。
+  /// 位于函数的参数或函数体内。TypeScript 枚举的成员也置位：tsc 把枚举看作非顶层的容器，见
+  /// [`Parser::script_await`]；成员只有表达式，不受 `return` 等其他用途影响。
   const FUNCTION: Self = Self(1);
   /// 位于循环体内、且中间没有函数边界：不带标签的 `break`、`continue` 只在此时合法。
   const ITERATION: Self = Self(1 << 1);
@@ -464,10 +466,19 @@ struct State {
   await_offset: u32,
   /// 与 `await_offset` 相同，记录最早一处 YieldExpression；没有时为 `u32::MAX`。
   yield_offset: u32,
-  /// TypeScript：最早一处 `[~Await]` 顶层（函数之外）的 `await using` 中 `await` 的位置；没有时为
-  /// `u32::MAX`。文件是否为模块要看完整个文件才知道，由 [`Parser::program`] 在结尾判定，见
-  /// [`Parser::check_top_level_await_using`]。
-  await_using_offset: u32,
+  /// TypeScript：最早一处 `[~Await]` 顶层（函数之外）的 AwaitExpression、`for await` 或
+  /// `await using`，即文件不是模块时要报的诊断（TS1375、TS1431、TS2853），位置是 `await`。文件
+  /// 是否为模块要看完整个文件才知道，由 [`Parser::program`] 在结尾判定，见
+  /// [`Parser::check_script_top_level_await`]。
+  top_level_await: Option<ParseError>,
+  /// TypeScript：最早一处 `[~Await]` 中、函数之外作名称的 `await` 的位置；没有时为 `u32::MAX`。
+  /// 文件是模块时 tsc 会在 await 上下文中重新解析这些语句，见
+  /// [`Parser::check_script_top_level_await`]。
+  await_name_offset: u32,
+  /// TypeScript：最近一处 `[~Await]` 顶层的 AwaitExpression 中 `await` 的位置；没有时为
+  /// `u32::MAX`。cover 括号成为普通箭头的参数时，若它在括号之内，这处 `await` 就在箭头函数中，
+  /// 见 [`Parser::check_script_await_in_arrow_parameters`]。
+  last_script_await_expression: u32,
   /// TypeScript：最早一处位置不当的 `unique symbol` 类型的起点，没有时为 `u32::MAX`。允许它的声明
   /// 在类型解析完后清除，其余由 [`Parser::program`] 在结尾报告，见 `Parser::allow_unique_symbol`。
   unique_symbol_offset: u32,
@@ -503,7 +514,9 @@ impl State {
       cover_error: CoverError::NONE,
       await_offset: u32::MAX,
       yield_offset: u32::MAX,
-      await_using_offset: u32::MAX,
+      top_level_await: None,
+      await_name_offset: u32::MAX,
+      last_script_await_expression: u32::MAX,
       unique_symbol_offset: u32::MAX,
       heritage_start: u32::MAX,
       pending_extends: None,
@@ -671,8 +684,8 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     let scope = self.enter_scope();
     self.statement_list(BodyKind::Program)?;
     self.exit_module_scope(scope, top)?;
-    if self.state.await_using_offset != u32::MAX {
-      self.check_top_level_await_using(top)?;
+    if self.state.top_level_await.is_some() || self.state.await_name_offset != u32::MAX {
+      self.check_script_top_level_await(top)?;
     }
     if self.state.unique_symbol_offset != u32::MAX {
       return Err(self.fail(ParseError {
@@ -750,9 +763,14 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
         kind,
       })
     })?;
-    // 作名称的 `await`（含转义写法）若最终位于 async 箭头的参数中就是早期错误。
-    if role != NameRole::TypeReference && name == "await" {
-      self.record_await(token.span.start);
+    if name == "await" {
+      // 作名称的 `await`（含转义写法）若最终位于 async 箭头的参数中就是早期错误。
+      if role != NameRole::TypeReference {
+        self.record_await(token.span.start);
+      }
+      if role != NameRole::IdentifierName {
+        self.record_await_name(token.span.start);
+      }
     }
     Ok(text)
   }

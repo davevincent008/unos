@@ -90,16 +90,3 @@ fn typescript_assertions_in_case_tests() {
     );
   }
 }
-
-#[test]
-fn for_statement_forms_waiting_for_other_features() {
-  let arena = Bump::new();
-  // TypeScript Script 顶层的 `for await`：tsc 的 TS1431/TS1432 取决于文件是否为模块与
-  // `module`/`target` 选项，尚未区分。
-  let error =
-    parse_with_options("for await (x of xs) ;", &arena, ParseOptions::default()).unwrap_err();
-  assert_eq!(
-    (error.offset as usize, error.kind),
-    (4, ParseErrorKind::Unsupported(UnsupportedSyntax::ForAwait)),
-  );
-}

@@ -17,9 +17,10 @@ pub enum UnsupportedSyntax {
   TopLevelStatement,
   /// 函数体内尚未支持的语句或声明，包括嵌套的函数声明。
   Statement,
-  /// TypeScript Script 顶层的 `for await`：tsc 是否接受取决于文件是否为模块（TS1431、TS1432），
-  /// 尚未区分。async 函数体与 Module 顶层的 `for await` 已经支持。
-  ForAwait,
+  /// TypeScript Script 中函数之外作名称的 `await`，而文件按 tsc 的模块检测是模块：tsc 会在 await
+  /// 上下文中重新解析所在的顶层语句（`reparseTopLevelAwait`），一遍解析做不到。按
+  /// [`crate::SourceType::Module`] 解析同一文件即可。
+  TopLevelAwaitReparse,
 
   /// 尚未实现的运算符。
   Operator(TokenKind),
@@ -220,7 +221,9 @@ impl fmt::Display for UnsupportedSyntax {
     match self {
       Self::TopLevelStatement => f.write_str("this top-level statement is not supported yet"),
       Self::Statement => f.write_str("this statement is not supported inside functions yet"),
-      Self::ForAwait => f.write_str("'for await' loops are not supported yet"),
+      Self::TopLevelAwaitReparse => f.write_str(
+        "'await' as a top-level name in a file detected as a module is not supported yet; parse it as a module",
+      ),
       Self::Operator(operator) => write!(f, "operator {operator} is not supported yet"),
       Self::ExpressionStart(found) => {
         write!(f, "expressions starting with {found} are not supported yet")
@@ -475,7 +478,7 @@ mod tests {
       ParseErrorKind::SourceTooLarge,
       ParseErrorKind::NestingTooDeep { limit: 1 },
       ParseErrorKind::Unsupported(UnsupportedSyntax::Statement),
-      ParseErrorKind::Unsupported(UnsupportedSyntax::ForAwait),
+      ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelAwaitReparse),
     ] {
       assert!(!kind.is_syntax_error(), "{kind:?}");
     }

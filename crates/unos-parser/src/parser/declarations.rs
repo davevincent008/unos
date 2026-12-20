@@ -191,7 +191,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - 成员是逗号分隔的列表，允许尾逗号（`parseDelimitedList(PCEnumMembers, …)`）；成员之后不是
   ///   `,` 或 `}` 时报 TS1357。
   /// - 成员在 `[~Yield, ~Await]` 中解析，初始值是 `[+In]` 的 AssignmentExpression（`parseEnumMember`
-  ///   与 `parseInitializer`）。
+  ///   与 `parseInitializer`）。枚举是 `getThisContainer` 的容器，成员中的 AwaitExpression 不在
+  ///   顶层，checker `checkGrammarAwaitOrAwaitUsing` 报 TS1308，与文件是否为模块无关；成员置
+  ///   [`Context::FUNCTION`] 位，由 [`Self::script_await`] 当作函数中处理。
   pub(super) fn enum_declaration(
     &mut self,
     start: u32,
@@ -201,11 +203,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.advance()?;
     let name = self.identifier(NameRole::TypeBinding)?;
     self.expect(TokenKind::LBrace)?;
-    let context = self.state.context.without(
-      Context::AWAIT
-        .with(Context::YIELD)
-        .with(Context::DISALLOW_IN),
-    );
+    let context = self
+      .state
+      .context
+      .without(
+        Context::AWAIT
+          .with(Context::YIELD)
+          .with(Context::DISALLOW_IN),
+      )
+      .with(Context::FUNCTION);
     let members = self.with_context(context, |parser| {
       let top = parser.scratch.list.len();
       while parser.state.current_token.kind != TokenKind::RBrace {
