@@ -1624,16 +1624,11 @@ fn typescript_export_forms() {
     );
   }
   // 尚未支持的导出形式（parser.go `parseDeclarationWorker`）；JavaScript 中都是语法错误。
-  for source in [
-    "export abstract class C {}",
-    "export default interface I {}",
-    "export default abstract class C {}",
-  ] {
-    for options in ts_contexts() {
-      assert_unsupported(source, options);
-    }
-    assert_js_syntax_error(source);
+  let source = "export default interface I {}";
+  for options in ts_contexts() {
+    assert_unsupported(source, options);
   }
+  assert_js_syntax_error(source);
   // 这些词在 JavaScript 中只是标识符时的写法。
   for source in ["var type; export { type };", "var as; export { as as as };"] {
     assert_accepts(source, module(Language::JavaScript));

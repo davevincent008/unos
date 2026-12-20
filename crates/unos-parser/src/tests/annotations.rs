@@ -6,10 +6,7 @@
 use super::types::describe;
 use crate::ast::{Ast, NodeData, NodeId};
 use crate::semantic::{self, AnalyzeOptions};
-use crate::{
-  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax,
-  parse_with_options, syntax,
-};
+use crate::{Language, ParseErrorKind, ParseOptions, SourceType, parse_with_options, syntax};
 use bumpalo::Bump;
 
 fn options(language: Language) -> ParseOptions {
@@ -316,11 +313,7 @@ fn class_fields() {
   let source = "class C { constructor: T }";
   let error = parse_with_options(source, &arena, options(Language::TypeScript)).unwrap_err();
   assert!(error.kind.is_syntax_error(), "{error}");
-  assert_error(
-    "class C { m?() {} }",
-    "?",
-    ParseErrorKind::Unsupported(UnsupportedSyntax::ClassMember(TokenKind::Question)),
-  );
+  assert_annotations("class C { m?(): T {} }", "=>(ref T)");
 }
 
 #[test]
@@ -389,25 +382,6 @@ fn exported_annotated_bindings_are_collected() {
     "let a: T; export { a };",
   ] {
     parse_with_options(source, &arena, module).unwrap_or_else(|e| panic!("{source:?}: {e}"));
-  }
-}
-
-#[test]
-fn type_predicates_are_pending() {
-  for (source, needle) in [
-    ("function f(x): x is T {}", "is"),
-    ("function f(x): asserts x {}", "asserts"),
-  ] {
-    let arena = Bump::new();
-    let error = parse_with_options(source, &arena, options(Language::TypeScript)).unwrap_err();
-    assert_eq!(
-      (error.offset as usize, error.kind),
-      (
-        source.find(needle).unwrap(),
-        ParseErrorKind::Unsupported(UnsupportedSyntax::Type)
-      ),
-      "{source:?}"
-    );
   }
 }
 
@@ -766,6 +740,14 @@ fn nested_return_type_speculation_is_bounded() {
     "a ? (b): T => c ? (d) : e : f;",
     "(? a (b=>(ref T) (? c (d) e)) f)",
   );
+  assert_arrow(
+    "a ? (b): ((c) => D) => b : c;",
+    "(? a (b=>(paren (fn (c): (ref D))) b) c)",
+  );
+  assert_arrow(
+    "a ? (b): keyof D => b : c;",
+    "(? a (b=>(keyof (ref D)) b) c)",
+  );
   // 对象类型的返回类型（parser.go `parseTypeLiteral`）。
   assert_arrow(
     "a ? (b): { c: D } => b : c;",
@@ -779,9 +761,6 @@ fn nested_return_type_speculation_is_bounded() {
     "a ? (b): T => c ? (d): U => e : f : g;",
     "a ? (b): T => c ? (d): U[] => e : f : g;",
     "a ? (b): T => { return c ? (d): U | V => e : f; } : g;",
-    // 返回类型尚未支持
-    "a ? (b): ((c) => D) => b : c;",
-    "a ? (b): keyof D => b : c;",
     // 函数体含尚未支持的语法
     "a ? (b): T[] => b as T : c;",
   ] {

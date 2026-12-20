@@ -6,7 +6,7 @@
 //! `parseTaggedTemplateRest` 与 `parsePrimaryExpression` 中的 `reScanSlashToken`。
 
 use crate::ast::source_offset;
-use crate::ast::{CookedText, NodeData, NodeId, RegExpFlags, Span, StringRef, TextRef};
+use crate::ast::{CookedText, NodeData, NodeId, NodeRange, RegExpFlags, Span, StringRef, TextRef};
 use crate::parser::lexer::Rescan;
 use crate::parser::string_literal::{
   TemplateDecodeError, Wtf8Sink, decode_template_into, normalize_line_endings_into,
@@ -38,8 +38,35 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.substitution_template(start, tagged)
   }
 
-  /// ES2026 §13.2.8 SubstitutionTemplate。元素与替换交替压入 `scratch.list`，最后拆成两个列表。
+  /// ES2026 §13.2.8 SubstitutionTemplate。
   fn substitution_template(&mut self, start: u32, tagged: bool) -> Result<NodeId, Failed> {
+    let (quasis, expressions) =
+      self.template_parts(tagged, |parser| parser.with_in_allowed(Self::expression))?;
+    Ok(self.finish(
+      start,
+      NodeData::TemplateLiteral {
+        quasis,
+        expressions,
+      },
+    ))
+  }
+
+  /// TypeScript 的模板字面量类型，当前 token 是 TemplateHead（parser.go `parseTemplateType`）。
+  #[inline(never)]
+  pub(in crate::parser) fn template_literal_type(&mut self) -> Result<NodeId, Failed> {
+    let start = self.state.current_token.span.start;
+    let (quasis, types) = self.template_parts(false, Self::ts_type)?;
+    Ok(self.finish(start, NodeData::TemplateLiteralType { quasis, types }))
+  }
+
+  /// 从 TemplateHead 到 TemplateTail，替换由 `substitution` 解析，返回元素与替换两个列表。两者先
+  /// 交替压入 `scratch.list`，最后拆开。
+  #[inline]
+  fn template_parts(
+    &mut self,
+    tagged: bool,
+    substitution: impl Fn(&mut Self) -> Result<NodeId, Failed>,
+  ) -> Result<(NodeRange, NodeRange), Failed> {
     let top = self.scratch.list.len();
     loop {
       let element = self.template_element(tagged)?;
@@ -48,7 +75,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         break;
       }
       self.advance()?;
-      let expression = self.with_in_allowed(Self::expression)?;
+      let expression = substitution(self)?;
       self.scratch.list.push(expression);
       // tsc 的 `parseLiteralOfTemplateSpan`：替换之后必须是 `}`，否则报 TS1005 `'}' expected`。
       if self.state.current_token.kind != TokenKind::RBrace {
@@ -74,13 +101,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       .add_children(&self.scratch.list[top..top + quasi_count]);
     let expressions = self.ast.add_children(&self.scratch.list[end..]);
     self.scratch.list.truncate(top);
-    Ok(self.finish(
-      start,
-      NodeData::TemplateLiteral {
-        quasis,
-        expressions,
-      },
-    ))
+    Ok((quasis, expressions))
   }
 
   /// 当前模板 token 的 TemplateElement，不前进。span 去掉开头的 `` ` `` 或 `}`，以及结尾的

@@ -10,10 +10,10 @@ use std::fmt;
 
 use crate::DEFAULT_TREE_DEPTH;
 use crate::ast::{
-  AssignmentOp, Ast, BinaryOp, BindingFlags, ClassElementFlags, Cooked, CookedText, FunctionFlags,
-  ImportPhase, KeywordTypeKind, MethodKind, ModuleKeyword, NodeData, NodeId, NodeRange,
-  PropertyKind, RegExpFlags, Span, StringRef, StringValue, TextRef, TypeMemberFlags,
-  TypeParameterFlags, UnaryOp, UpdateOp, VariableKind,
+  AssignmentOp, Ast, BinaryOp, BindingFlags, ClassElementFlags, ClassFlags, Cooked, CookedText,
+  FunctionFlags, ImportPhase, KeywordTypeKind, MappedTypeModifier, MethodKind, ModuleKeyword,
+  NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, Span, StringRef, StringValue, TextRef,
+  TypeMemberFlags, TypeOperatorKind, TypeParameterFlags, UnaryOp, UpdateOp, VariableKind,
 };
 
 impl<'src, 'arena> Ast<'src, 'arena> {
@@ -188,6 +188,7 @@ scalar_tree_fields!(
   f64,
   FunctionFlags,
   ClassElementFlags,
+  ClassFlags,
   BindingFlags,
   TypeParameterFlags,
   TypeMemberFlags,
@@ -203,6 +204,8 @@ scalar_tree_fields!(
   PropertyKind,
   MethodKind,
   ModuleKeyword,
+  TypeOperatorKind,
+  MappedTypeModifier,
 );
 
 /// 由 [`crate::nodes`] 的清单生成 `fmt_node`：先打印 `span`，再按声明顺序打印字段。
@@ -255,7 +258,7 @@ macro_rules! define_tree_fmt {
 
 crate::nodes::for_each_node!(define_tree_fmt);
 
-/// 函数节点的 TypeScript 签名部分（[`Ast::function_signature`]）不是清单中的字段，存在时接在
+/// 函数节点与 class 的 TypeScript 签名部分（[`Ast::function_signature`]、[`Ast::class_signature`]）不是清单中的字段，存在时接在
 /// 生成的字段之后打印；不存在时什么也不打印，JavaScript 的调试树因此不变。
 fn signature_fields(
   out: &mut fmt::DebugStruct<'_, '_>,
@@ -263,6 +266,18 @@ fn signature_fields(
   data: NodeData,
   remaining_depth: u32,
 ) {
+  if let NodeData::ClassDeclaration { body, flags, .. }
+  | NodeData::ClassExpression { body, flags, .. } = data
+  {
+    let signature = ast.class_signature_before(body, flags);
+    if let Some(id) = signature.type_parameters {
+      out.field("type_parameters", &id.view(ast, remaining_depth));
+    }
+    if let Some(id) = signature.implements {
+      out.field("implements", &id.view(ast, remaining_depth));
+    }
+    return;
+  }
   let (NodeData::FunctionDeclaration {
     parameters, flags, ..
   }
@@ -276,7 +291,11 @@ fn signature_fields(
     parameters, flags, ..
   }
   | NodeData::CallSignature { parameters, flags }
-  | NodeData::ConstructSignature { parameters, flags }) = data
+  | NodeData::ConstructSignature { parameters, flags }
+  | NodeData::FunctionType { parameters, flags }
+  | NodeData::ConstructorType {
+    parameters, flags, ..
+  }) = data
   else {
     return;
   };

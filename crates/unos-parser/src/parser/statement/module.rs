@@ -6,9 +6,10 @@
 //! 内联 `type` 修饰符与 `import x = …`。phase import（提案 source-phase-imports、import-defer）两种
 //! 语言共用。
 
-use crate::ast::{ImportPhase, NodeData, NodeId, StringRef};
+use crate::ast::{ImportPhase, NodeData, NodeId, NodeRange, StringRef};
 use crate::parser::identifier::Contextual;
 use crate::parser::names::first_duplicate_name;
+use crate::parser::types::EntityName;
 use crate::parser::{
   Context, ContextualKeyword, Failed, Language, NameRole, ParseError, ParseErrorKind, Parser,
   Proposals, SourceType, TokenKind, UnsupportedSyntax, is_name_token,
@@ -205,7 +206,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         self.external_module_reference()?
       } else {
         let first = self.identifier(NameRole::Reference)?;
-        let reference = self.entity_name_rest(first, false)?;
+        let reference = self.entity_name_rest(first, EntityName::Module)?;
         if type_only {
           return Err(self.fail(ParseError {
             offset: start,
@@ -435,6 +436,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Ok(None);
     }
     self.advance()?;
+    let attributes = self.import_attributes()?;
+    Ok(Some(self.finish(
+      token.span.start,
+      NodeData::WithClause { attributes },
+    )))
+  }
+
+  /// `{ WithEntries? ,? }`，返回 ImportAttribute 列表。import 类型的属性也用它（tsc parser.go
+  /// `parseImportAttributes`）。
+  pub(in crate::parser) fn import_attributes(&mut self) -> Result<NodeRange, Failed> {
     self.expect(TokenKind::LBrace)?;
     let top = self.scratch.list.len();
     while self.state.current_token.kind != TokenKind::RBrace {
@@ -453,11 +464,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if !self.is_ts() {
       self.check_duplicate_attribute_keys(top)?;
     }
-    let attributes = self.flush_list(top);
-    Ok(Some(self.finish(
-      token.span.start,
-      NodeData::WithClause { attributes },
-    )))
+    Ok(self.flush_list(top))
   }
 
   /// `scratch.list[top..]` 中的 ImportAttribute 有重复的键时报错，位置是后出现的键。

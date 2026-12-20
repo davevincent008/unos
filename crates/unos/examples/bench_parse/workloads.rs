@@ -222,6 +222,17 @@ pub fn build_workloads() -> Vec<Workload> {
       )
     })
     .collect();
+  // TypeScript 的 class 扩展：类型参数与 heritage、成员修饰符、参数属性、重载与索引签名。
+  let typescript_classes: String = (0..5_000)
+    .map(|i| {
+      format!(
+        "export abstract class S{i}<T, U = T> extends B<T> implements I<T>, N.J {{ private readonly a: T; static b?: U; \
+         protected static override c = 1; [k: string]: T; constructor(private readonly d: T, public e?: U) {{ super(d); }} \
+         public m(a: T): void; public m(a: U): void; public m(a) {{ this.a = a; }} abstract n?(): T; protected get o(): U {{ return this.e; }} }}\n\
+         declare class D{i} {{ private x; m(): void; }}\n"
+      )
+    })
+    .collect();
   // 函数体、块与 `case` 子句中的函数声明：var 名、词法名与 Annex B.3.2.4 的非严格重名。
   let nested_functions: String = (0..10_000)
     .map(|i| {
@@ -324,6 +335,19 @@ pub fn build_workloads() -> Vec<Workload> {
         "interface I<T> extends A.B<T>, C { readonly a?: string; 'b': { c: T[]; d?(): void };",
         " m<U>(x: U, y?: T): U; (a: T): void; new (): I<T>; [k: string]: unknown;",
         " get e(): number; set e(v: number) }\n",
+      )
+      .repeat(4_000),
+      options: typescript,
+    },
+    Workload {
+      // 复合类型：函数与构造类型、条件类型与 `infer`、类型运算符、索引访问、映射类型、`typeof`、
+      // `import()`、模板字面量类型与类型谓词。
+      name: "composite-types-ts",
+      source: concat!(
+        "type F<T> = (a: T, b?: () => void) => a is T; type N = abstract new <U>(x: U) => U;",
+        " type C<T> = T extends (infer U extends string)[] ? U : T extends A<infer V> ? V : never;",
+        " type M<T> = { readonly [K in keyof T as `get${K & string}`]?: T[K] };",
+        " type Q = typeof a.b | import('m').D<(readonly string[])>;\n",
       )
       .repeat(4_000),
       options: typescript,
@@ -543,6 +567,11 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "decorators-ts",
       source: decorators,
+      options: typescript,
+    },
+    Workload {
+      name: "class-members-ts",
+      source: typescript_classes,
       options: typescript,
     },
     Workload {

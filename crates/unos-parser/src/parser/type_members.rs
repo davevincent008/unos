@@ -95,13 +95,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let start = token.span.start;
     match token.kind {
       TokenKind::LParen | TokenKind::Less => {
-        let (parameters, flags) = self.signature()?;
+        let (parameters, flags) = self.signature(TokenKind::Colon)?;
         self.type_member_separator()?;
         return Ok(self.finish(start, NodeData::CallSignature { parameters, flags }));
       }
       TokenKind::New if matches!(self.peek_token()?.kind, TokenKind::LParen | TokenKind::Less) => {
         self.advance()?;
-        let (parameters, flags) = self.signature()?;
+        let (parameters, flags) = self.signature(TokenKind::Colon)?;
         self.type_member_separator()?;
         return Ok(self.finish(start, NodeData::ConstructSignature { parameters, flags }));
       }
@@ -134,7 +134,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if let Some(offset) = modifiers.invalid {
         return Err(self.modifier_error(offset));
       }
-      return self.index_signature(start, modifiers);
+      let mut flags = TypeMemberFlags::NONE;
+      if modifiers.readonly {
+        flags = flags.with(TypeMemberFlags::READONLY);
+      }
+      return self.index_signature(start, flags);
     }
     self.property_or_method_signature(start, key_context, first, modifiers)
   }
@@ -254,7 +258,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ) -> Result<NodeId, Failed> {
     let (key, computed) = self.type_member_key(key_context)?;
     let signature_start = self.state.current_token.span.start;
-    let (parameters, flags) = self.signature()?;
+    let (parameters, flags) = self.signature(TokenKind::Colon)?;
     if self.state.current_token.kind == TokenKind::LBrace {
       return Err(self.error(ParseErrorKind::ImplementationInAmbientContext));
     }
@@ -316,7 +320,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.state.current_token.kind,
       TokenKind::LParen | TokenKind::Less
     ) {
-      let (parameters, signature) = self.signature()?;
+      let (parameters, signature) = self.signature(TokenKind::Colon)?;
       if let Some(offset) = modifiers.first {
         return Err(self.modifier_error(offset));
       }
@@ -339,6 +343,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       flags = flags.with(TypeMemberFlags::READONLY);
     }
     let ty = self.type_annotation()?;
+    if self.state.unique_symbol_offset != u32::MAX && modifiers.readonly {
+      self.allow_unique_symbol(ty);
+    }
     if let Some(offset) = modifiers.invalid {
       return Err(self.modifier_error(offset));
     }
@@ -387,7 +394,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 当前的 `[` 是否开始索引签名（parser.go `isIndexSignature` 与
   /// `nextIsUnambiguouslyIndexSignature`）：`[id:`，以及为错误恢复识别的 `[...`、`[]`、`[id,`、
   /// `[id?` 后接 `:`、`,`、`]`，`[修饰符 id`。
-  fn at_index_signature(&self) -> Result<bool, Failed> {
+  pub(super) fn at_index_signature(&self) -> Result<bool, Failed> {
     let mut lexer = self.lexer.clone();
     let mut next = || lexer.next().map_err(|error| self.fail(error));
     let token = next()?;
@@ -414,7 +421,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 括号中按参数列表解析，再由 grammarchecks.go `checkGrammarIndexSignatureParameters` 依次检查：
   /// 参数个数（TS1096）、尾逗号（TS1025）、剩余参数（TS1017）、修饰符（TS1018）、`?`（TS1019）、
   /// 初始值（TS1020）、类型注解（TS1022）与类型（TS1337、TS1268）。
-  fn index_signature(&mut self, start: u32, modifiers: Modifiers) -> Result<NodeId, Failed> {
+  ///
+  /// `modifiers` 是已检查的修饰符：`readonly`，class 中还有 `static`。
+  pub(super) fn index_signature(
+    &mut self,
+    start: u32,
+    modifiers: TypeMemberFlags,
+  ) -> Result<NodeId, Failed> {
     self.expect(TokenKind::LBracket)?;
     let top = self.scratch.list.len();
     let mut trailing_comma = None;
@@ -477,16 +490,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     let value = self.type_annotation()?;
     self.type_member_separator()?;
-    let mut flags = TypeMemberFlags::NONE;
-    if modifiers.readonly {
-      flags = flags.with(TypeMemberFlags::READONLY);
-    }
     Ok(self.finish(
       start,
       NodeData::IndexSignature {
         parameter,
         ty: value,
-        modifiers: flags,
+        modifiers,
       },
     ))
   }
@@ -551,8 +560,21 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           .iter()
           .all(|&member| self.collect_key_types(member, union));
       }
-      // `this` 是隐含的类型参数（泛型，TS1337）；数组、元组与对象类型不是合法的键。
+      // 模板字面量类型是合法的键（`isPatternLiteralType`），只要替换都是这几种关键字类型；其他替换
+      // 可能使它成为字面量类型或泛型。
+      NodeData::TemplateLiteralType { types, .. }
+        if self.ast.children(types).iter().all(|&ty| {
+          matches!(
+            self.ast.data(ty),
+            NodeData::KeywordType {
+              kind: KeywordTypeKind::String | KeywordTypeKind::Number | KeywordTypeKind::BigInt
+            }
+          )
+        }) => {}
+      // `this` 是隐含的类型参数（泛型，TS1337）；数组、元组、对象、函数与构造类型不是合法的键。
       NodeData::ThisType
+      | NodeData::FunctionType { .. }
+      | NodeData::ConstructorType { .. }
       | NodeData::ArrayType { .. }
       | NodeData::TupleType { .. }
       | NodeData::TypeLiteral { .. } => return false,
@@ -576,7 +598,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 }
 
 /// parser.go `canFollowModifier`：`[`、`{`、`*`、`...` 或字面量属性名。
-fn can_follow_modifier(token: Token) -> bool {
+pub(super) fn can_follow_modifier(token: Token) -> bool {
   matches!(
     token.kind,
     TokenKind::LBracket | TokenKind::LBrace | TokenKind::Star | TokenKind::DotDotDot
@@ -598,7 +620,7 @@ fn is_identifier(kind: TokenKind) -> bool {
 }
 
 /// ast.go `IsModifierKind`。
-fn is_modifier_kind(token: Token) -> bool {
+pub(super) fn is_modifier_kind(token: Token) -> bool {
   match token.kind {
     TokenKind::Const | TokenKind::Default | TokenKind::Export | TokenKind::In => true,
     TokenKind::Ident => matches!(

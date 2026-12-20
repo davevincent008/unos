@@ -5,8 +5,11 @@
 //! `tsc/internal/checker/grammarchecks.go` 中对它们的检查。带注解或标记的绑定包成
 //! [`NodeData::AnnotatedBinding`]，没有时原样返回；这里的函数只在 TypeScript 模式中调用。
 
-use super::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
-use crate::ast::{BindingFlags, FunctionFlags, FunctionSignature, NodeData, NodeId, NodeRange};
+use super::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind};
+use crate::ast::{
+  BindingFlags, ClassElementFlags, FunctionFlags, FunctionSignature, NodeData, NodeId, NodeRange,
+  VariableKind,
+};
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 可选的 `: T`（parser.go `parseTypeAnnotation`）。
@@ -63,31 +66,41 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     token.kind == TokenKind::Bang && !token.line_break_before
   }
 
-  /// 声明符中绑定之后的 `!` 与类型注解。`allow_definite` 为真时（`for` 头部之外的标识符）可以有
-  /// `!`，其他位置的 `!` 留给调用方报多余的 token。
+  /// 声明符中绑定之后的 `!` 与类型注解。`plain` 表示 `for` 头部之外的标识符：可以有 `!`（其他位置的
+  /// `!` 留给调用方报多余的 token），`const` 声明的类型还可以是 `unique symbol`（grammarchecks.go
+  /// `checkGrammarTypeOperatorNode`）。
   #[inline]
   pub(super) fn annotated_variable(
     &mut self,
     start: u32,
     binding: NodeId,
-    allow_definite: bool,
+    kind: VariableKind,
+    plain: bool,
   ) -> Result<NodeId, Failed> {
     if self.state.current_token.kind == TokenKind::Colon {
-      return self.annotated_binding(start, binding, BindingFlags::NONE);
+      let annotated = self.annotated_binding(start, binding, BindingFlags::NONE)?;
+      // 在初始值之前确认：初始值中可以有另一处位置不当的 `unique symbol`。
+      if self.state.unique_symbol_offset != u32::MAX && plain && kind == VariableKind::Const {
+        self.allow_unique_symbol_annotation(annotated);
+      }
+      return Ok(annotated);
     }
-    if allow_definite && self.at_definite_mark() {
+    if plain && self.at_definite_mark() {
       return self.definite_binding(start, binding, true);
     }
     Ok(binding)
   }
 
   /// 类字段名之后的 `?`、`!` 与类型注解。`start` 是字段名的起点，计算属性名从 `[` 算起。
+  ///
+  /// `!` 不能用于 static、`abstract`、`declare` 字段与 ambient class（grammarchecks.go
+  /// `checkGrammarProperty` 的 TS1255）；`static readonly` 字段的类型可以是 `unique symbol`。
   #[inline]
   pub(super) fn annotated_field_name(
     &mut self,
     start: u32,
     key: NodeId,
-    is_static: bool,
+    element: ClassElementFlags,
   ) -> Result<NodeId, Failed> {
     if !matches!(
       self.state.current_token.kind,
@@ -99,10 +112,20 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let context = self.state.context.without(Context::AWAIT);
     self.with_context(context, |parser| {
       if parser.at_definite_mark() {
-        return parser.definite_binding(start, key, !is_static);
+        let allowed = !element.is_static()
+          && !element.contains(ClassElementFlags::ABSTRACT)
+          && !element.contains(ClassElementFlags::DECLARE)
+          && !parser.state.context.contains(Context::AMBIENT);
+        return parser.definite_binding(start, key, allowed);
       }
       let flags = parser.optional_mark()?;
-      parser.annotated_binding(start, key, flags)
+      let annotated = parser.annotated_binding(start, key, flags)?;
+      if parser.state.unique_symbol_offset != u32::MAX
+        && element.contains(ClassElementFlags::STATIC.with(ClassElementFlags::READONLY))
+      {
+        parser.allow_unique_symbol_annotation(annotated);
+      }
+      Ok(annotated)
     })
   }
 
@@ -165,20 +188,20 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// checker.go `checkParameter` 以普通诊断报告，接受。
   #[cfg_attr(not(debug_assertions), inline(always))]
   pub(super) fn typescript_parameter(&mut self) -> Result<NodeId, Failed> {
+    if self.at_modified_parameter() {
+      return self.modified_parameter();
+    }
+    self.unmodified_parameter()
+  }
+
+  /// 装饰器与修饰符之后的 TypeScript 参数。
+  #[cfg_attr(not(debug_assertions), inline(always))]
+  pub(super) fn unmodified_parameter(&mut self) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
-    match self.state.current_token.kind {
-      TokenKind::This => {
-        let span = self.expect(TokenKind::This)?;
-        let this = self.ast.add_node(NodeData::ThisExpression, span);
-        return self.annotated_binding(start, this, BindingFlags::NONE);
-      }
-      // 参数装饰器：tsc 只在 `experimentalDecorators` 下接受（utilities.go 的 `NodeCanBeDecorated`），
-      // 没有对应的选项，合法与否未知；提案没有这种形式。
-      TokenKind::At => return Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::At))),
-      TokenKind::Ident if self.at_parameter_modifier() => {
-        return Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::Ident)));
-      }
-      _ => {}
+    if self.state.current_token.kind == TokenKind::This {
+      let span = self.expect(TokenKind::This)?;
+      let this = self.ast.add_node(NodeData::ThisExpression, span);
+      return self.annotated_binding(start, this, BindingFlags::NONE);
     }
     let binding = self.binding_target()?;
     self.annotated_parameter(start, binding)
@@ -243,7 +266,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     let mut seen_optional = false;
     for &parameter in &self.scratch.list[top..] {
-      match self.ast.data(parameter) {
+      match self.ast.data(self.ast.unmodified(parameter)) {
         NodeData::AnnotatedBinding { flags, .. } if flags.is_optional() => seen_optional = true,
         NodeData::AssignmentPattern { .. } | NodeData::RestElement { .. } => {}
         _ if seen_optional => {
@@ -257,22 +280,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 参数列表之后可选的返回类型 `: T`（parser.go `parseReturnType`）；`:` 之前可以换行。
   pub(super) fn return_type(&mut self) -> Result<Option<NodeId>, Failed> {
-    let Some(ty) = self.type_annotation()? else {
+    if self.state.current_token.kind != TokenKind::Colon {
       return Ok(None);
-    };
-    // 类型谓词 `x is T` 只能以单个名称开头（`parseTypeOrTypePredicate`）。
-    let name = match self.ast.data(ty) {
-      NodeData::KeywordType { .. } => true,
-      NodeData::TypeReference {
-        name,
-        type_arguments,
-      } => type_arguments.len == 0 && matches!(self.ast.data(name), NodeData::Identifier { .. }),
-      _ => false,
-    };
-    if name && self.at_type_predicate() {
-      return Err(self.unsupported(UnsupportedSyntax::Type));
     }
-    Ok(Some(ty))
+    self.advance()?;
+    self.type_or_predicate().map(Some)
   }
 
   /// 把参数列表 `scratch.list[top..]` 连同类型参数与返回类型写入 extras，截断回 `top`。返回参数列表与

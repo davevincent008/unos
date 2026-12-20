@@ -180,7 +180,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     // ambient 上下文中的名称、`!` 与初始值由 `Parser::check_ambient_declarations` 在声明结束后
     // 检查。
     let binding = if self.is_ts() {
-      self.annotated_variable(start, binding, !pattern && !for_head)?
+      self.annotated_variable(start, binding, kind, !pattern && !for_head)?
     } else {
       binding
     };

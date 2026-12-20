@@ -438,29 +438,17 @@ fn pending_typescript_forms() {
   // Valid TypeScript that this parser does not yet support. These are active
   // regressions for current diagnostics, not conformance passes; promote each
   // case to a positive test when its syntax lands.
-  use TokenKind::{Ident, Less};
+  use TokenKind::Less;
   use UnsupportedSyntax::{
-    ConditionalType, ExpressionStart, FunctionOverload, InterfaceHeritage, Parameter, Statement,
-    TopLevelStatement, TypeAssertion, TypeParameters,
+    ExpressionStart, InterfaceHeritage, Statement, TopLevelStatement, TypeAssertion,
   };
   for (source, offset, syntax) in [
     // Interfaces inside function bodies and blocks.
     ("function f() { interface I {} }", 15, Statement),
     ("{ interface I {} }", 2, TopLevelStatement),
-    // parser.go (isStartOfDeclaration): these contextual keywords start declarations when the
-    // next token is on the same line.
-    ("abstract class C {}", 0, TopLevelStatement),
-    // parser.go (parseType): a same-line `extends` starts a conditional type.
-    (
-      "interface I { a: string extends number ? 1 : 2 }",
-      24,
-      ConditionalType,
-    ),
     // parser.go (parseExpressionWithTypeArguments): heritage elements other than entity names
     // depend on the checker (TS2499).
     ("interface I extends f() {}", 21, InterfaceHeritage),
-    // parser.go (parseClassDeclarationOrExpression): class type parameters.
-    ("class C<T> {}", 7, TypeParameters),
     // parser.go (parseSimpleUnaryExpression, isParenthesizedArrowFunctionExpressionWorker):
     // angle-bracket assertions and generic arrow functions.
     ("var a = <T>b;", 8, ExpressionStart(Less)),
@@ -468,9 +456,6 @@ fn pending_typescript_forms() {
     ("++<T>a;", 2, ExpressionStart(Less)),
     // TypeScript main: tsc/internal/parser/parser.go (parseVariableDeclaration, parseTypeAnnotation,
     // parseParameter, parseFunctionDeclaration, parseAsExpression, parseSatisfiesExpression).
-    ("function f();", 12, FunctionOverload),
-    ("function f()\nfunction f() {}", 13, FunctionOverload),
-    ("function f()", 12, FunctionOverload),
     ("var a = b as string;", 10, TypeAssertion),
     ("var a = b satisfies string;", 10, TypeAssertion),
     // ES2026 §15.9 CoverCallExpressionAndAsyncArrowHead parses `async (…)` as a call first;
@@ -485,14 +470,6 @@ fn pending_typescript_forms() {
       15,
       UnsupportedSyntax::ArrowFunction,
     ),
-    // TS2369 comes from checkParameter (checker.go), not from a grammar check. TypeScript main:
-    // tsc/testdata/baselines/reference/compiler/ParameterList4.errors.txt
-    ("function F(public A) {}", 11, Parameter(Ident)),
-    ("function f(a, private b) {}", 14, Parameter(Ident)),
-    ("function f(protected a) {}", 11, Parameter(Ident)),
-    ("function f(readonly a) {}", 11, Parameter(Ident)),
-    ("function f(override a) {}", 11, Parameter(Ident)),
-    ("function f(public readonly a) {}", 11, Parameter(Ident)),
     // parser.go (nextIsParenthesizedArrowFunctionExpression): `(` followed by a modifier and an
     // identifier is an arrow function; the modifiers again only draw TS2369.
     (

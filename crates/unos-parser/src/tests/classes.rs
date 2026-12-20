@@ -7,7 +7,7 @@
 use super::assert_javascript_early_errors;
 use super::expressions::{assert_shapes_with_options, shape};
 use super::{Binding, binding};
-use crate::ast::{ClassElementFlags, MethodKind, NodeData, Span};
+use crate::ast::{ClassElementFlags, ClassFlags, MethodKind, NodeData, Span};
 use crate::semantic::{self, AnalyzeOptions, ScopeKind};
 use crate::{
   Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax,
@@ -85,6 +85,7 @@ fn class_declarations() {
       super_class: Some(super_class),
       body,
       decorators: None,
+      flags: ClassFlags::NONE,
     } = ast.data(*first)
     else {
       panic!("expected a derived class declaration");
@@ -749,79 +750,9 @@ fn field_initializer_context() {
 }
 
 #[test]
-fn typescript_class_members_are_unsupported() {
-  // tsc parser.go 的 `parseModifiers`、`parsePropertyOrMethodDeclaration`、`isIndexSignature`
-  // 与 `parseHeritageClauses`。这些写法在 JavaScript 中是语法错误。
+fn typescript_modifier_words_as_names() {
+  // TypeScript 的修饰符、类型参数与 `implements` 见 `class_members_ts` 模块。
   let ts = script(Language::TypeScript);
-  for (source, needle, kind) in [
-    (
-      "class C { public x }",
-      "public",
-      unsupported(UnsupportedSyntax::ClassMember(TokenKind::Ident)),
-    ),
-    (
-      "class C { static readonly x = 1 }",
-      "readonly",
-      unsupported(UnsupportedSyntax::ClassMember(TokenKind::Ident)),
-    ),
-    (
-      "class C { private m() {} }",
-      "private",
-      unsupported(UnsupportedSyntax::ClassMember(TokenKind::Ident)),
-    ),
-    (
-      "class C { declare x }",
-      "declare",
-      unsupported(UnsupportedSyntax::ClassMember(TokenKind::Ident)),
-    ),
-    (
-      "class C { m?() {} }",
-      "?",
-      unsupported(UnsupportedSyntax::ClassMember(TokenKind::Question)),
-    ),
-    (
-      "class C { [key: string]: number }",
-      "[",
-      unsupported(UnsupportedSyntax::ClassMember(TokenKind::LBracket)),
-    ),
-    (
-      "class C<T> {}",
-      "<",
-      unsupported(UnsupportedSyntax::TypeParameters),
-    ),
-    (
-      "class C { m(); m() {} }",
-      ";",
-      unsupported(UnsupportedSyntax::FunctionOverload),
-    ),
-    (
-      "class C implements I {}",
-      "implements",
-      unsupported(UnsupportedSyntax::Implements),
-    ),
-    (
-      "class C extends B implements I {}",
-      "implements",
-      unsupported(UnsupportedSyntax::Implements),
-    ),
-    (
-      "(class implements I {})",
-      "implements",
-      unsupported(UnsupportedSyntax::Implements),
-    ),
-    (
-      "class C extends B<T> {}",
-      "<",
-      unsupported(UnsupportedSyntax::TypeArguments),
-    ),
-    (
-      "class C { constructor(public a) {} }",
-      "public",
-      unsupported(UnsupportedSyntax::Parameter(TokenKind::Ident)),
-    ),
-  ] {
-    assert_rejects(source, needle, kind, ts);
-  }
   // 修饰符之后换行时，它只是字段名（`nextTokenIsOnSameLineAndCanFollowModifier`）。
   assert_shapes_with_options(
     &[

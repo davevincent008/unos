@@ -14,6 +14,8 @@ pub(super) enum TypeParameterOwner {
   Function,
   /// 接口与类型别名：可以有 `in`、`out`，不能有 `const`（TS1277）。
   Declaration,
+  /// class：三种修饰符都可以有。
+  Class,
 }
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
@@ -69,7 +71,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         // TS1273：其他修饰符不能用在类型参数上。
         None => true,
         // TS1277：`const` 只用于函数、方法与 class 的类型参数。
-        Some(TypeParameterFlags::CONST) => owner != TypeParameterOwner::Function,
+        Some(TypeParameterFlags::CONST) => owner == TypeParameterOwner::Declaration,
         // TS1274：`in`、`out` 只用于 class、接口与类型别名的类型参数；重复时 TS1030，
         // `out` 之后的 `in` 是 TS1029。
         Some(variance) => {

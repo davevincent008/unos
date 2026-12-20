@@ -15,7 +15,7 @@
 //! 字段类型按 trait 分派编码、调试视图和子节点遍历（`wire::WireField`、`ast_tree::TreeField`、`ast_children::ChildField`），
 //! 可用的类型有 `NodeId`、`Option<NodeId>`、`NodeRange`、`TextRef`、`StringRef`、`CookedText`、`f64`、`bool`、位标志 `FunctionFlags`、
 //! `ClassElementFlags`、`TypeMemberFlags` 和
-//! `ast.rs` 里用 `wire_enum!` 声明的运算符与种类枚举。
+//! `ClassFlags`，以及 `ast.rs` 里用 `wire_enum!` 声明的运算符与种类枚举。
 //!
 //! tag 编号是对外契约：已有编号不能修改或复用，新节点取下一个未用的编号。
 
@@ -331,11 +331,16 @@ macro_rules! for_each_node {
       /// `class name extends super_class { body }`（ES2026 §15.7 ClassDeclaration）。`body` 是按
       /// 源码顺序排列的 MethodDefinition 与 PropertyDefinition 节点，`;` 元素不进入 AST。`name` 只在
       /// `export default class {}` 中省略（§16.2.3 `ClassDeclaration[+Default]`）。
+      ///
+      /// TypeScript：类体中还可以有 IndexSignature；`super_class` 带类型实参时是
+      /// ExpressionWithTypeArguments；类型参数与 `implements` 子句由 `flags` 标出、存放在 extras 中
+      /// 类体之前（`Ast::class_signature`）。`abstract`、`declare` 修饰的声明从修饰符开始。
       ClassDeclaration = 59 {
         decorators: Option<NodeId>,
         name: Option<NodeId>,
         super_class: Option<NodeId>,
         body: NodeRange,
+        flags: ClassFlags,
       },
       /// `class name? extends super_class { body }`（ES2026 §15.7 ClassExpression），`body` 与
       /// ClassDeclaration 相同。
@@ -344,6 +349,7 @@ macro_rules! for_each_node {
         name: Option<NodeId>,
         super_class: Option<NodeId>,
         body: NodeRange,
+        flags: ClassFlags,
       },
       /// class 中的方法、getter、setter 或 constructor（ES2026 §15.7 ClassElement :
       /// MethodDefinition 与 `static MethodDefinition`）。`key` 与 Property 的相同，计算属性名由
@@ -715,6 +721,96 @@ macro_rules! for_each_node {
       /// 接口的 `extends types`（同上 `parseHeritageClause`）。`types` 是 TypeReference，不为空。
       HeritageClause = 115 {
         types: NodeRange,
+      },
+      /// 函数类型 `<T>(parameters) => R`（TypeScript main `tsc/internal/parser/parser.go`
+      /// `parseFunctionOrConstructorType`），签名部分同 MethodSignature，总有返回类型。
+      FunctionType = 116 {
+        parameters: NodeRange,
+        flags: FunctionFlags,
+      },
+      /// 构造类型 `new <T>(parameters) => R`，同 FunctionType。`is_abstract` 表示 `abstract new`。
+      ConstructorType = 117 {
+        parameters: NodeRange,
+        flags: FunctionFlags,
+        is_abstract: bool,
+      },
+      /// 类型运算符 `keyof T`、`unique symbol`、`readonly T[]`（同上 `parseTypeOperator`）。
+      TypeOperator = 118 {
+        operator: TypeOperatorKind,
+        ty: NodeId,
+      },
+      /// `infer X extends C`（同上 `parseInferType`）。`type_parameter` 是只有名称与可选约束的
+      /// TypeParameter。
+      InferType = 119 {
+        type_parameter: NodeId,
+      },
+      /// 索引访问类型 `object[index]`（同上 `parsePostfixTypeOrHigher`）。
+      IndexedAccessType = 120 {
+        object: NodeId,
+        index: NodeId,
+      },
+      /// 条件类型 `check extends extends ? true_type : false_type`（同上 `parseType`）。
+      ConditionalType = 121 {
+        check: NodeId,
+        extends: NodeId,
+        true_type: NodeId,
+        false_type: NodeId,
+      },
+      /// 映射类型 `{ readonly [K in C as N]?: ty }`（同上 `parseMappedType`）。`type_parameter` 是
+      /// TypeParameter，`constraint` 为 `in` 之后的类型；`name_type` 是 `as` 之后的类型；`ty` 在没有
+      /// 类型注解时省略。
+      MappedType = 122 {
+        type_parameter: NodeId,
+        name_type: Option<NodeId>,
+        ty: Option<NodeId>,
+        readonly: MappedTypeModifier,
+        optional: MappedTypeModifier,
+      },
+      /// `typeof name<type_arguments>`（同上 `parseTypeQuery`）。`name` 是按 IdentifierName 解析的
+      /// Identifier（可以是 `this`），或 QualifiedName，其 `right` 还可以是 PrivateIdentifier。
+      TypeQuery = 123 {
+        name: NodeId,
+        type_arguments: NodeRange,
+      },
+      /// `typeof import(argument, { attributes }).qualifier<type_arguments>`（同上 `parseImportType`）。
+      /// `argument` 是类型，不是字符串字面量时由 checker 报普通诊断；`attributes` 是 WithClause，Span 从
+      /// 大括号中的 `with` 开始；`qualifier` 是 Identifier 或 QualifiedName；`is_typeof` 表示有
+      /// `typeof`。
+      ImportType = 124 {
+        argument: NodeId,
+        attributes: Option<NodeId>,
+        qualifier: Option<NodeId>,
+        type_arguments: NodeRange,
+        is_typeof: bool,
+      },
+      /// 带替换的模板字面量类型（同上 `parseTemplateType`）。`quasis` 是 TemplateElement，比 `types`
+      /// 多一项；没有替换的模板是 LiteralType。
+      TemplateLiteralType = 125 {
+        quasis: NodeRange,
+        types: NodeRange,
+      },
+      /// 类型谓词 `name is ty`、`asserts name`、`asserts name is ty`（同上
+      /// `parseTypeOrTypePredicate`、`parseThisTypePredicate`、`parseAssertsTypePredicate`）。`name`
+      /// 是 Identifier 或 ThisType；`ty` 只在 `asserts` 时可以省略。
+      TypePredicate = 126 {
+        name: NodeId,
+        ty: Option<NodeId>,
+        asserts: bool,
+      },
+      /// TypeScript 中带类型实参的表达式 `expression<type_arguments>`（TypeScript main
+      /// `tsc/internal/parser/parser.go` `parseExpressionWithTypeArguments`）。目前只作 class 的
+      /// `super_class`。
+      ExpressionWithTypeArguments = 127 {
+        expression: NodeId,
+        type_arguments: NodeRange,
+      },
+      /// TypeScript 中带装饰器或修饰符的参数，包在参数的最外层（同上 `parseParameterEx`）：参数属性
+      /// `private readonly a: T`，或 `experimentalDecorators` 的参数装饰器 `@d a`。`parameter` 是参数
+      /// 原来的节点；`modifiers` 只含可访问性、`readonly` 与 `override`。
+      ModifiedParameter = 128 {
+        decorators: Option<NodeId>,
+        parameter: NodeId,
+        modifiers: ClassElementFlags,
       },
     }
   };

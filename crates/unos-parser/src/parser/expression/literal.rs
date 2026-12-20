@@ -14,7 +14,7 @@ use crate::parser::identifier::Contextual;
 use crate::parser::names::{NameKey, name_groups, name_hash_bytes, sort_by_name};
 use crate::parser::pattern::CoverErrorKind;
 use crate::parser::{
-  Failed, NameRole, ParseErrorKind, Parser, TokenKind, is_name_token, validate_name,
+  Context, Failed, NameRole, ParseErrorKind, Parser, TokenKind, is_name_token, validate_name,
 };
 use std::fmt::Write as _;
 
@@ -490,7 +490,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       PropertyKind::Set => MethodShape::Setter,
       _ => MethodShape::Method,
     };
-    let value = self.method_function(flags, accessor, false, false)?;
+    let value = self.method_function(flags, accessor, false, Context::default())?;
     Ok(self.finish(
       start,
       NodeData::Property {

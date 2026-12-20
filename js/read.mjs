@@ -144,6 +144,17 @@ const ENUMS = Object.freeze({
         2: "module",
         3: "global",
     }),
+    TypeOperatorKind: Object.freeze({
+        1: "keyof",
+        2: "unique",
+        3: "readonly",
+    }),
+    MappedTypeModifier: Object.freeze({
+        0: "none",
+        1: "present",
+        2: "+",
+        3: "-",
+    }),
 });
 // Bit names by mask for each flags field kind.
 const FLAGS = Object.freeze({
@@ -159,11 +170,26 @@ const FLAGS = Object.freeze({
         [1, "optional"],
         [2, "readonly"],
         [4, "computed"],
+        [8, "static"],
+    ]),
+    ClassFlags: Object.freeze([
+        [1, "type_parameters"],
+        [2, "implements"],
+        [4, "abstract"],
+        [8, "declare"],
     ]),
     ClassElementFlags: Object.freeze([
         [1, "static"],
         [2, "computed"],
         [4, "accessor"],
+        [8, "public"],
+        [16, "protected"],
+        [32, "private"],
+        [64, "readonly"],
+        [128, "override"],
+        [256, "abstract"],
+        [512, "declare"],
+        [1024, "optional"],
     ]),
     RegExpFlags: Object.freeze([
         [1, "d"],
@@ -249,8 +275,8 @@ const LAYOUT = Object.freeze({
     56: ["NewTarget"],
     57: ["AwaitExpression", ["argument", "node"]],
     58: ["YieldExpression", ["argument", "node?"], ["delegate", "bool"]],
-    59: ["ClassDeclaration", ["decorators", "node?"], ["name", "node?"], ["super_class", "node?"], ["body", "list"]],
-    60: ["ClassExpression", ["decorators", "node?"], ["name", "node?"], ["super_class", "node?"], ["body", "list"]],
+    59: ["ClassDeclaration", ["decorators", "node?"], ["name", "node?"], ["super_class", "node?"], ["body", "list"], ["flags", "ClassFlags"]],
+    60: ["ClassExpression", ["decorators", "node?"], ["name", "node?"], ["super_class", "node?"], ["body", "list"], ["flags", "ClassFlags"]],
     61: ["MethodDefinition", ["decorators", "node?"], ["key", "node"], ["value", "node"], ["kind", "MethodKind"], ["flags", "ClassElementFlags"]],
     62: ["PropertyDefinition", ["decorators", "node?"], ["key", "node"], ["value", "node?"], ["flags", "ClassElementFlags"]],
     63: ["Super"],
@@ -306,6 +332,19 @@ const LAYOUT = Object.freeze({
     113: ["IndexSignature", ["parameter", "node"], ["ty", "node?"], ["modifiers", "TypeMemberFlags"]],
     114: ["TypeLiteral", ["members", "list"]],
     115: ["HeritageClause", ["types", "list"]],
+    116: ["FunctionType", ["parameters", "list"], ["flags", "FunctionFlags"]],
+    117: ["ConstructorType", ["parameters", "list"], ["flags", "FunctionFlags"], ["is_abstract", "bool"]],
+    118: ["TypeOperator", ["operator", "TypeOperatorKind"], ["ty", "node"]],
+    119: ["InferType", ["type_parameter", "node"]],
+    120: ["IndexedAccessType", ["object", "node"], ["index", "node"]],
+    121: ["ConditionalType", ["check", "node"], ["extends", "node"], ["true_type", "node"], ["false_type", "node"]],
+    122: ["MappedType", ["type_parameter", "node"], ["name_type", "node?"], ["ty", "node?"], ["readonly", "MappedTypeModifier"], ["optional", "MappedTypeModifier"]],
+    123: ["TypeQuery", ["name", "node"], ["type_arguments", "list"]],
+    124: ["ImportType", ["argument", "node"], ["attributes", "node?"], ["qualifier", "node?"], ["type_arguments", "list"], ["is_typeof", "bool"]],
+    125: ["TemplateLiteralType", ["quasis", "list"], ["types", "list"]],
+    126: ["TypePredicate", ["name", "node"], ["ty", "node?"], ["asserts", "bool"]],
+    127: ["ExpressionWithTypeArguments", ["expression", "node"], ["type_arguments", "list"]],
+    128: ["ModifiedParameter", ["decorators", "node?"], ["parameter", "node"], ["modifiers", "ClassElementFlags"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;
@@ -410,11 +449,17 @@ const SIGNATURE = Object.freeze([
     ["return_type", flagBit("FunctionFlags", "return_type")],
 ]);
 
-// [[name, id], ...] for the signature nodes of a function record, in source order.
-function signatureNodes(id, parametersAt, flags) {
-    const present = SIGNATURE.filter(([, bit]) => flags & bit);
-    let at = field(id, parametersAt) - present.length;
-    if (at < 0) throw new RangeError("invalid function signature");
+// Likewise for a class: the ClassFlags bits mark nodes just before the class body.
+const CLASS_SIGNATURE = Object.freeze([
+    ["type_parameters", flagBit("ClassFlags", "type_parameters")],
+    ["implements", flagBit("ClassFlags", "implements")],
+]);
+
+// [[name, id], ...] for the signature nodes stored before a list field, in source order.
+function signatureNodes(id, listAt, flags, layout) {
+    const present = layout.filter(([, bit]) => flags & bit);
+    let at = field(id, listAt) - present.length;
+    if (at < 0) throw new RangeError("invalid signature");
     return present.map(([name]) => [name, u32(extraStart + 4 * at++)]);
 }
 
@@ -458,13 +503,20 @@ function walk(id, depth = 0) {
     const scalars = [];
     const children = [];
     let word = 0,
-        parametersAt = -1,
-        functionFlags = 0;
+        signatureAt = -1,
+        signatureFlags = 0,
+        signatureLayout = SIGNATURE;
     for (const [fieldName, kind] of fields) {
         const at = word;
         word += WORDS[kind] ?? 1;
-        if (fieldName === "parameters" && kind === "list") parametersAt = at;
-        if (kind === "FunctionFlags") functionFlags = field(id, at);
+        if (fieldName === "parameters" && kind === "list") signatureAt = at;
+        if (kind === "FunctionFlags") signatureFlags = field(id, at);
+        if (kind === "ClassFlags") {
+            signatureLayout = CLASS_SIGNATURE;
+            signatureFlags = field(id, at);
+            // The body is the two-word list just before the flags.
+            signatureAt = at - 2;
+        }
         if (CHILD_KINDS.has(kind)) {
             children.push([fieldName, kind, at]);
         } else if (kind === "text") {
@@ -488,7 +540,8 @@ function walk(id, depth = 0) {
     emit(pad + (scalars.length === 0 ? name : `${name}(${scalars.join(", ")})`));
 
     // Printed after the layout fields, like the Rust debug tree.
-    const signature = parametersAt < 0 ? [] : signatureNodes(id, parametersAt, functionFlags);
+    const signature = 
+        signatureAt < 0 ? [] : signatureNodes(id, signatureAt, signatureFlags, signatureLayout);
     const labelled =
         children.filter(([, kind]) => kind !== "node").length + signature.length > 1;
     for (const [fieldName, kind, at] of children) {

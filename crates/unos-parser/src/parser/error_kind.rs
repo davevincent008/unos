@@ -141,8 +141,8 @@ pub enum ParseErrorKind {
   /// TypeScript：for-in/of 头部的声明带类型注解（tsc `checkGrammarForInOrForOfStatement` 的 TS2404、
   /// TS2483）；位置是声明符。
   ForInOfTypeAnnotation,
-  /// TypeScript：类字段的计算属性名既不是字符串、数字字面量，也不是 `a`、`a.b` 形式的名称（tsc
-  /// `checkGrammarProperty` 的 TS1166）；位置是 `[`。
+  /// TypeScript：类字段、重载签名或 ambient 方法的计算属性名既不是字符串、数字字面量，也不是 `a`、`a.b` 形式的名称（tsc
+  /// `checkGrammarProperty` 的 TS1166、`checkGrammarMethod` 的 TS1165 与 TS1168）；位置是 `[`。
   DynamicClassFieldName,
   /// TypeScript：catch 参数的类型注解不是 `any` 或 `unknown`（tsc checker.go `checkCatchClause` 的
   /// TS1196）；位置是类型。只报告从语法上就能确定的类型，类型引用、联合等取决于类型信息，接受。
@@ -182,6 +182,28 @@ pub enum ParseErrorKind {
   /// TypeScript：接口或对象类型中形如映射类型的成员 `[k in K]: T`（tsc `checkGrammarProperty` 的
   /// TS7061）；位置是首个成员。
   MappedTypeMember,
+  /// TypeScript：条件类型的 `extends` 类型之外的 `infer`（tsc `checkInferType` 的 TS1338）；位置是
+  /// `infer`。
+  InferOutsideConditionalExtends,
+  /// TypeScript：联合或交叉类型中没有加括号的函数类型、构造类型（tsc
+  /// `parseFunctionOrConstructorTypeToError` 的 TS1385–TS1388）；位置是该类型。
+  UnparenthesizedFunctionType,
+  /// TypeScript：类型运算符 `readonly` 之后不是数组或元组类型（tsc `checkGrammarTypeOperatorNode` 的
+  /// TS1354）；位置是 `readonly`。
+  InvalidReadonlyType,
+  /// TypeScript：类型运算符 `unique` 之后不是 `symbol`（tsc `checkGrammarTypeOperatorNode` 的
+  /// TS1005）；位置是之后的类型。
+  UniqueWithoutSymbol,
+  /// TypeScript：`unique symbol` 只能作 `const` 变量语句中标识符的类型，或 `readonly` 属性签名、
+  /// `static readonly` 字段的类型（tsc `checkGrammarTypeOperatorNode` 的 TS1330–TS1335）；位置是
+  /// `unique`。tsc 的 checker 在没有解析错误时才报告，这里同样在文件结束时报告最早的一处。
+  MisplacedUniqueSymbol,
+  /// TypeScript：只能用在 JSDoc 注释中的类型 `*`、`?T`、`!T`（tsc `checkJSDocTypeIsInJsFile` 的
+  /// TS8020、TS17020）。
+  JsDocType,
+  /// TypeScript：import 类型的 `resolution-mode` 属性不是 `"import"` 或 `"require"`（tsc
+  /// `GetResolutionModeOverride` 的 TS1453）；位置是属性值。
+  InvalidResolutionMode,
   /// TypeScript：接口的第二个 `extends` 子句（tsc `checkGrammarInterfaceDeclaration`，TS1172）；
   /// 位置是 `extends`。
   DuplicateHeritageClause,
@@ -473,8 +495,23 @@ pub enum ParseErrorKind {
   /// class 体中有多个 constructor（ES2026 §15.7.1 PrototypePropertyNameList 中的
   /// `"constructor"` 不能多于一个）。tsc 的 TS2392 来自 checker 的普通诊断，TypeScript 模式接受。
   DuplicateConstructor,
+  /// TypeScript：class 成员或参数的修饰符不能用在这里、重复、顺序不对或不能组合（tsc grammarchecks.go
+  /// `checkGrammarModifiers` 的 TS1024、TS1028–TS1031、TS1042、TS1071、TS1090、TS1242–TS1244、TS1248、
+  /// TS1253、TS1274、TS18010、TS18019）；位置是修饰符。
+  InvalidModifier,
+  /// TypeScript：`this` 参数带装饰器或修饰符（tsc parser.go `parseParameterEx` 的 TS1433），或参数属性
+  /// 是绑定模式（`checkGrammarModifiers` 的 TS1187）、剩余参数（TS1317）；位置是参数的开头。
+  InvalidParameterModifier,
+  /// TypeScript：class 重复的 `extends`、`implements` 子句，`implements` 之后的 `extends`，或多于一个
+  /// 基类（tsc `checkGrammarClassDeclarationHeritageClauses` 的 TS1172–TS1175）；位置是多余的子句或逗号。
+  InvalidClassHeritage,
+  /// TypeScript：`abstract` 访问器有函数体（tsc `checkGrammarAccessor`，TS1318）；位置是访问器的名称。
+  AbstractAccessorImplementation,
+  /// TypeScript：重载签名是 generator（tsc `checkGrammarForGenerator`，TS1222）；位置是函数声明的
+  /// 开头或方法的名称。
+  GeneratorOverload,
   /// constructor 是 getter、setter、generator 或 async 方法（ES2026 §15.7.1 的 SpecialMethod），
-  /// 或者 TypeScript 中带 `async`、`static` 修饰符的 constructor（grammarchecks.go 的
+  /// 或者 TypeScript 中带 `async`、`static`、`override` 修饰符的 constructor（grammarchecks.go 的
   /// `checkGrammarModifiers`，TS1089）。
   InvalidConstructor,
   /// 字段名为 `constructor`，或 static 字段名为 `constructor`（ES2026 §15.7.1；tsc 的 TS18006）。
@@ -753,6 +790,25 @@ impl fmt::Display for ParseErrorKind {
       Self::MappedTypeMember => {
         f.write_str("a mapped type may not declare properties or methods")
       }
+      Self::InferOutsideConditionalExtends => f.write_str(
+        "'infer' declarations are only permitted in the 'extends' clause of a conditional type",
+      ),
+      Self::UnparenthesizedFunctionType => f.write_str(
+        "a function or constructor type must be parenthesized when used in a union or intersection type",
+      ),
+      Self::InvalidReadonlyType => f.write_str(
+        "'readonly' type modifier is only permitted on array and tuple literal types",
+      ),
+      Self::UniqueWithoutSymbol => f.write_str("expected 'symbol' after 'unique'"),
+      Self::MisplacedUniqueSymbol => f.write_str(
+        "'unique symbol' is only allowed on const variables, readonly property signatures, and static readonly fields",
+      ),
+      Self::JsDocType => {
+        f.write_str("JSDoc types can only be used inside documentation comments")
+      }
+      Self::InvalidResolutionMode => {
+        f.write_str("'resolution-mode' should be either 'require' or 'import'")
+      }
       Self::DuplicateHeritageClause => f.write_str("'extends' clause already seen"),
       Self::InterfaceImplements => {
         f.write_str("interface declaration cannot have 'implements' clause")
@@ -969,6 +1025,21 @@ impl fmt::Display for ParseErrorKind {
         f.write_str("an optional chain cannot contain private identifiers")
       }
       Self::DuplicateConstructor => f.write_str("a class may only have one constructor"),
+      Self::InvalidModifier => {
+        f.write_str("this modifier cannot be used here or in this order with the other modifiers")
+      }
+      Self::InvalidParameterModifier => f.write_str(
+        "modifiers cannot be applied to 'this' parameters, binding patterns, or rest parameters",
+      ),
+      Self::InvalidClassHeritage => f.write_str(
+        "a class may have one 'extends' clause with a single class, followed by one 'implements' clause",
+      ),
+      Self::AbstractAccessorImplementation => {
+        f.write_str("an abstract accessor cannot have an implementation")
+      }
+      Self::GeneratorOverload => {
+        f.write_str("an overload signature cannot be declared as a generator")
+      }
       Self::InvalidConstructor => f.write_str(
         "a class constructor cannot be a getter, setter, generator, async or static method",
       ),

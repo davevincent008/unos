@@ -240,8 +240,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 语句列表中以装饰器开头的声明，当前 token 是 `@`：class 声明，或顶层的 `@d export class C {}`
-  /// （提案 decorators 的 ExportDeclaration）。TypeScript 的 `abstract class`、`declare class` 尚未
-  /// 支持。
+  /// （提案 decorators 的 ExportDeclaration），TypeScript 中还有 `@d abstract class` 等。
   #[inline(never)]
   fn decorated_declaration(&mut self, body_kind: BodyKind) -> Result<NodeId, Failed> {
     let decorators = self.decorators()?;
@@ -251,14 +250,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         self.export_declaration(Some(decorators))
       }
       TokenKind::Export => Err(self.module_declaration_not_at_top_level()),
-      _ if self.at_ts_class_modifier() => Err(self.unsupported_statement()),
-      _ => Err(self.decorator_not_allowed(decorators)),
+      _ => match self.decorated_modified_class(decorators, body_kind)? {
+        Some(class) => Ok(class),
+        None => Err(self.decorator_not_allowed(decorators)),
+      },
     }
-  }
-
-  /// TypeScript：当前 token 是否为 class 声明的修饰符 `abstract` 或 `declare`。
-  pub(super) fn at_ts_class_modifier(&self) -> bool {
-    self.is_ts() && (self.at_unescaped_word("abstract") || self.at_unescaped_word("declare"))
   }
 
   /// ES2026 §14 Statement：语句列表中的语句，以及 `if`、循环的子句。
@@ -386,11 +382,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         Err(self.unsupported_statement())
       };
     }
-    // 其他 TypeScript 声明以 `type`、`namespace`、`module`、`global`、`declare` 开始，先按长度
-    // （4、6、7、9）粗筛，见 [`Self::ts_declaration`]。
+    // 其他 TypeScript 声明以 `type`、`namespace`、`module`、`global`、`declare`、`abstract` 开始，
+    // 先按长度（4、6、7、8、9）粗筛，见 [`Self::ts_declaration`]。
     let span = self.state.current_token.span;
     if self.is_ts()
-      && matches!(span.end - span.start, 4 | 6 | 7 | 9)
+      && matches!(span.end - span.start, 4 | 6 | 7 | 8 | 9)
       && let Some(body_kind) = body_kind
       && let Some(declaration) = self.ts_declaration(body_kind)?
     {

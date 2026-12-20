@@ -7,13 +7,15 @@
 //! `checkGrammarStatementInAmbientContext`、`checkAmbientInitializer`）。这些声明都以上下文关键字
 //! 开始，只在 TypeScript 模式中由 [`Parser::ts_declaration`] 识别，JavaScript 的热路径不经过这里。
 
+use super::class::ClassModifiers;
 use super::type_parameters::TypeParameterOwner;
 use super::{
   Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
   is_name_token,
 };
 use crate::ast::{
-  FunctionFlags, KeywordTypeKind, ModuleKeyword, NodeData, NodeId, VariableKind, source_offset,
+  ClassFlags, FunctionFlags, KeywordTypeKind, ModuleKeyword, NodeData, NodeId, VariableKind,
+  source_offset,
 };
 use crate::parser::identifier::Contextual;
 use crate::parser::statement::BodyKind;
@@ -34,7 +36,10 @@ enum DeclareTarget {
   TypeAlias,
   Interface,
   Module,
-  /// class 与其他修饰符组合，尚未支持。
+  Class {
+    is_abstract: bool,
+  },
+  /// 与其他修饰符、import 或 export 组合，尚未支持。
   Unsupported,
 }
 
@@ -59,9 +64,59 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       "namespace" | "module" | "global" if self.at_module_declaration()? => {
         self.module_declaration(start, false, body_kind).map(Some)
       }
-      "declare" => self.declare_declaration(start, body_kind),
+      "declare" => self.declare_declaration(start, body_kind, None),
+      "abstract" if self.at_abstract_class()? => self
+        .abstract_class_declaration(start, None, false)
+        .map(Some),
       _ => Ok(None),
     }
+  }
+
+  /// 当前 token 是否为 `abstract class` 的 `abstract`，两者须在同一行（parser.go
+  /// `scanStartOfDeclaration`）。
+  pub(super) fn at_abstract_class(&self) -> Result<bool, Failed> {
+    if !self.is_ts() || !self.at_contextual(Contextual::Abstract) {
+      return Ok(false);
+    }
+    let next = self.peek_token()?;
+    Ok(next.kind == TokenKind::Class && !next.line_break_before)
+  }
+
+  /// `abstract class …`，当前 token 是 `abstract`。声明从 `start`（首个装饰器或修饰符）开始。
+  pub(super) fn abstract_class_declaration(
+    &mut self,
+    start: u32,
+    decorators: Option<NodeId>,
+    default_export: bool,
+  ) -> Result<NodeId, Failed> {
+    self.advance()?;
+    let modifiers = ClassModifiers {
+      start,
+      flags: ClassFlags::ABSTRACT,
+    };
+    self.modified_class(decorators, modifiers, default_export)
+  }
+
+  /// 装饰器 `decorators` 之后带修饰符的 class 声明：`abstract class`、`declare class` 与
+  /// `declare abstract class`。不是时返回 `None`。
+  pub(super) fn decorated_modified_class(
+    &mut self,
+    decorators: NodeId,
+    body_kind: BodyKind,
+  ) -> Result<Option<NodeId>, Failed> {
+    let start = self.ast.span(decorators).start;
+    if self.at_abstract_class()? {
+      return self
+        .abstract_class_declaration(start, Some(decorators), false)
+        .map(Some);
+    }
+    if self.is_ts()
+      && self.at_unescaped_word("declare")
+      && matches!(self.declare_target()?, Some(DeclareTarget::Class { .. }))
+    {
+      return self.declare_declaration(start, body_kind, Some(decorators));
+    }
+    Ok(None)
   }
 
   /// 当前 token 之后是否在同一行紧跟标识符（parser.go `nextTokenIsIdentifierOnSameLine`）。
@@ -368,22 +423,18 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// ambient 模块声明的体中的一项只能是声明（含 `import a = …` 与 `export = a`）。其他语句由 checker.go
   /// `checkGrammarStatementInAmbientContext` 在首个 token 处报 TS1036，空语句 `;` 也是；`using`
-  /// 与 `await using` 由 `checkGrammarVariableDeclarationList` 报 TS1545、TS1546。ambient 中的
-  /// class 尚未支持。变量的初始值见 [`Self::check_ambient_declarations`]。
+  /// 与 `await using` 由 `checkGrammarVariableDeclarationList` 报 TS1545、TS1546。变量的初始值见 [`Self::check_ambient_declarations`]。
   fn check_ambient_statement(&self, statement: NodeId) -> Result<(), Failed> {
     match self.ast.data(statement) {
       NodeData::VariableDeclaration {
         kind: VariableKind::Using | VariableKind::AwaitUsing,
         ..
       } => Err(self.error_at(statement, ParseErrorKind::UsingInAmbientContext)),
-      NodeData::ClassDeclaration { .. } => Err(self.error_at(
-        statement,
-        ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelStatement),
-      )),
       NodeData::VariableDeclaration { .. } | NodeData::ExportNamedDeclaration { .. } => {
         self.check_ambient_declarations(statement)
       }
       NodeData::FunctionDeclaration { .. }
+      | NodeData::ClassDeclaration { .. }
       | NodeData::InterfaceDeclaration { .. }
       | NodeData::TypeAliasDeclaration { .. }
       | NodeData::EnumDeclaration { .. }
@@ -404,10 +455,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - 只能用于顶层与模块声明的体中的声明，其他语句列表中报 TS1184；模块声明报 TS1234、TS1235，
   ///   见 [`Self::module_declaration`]。
   /// - ambient 模块声明的体已经是 ambient 上下文，其中的 `declare` 报 TS1038。
+  ///
+  /// `decorators` 是 `declare` 之前的装饰器，只能用于 class。
   pub(super) fn declare_declaration(
     &mut self,
     start: u32,
     body_kind: BodyKind,
+    decorators: Option<NodeId>,
   ) -> Result<Option<NodeId>, Failed> {
     let Some(target) = self.declare_target()? else {
       return Ok(None);
@@ -458,6 +512,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         DeclareTarget::TypeAlias => parser.type_alias_declaration(start, true),
         DeclareTarget::Interface => parser.interface_declaration(start, true),
         DeclareTarget::Module => parser.module_declaration(start, true, body_kind),
+        DeclareTarget::Class { is_abstract } => {
+          let mut flags = ClassFlags::DECLARE;
+          if is_abstract {
+            parser.advance()?;
+            flags = flags.with(ClassFlags::ABSTRACT);
+          }
+          parser.modified_class(decorators, ClassModifiers { start, flags }, false)
+        }
         DeclareTarget::Using | DeclareTarget::AsyncFunction | DeclareTarget::Unsupported => {
           unreachable!("handled before entering the ambient context")
         }
@@ -485,9 +547,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       TokenKind::Function => DeclareTarget::Function,
       TokenKind::Enum => DeclareTarget::Enum { is_const: false },
-      TokenKind::Class | TokenKind::Import | TokenKind::Export | TokenKind::Default => {
-        DeclareTarget::Unsupported
-      }
+      TokenKind::Class => DeclareTarget::Class { is_abstract: false },
+      TokenKind::Import | TokenKind::Export | TokenKind::Default => DeclareTarget::Unsupported,
       TokenKind::Await => {
         let using = after()?;
         let binding = after()?;
@@ -542,9 +603,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
               _ => DeclareTarget::Module,
             }
           }
-          // 其余修饰符之后还要继续前瞻（`declare abstract class`），尚未支持。
-          "abstract" | "accessor" | "declare" | "private" | "protected" | "public" | "readonly"
-          | "static" | "override" => DeclareTarget::Unsupported,
+          "abstract" => {
+            let following = after()?;
+            if following.line_break_before {
+              return Ok(None);
+            }
+            match following.kind {
+              TokenKind::Class => DeclareTarget::Class { is_abstract: true },
+              _ => DeclareTarget::Unsupported,
+            }
+          }
+          // 其余修饰符总是不合法的组合，诊断尚未细分。
+          "accessor" | "declare" | "private" | "protected" | "public" | "readonly" | "static"
+          | "override" => DeclareTarget::Unsupported,
           _ => return Ok(None),
         }
       }
@@ -602,31 +673,30 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }));
       }
       if let Some(initializer) = initializer {
-        self.check_ambient_initializer(kind, binding, initializer)?;
+        // `using` 本身不能在 ambient 中，由 [`Self::check_ambient_statement`] 报告。
+        if !matches!(kind, VariableKind::Using | VariableKind::AwaitUsing) {
+          self.check_ambient_initializer(kind == VariableKind::Const, binding, initializer)?;
+        }
       }
     }
     Ok(())
   }
 
-  /// ambient 上下文中变量声明符的初始值（checker.go `checkAmbientInitializer`）。没有类型注解的
-  /// `const` 可以用字符串、数字（含 `-1`）、BigInt、布尔与无替换的模板字面量初始化，其余报
+  /// ambient 上下文中变量声明符或类字段的初始值（checker.go `checkAmbientInitializer`）。没有类型注解的
+  /// `const` 与 `readonly` 字段（`constant`）可以用字符串、数字（含 `-1`）、BigInt、布尔与无替换的模板字面量初始化，其余报
   /// TS1254；带类型注解或 `var`、`let` 的初始值报 TS1039。`a.b`、`a['b']` 是否为字面量枚举成员的
   /// 引用取决于类型，报尚未支持。
-  fn check_ambient_initializer(
+  pub(super) fn check_ambient_initializer(
     &self,
-    kind: VariableKind,
+    constant: bool,
     binding: NodeId,
     initializer: NodeId,
   ) -> Result<(), Failed> {
-    // `using` 本身不能在 ambient 中，由 [`Self::check_ambient_statement`] 报告。
-    if matches!(kind, VariableKind::Using | VariableKind::AwaitUsing) {
-      return Ok(());
-    }
     let typed = matches!(
       self.ast.data(binding),
       NodeData::AnnotatedBinding { ty: Some(_), .. }
     );
-    if kind != VariableKind::Const || typed {
+    if !constant || typed {
       return Err(self.error_at(initializer, ParseErrorKind::AmbientInitializer));
     }
     let literal = |id| match self.ast.data(id) {

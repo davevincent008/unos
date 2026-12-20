@@ -430,15 +430,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ))
   }
 
-  /// 接口的 `extends` 子句，当前 token 是 `extends`（parser.go `parseHeritageClause`）。
+  /// 接口的 `extends` 子句或 class 的 `implements` 子句，当前 token 是这个关键字（parser.go
+  /// `parseHeritageClause`）。
   ///
   /// 每一项由 `parseExpressionWithTypeArguments` 按 LeftHandSideExpression 解析，名称与 `a.b.c`
   /// 形式的成员访问再由 `parseTypeHeritageClauseElement` 转成类型引用，这里直接按类型引用解析：
   /// 首个名称按标识符引用校验，`.` 之后是 IdentifierName，同一行的 `<` 开始类型实参。其他表达式
-  /// （调用、`this`、`a?.b` 等）是否合法取决于 checker（TS2499），报尚未支持。空列表与尾逗号由
+  /// （调用、`this`、`a?.b` 等）是否合法取决于 checker（TS2499、TS2500），报尚未支持。空列表与尾逗号由
   /// grammarchecks.go `checkGrammarHeritageClause` 拒绝（TS1097、TS1009）。
-  fn heritage_clause(&mut self) -> Result<NodeId, Failed> {
-    let start = self.expect(TokenKind::Extends)?.start;
+  pub(super) fn heritage_clause(&mut self) -> Result<NodeId, Failed> {
+    let start = self.state.current_token.span.start;
+    self.advance()?;
     let top = self.scratch.list.len();
     let mut comma = None;
     loop {

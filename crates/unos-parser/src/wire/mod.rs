@@ -20,10 +20,10 @@ mod tests;
 
 pub(crate) use self::wire_tag::WireTag;
 use crate::ast::{
-  AssignmentOp, Ast, BinaryOp, BindingFlags, ClassElementFlags, Cooked, CookedText, FunctionFlags,
-  ImportPhase, KeywordTypeKind, MethodKind, ModuleKeyword, NodeData, NodeId, NodeRange,
-  PropertyKind, RegExpFlags, Span, StringRef, TextRef, TypeMemberFlags, TypeParameterFlags,
-  UnaryOp, UpdateOp, VariableKind,
+  AssignmentOp, Ast, BinaryOp, BindingFlags, ClassElementFlags, ClassFlags, Cooked, CookedText,
+  FunctionFlags, ImportPhase, KeywordTypeKind, MappedTypeModifier, MethodKind, ModuleKeyword,
+  NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, Span, StringRef, TextRef,
+  TypeMemberFlags, TypeOperatorKind, TypeParameterFlags, UnaryOp, UpdateOp, VariableKind,
 };
 use std::collections::TryReserveError;
 use std::error::Error;
@@ -293,6 +293,7 @@ macro_rules! flags_wire_fields {
 flags_wire_fields!(
   FunctionFlags,
   ClassElementFlags,
+  ClassFlags,
   BindingFlags,
   TypeParameterFlags,
   TypeMemberFlags,
@@ -330,6 +331,8 @@ enum_wire_fields!(
   PropertyKind,
   MethodKind,
   ModuleKeyword,
+  TypeOperatorKind,
+  MappedTypeModifier,
 );
 
 /// 编译期检查用；写成函数是为了让无字段节点的 `0 <= 6` 不触发 `unused_comparisons`。

@@ -8,8 +8,7 @@
 use super::types::describe;
 use crate::ast::{Ast, NodeData, NodeId};
 use crate::{
-  Language, ParseErrorKind, ParseOptions, TokenKind, UnsupportedSyntax, parse_with_options,
-  semantic, syntax,
+  Language, ParseErrorKind, ParseOptions, TokenKind, parse_with_options, semantic, syntax,
 };
 use bumpalo::Bump;
 
@@ -250,14 +249,18 @@ fn malformed_type_parameters() {
 }
 
 #[test]
-fn pending_type_parameters() {
-  // parser.go `parseClassDeclarationOrExpression`：class 的类型参数尚未支持（ClassDeclaration 的
-  // 载荷已用满 24 字节，存放位置待定）。
-  for (source, needle) in [("class C<T> {}", "<"), ("var C = class<T> {};", "<")] {
-    assert_error(
-      source,
-      needle,
-      ParseErrorKind::Unsupported(UnsupportedSyntax::TypeParameters),
-    );
+fn type_parameters_of_classes() {
+  // parser.go `parseClassDeclarationOrExpression`；grammarchecks.go `checkGrammarModifiers` 允许
+  // class 的类型参数带 `const`、`in`、`out`。
+  for (source, expected) in [
+    ("class C<T> {}", "(<> (tp T))"),
+    (
+      "var C = class<T, U extends T = A> {};",
+      "(<> (tp T) (tp U extends (ref T) = (ref A)))",
+    ),
+    ("class C<const in out T> {}", "(<> (tp const in out T))"),
+  ] {
+    assert_lists(source, expected);
   }
+  assert_error("class C<> {}", "<", ParseErrorKind::EmptyTypeParameterList);
 }
