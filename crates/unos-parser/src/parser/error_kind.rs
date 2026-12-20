@@ -322,6 +322,12 @@ pub enum ParseErrorKind {
   UsingInCaseClause,
   /// JavaScript Script 顶层的 `using` 声明（提案 §14.3.1.1 的早期错误）；位置是声明的开头。
   UsingAtScriptTopLevel,
+  /// TypeScript：非 async 函数（含普通箭头函数）中的 `await using` 声明（tsc 总按声明解析，
+  /// checker `checkGrammarAwaitOrAwaitUsing` 报 TS2852）；位置是 `await`。
+  AwaitUsingOutsideAsyncFunction,
+  /// TypeScript：不是模块的文件的顶层 `await using` 声明（tsc `checkGrammarAwaitOrAwaitUsing` 的
+  /// TS2853；是否为模块见 `ast/parseoptions.go` 的 `isFileProbablyExternalModule`）；位置是 `await`。
+  AwaitUsingAtScriptTopLevel,
   /// for-in 头部的 `using`、`await using` 声明（提案的 ForDeclaration 只在 for-of 中带
   /// `[+Using]`；tsc 的 TS1493、TS1494）；位置是声明的开头。
   UsingInForIn,
@@ -844,6 +850,12 @@ impl fmt::Display for ParseErrorKind {
       Self::UsingAtScriptTopLevel => {
         f.write_str("'using' declarations are not allowed at the top level of a script")
       }
+      Self::AwaitUsingOutsideAsyncFunction => f.write_str(
+        "'await using' statements are only allowed within async functions and at the top levels of modules",
+      ),
+      Self::AwaitUsingAtScriptTopLevel => f.write_str(
+        "'await using' statements are only allowed at the top level of a file when that file is a module",
+      ),
       Self::UsingInForIn => f.write_str(
         "the left side of a 'for...in' statement cannot be a 'using' or 'await using' declaration",
       ),

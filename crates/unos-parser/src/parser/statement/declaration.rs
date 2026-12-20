@@ -78,19 +78,84 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     Ok(true)
   }
 
-  /// `[+Await]` 中当前的 `await` 是否开始 `await using` 声明；`[~Await]` 中 `await` 是标识符。
-  /// class 的 static 块中不开始声明，由 AwaitExpression 报
-  /// [`ParseErrorKind::AwaitInStaticBlock`]（§15.7.1；tsc 的 TS18054）。
+  /// 当前的 `await` 是否开始 `await using` 声明。class 的 static 块中不开始声明，由
+  /// AwaitExpression 报 [`ParseErrorKind::AwaitInStaticBlock`]（§15.7.1；tsc 的 TS18054）。
+  ///
+  /// JavaScript 只在 `[+Await]` 中开始声明，`[~Await]` 中 `await` 是标识符。TypeScript 不看
+  /// `[Await]`：tsc `tsc/internal/parser/parser.go` 的 `isAwaitUsingDeclaration` 只做前瞻，
+  /// `[~Await]` 中的声明由 checker 的 `checkGrammarAwaitOrAwaitUsing` 报语法诊断，见
+  /// [`Self::check_await_using_context`]。
   #[inline]
   pub(super) fn at_await_using_declaration(&self) -> Result<bool, Failed> {
     if self.state.current_token.kind != TokenKind::Await
-      || !self.state.context.contains(Context::AWAIT)
+      || !(self.state.context.contains(Context::AWAIT) || self.is_ts())
       || self.state.context.contains(Context::STATIC_BLOCK)
       || !self.allows(Proposals::EXPLICIT_RESOURCE_MANAGEMENT)
     {
       return Ok(false);
     }
     self.await_using_follows()
+  }
+
+  /// TypeScript 中 `[~Await]` 的 `await using` 声明，当前 token 是 `await`（tsc grammarchecks.go
+  /// `checkGrammarAwaitOrAwaitUsing`，它只在文件没有解析诊断时报告）：
+  ///
+  /// - 函数（含普通箭头函数）中报 TS2852 [`ParseErrorKind::AwaitUsingOutsideAsyncFunction`]；
+  /// - 函数之外是文件顶层（`ast.IsInTopLevelContext`），文件不是模块时报 TS2853。是否为模块
+  ///   要看完整个文件，这里只记下位置，由 [`Self::check_top_level_await_using`] 在结尾判定。
+  ///   tsc 把命名空间的体看作非顶层（`getThisContainer` 停在 ModuleDeclaration，报 TS2852），
+  ///   `Context` 分不出命名空间的体，目前按顶层处理。
+  #[cold]
+  fn check_await_using_context(&mut self) -> Result<(), Failed> {
+    if self.state.context.contains(Context::FUNCTION) {
+      return Err(self.error(ParseErrorKind::AwaitUsingOutsideAsyncFunction));
+    }
+    if self.state.await_using_offset == u32::MAX {
+      self.state.await_using_offset = self.state.current_token.span.start;
+    }
+    Ok(())
+  }
+
+  /// 文件结束时判定顶层的 `await using`（见 [`Self::check_await_using_context`]）：文件是模块时
+  /// 接受，否则报 TS2853 [`ParseErrorKind::AwaitUsingAtScriptTopLevel`]。`top` 是顶层语句在
+  /// `scratch.list` 中的起点。
+  ///
+  /// 模块的判定同 tsc `tsc/internal/ast/parseoptions.go` 的 `isFileProbablyExternalModule`：
+  /// 顶层的 import 声明、`import x = require(…)`、export 声明（含带 `export` 修饰的声明与
+  /// `export import`）与 `export =`，或任意位置的 `import.meta`。`moduleDetection: force` 与
+  /// `.mts` 之类由调用方给出 [`SourceType::Module`]，那时顶层在 `[+Await]` 中，不会到这里；
+  /// 模块中的 TS2854 取决于 `module`、`target` 选项，接受。只在出现过这种声明时运行。
+  #[cold]
+  #[inline(never)]
+  pub(in crate::parser) fn check_top_level_await_using(&self, top: usize) -> Result<(), Failed> {
+    let ast = &self.ast;
+    let indicator = self.scratch.list[top..]
+      .iter()
+      .any(|&statement| match ast.data(statement) {
+        NodeData::ImportDeclaration { .. }
+        | NodeData::ExportNamedDeclaration { .. }
+        | NodeData::ExportDefaultDeclaration { .. }
+        | NodeData::ExportAllDeclaration { .. }
+        | NodeData::ExportAssignment { .. } => true,
+        NodeData::ImportEqualsDeclaration { reference, .. } => {
+          matches!(
+            ast.data(reference),
+            NodeData::ExternalModuleReference { .. }
+          )
+        }
+        _ => false,
+      })
+      || ast
+        .node_data()
+        .iter()
+        .any(|data| matches!(data, NodeData::ImportMeta));
+    if indicator {
+      return Ok(());
+    }
+    Err(self.fail(ParseError {
+      offset: self.state.await_using_offset,
+      kind: ParseErrorKind::AwaitUsingAtScriptTopLevel,
+    }))
   }
 
   /// 当前 `await` 之后是否是 `using` 与同一行的绑定，不看上下文。绑定名可以是 `of`：
@@ -120,10 +185,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     for_head: bool,
   ) -> Result<NodeRange, Failed> {
     self.state.scope_rules |= kind != VariableKind::Var;
-    self.advance()?;
     if kind == VariableKind::AwaitUsing {
+      if !self.state.context.contains(Context::AWAIT) {
+        self.check_await_using_context()?;
+      }
       self.advance()?;
     }
+    self.advance()?;
     // Future initializers, such as function bodies and object literals, will
     // append their own child lists. Collect the siblings here and append them
     // to extras together once the list is complete.

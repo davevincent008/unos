@@ -452,6 +452,10 @@ struct State {
   await_offset: u32,
   /// 与 `await_offset` 相同，记录最早一处 YieldExpression；没有时为 `u32::MAX`。
   yield_offset: u32,
+  /// TypeScript：最早一处 `[~Await]` 顶层（函数之外）的 `await using` 中 `await` 的位置；没有时为
+  /// `u32::MAX`。文件是否为模块要看完整个文件才知道，由 [`Parser::program`] 在结尾判定，见
+  /// [`Parser::check_top_level_await_using`]。
+  await_using_offset: u32,
   /// 是否出现过可能产生声明冲突的语法：词法声明、带参数的 catch，或 Module 中的函数声明。
   /// 为假时所有声明名都是可以重复的 var 名，[`crate::semantic::check`] 无需遍历语法树。
   /// 不论 `CHECK` 与语言都记录，每处只是一次写入。新增词法声明类语法（class、import、
@@ -478,6 +482,7 @@ impl State {
       cover_error: CoverError::NONE,
       await_offset: u32::MAX,
       yield_offset: u32::MAX,
+      await_using_offset: u32::MAX,
       scope_rules: false,
       class_depth: 0,
       function_head: FunctionHead {
@@ -642,6 +647,9 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     let scope = self.enter_scope();
     self.statement_list(BodyKind::Program)?;
     self.exit_module_scope(scope, top)?;
+    if self.state.await_using_offset != u32::MAX {
+      self.check_top_level_await_using(top)?;
+    }
     let range = self.flush_list(top);
     let root = self.ast.add_node(
       NodeData::Program { statements: range },

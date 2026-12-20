@@ -56,17 +56,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       TokenKind::Ident if self.at_using_declaration(true)? => Some(VariableKind::Using),
       TokenKind::Await if self.at_await_using_declaration()? => Some(VariableKind::AwaitUsing),
-      // TypeScript Script 顶层的 `await using` 与 `for await` 相同：tsc 是否接受取决于文件是否为
-      // 模块（`checkGrammarAwaitOrAwaitUsing`）。
-      TokenKind::Await
-        if self.is_ts()
-          && ![Context::AWAIT, Context::FUNCTION, Context::STATIC_BLOCK]
-            .iter()
-            .any(|&bit| self.state.context.contains(bit))
-          && self.await_using_follows()? =>
-      {
-        return Err(self.unsupported_statement());
-      }
       _ => None,
     };
     let head_start = self.state.current_token.span.start;

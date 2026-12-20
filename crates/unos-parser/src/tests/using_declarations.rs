@@ -436,3 +436,122 @@ fn static_blocks_reject_await_using() {
     );
   }
 }
+
+/// TypeScript 的 `await using` 不看 `[Await]`：TypeScript main
+/// （`fa381208a351c8293d38ea796aed80374e92b87a`）`tsc/internal/parser/parser.go` 的
+/// `isAwaitUsingDeclaration` 只做前瞻，`[~Await]` 中的声明由 `tsc/internal/checker/grammarchecks.go`
+/// 的 `checkGrammarAwaitOrAwaitUsing` 报告。函数（含普通箭头函数与方法）中是 TS2852。
+/// JavaScript 中这些位置的 `await` 是标识符，同一行接 `using` 时仍是自动分号插入失败的语法错误。
+#[test]
+fn typescript_await_using_outside_async_functions() {
+  for source in [
+    "function f() { await using x = a; }",
+    "function f() { { await using x = a; } }",
+    "function f() { for (await using x of xs) ; }",
+    "function f() { for (await using x = a;;) ; }",
+    "function f() { await\nusing x = a; }",
+    "async function f() { () => { await using x = a; }; }",
+    "class C { m() { await using x = a; } }",
+    "class C { static { () => { await using x = a; }; } }",
+  ] {
+    for source_type in [SourceType::Script, SourceType::Module] {
+      assert_error(
+        source,
+        options(Language::TypeScript, source_type),
+        source.rfind("await").unwrap(),
+        ParseErrorKind::AwaitUsingOutsideAsyncFunction,
+      );
+    }
+    let arena = Bump::new();
+    let javascript = options(Language::JavaScript, SourceType::Script);
+    let result = parse_with_options(source, &arena, javascript);
+    if source.contains("await\n") {
+      // JavaScript 在换行处插入分号：`await;` 与 `using x = a;` 两条语句。
+      assert_eq!(declarations(&result.unwrap()), "using[using x = a;]");
+    } else {
+      let error = result.unwrap_err();
+      assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+      assert_ne!(error.kind, ParseErrorKind::AwaitUsingOutsideAsyncFunction);
+    }
+  }
+}
+
+/// TypeScript Script 顶层（含顶层的块与 `for` 头部）的 `await using`：文件不是模块时 tsc
+/// `checkGrammarAwaitOrAwaitUsing` 报 TS2853，位置是 `await`。是否为模块见
+/// `tsc/internal/ast/parseoptions.go` 的 `isFileProbablyExternalModule`，要看完整个文件，标志可以
+/// 在声明之后。
+#[test]
+fn typescript_await_using_at_script_top_level() {
+  let script = options(Language::TypeScript, SourceType::Script);
+  for (source, offset) in [
+    ("await using x = a;", 0),
+    ("for (await using x of xs) ;", 5),
+    ("for (await using x = a;;) ;", 5),
+    ("{ await using x = a; } await using y = b;", 2),
+    // `import a = N.b` 不引用外部模块，命名空间体中的 export 不在顶层，都不使文件成为模块。
+    ("import a = N.b; await using x = a;", 16),
+    ("namespace N { export const y = 1; } await using x = a;", 36),
+  ] {
+    assert_error(
+      source,
+      script,
+      offset,
+      ParseErrorKind::AwaitUsingAtScriptTopLevel,
+    );
+  }
+  // 先报其他语法错误（tsc 只在没有解析诊断时报 TS2853）。
+  assert_error(
+    "await using x = a; let let = 1;",
+    script,
+    23,
+    ParseErrorKind::ReservedWordAsIdentifier,
+  );
+}
+
+/// 文件是模块时接受顶层的 `await using`：tsc 再按 `module`、`target` 选项报 TS2854，取决于选项。
+/// 模块标志同 `isFileProbablyExternalModule`。复现 `awaitUsingDeclarations.1.ts` 一类顶层用法。
+#[test]
+fn typescript_await_using_in_detected_modules() {
+  let script = options(Language::TypeScript, SourceType::Script);
+  for source in [
+    "await using x = a; export {};",
+    "export {}; { await using x = a; }",
+    "import 'm'; await using x = a;",
+    "await using x = a; import type T from 'm';",
+    "import b = require('m'); await using x = a;",
+    "await using x = a; export import c = N.b;",
+    "await using x = a; export interface I {}",
+    "await using x = a; export = b;",
+    "await using x = a; export default 1;",
+    "await using x = a; export * from 'm';",
+    "for (await using x of xs) ; f(() => import.meta);",
+  ] {
+    let arena = Bump::new();
+    let ast = parse_with_options(source, &arena, script)
+      .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+    assert!(declarations(&ast).starts_with("await using["), "{source:?}");
+  }
+}
+
+/// `await using [a]` 不开始声明（`[` 不在 tsc 的前瞻中），按 `await (using[a])` 解析；
+/// AwaitExpression 不是 LeftHandSideExpression，不能作 `=` 的左侧（tsc 报 TS1005）。复现
+/// TypeScript main 的 `tsc/testdata/tests/cases/conformance/statements/VariableStatements/usingDeclarations/awaitUsingDeclarations.4.ts`。
+#[test]
+fn await_using_array_pattern_is_an_assignment_to_await() {
+  for language in BOTH {
+    let source = "async function f() { await using [a] = null; }";
+    assert_error(
+      source,
+      options(language, SourceType::Script),
+      21,
+      ParseErrorKind::InvalidAssignmentTarget,
+    );
+    let source = "{ await using [a] = null; } export {};";
+    assert_error(
+      source,
+      options(language, SourceType::Module),
+      2,
+      ParseErrorKind::InvalidAssignmentTarget,
+    );
+  }
+}

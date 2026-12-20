@@ -208,6 +208,10 @@ fn rejects_operands_that_are_not_left_hand_side_expressions() {
       ("a || b ??= c;", 0),
       ("x = a * b += c;", 4),
       ("x ? a : b + c = d;", 8),
+      // AwaitExpression 是 UnaryExpression（§15.8）；tsc 同样不按 LeftHandSideExpression 接赋值。
+      ("async function f() { await a = 1; }", 21),
+      ("async function f() { await a.b += 1; }", 21),
+      ("async () => await a[b] ??= c;", 12),
     ] {
       assert_error_with_options(
         options(language),
