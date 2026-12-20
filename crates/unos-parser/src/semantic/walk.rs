@@ -810,6 +810,17 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         | IndexSignature { .. }
         | TypeLiteral { .. }
         | HeritageClause { .. }
+        | FunctionType { .. }
+        | ConstructorType { .. }
+        | TypeOperator { .. }
+        | InferType { .. }
+        | IndexedAccessType { .. }
+        | ConditionalType { .. }
+        | MappedType { .. }
+        | TypeQuery { .. }
+        | ImportType { .. }
+        | TemplateLiteralType { .. }
+        | TypePredicate { .. }
         | Elision
         | EmptyStatement
         | DebuggerStatement

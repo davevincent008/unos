@@ -418,7 +418,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 调用方负责上下文：类型成员不在表达式上下文中，没有 `[Yield]` 与 `[Await]`。参数的重名是
   /// binder 的 TS2300，参数初始值是 checker.go `checkParameter` 的 TS2371，都不是语法诊断。
-  pub(super) fn signature(&mut self) -> Result<(NodeRange, FunctionFlags), Failed> {
+  ///
+  /// `separator` 是返回类型之前的 token：签名成员是 `:`，可以没有返回类型；函数与构造类型是 `=>`，
+  /// 必须有（parser.go `parseFunctionOrConstructorType`）。
+  pub(super) fn signature(
+    &mut self,
+    separator: TokenKind,
+  ) -> Result<(NodeRange, FunctionFlags), Failed> {
     let type_parameters = self.optional_type_parameters(TypeParameterOwner::Function)?;
     self.expect(TokenKind::LParen)?;
     let top = self.scratch.list.len();
@@ -432,7 +438,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     self.expect(TokenKind::RParen)?;
     self.check_optional_parameters(top)?;
-    let return_type = self.return_type()?;
+    let return_type = if separator == TokenKind::Arrow {
+      self.expect(TokenKind::Arrow)?;
+      // parser.go `parseReturnType` 清除 `NodeFlagsDisallowConditionalTypesContext`。
+      let context = self.state.context.without(Context::NO_CONDITIONAL_TYPE);
+      Some(self.with_context(context, Self::type_or_predicate)?)
+    } else {
+      self.return_type()?
+    };
     Ok(self.flush_parameters(top, type_parameters, return_type))
   }
 

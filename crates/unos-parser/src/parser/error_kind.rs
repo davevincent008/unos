@@ -182,6 +182,28 @@ pub enum ParseErrorKind {
   /// TypeScript：接口或对象类型中形如映射类型的成员 `[k in K]: T`（tsc `checkGrammarProperty` 的
   /// TS7061）；位置是首个成员。
   MappedTypeMember,
+  /// TypeScript：条件类型的 `extends` 类型之外的 `infer`（tsc `checkInferType` 的 TS1338）；位置是
+  /// `infer`。
+  InferOutsideConditionalExtends,
+  /// TypeScript：联合或交叉类型中没有加括号的函数类型、构造类型（tsc
+  /// `parseFunctionOrConstructorTypeToError` 的 TS1385–TS1388）；位置是该类型。
+  UnparenthesizedFunctionType,
+  /// TypeScript：类型运算符 `readonly` 之后不是数组或元组类型（tsc `checkGrammarTypeOperatorNode` 的
+  /// TS1354）；位置是 `readonly`。
+  InvalidReadonlyType,
+  /// TypeScript：类型运算符 `unique` 之后不是 `symbol`（tsc `checkGrammarTypeOperatorNode` 的
+  /// TS1005）；位置是之后的类型。
+  UniqueWithoutSymbol,
+  /// TypeScript：`unique symbol` 只能作 `const` 变量语句中标识符的类型，或 `readonly` 属性签名、
+  /// `static readonly` 字段的类型（tsc `checkGrammarTypeOperatorNode` 的 TS1330–TS1335）；位置是
+  /// `unique`。tsc 的 checker 在没有解析错误时才报告，这里同样在文件结束时报告最早的一处。
+  MisplacedUniqueSymbol,
+  /// TypeScript：只能用在 JSDoc 注释中的类型 `*`、`?T`、`!T`（tsc `checkJSDocTypeIsInJsFile` 的
+  /// TS8020、TS17020）。
+  JsDocType,
+  /// TypeScript：import 类型的 `resolution-mode` 属性不是 `"import"` 或 `"require"`（tsc
+  /// `GetResolutionModeOverride` 的 TS1453）；位置是属性值。
+  InvalidResolutionMode,
   /// TypeScript：接口的第二个 `extends` 子句（tsc `checkGrammarInterfaceDeclaration`，TS1172）；
   /// 位置是 `extends`。
   DuplicateHeritageClause,
@@ -740,6 +762,25 @@ impl fmt::Display for ParseErrorKind {
       ),
       Self::MappedTypeMember => {
         f.write_str("a mapped type may not declare properties or methods")
+      }
+      Self::InferOutsideConditionalExtends => f.write_str(
+        "'infer' declarations are only permitted in the 'extends' clause of a conditional type",
+      ),
+      Self::UnparenthesizedFunctionType => f.write_str(
+        "a function or constructor type must be parenthesized when used in a union or intersection type",
+      ),
+      Self::InvalidReadonlyType => f.write_str(
+        "'readonly' type modifier is only permitted on array and tuple literal types",
+      ),
+      Self::UniqueWithoutSymbol => f.write_str("expected 'symbol' after 'unique'"),
+      Self::MisplacedUniqueSymbol => f.write_str(
+        "'unique symbol' is only allowed on const variables, readonly property signatures, and static readonly fields",
+      ),
+      Self::JsDocType => {
+        f.write_str("JSDoc types can only be used inside documentation comments")
+      }
+      Self::InvalidResolutionMode => {
+        f.write_str("'resolution-mode' should be either 'require' or 'import'")
       }
       Self::DuplicateHeritageClause => f.write_str("'extends' clause already seen"),
       Self::InterfaceImplements => {

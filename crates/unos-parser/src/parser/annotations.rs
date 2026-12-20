@@ -6,7 +6,9 @@
 //! [`NodeData::AnnotatedBinding`]，没有时原样返回；这里的函数只在 TypeScript 模式中调用。
 
 use super::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
-use crate::ast::{BindingFlags, FunctionFlags, FunctionSignature, NodeData, NodeId, NodeRange};
+use crate::ast::{
+  BindingFlags, FunctionFlags, FunctionSignature, NodeData, NodeId, NodeRange, VariableKind,
+};
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 可选的 `: T`（parser.go `parseTypeAnnotation`）。
@@ -63,19 +65,26 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     token.kind == TokenKind::Bang && !token.line_break_before
   }
 
-  /// 声明符中绑定之后的 `!` 与类型注解。`allow_definite` 为真时（`for` 头部之外的标识符）可以有
-  /// `!`，其他位置的 `!` 留给调用方报多余的 token。
+  /// 声明符中绑定之后的 `!` 与类型注解。`plain` 表示 `for` 头部之外的标识符：可以有 `!`（其他位置的
+  /// `!` 留给调用方报多余的 token），`const` 声明的类型还可以是 `unique symbol`（grammarchecks.go
+  /// `checkGrammarTypeOperatorNode`）。
   #[inline]
   pub(super) fn annotated_variable(
     &mut self,
     start: u32,
     binding: NodeId,
-    allow_definite: bool,
+    kind: VariableKind,
+    plain: bool,
   ) -> Result<NodeId, Failed> {
     if self.state.current_token.kind == TokenKind::Colon {
-      return self.annotated_binding(start, binding, BindingFlags::NONE);
+      let annotated = self.annotated_binding(start, binding, BindingFlags::NONE)?;
+      // 在初始值之前确认：初始值中可以有另一处位置不当的 `unique symbol`。
+      if self.state.unique_symbol_offset != u32::MAX && plain && kind == VariableKind::Const {
+        self.allow_unique_symbol_annotation(annotated);
+      }
+      return Ok(annotated);
     }
-    if allow_definite && self.at_definite_mark() {
+    if plain && self.at_definite_mark() {
       return self.definite_binding(start, binding, true);
     }
     Ok(binding)
@@ -257,22 +266,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 参数列表之后可选的返回类型 `: T`（parser.go `parseReturnType`）；`:` 之前可以换行。
   pub(super) fn return_type(&mut self) -> Result<Option<NodeId>, Failed> {
-    let Some(ty) = self.type_annotation()? else {
+    if self.state.current_token.kind != TokenKind::Colon {
       return Ok(None);
-    };
-    // 类型谓词 `x is T` 只能以单个名称开头（`parseTypeOrTypePredicate`）。
-    let name = match self.ast.data(ty) {
-      NodeData::KeywordType { .. } => true,
-      NodeData::TypeReference {
-        name,
-        type_arguments,
-      } => type_arguments.len == 0 && matches!(self.ast.data(name), NodeData::Identifier { .. }),
-      _ => false,
-    };
-    if name && self.at_type_predicate() {
-      return Err(self.unsupported(UnsupportedSyntax::Type));
     }
-    Ok(Some(ty))
+    self.advance()?;
+    self.type_or_predicate().map(Some)
   }
 
   /// 把参数列表 `scratch.list[top..]` 连同类型参数与返回类型写入 extras，截断回 `top`。返回参数列表与

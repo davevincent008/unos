@@ -4,12 +4,12 @@
 use crate::ast::{
   Ast, MethodKind, NodeData, NodeId, NodeRange, TypeMemberFlags, TypeParameterFlags,
 };
-use crate::{Language, ParseError, ParseErrorKind, ParseOptions, TokenKind, UnsupportedSyntax};
+use crate::{Language, ParseError, ParseErrorKind, ParseOptions, TokenKind};
 use bumpalo::Bump;
 
-const PREFIX: &str = "interface I { p: ";
+pub(super) const PREFIX: &str = "interface I { p: ";
 
-fn parse_type<'src, 'arena>(
+pub(super) fn parse_type<'src, 'arena>(
   source: &'src str,
   arena: &'arena Bump,
 ) -> Result<Ast<'src, 'arena>, ParseError> {
@@ -128,6 +128,86 @@ pub(super) fn describe(ast: &Ast<'_, '_>, id: NodeId) -> String {
       }
       out + ")"
     }
+    NodeData::FunctionType { .. } => format!("(fn{})", signature(ast, id)),
+    NodeData::ConstructorType { is_abstract, .. } => format!(
+      "({}ctor{})",
+      if is_abstract { "abstract " } else { "" },
+      signature(ast, id)
+    ),
+    NodeData::TypeOperator { operator, ty } => {
+      format!("({} {})", operator.symbol(), describe(ast, ty))
+    }
+    NodeData::InferType { type_parameter } => format!("(infer {})", describe(ast, type_parameter)),
+    NodeData::IndexedAccessType { object, index } => {
+      format!("(at {} {})", describe(ast, object), describe(ast, index))
+    }
+    NodeData::ConditionalType {
+      check,
+      extends,
+      true_type,
+      false_type,
+    } => format!(
+      "(if {} {} {} {})",
+      describe(ast, check),
+      describe(ast, extends),
+      describe(ast, true_type),
+      describe(ast, false_type)
+    ),
+    NodeData::MappedType {
+      type_parameter,
+      name_type,
+      ty,
+      readonly,
+      optional,
+    } => {
+      let mut out = format!(
+        "(mapped {} {} {}",
+        readonly.symbol(),
+        optional.symbol(),
+        describe(ast, type_parameter)
+      );
+      if let Some(name) = name_type {
+        out += &format!(" as {}", describe(ast, name));
+      }
+      if let Some(ty) = ty {
+        out += &format!(": {}", describe(ast, ty));
+      }
+      out + ")"
+    }
+    NodeData::TypeQuery {
+      name,
+      type_arguments,
+    } => format!("(typeof {}{})", describe(ast, name), list(type_arguments)),
+    NodeData::ImportType {
+      argument,
+      attributes,
+      qualifier,
+      type_arguments,
+      is_typeof,
+    } => {
+      let mut out = if is_typeof {
+        "(typeof import "
+      } else {
+        "(import "
+      }
+      .to_owned();
+      out += &describe(ast, argument);
+      for part in [attributes, qualifier].into_iter().flatten() {
+        out += &format!(" {}", describe(ast, part));
+      }
+      out + &list(type_arguments) + ")"
+    }
+    NodeData::TemplateLiteralType { quasis, types } => {
+      format!("(template{} /{})", list(quasis), list(types))
+    }
+    NodeData::TypePredicate { name, ty, asserts } => {
+      let mut out = if asserts { "(asserts " } else { "(is " }.to_owned();
+      out += &describe(ast, name);
+      if let Some(ty) = ty {
+        out += &format!(" {}", describe(ast, ty));
+      }
+      out + ")"
+    }
     NodeData::Identifier { text } => ast.text(text).to_owned(),
     _ => ast.source_text(ast.span(id)).to_owned(),
   }
@@ -155,7 +235,9 @@ fn member_key(ast: &Ast<'_, '_>, key: NodeId, modifiers: TypeMemberFlags) -> Str
 fn signature(ast: &Ast<'_, '_>, id: NodeId) -> String {
   let (NodeData::MethodSignature { parameters, .. }
   | NodeData::CallSignature { parameters, .. }
-  | NodeData::ConstructSignature { parameters, .. }) = ast.data(id)
+  | NodeData::ConstructSignature { parameters, .. }
+  | NodeData::FunctionType { parameters, .. }
+  | NodeData::ConstructorType { parameters, .. }) = ast.data(id)
   else {
     unreachable!()
   };
@@ -191,7 +273,7 @@ fn member_type(ast: &Ast<'_, '_>) -> NodeId {
 }
 
 #[track_caller]
-fn assert_type(source: &str, expected: &str) {
+pub(super) fn assert_type(source: &str, expected: &str) {
   let arena = Bump::new();
   let program = format!("{PREFIX}{source} }}");
   let ast = parse_type(&program, &arena).unwrap_or_else(|error| panic!("{source:?}: {error}"));
@@ -202,7 +284,7 @@ fn assert_type(source: &str, expected: &str) {
 
 /// `offset` 从类型的开头算起。
 #[track_caller]
-fn assert_type_error(source: &str, offset: usize, kind: ParseErrorKind) {
+pub(super) fn assert_type_error(source: &str, offset: usize, kind: ParseErrorKind) {
   let arena = Bump::new();
   let program = format!("{PREFIX}{source} }}");
   let error = parse_type(&program, &arena).unwrap_err();
@@ -390,32 +472,12 @@ fn a_line_break_ends_postfix_types_and_type_arguments() {
 }
 
 #[test]
-fn parentheses_start_a_type_or_function_parameters() {
+fn parenthesized_types() {
   assert_type("(A)", "(paren (ref A))");
   assert_type("((A))", "(paren (paren (ref A)))");
   assert_type("(this)", "(paren this)");
   assert_type("([A, B])[]", "(array (paren (tuple (ref A) (ref B))))");
   assert_type("([A] | B)", "(paren (| (tuple (ref A)) (ref B)))");
-  // `nextIsUnambiguouslyStartOfFunctionType`。
-  for source in [
-    "() => A",
-    "(...a: A) => B",
-    "(a: A) => B",
-    "(a?: A) => B",
-    "(a, b) => B",
-    "(a) => B",
-    "(this: A) => B",
-    "({ a }: A) => B",
-    "([a]: A) => B",
-    "([a]) => B",
-    "([a = 1]) => B",
-  ] {
-    assert_type_error(
-      source,
-      0,
-      ParseErrorKind::Unsupported(UnsupportedSyntax::Type),
-    );
-  }
   assert_type_error(
     "(A",
     3,
@@ -427,51 +489,18 @@ fn parentheses_start_a_type_or_function_parameters() {
 }
 
 #[test]
-fn pending_types() {
-  // 合法但尚未支持的类型，以及 tsc 接受语法、由 checker 拒绝的 JSDoc 类型。
-  for (source, offset) in [
-    ("{ [K in A]: B }", 0),
-    ("{ readonly [K in A]: B }", 0),
-    ("{ -readonly [K in A]: B }", 0),
-    ("{ +readonly [K in A]?: B }", 0),
-    ("A[K]", 2),
-    ("keyof A", 0),
-    ("readonly A[]", 0),
-    ("unique symbol", 0),
-    ("typeof a", 0),
-    ("import('m').A", 0),
-    ("new () => A", 0),
-    ("abstract new () => A", 0),
-    ("<T>() => T", 0),
-    ("A<<T>() => T>", 1),
-    ("`a${A}`", 0),
-    ("this is A", 5),
-    ("asserts a", 0),
-    ("A | (() => B)", 5),
-    ("*", 0),
-    ("?A", 0),
-    ("!A", 0),
-  ] {
-    assert_type_error(
-      source,
-      offset,
-      ParseErrorKind::Unsupported(UnsupportedSyntax::Type),
-    );
-  }
-  for source in ["A extends B ? C : D", "A | B extends C ? D : E"] {
-    assert_type_error(
-      source,
-      source.find("extends").unwrap(),
-      ParseErrorKind::Unsupported(UnsupportedSyntax::ConditionalType),
-    );
-  }
-}
-
-#[test]
 fn nested_types_count_toward_the_nesting_depth() {
   let options = ParseOptions::default();
   let limit = options.max_nesting_depth as usize;
-  for (open, close) in [("(", ")"), ("[", "]"), ("A<", ">"), ("{ a: ", " }")] {
+  for (open, close) in [
+    ("(", ")"),
+    ("[", "]"),
+    ("A<", ">"),
+    ("{ a: ", " }"),
+    ("A[", "]"),
+    ("() => ", ""),
+    ("keyof ", ""),
+  ] {
     for (depth, ok) in [(limit - 1, true), (limit + 1, false)] {
       let source = format!("{PREFIX}{}A{} }}", open.repeat(depth), close.repeat(depth));
       let arena = Bump::new();

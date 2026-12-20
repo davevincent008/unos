@@ -506,6 +506,33 @@ wire_enum! {
 }
 
 wire_enum! {
+  /// TypeScript 的类型运算符（tsc 的 `TypeOperatorNode.Operator`）。
+  pub enum TypeOperatorKind {
+    /// `keyof T`
+    Keyof = 1 => "keyof",
+    /// `unique symbol`
+    Unique = 2 => "unique",
+    /// `readonly T[]`
+    Readonly = 3 => "readonly",
+  }
+}
+
+wire_enum! {
+  /// 映射类型中 `readonly` 与 `?` 修饰符的写法（tsc 的 `MappedTypeNode` 的 `ReadonlyToken`、
+  /// `QuestionToken`）。
+  pub enum MappedTypeModifier {
+    /// 没有修饰符。
+    None = 0 => "none",
+    /// `readonly`、`?`
+    Present = 1 => "present",
+    /// `+readonly`、`+?`
+    Add = 2 => "+",
+    /// `-readonly`、`-?`
+    Remove = 3 => "-",
+  }
+}
+
+wire_enum! {
   /// The keyword that introduces a variable declaration.
   pub enum VariableKind {
     /// A `var` declaration.
@@ -1100,8 +1127,8 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   }
 
   /// 函数节点（FunctionDeclaration、FunctionExpression、ArrowFunctionExpression）与签名成员
-  /// （MethodSignature、CallSignature、ConstructSignature）的 TypeScript 签名部分；其他节点返回
-  /// `None`。
+  /// （MethodSignature、CallSignature、ConstructSignature）、函数与构造类型（FunctionType、
+  /// ConstructorType）的 TypeScript 签名部分；其他节点返回 `None`。
   ///
   /// 签名节点存放在 extras 中参数列表之前，由 [`FunctionFlags`] 的
   /// [`TYPE_PARAMETERS`](FunctionFlags::TYPE_PARAMETERS) 与
@@ -1127,7 +1154,11 @@ impl<'src, 'arena> Ast<'src, 'arena> {
         parameters, flags, ..
       }
       | NodeData::CallSignature { parameters, flags }
-      | NodeData::ConstructSignature { parameters, flags } => (parameters, flags),
+      | NodeData::ConstructSignature { parameters, flags }
+      | NodeData::FunctionType { parameters, flags }
+      | NodeData::ConstructorType {
+        parameters, flags, ..
+      } => (parameters, flags),
       _ => return None,
     };
     Some(self.signature_before(parameters, flags))

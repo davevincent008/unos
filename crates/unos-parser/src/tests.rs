@@ -6,6 +6,7 @@ mod await_expression;
 mod booleans;
 mod classes;
 mod comments;
+mod composite_types;
 mod control_flow;
 mod debug_tree;
 mod decorators;

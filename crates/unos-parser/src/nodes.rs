@@ -716,6 +716,81 @@ macro_rules! for_each_node {
       HeritageClause = 115 {
         types: NodeRange,
       },
+      /// 函数类型 `<T>(parameters) => R`（TypeScript main `tsc/internal/parser/parser.go`
+      /// `parseFunctionOrConstructorType`），签名部分同 MethodSignature，总有返回类型。
+      FunctionType = 116 {
+        parameters: NodeRange,
+        flags: FunctionFlags,
+      },
+      /// 构造类型 `new <T>(parameters) => R`，同 FunctionType。`is_abstract` 表示 `abstract new`。
+      ConstructorType = 117 {
+        parameters: NodeRange,
+        flags: FunctionFlags,
+        is_abstract: bool,
+      },
+      /// 类型运算符 `keyof T`、`unique symbol`、`readonly T[]`（同上 `parseTypeOperator`）。
+      TypeOperator = 118 {
+        operator: TypeOperatorKind,
+        ty: NodeId,
+      },
+      /// `infer X extends C`（同上 `parseInferType`）。`type_parameter` 是只有名称与可选约束的
+      /// TypeParameter。
+      InferType = 119 {
+        type_parameter: NodeId,
+      },
+      /// 索引访问类型 `object[index]`（同上 `parsePostfixTypeOrHigher`）。
+      IndexedAccessType = 120 {
+        object: NodeId,
+        index: NodeId,
+      },
+      /// 条件类型 `check extends extends ? true_type : false_type`（同上 `parseType`）。
+      ConditionalType = 121 {
+        check: NodeId,
+        extends: NodeId,
+        true_type: NodeId,
+        false_type: NodeId,
+      },
+      /// 映射类型 `{ readonly [K in C as N]?: ty }`（同上 `parseMappedType`）。`type_parameter` 是
+      /// TypeParameter，`constraint` 为 `in` 之后的类型；`name_type` 是 `as` 之后的类型；`ty` 在没有
+      /// 类型注解时省略。
+      MappedType = 122 {
+        type_parameter: NodeId,
+        name_type: Option<NodeId>,
+        ty: Option<NodeId>,
+        readonly: MappedTypeModifier,
+        optional: MappedTypeModifier,
+      },
+      /// `typeof name<type_arguments>`（同上 `parseTypeQuery`）。`name` 是按 IdentifierName 解析的
+      /// Identifier（可以是 `this`），或 QualifiedName，其 `right` 还可以是 PrivateIdentifier。
+      TypeQuery = 123 {
+        name: NodeId,
+        type_arguments: NodeRange,
+      },
+      /// `typeof import(argument, { attributes }).qualifier<type_arguments>`（同上 `parseImportType`）。
+      /// `argument` 是类型，不是字符串字面量时由 checker 报普通诊断；`attributes` 是 WithClause，Span 从
+      /// 大括号中的 `with` 开始；`qualifier` 是 Identifier 或 QualifiedName；`is_typeof` 表示有
+      /// `typeof`。
+      ImportType = 124 {
+        argument: NodeId,
+        attributes: Option<NodeId>,
+        qualifier: Option<NodeId>,
+        type_arguments: NodeRange,
+        is_typeof: bool,
+      },
+      /// 带替换的模板字面量类型（同上 `parseTemplateType`）。`quasis` 是 TemplateElement，比 `types`
+      /// 多一项；没有替换的模板是 LiteralType。
+      TemplateLiteralType = 125 {
+        quasis: NodeRange,
+        types: NodeRange,
+      },
+      /// 类型谓词 `name is ty`、`asserts name`、`asserts name is ty`（同上
+      /// `parseTypeOrTypePredicate`、`parseThisTypePredicate`、`parseAssertsTypePredicate`）。`name`
+      /// 是 Identifier 或 ThisType；`ty` 只在 `asserts` 时可以省略。
+      TypePredicate = 126 {
+        name: NodeId,
+        ty: Option<NodeId>,
+        asserts: bool,
+      },
     }
   };
 }

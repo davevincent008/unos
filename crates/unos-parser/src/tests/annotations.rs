@@ -393,25 +393,6 @@ fn exported_annotated_bindings_are_collected() {
 }
 
 #[test]
-fn type_predicates_are_pending() {
-  for (source, needle) in [
-    ("function f(x): x is T {}", "is"),
-    ("function f(x): asserts x {}", "asserts"),
-  ] {
-    let arena = Bump::new();
-    let error = parse_with_options(source, &arena, options(Language::TypeScript)).unwrap_err();
-    assert_eq!(
-      (error.offset as usize, error.kind),
-      (
-        source.find(needle).unwrap(),
-        ParseErrorKind::Unsupported(UnsupportedSyntax::Type)
-      ),
-      "{source:?}"
-    );
-  }
-}
-
-#[test]
 fn await_is_an_ordinary_type_name_outside_the_module_top_level() {
   // parser.go `parseType` 清除 `[Await]`；binder.go `checkContextualIdentifier` 的 TS1262 只看模块顶层
   // （tsc/testdata/tests/cases/conformance/async/es6/functionDeclarations/asyncFunctionDeclaration13_es6.ts）。
@@ -766,6 +747,14 @@ fn nested_return_type_speculation_is_bounded() {
     "a ? (b): T => c ? (d) : e : f;",
     "(? a (b=>(ref T) (? c (d) e)) f)",
   );
+  assert_arrow(
+    "a ? (b): ((c) => D) => b : c;",
+    "(? a (b=>(paren (fn (c): (ref D))) b) c)",
+  );
+  assert_arrow(
+    "a ? (b): keyof D => b : c;",
+    "(? a (b=>(keyof (ref D)) b) c)",
+  );
   // 对象类型的返回类型（parser.go `parseTypeLiteral`）。
   assert_arrow(
     "a ? (b): { c: D } => b : c;",
@@ -779,9 +768,6 @@ fn nested_return_type_speculation_is_bounded() {
     "a ? (b): T => c ? (d): U => e : f : g;",
     "a ? (b): T => c ? (d): U[] => e : f : g;",
     "a ? (b): T => { return c ? (d): U | V => e : f; } : g;",
-    // 返回类型尚未支持
-    "a ? (b): ((c) => D) => b : c;",
-    "a ? (b): keyof D => b : c;",
     // 函数体含尚未支持的语法
     "a ? (b): T[] => b as T : c;",
   ] {

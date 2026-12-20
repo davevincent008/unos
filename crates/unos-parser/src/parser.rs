@@ -20,6 +20,7 @@ mod statement;
 mod string_literal;
 mod token_kind;
 mod type_members;
+mod type_operators;
 mod type_parameters;
 mod types;
 mod typescript;
@@ -298,13 +299,13 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   }
 }
 
-/// 语句与表达式的上下文标志，打包在两个字节里。
+/// 语句与表达式的上下文标志，打包在四个字节里。
 ///
 /// 函数边界、循环体、`switch` 与 `for` 头部各自设置或清除其中几位，结束时整体恢复外层的值
-/// （见 [`Parser::with_context`]），保存与恢复都只是一次 `u16` 的读写。名称规则（严格模式、
+/// （见 [`Parser::with_context`]），保存与恢复都只是一次 `u32` 的读写。名称规则（严格模式、
 /// `await`、`yield` 能否作名称）也由这里的位决定，见 [`validate_name`]。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Context(u16);
+struct Context(u32);
 
 impl Context {
   /// 位于函数的参数或函数体内。
@@ -358,6 +359,13 @@ impl Context {
   /// 保留词可以作名称（binder.go 的 `checkContextualIdentifier` 跳过 ambient 节点）。以后的
   /// `.d.ts` 也用这一位。
   const AMBIENT: Self = Self(1 << 14);
+  /// TypeScript：类型之后的 `extends` 不开始条件类型（tsc 的
+  /// `NodeFlagsDisallowConditionalTypesContext`）：位于条件类型的 `extends` 类型或 `infer` 的约束中，
+  /// 中间没有括号之类的分隔。
+  const NO_CONDITIONAL_TYPE: Self = Self(1 << 15);
+  /// TypeScript：位于某个条件类型的 `extends` 类型中，不论中间隔了什么类型；`infer` 只能出现在这里
+  /// （checker.go `checkInferType`）。
+  const CONDITIONAL_EXTENDS: Self = Self(1 << 16);
   /// 箭头函数从外层沿用的位：箭头函数没有自己的 `new.target`、`arguments` 与 `super`（ES2026
   /// §15.3；Contains 进入箭头函数查找 NewTarget、SuperProperty 与 SuperCall）。
   const ARROW_INHERITED: Self =
@@ -442,7 +450,7 @@ struct State {
   /// 当前函数的第一个标签在 [`Scratch::labels`] 中的下标：标签的查找不跨越函数边界。
   label_base: usize,
   /// TypeScript：条件表达式 `?` 分支中，可作箭头参数的 `( … )` 后紧跟的 `:` 的位置，只在没能确定
-  /// 它是否开始返回类型时写入（类型尚未支持，或处于试探中不能再试探）；没有时为 `u32::MAX`。
+  /// 它是否开始返回类型时写入（如处于试探中不能再试探）；没有时为 `u32::MAX`。
   /// 由条件表达式在解析完 `:` 分支后检查，见 `Parser::ambiguous_arrow`。
   ambiguous_return_colon: u32,
   /// 字面量中只在它没有成为解构模式时才成立的早期错误，见 [`pattern`] 模块。
@@ -456,6 +464,12 @@ struct State {
   /// `u32::MAX`。文件是否为模块要看完整个文件才知道，由 [`Parser::program`] 在结尾判定，见
   /// [`Parser::check_top_level_await_using`]。
   await_using_offset: u32,
+  /// TypeScript：最早一处位置不当的 `unique symbol` 类型的起点，没有时为 `u32::MAX`。允许它的声明
+  /// 在类型解析完后清除，其余由 [`Parser::program`] 在结尾报告，见 `Parser::allow_unique_symbol`。
+  unique_symbol_offset: u32,
+  /// TypeScript：`infer X extends C` 之后是 `?`，`C` 其实是以 `infer X` 结尾的类型之后的条件类型的
+  /// `extends` 类型。由 `Parser::infer_type` 写入，外层的 `Parser::ts_type` 随即取走。
+  pending_extends: Option<NodeId>,
   /// 是否出现过可能产生声明冲突的语法：词法声明、带参数的 catch，或 Module 中的函数声明。
   /// 为假时所有声明名都是可以重复的 var 名，[`crate::semantic::check`] 无需遍历语法树。
   /// 不论 `CHECK` 与语言都记录，每处只是一次写入。新增词法声明类语法（class、import、
@@ -483,6 +497,8 @@ impl State {
       await_offset: u32::MAX,
       yield_offset: u32::MAX,
       await_using_offset: u32::MAX,
+      unique_symbol_offset: u32::MAX,
+      pending_extends: None,
       scope_rules: false,
       class_depth: 0,
       function_head: FunctionHead {
@@ -649,6 +665,12 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     self.exit_module_scope(scope, top)?;
     if self.state.await_using_offset != u32::MAX {
       self.check_top_level_await_using(top)?;
+    }
+    if self.state.unique_symbol_offset != u32::MAX {
+      return Err(self.fail(ParseError {
+        offset: self.state.unique_symbol_offset,
+        kind: ParseErrorKind::MisplacedUniqueSymbol,
+      }));
     }
     let range = self.flush_list(top);
     let root = self.ast.add_node(

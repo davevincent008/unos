@@ -100,6 +100,8 @@ pub(super) enum Rescan {
   RegExp,
   /// 模板替换之后的 `}` 改为 TemplateMiddle 或 TemplateTail（tsc 的 `ReScanTemplateToken`）。
   TemplateContinuation,
+  /// 类型实参开头的 `<<` 只取第一个 `<`（tsc 的 `ReScanLessThanToken`）。
+  LessThan,
 }
 
 /// 数字字面量的诊断，与热循环分开
@@ -1203,6 +1205,10 @@ impl<'src> Lexer<'src> {
           TokenKind::TemplateMiddle
         };
         (kind, needs_cooking)
+      }
+      Rescan::LessThan => {
+        debug_assert_eq!(token.kind, TokenKind::LessLess);
+        (TokenKind::Less, false)
       }
     };
     Ok(Token {

@@ -11,9 +11,9 @@ use std::fmt;
 use crate::DEFAULT_TREE_DEPTH;
 use crate::ast::{
   AssignmentOp, Ast, BinaryOp, BindingFlags, ClassElementFlags, Cooked, CookedText, FunctionFlags,
-  ImportPhase, KeywordTypeKind, MethodKind, ModuleKeyword, NodeData, NodeId, NodeRange,
-  PropertyKind, RegExpFlags, Span, StringRef, StringValue, TextRef, TypeMemberFlags,
-  TypeParameterFlags, UnaryOp, UpdateOp, VariableKind,
+  ImportPhase, KeywordTypeKind, MappedTypeModifier, MethodKind, ModuleKeyword, NodeData, NodeId,
+  NodeRange, PropertyKind, RegExpFlags, Span, StringRef, StringValue, TextRef, TypeMemberFlags,
+  TypeOperatorKind, TypeParameterFlags, UnaryOp, UpdateOp, VariableKind,
 };
 
 impl<'src, 'arena> Ast<'src, 'arena> {
@@ -203,6 +203,8 @@ scalar_tree_fields!(
   PropertyKind,
   MethodKind,
   ModuleKeyword,
+  TypeOperatorKind,
+  MappedTypeModifier,
 );
 
 /// 由 [`crate::nodes`] 的清单生成 `fmt_node`：先打印 `span`，再按声明顺序打印字段。
@@ -276,7 +278,11 @@ fn signature_fields(
     parameters, flags, ..
   }
   | NodeData::CallSignature { parameters, flags }
-  | NodeData::ConstructSignature { parameters, flags }) = data
+  | NodeData::ConstructSignature { parameters, flags }
+  | NodeData::FunctionType { parameters, flags }
+  | NodeData::ConstructorType {
+    parameters, flags, ..
+  }) = data
   else {
     return;
   };

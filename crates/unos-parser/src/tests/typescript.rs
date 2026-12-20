@@ -440,8 +440,8 @@ fn pending_typescript_forms() {
   // case to a positive test when its syntax lands.
   use TokenKind::{Ident, Less};
   use UnsupportedSyntax::{
-    ConditionalType, ExpressionStart, FunctionOverload, InterfaceHeritage, Parameter, Statement,
-    TopLevelStatement, TypeAssertion, TypeParameters,
+    ExpressionStart, FunctionOverload, InterfaceHeritage, Parameter, Statement, TopLevelStatement,
+    TypeAssertion, TypeParameters,
   };
   for (source, offset, syntax) in [
     // Interfaces inside function bodies and blocks.
@@ -450,12 +450,6 @@ fn pending_typescript_forms() {
     // parser.go (isStartOfDeclaration): these contextual keywords start declarations when the
     // next token is on the same line.
     ("abstract class C {}", 0, TopLevelStatement),
-    // parser.go (parseType): a same-line `extends` starts a conditional type.
-    (
-      "interface I { a: string extends number ? 1 : 2 }",
-      24,
-      ConditionalType,
-    ),
     // parser.go (parseExpressionWithTypeArguments): heritage elements other than entity names
     // depend on the checker (TS2499).
     ("interface I extends f() {}", 21, InterfaceHeritage),

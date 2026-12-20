@@ -5,9 +5,9 @@
 
 use crate::ast::{
   AssignmentOp, BinaryOp, BindingFlags, ClassElementFlags, CookedText, FunctionFlags, ImportPhase,
-  KeywordTypeKind, MethodKind, ModuleKeyword, NodeData, NodeId, NodeRange, PropertyKind,
-  RegExpFlags, StringRef, TextRef, TypeMemberFlags, TypeParameterFlags, UnaryOp, UpdateOp,
-  VariableKind,
+  KeywordTypeKind, MappedTypeModifier, MethodKind, ModuleKeyword, NodeData, NodeId, NodeRange,
+  PropertyKind, RegExpFlags, StringRef, TextRef, TypeMemberFlags, TypeOperatorKind,
+  TypeParameterFlags, UnaryOp, UpdateOp, VariableKind,
 };
 
 /// 接收节点直接子节点的一方，由 [`NodeData::children_rev`] 调用。
@@ -79,6 +79,8 @@ leaf_child_fields!(
   PropertyKind,
   MethodKind,
   ModuleKeyword,
+  TypeOperatorKind,
+  MappedTypeModifier,
 );
 
 /// 逆序展开字段：`visit_rev!(sink; a, b, c)` 依次访问 `c`、`b`、`a`。

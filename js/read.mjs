@@ -144,6 +144,17 @@ const ENUMS = Object.freeze({
         2: "module",
         3: "global",
     }),
+    TypeOperatorKind: Object.freeze({
+        1: "keyof",
+        2: "unique",
+        3: "readonly",
+    }),
+    MappedTypeModifier: Object.freeze({
+        0: "none",
+        1: "present",
+        2: "+",
+        3: "-",
+    }),
 });
 // Bit names by mask for each flags field kind.
 const FLAGS = Object.freeze({
@@ -306,6 +317,17 @@ const LAYOUT = Object.freeze({
     113: ["IndexSignature", ["parameter", "node"], ["ty", "node?"], ["modifiers", "TypeMemberFlags"]],
     114: ["TypeLiteral", ["members", "list"]],
     115: ["HeritageClause", ["types", "list"]],
+    116: ["FunctionType", ["parameters", "list"], ["flags", "FunctionFlags"]],
+    117: ["ConstructorType", ["parameters", "list"], ["flags", "FunctionFlags"], ["is_abstract", "bool"]],
+    118: ["TypeOperator", ["operator", "TypeOperatorKind"], ["ty", "node"]],
+    119: ["InferType", ["type_parameter", "node"]],
+    120: ["IndexedAccessType", ["object", "node"], ["index", "node"]],
+    121: ["ConditionalType", ["check", "node"], ["extends", "node"], ["true_type", "node"], ["false_type", "node"]],
+    122: ["MappedType", ["type_parameter", "node"], ["name_type", "node?"], ["ty", "node?"], ["readonly", "MappedTypeModifier"], ["optional", "MappedTypeModifier"]],
+    123: ["TypeQuery", ["name", "node"], ["type_arguments", "list"]],
+    124: ["ImportType", ["argument", "node"], ["attributes", "node?"], ["qualifier", "node?"], ["type_arguments", "list"], ["is_typeof", "bool"]],
+    125: ["TemplateLiteralType", ["quasis", "list"], ["types", "list"]],
+    126: ["TypePredicate", ["name", "node"], ["ty", "node?"], ["asserts", "bool"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

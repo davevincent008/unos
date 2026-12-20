@@ -329,6 +329,19 @@ pub fn build_workloads() -> Vec<Workload> {
       options: typescript,
     },
     Workload {
+      // 复合类型：函数与构造类型、条件类型与 `infer`、类型运算符、索引访问、映射类型、`typeof`、
+      // `import()`、模板字面量类型与类型谓词。
+      name: "composite-types-ts",
+      source: concat!(
+        "type F<T> = (a: T, b?: () => void) => a is T; type N = abstract new <U>(x: U) => U;",
+        " type C<T> = T extends (infer U extends string)[] ? U : T extends A<infer V> ? V : never;",
+        " type M<T> = { readonly [K in keyof T as `get${K & string}`]?: T[K] };",
+        " type Q = typeof a.b | import('m').D<(readonly string[])>;\n",
+      )
+      .repeat(4_000),
+      options: typescript,
+    },
+    Workload {
       name: "functions-js",
       source: functions.clone(),
       options: javascript,
