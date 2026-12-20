@@ -134,7 +134,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if let Some(offset) = modifiers.invalid {
         return Err(self.modifier_error(offset));
       }
-      return self.index_signature(start, modifiers);
+      let mut flags = TypeMemberFlags::NONE;
+      if modifiers.readonly {
+        flags = flags.with(TypeMemberFlags::READONLY);
+      }
+      return self.index_signature(start, flags);
     }
     self.property_or_method_signature(start, key_context, first, modifiers)
   }
@@ -390,7 +394,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 当前的 `[` 是否开始索引签名（parser.go `isIndexSignature` 与
   /// `nextIsUnambiguouslyIndexSignature`）：`[id:`，以及为错误恢复识别的 `[...`、`[]`、`[id,`、
   /// `[id?` 后接 `:`、`,`、`]`，`[修饰符 id`。
-  fn at_index_signature(&self) -> Result<bool, Failed> {
+  pub(super) fn at_index_signature(&self) -> Result<bool, Failed> {
     let mut lexer = self.lexer.clone();
     let mut next = || lexer.next().map_err(|error| self.fail(error));
     let token = next()?;
@@ -417,7 +421,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 括号中按参数列表解析，再由 grammarchecks.go `checkGrammarIndexSignatureParameters` 依次检查：
   /// 参数个数（TS1096）、尾逗号（TS1025）、剩余参数（TS1017）、修饰符（TS1018）、`?`（TS1019）、
   /// 初始值（TS1020）、类型注解（TS1022）与类型（TS1337、TS1268）。
-  fn index_signature(&mut self, start: u32, modifiers: Modifiers) -> Result<NodeId, Failed> {
+  ///
+  /// `modifiers` 是已检查的修饰符：`readonly`，class 中还有 `static`。
+  pub(super) fn index_signature(
+    &mut self,
+    start: u32,
+    modifiers: TypeMemberFlags,
+  ) -> Result<NodeId, Failed> {
     self.expect(TokenKind::LBracket)?;
     let top = self.scratch.list.len();
     let mut trailing_comma = None;
@@ -480,16 +490,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     let value = self.type_annotation()?;
     self.type_member_separator()?;
-    let mut flags = TypeMemberFlags::NONE;
-    if modifiers.readonly {
-      flags = flags.with(TypeMemberFlags::READONLY);
-    }
     Ok(self.finish(
       start,
       NodeData::IndexSignature {
         parameter,
         ty: value,
-        modifiers: flags,
+        modifiers,
       },
     ))
   }

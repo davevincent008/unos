@@ -5,9 +5,10 @@
 //! `tsc/internal/checker/grammarchecks.go` 中对它们的检查。带注解或标记的绑定包成
 //! [`NodeData::AnnotatedBinding`]，没有时原样返回；这里的函数只在 TypeScript 模式中调用。
 
-use super::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
+use super::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind};
 use crate::ast::{
-  BindingFlags, FunctionFlags, FunctionSignature, NodeData, NodeId, NodeRange, VariableKind,
+  BindingFlags, ClassElementFlags, FunctionFlags, FunctionSignature, NodeData, NodeId, NodeRange,
+  VariableKind,
 };
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
@@ -91,12 +92,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 类字段名之后的 `?`、`!` 与类型注解。`start` 是字段名的起点，计算属性名从 `[` 算起。
+  ///
+  /// `!` 不能用于 static、`abstract`、`declare` 字段与 ambient class（grammarchecks.go
+  /// `checkGrammarProperty` 的 TS1255）；`static readonly` 字段的类型可以是 `unique symbol`。
   #[inline]
   pub(super) fn annotated_field_name(
     &mut self,
     start: u32,
     key: NodeId,
-    is_static: bool,
+    element: ClassElementFlags,
   ) -> Result<NodeId, Failed> {
     if !matches!(
       self.state.current_token.kind,
@@ -108,10 +112,20 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let context = self.state.context.without(Context::AWAIT);
     self.with_context(context, |parser| {
       if parser.at_definite_mark() {
-        return parser.definite_binding(start, key, !is_static);
+        let allowed = !element.is_static()
+          && !element.contains(ClassElementFlags::ABSTRACT)
+          && !element.contains(ClassElementFlags::DECLARE)
+          && !parser.state.context.contains(Context::AMBIENT);
+        return parser.definite_binding(start, key, allowed);
       }
       let flags = parser.optional_mark()?;
-      parser.annotated_binding(start, key, flags)
+      let annotated = parser.annotated_binding(start, key, flags)?;
+      if parser.state.unique_symbol_offset != u32::MAX
+        && element.contains(ClassElementFlags::STATIC.with(ClassElementFlags::READONLY))
+      {
+        parser.allow_unique_symbol_annotation(annotated);
+      }
+      Ok(annotated)
     })
   }
 
@@ -174,20 +188,20 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// checker.go `checkParameter` 以普通诊断报告，接受。
   #[cfg_attr(not(debug_assertions), inline(always))]
   pub(super) fn typescript_parameter(&mut self) -> Result<NodeId, Failed> {
+    if self.at_modified_parameter() {
+      return self.modified_parameter();
+    }
+    self.unmodified_parameter()
+  }
+
+  /// 装饰器与修饰符之后的 TypeScript 参数。
+  #[cfg_attr(not(debug_assertions), inline(always))]
+  pub(super) fn unmodified_parameter(&mut self) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
-    match self.state.current_token.kind {
-      TokenKind::This => {
-        let span = self.expect(TokenKind::This)?;
-        let this = self.ast.add_node(NodeData::ThisExpression, span);
-        return self.annotated_binding(start, this, BindingFlags::NONE);
-      }
-      // 参数装饰器：tsc 只在 `experimentalDecorators` 下接受（utilities.go 的 `NodeCanBeDecorated`），
-      // 没有对应的选项，合法与否未知；提案没有这种形式。
-      TokenKind::At => return Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::At))),
-      TokenKind::Ident if self.at_parameter_modifier() => {
-        return Err(self.unsupported(UnsupportedSyntax::Parameter(TokenKind::Ident)));
-      }
-      _ => {}
+    if self.state.current_token.kind == TokenKind::This {
+      let span = self.expect(TokenKind::This)?;
+      let this = self.ast.add_node(NodeData::ThisExpression, span);
+      return self.annotated_binding(start, this, BindingFlags::NONE);
     }
     let binding = self.binding_target()?;
     self.annotated_parameter(start, binding)
@@ -252,7 +266,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     let mut seen_optional = false;
     for &parameter in &self.scratch.list[top..] {
-      match self.ast.data(parameter) {
+      match self.ast.data(self.ast.unmodified(parameter)) {
         NodeData::AnnotatedBinding { flags, .. } if flags.is_optional() => seen_optional = true,
         NodeData::AssignmentPattern { .. } | NodeData::RestElement { .. } => {}
         _ if seen_optional => {

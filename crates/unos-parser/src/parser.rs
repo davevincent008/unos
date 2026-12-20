@@ -1,6 +1,7 @@
 mod annotations;
 mod checkpoint;
 mod class;
+mod class_modifiers;
 mod declarations;
 mod error;
 mod error_kind;
@@ -366,6 +367,9 @@ impl Context {
   /// TypeScript：位于某个条件类型的 `extends` 类型中，不论中间隔了什么类型；`infer` 只能出现在这里
   /// （checker.go `checkInferType`）。
   const CONDITIONAL_EXTENDS: Self = Self(1 << 16);
+  /// TypeScript：参数可以有装饰器（utilities.go `NodeCanBeDecorated`）：位于 class 声明的
+  /// constructor、方法或 setter 的参数中。函数边界与类型中的签名清除它。
+  const PARAMETER_DECORATORS: Self = Self(1 << 17);
   /// 箭头函数从外层沿用的位：箭头函数没有自己的 `new.target`、`arguments` 与 `super`（ES2026
   /// §15.3；Contains 进入箭头函数查找 NewTarget、SuperProperty 与 SuperCall）。
   const ARROW_INHERITED: Self =
@@ -467,6 +471,9 @@ struct State {
   /// TypeScript：最早一处位置不当的 `unique symbol` 类型的起点，没有时为 `u32::MAX`。允许它的声明
   /// 在类型解析完后清除，其余由 [`Parser::program`] 在结尾报告，见 `Parser::allow_unique_symbol`。
   unique_symbol_offset: u32,
+  /// TypeScript：最近一个 class 的 `extends` 之后表达式的起点，没有时为 `u32::MAX`。同一起点的
+  /// LeftHandSideExpression 只有这个表达式自己（其中嵌套的表达式起点更靠后），因此不必恢复。
+  heritage_start: u32,
   /// TypeScript：`infer X extends C` 之后是 `?`，`C` 其实是以 `infer X` 结尾的类型之后的条件类型的
   /// `extends` 类型。由 `Parser::infer_type` 写入，外层的 `Parser::ts_type` 随即取走。
   pending_extends: Option<NodeId>,
@@ -498,6 +505,7 @@ impl State {
       yield_offset: u32::MAX,
       await_using_offset: u32::MAX,
       unique_symbol_offset: u32::MAX,
+      heritage_start: u32::MAX,
       pending_extends: None,
       scope_rules: false,
       class_depth: 0,

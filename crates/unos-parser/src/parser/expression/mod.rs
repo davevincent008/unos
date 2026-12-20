@@ -958,6 +958,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         TokenKind::Less | TokenKind::LessLess
           if self.is_ts() && self.may_start_type_arguments_in_expression() =>
         {
+          // class 的 `extends` 之后，`<` 总是开始 heritage 的类型实参，由 `super_class_rest` 解析。
+          if self.ast.span(expression).start == self.state.heritage_start {
+            return Ok(expression);
+          }
           return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
         }
         // TypeScript 的非空断言 `a!`：parser.go 的 `parseMemberExpressionRest` 在没有 `?.` 且

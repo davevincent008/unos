@@ -6,10 +6,7 @@
 use super::types::describe;
 use crate::ast::{Ast, NodeData, NodeId};
 use crate::semantic::{self, AnalyzeOptions};
-use crate::{
-  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax,
-  parse_with_options, syntax,
-};
+use crate::{Language, ParseErrorKind, ParseOptions, SourceType, parse_with_options, syntax};
 use bumpalo::Bump;
 
 fn options(language: Language) -> ParseOptions {
@@ -316,11 +313,7 @@ fn class_fields() {
   let source = "class C { constructor: T }";
   let error = parse_with_options(source, &arena, options(Language::TypeScript)).unwrap_err();
   assert!(error.kind.is_syntax_error(), "{error}");
-  assert_error(
-    "class C { m?() {} }",
-    "?",
-    ParseErrorKind::Unsupported(UnsupportedSyntax::ClassMember(TokenKind::Question)),
-  );
+  assert_annotations("class C { m?(): T {} }", "=>(ref T)");
 }
 
 #[test]

@@ -3,7 +3,7 @@ use super::names::first_duplicate_identifier;
 use super::type_parameters::TypeParameterOwner;
 use super::{
   BodyKind, Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, SourceType, TokenKind,
-  UnsupportedSyntax, is_name_token, validate_name,
+  is_name_token, validate_name,
 };
 use crate::ast::{FunctionFlags, NodeData, NodeId, NodeRange};
 use crate::parser::identifier::Contextual;
@@ -36,15 +36,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 方法的参数是 UniqueFormalParameters，不论严格性都不能重名。getter 没有参数，setter 恰好
   /// 一个非剩余参数（PropertySetParameterList）；tsc 由 grammarchecks.go 的 `checkGrammarAccessor`
-  /// 报 TS1054、TS1049、TS1053。`declaration` 为真时（class 的方法），TypeScript 中没有方法体的
-  /// 重载签名报尚未支持，见 [`Self::parameters_and_body`]。`super_call` 为真时（派生类的
-  /// constructor）可以调用 `super(…)`。
+  /// 报 TS1054、TS1049、TS1053。`declaration` 为真时（TypeScript class 的成员）可以没有方法体，见
+  /// [`Self::parameters_and_body`]。`extra` 是方法内另外设置的位：派生类的 constructor 可以调用
+  /// `super(…)`（[`Context::SUPER_CALL`]），TypeScript 的 class 声明中参数可以有装饰器
+  /// （[`Context::PARAMETER_DECORATORS`]）。
   pub(super) fn method_function(
     &mut self,
     flags: FunctionFlags,
     shape: MethodShape,
     declaration: bool,
-    super_call: bool,
+    extra: Context,
   ) -> Result<NodeId, Failed> {
     let token = self.state.current_token;
     let function_start = token.span.start;
@@ -53,10 +54,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     // 方法中可以使用 `super.x`；只有派生类的 constructor 可以调用 `super(…)`（ES2026 §15.7.1
     // HasDirectSuper、§13.2.5.1）。
-    let mut inherited = Context::NEW_TARGET.with(Context::SUPER_PROPERTY);
-    if super_call {
-      inherited = inherited.with(Context::SUPER_CALL);
-    }
+    let inherited = Context::NEW_TARGET
+      .with(Context::SUPER_PROPERTY)
+      .with(extra);
     let (parameters, body, signature) = self.function_context(flags, inherited, |parser| {
       parser.parameters_and_body(None, declaration, true)
     })?;
@@ -107,12 +107,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if parameters.len() != expected {
       return false;
     }
-    parameters.iter().all(|&id| match self.ast.data(id) {
-      NodeData::RestElement { .. } => false,
-      NodeData::AssignmentPattern { .. } => !self.is_ts(),
-      NodeData::AnnotatedBinding { flags, .. } => !flags.is_optional(),
-      _ => true,
-    })
+    parameters
+      .iter()
+      .all(|&id| match self.ast.data(self.ast.unmodified(id)) {
+        NodeData::RestElement { .. } => false,
+        NodeData::AssignmentPattern { .. } => !self.is_ts(),
+        NodeData::AnnotatedBinding { flags, .. } => !flags.is_optional(),
+        _ => true,
+      })
   }
 
   /// constructor 与访问器不能有类型参数（[`ParseErrorKind::TypeParametersNotAllowed`]）。
@@ -196,6 +198,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let (parameters, body, signature) = self.in_function(flags, |parser| {
       parser.parameters_and_body(name, true, false)
     })?;
+    // 重载签名不能是 generator（grammarchecks.go `checkGrammarForGenerator`，TS1222）。
+    if signature.contains(FunctionFlags::NO_BODY) && flags.is_generator() {
+      return Err(self.fail(ParseError {
+        offset: start,
+        kind: ParseErrorKind::GeneratorOverload,
+      }));
+    }
     Ok(self.finish(
       start,
       NodeData::FunctionDeclaration {
@@ -425,6 +434,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     &mut self,
     separator: TokenKind,
   ) -> Result<(NodeRange, FunctionFlags), Failed> {
+    let context = self.state.context.without(Context::PARAMETER_DECORATORS);
+    self.with_context(context, |parser| parser.signature_rest(separator))
+  }
+
+  #[cfg_attr(not(debug_assertions), inline(always))]
+  fn signature_rest(&mut self, separator: TokenKind) -> Result<(NodeRange, FunctionFlags), Failed> {
     let type_parameters = self.optional_type_parameters(TypeParameterOwner::Function)?;
     self.expect(TokenKind::LParen)?;
     let top = self.scratch.list.len();
@@ -453,7 +468,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - ambient 上下文中的函数没有函数体，以分号结束（parser.go `parseFunctionBlockOrSemicolon`），
   ///   返回空的函数体；函数体由 grammarchecks.go `checkGrammarStatementInAmbientContext` 在 `{`
   ///   处报 TS1183。
-  /// - 其他位置没有函数体的是重载签名，尚未支持；分号也可以由换行或源码末尾自动插入。
+  /// - 其他位置以分号结束的是重载签名，或 `abstract` 方法；分号也可以由换行、`}` 或源码末尾自动
+  ///   插入。之后有没有实现由 checker 以普通诊断报告（TS2391），接受。
   /// - 其余情形返回 `None`，由调用方按缺少 `{` 报错。
   #[cold]
   fn missing_function_body(&mut self) -> Result<Option<NodeRange>, Failed> {
@@ -465,8 +481,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.statement_semicolon()?;
       return Ok(Some(self.ast.add_children(&[])));
     }
-    if matches!(token.kind, TokenKind::Semi | TokenKind::Eof) || token.line_break_before {
-      return Err(self.unsupported(UnsupportedSyntax::FunctionOverload));
+    if matches!(
+      token.kind,
+      TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof
+    ) || token.line_break_before
+    {
+      self.statement_semicolon()?;
+      return Ok(Some(self.ast.add_children(&[])));
     }
     Ok(None)
   }

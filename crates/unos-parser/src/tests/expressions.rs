@@ -241,12 +241,14 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
       name,
       super_class,
       body,
+      ..
     }
     | NodeData::ClassDeclaration {
       decorators,
       name,
       super_class,
       body,
+      ..
     } => {
       let mut text = "(class".to_owned();
       if decorators.is_some() {

@@ -682,6 +682,25 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           (id, role) = (argument, Role::Use(Access::ReadWrite));
           continue;
         }
+        // 参数属性与参数装饰器：装饰器中的名称按读取访问，参数沿用原来的角色。
+        ModifiedParameter {
+          decorators,
+          parameter,
+          ..
+        } => {
+          if let Some(decorators) = decorators {
+            self.todo.push(Event::Node(parameter, role));
+            (id, role) = (decorators, Role::READ);
+          } else {
+            id = parameter;
+          }
+          continue;
+        }
+        // 类型实参不含值引用。
+        ExpressionWithTypeArguments { expression, .. } => {
+          (id, role) = (expression, Role::READ);
+          continue;
+        }
         // 类型注解不含值引用，绑定沿用所在位置的名称角色。
         AnnotatedBinding { binding, .. } => {
           id = binding;

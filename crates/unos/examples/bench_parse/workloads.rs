@@ -222,6 +222,17 @@ pub fn build_workloads() -> Vec<Workload> {
       )
     })
     .collect();
+  // TypeScript 的 class 扩展：类型参数与 heritage、成员修饰符、参数属性、重载与索引签名。
+  let typescript_classes: String = (0..5_000)
+    .map(|i| {
+      format!(
+        "export abstract class S{i}<T, U = T> extends B<T> implements I<T>, N.J {{ private readonly a: T; static b?: U; \
+         protected static override c = 1; [k: string]: T; constructor(private readonly d: T, public e?: U) {{ super(d); }} \
+         public m(a: T): void; public m(a: U): void; public m(a) {{ this.a = a; }} abstract n?(): T; protected get o(): U {{ return this.e; }} }}\n\
+         declare class D{i} {{ private x; m(): void; }}\n"
+      )
+    })
+    .collect();
   // 函数体、块与 `case` 子句中的函数声明：var 名、词法名与 Annex B.3.2.4 的非严格重名。
   let nested_functions: String = (0..10_000)
     .map(|i| {
@@ -556,6 +567,11 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "decorators-ts",
       source: decorators,
+      options: typescript,
+    },
+    Workload {
+      name: "class-members-ts",
+      source: typescript_classes,
       options: typescript,
     },
     Workload {

@@ -20,9 +20,6 @@ pub enum UnsupportedSyntax {
   /// TypeScript Script 顶层的 `for await`：tsc 是否接受取决于文件是否为模块（TS1431、TS1432），
   /// 尚未区分。async 函数体与 Module 顶层的 `for await` 已经支持。
   ForAwait,
-  /// 参数列表中的其他形式，例如 TypeScript 的 `this` 参数、参数属性，以及参数装饰器（`@`，tsc 只在
-  /// 选项 `experimentalDecorators` 下接受）；字段是遇到的 token。
-  Parameter(TokenKind),
 
   /// 尚未实现的运算符。
   Operator(TokenKind),
@@ -35,11 +32,9 @@ pub enum UnsupportedSyntax {
 
   /// TypeScript 的类型注解。
   TypeAnnotation,
-  /// TypeScript 的函数重载签名。
-  FunctionOverload,
   /// `declare module "m" with { … }` 中由对象类型表示的 import attributes。
   Type,
-  /// 接口 `extends` 子句中名称与类型实参之外的表达式，例如 `extends f()`、`extends a?.b`。
+  /// 接口 `extends` 与 class `implements` 子句中名称与类型实参之外的表达式，例如 `extends f()`、`extends a?.b`。
   InterfaceHeritage,
   /// 接口与对象类型中尚未核对的成员形式：访问器签名前的修饰符，以及作修饰符的 `export`、
   /// `default`；字段是遇到的 token。
@@ -49,14 +44,7 @@ pub enum UnsupportedSyntax {
   IndexSignatureParameterType,
   /// TypeScript 表达式中的类型实参，如 `f<T>(x)`、`a<T>`；包括有界前瞻无法排除类型实参的 `<`。
   TypeArguments,
-  /// TypeScript 的类型参数列表，如 `interface I<T>`、`function f<T>()`。
-  TypeParameters,
 
-  /// TypeScript 的 class 成员形式：`public`、`readonly`、`declare` 等修饰符，名称后的
-  /// `?`、`!`，以及索引签名；字段是遇到的 token。
-  ClassMember(TokenKind),
-  /// TypeScript class 的 `implements` 子句。
-  Implements,
   /// TypeScript：类体之外的 `object.#name`。tsc 只在 `object` 是 any 类型时报语法类诊断
   /// （checker.go 的 `checkPropertyAccessExpressionOrQualifiedName`），取决于类型。
   PrivateMemberOutsideClass,
@@ -233,7 +221,6 @@ impl fmt::Display for UnsupportedSyntax {
       Self::TopLevelStatement => f.write_str("this top-level statement is not supported yet"),
       Self::Statement => f.write_str("this statement is not supported inside functions yet"),
       Self::ForAwait => f.write_str("'for await' loops are not supported yet"),
-      Self::Parameter(found) => write!(f, "parameters with {found} are not supported yet"),
       Self::Operator(operator) => write!(f, "operator {operator} is not supported yet"),
       Self::ExpressionStart(found) => {
         write!(f, "expressions starting with {found} are not supported yet")
@@ -241,9 +228,10 @@ impl fmt::Display for UnsupportedSyntax {
       Self::ArrowFunction => f.write_str("arrow functions are not supported yet"),
       Self::TypeAssertion => f.write_str("`as` and `satisfies` expressions are not supported yet"),
       Self::TypeAnnotation => f.write_str("type annotations are not supported yet"),
-      Self::FunctionOverload => f.write_str("function overload signatures are not supported yet"),
       Self::Type => f.write_str("import attributes of a module declaration are not supported yet"),
-      Self::InterfaceHeritage => f.write_str("interface extends clauses are not supported yet"),
+      Self::InterfaceHeritage => f.write_str(
+        "this expression in an interface extends or class implements clause is not supported yet",
+      ),
       Self::TypeMember(found) => {
         write!(f, "type members with {found} are not supported yet")
       }
@@ -251,11 +239,6 @@ impl fmt::Display for UnsupportedSyntax {
         "index signature parameter types that depend on type information are not supported yet",
       ),
       Self::TypeArguments => f.write_str("type arguments are not supported yet"),
-      Self::TypeParameters => f.write_str("type parameters are not supported yet"),
-      Self::ClassMember(found) => {
-        write!(f, "class members with {found} are not supported yet")
-      }
-      Self::Implements => f.write_str("'implements' clauses are not supported yet"),
       Self::PrivateMemberOutsideClass => {
         f.write_str("private member access outside class bodies is not supported yet")
       }

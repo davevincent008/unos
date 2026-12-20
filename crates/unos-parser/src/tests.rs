@@ -4,6 +4,7 @@ mod asi;
 mod assignments;
 mod await_expression;
 mod booleans;
+mod class_members_ts;
 mod classes;
 mod comments;
 mod composite_types;

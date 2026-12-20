@@ -767,18 +767,10 @@ fn declare_errors() {
 
 #[test]
 fn pending_declarations() {
-  use UnsupportedSyntax::{AmbientEnumReference, TopLevelStatement};
+  use UnsupportedSyntax::AmbientEnumReference;
   for (source, needle, syntax) in [
     ("declare const a = E.A;", "E.A", AmbientEnumReference),
     ("declare const a = E['A'];", "E[", AmbientEnumReference),
-    ("declare class C {}", "declare", TopLevelStatement),
-    ("export declare class C {}", "declare", TopLevelStatement),
-    ("declare abstract class C {}", "declare", TopLevelStatement),
-    (
-      "declare namespace N { class C {} }",
-      "class",
-      TopLevelStatement,
-    ),
     // compiler/exportDeclarationInInternalModule.ts：模块说明符是表达式，由 checker 报错
     (
       "namespace N { export * from M; }",

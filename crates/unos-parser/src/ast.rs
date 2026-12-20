@@ -602,13 +602,13 @@ wire_enum! {
 macro_rules! bit_flags {
   (
     $(#[$meta:meta])*
-    pub struct $name:ident {
+    pub struct $name:ident: $repr:ty {
       $($(#[$bit_meta:meta])* $bit:ident = $value:literal => $symbol:literal),* $(,)?
     }
   ) => {
     $(#[$meta])*
     #[derive(Clone, Copy, Default, PartialEq, Eq)]
-    pub struct $name(u8);
+    pub struct $name($repr);
 
     impl $name {
       /// 没有修饰符。
@@ -662,7 +662,7 @@ bit_flags! {
   /// 返回类型不另占字段：[`Self::TYPE_PARAMETERS`]、[`Self::RETURN_TYPE`] 置位时，对应的
   /// `NodeId` 依次（类型参数在前）存放在 extras 中紧挨参数列表之前的位置，见
   /// [`Ast::function_signature`]。JavaScript 的函数两位都不置位，不多占节点、字或 extras。
-  pub struct FunctionFlags {
+  pub struct FunctionFlags: u8 {
     /// `async` 函数或 async 箭头函数。
     ASYNC = 1 => "async",
     /// generator：`function*`、`async function*` 与 generator 方法（ES2026 §15.5、§15.6）。
@@ -673,8 +673,8 @@ bit_flags! {
     RETURN_TYPE = 8 => "return_type",
     /// TypeScript 的 `declare function`，只用于 FunctionDeclaration。
     DECLARE = 16 => "declare",
-    /// TypeScript 中没有函数体：ambient 上下文中的函数声明（`declare function f();`，或
-    /// `declare namespace` 中的函数）。此时 `body` 为空列表。
+    /// TypeScript 中没有函数体：ambient 上下文中的函数与方法（如 `declare function f();`）、重载
+    /// 签名和 `abstract` 方法。此时 `body` 为空列表。
     NO_BODY = 32 => "no_body",
   }
 }
@@ -714,21 +714,63 @@ impl FunctionFlags {
 
 bit_flags! {
   /// class 元素（[`NodeData::MethodDefinition`]、[`NodeData::PropertyDefinition`]）的布尔修饰符。
-  /// 以后 TypeScript 的 `readonly`、`abstract`、`override`、`declare`、可选与确定赋值
-  /// 标记和可访问性都追加在这里。
-  pub struct ClassElementFlags {
+  /// [`NodeData::ModifiedParameter`] 的 `modifiers` 也用它，只含可访问性、`readonly` 与 `override`。
+  pub struct ClassElementFlags: u16 {
     /// `static` 成员。
     STATIC = 1 => "static",
     /// 计算属性名 `[expression]`。
     COMPUTED = 2 => "computed",
     /// `accessor` 字段（提案 decorators），只用于 PropertyDefinition。
     ACCESSOR = 4 => "accessor",
+    /// TypeScript 的 `public`。
+    PUBLIC = 8 => "public",
+    /// TypeScript 的 `protected`。
+    PROTECTED = 16 => "protected",
+    /// TypeScript 的 `private`。
+    PRIVATE = 32 => "private",
+    /// TypeScript 的 `readonly`，只用于字段与参数属性。
+    READONLY = 64 => "readonly",
+    /// TypeScript 的 `override`。
+    OVERRIDE = 128 => "override",
+    /// TypeScript 的 `abstract`：只出现在 `abstract` class 的声明中。
+    ABSTRACT = 256 => "abstract",
+    /// TypeScript 的 `declare` 字段。
+    DECLARE = 512 => "declare",
+    /// TypeScript 的可选方法 `m?()`。可选字段的 `?` 在 [`BindingFlags::OPTIONAL`]。
+    OPTIONAL = 1024 => "optional",
   }
 }
 
 bit_flags! {
+  /// ClassDeclaration、ClassExpression 的 TypeScript 修饰符，以及签名部分是否存在。
+  ///
+  /// 载荷已用满 [`NodeData`] 的 24 字节，类型参数与 `implements` 子句不另占字段：对应的位置位时，
+  /// `NodeId` 依次存放在 extras 中紧挨类体之前的位置，见 [`Ast::class_signature`]。JavaScript 的
+  /// class 没有任何位。
+  pub struct ClassFlags: u8 {
+    /// 类型参数 `<T>`：extras 中类体之前有它的节点。
+    TYPE_PARAMETERS = 1 => "type_parameters",
+    /// `implements` 子句：extras 中类体之前有它的 HeritageClause。
+    IMPLEMENTS = 2 => "implements",
+    /// `abstract class`。
+    ABSTRACT = 4 => "abstract",
+    /// `declare class`。
+    DECLARE = 8 => "declare",
+  }
+}
+
+/// class 的 TypeScript 签名部分，由 [`Ast::class_signature`] 取回。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClassSignature {
+  /// 类型参数 `<T, U>` 的 TypeParameterList。
+  pub type_parameters: Option<NodeId>,
+  /// `implements` 子句的 HeritageClause。
+  pub implements: Option<NodeId>,
+}
+
+bit_flags! {
   /// [`NodeData::AnnotatedBinding`] 的标记。
-  pub struct BindingFlags {
+  pub struct BindingFlags: u8 {
     /// 可选参数 `a?` 或可选字段 `x?`。
     OPTIONAL = 1 => "optional",
     /// 确定赋值断言 `x!: T`。
@@ -738,7 +780,7 @@ bit_flags! {
 
 bit_flags! {
   /// [`NodeData::TypeParameter`] 的修饰符（parser.go `parseTypeParameter` 的 `modifiers`）。
-  pub struct TypeParameterFlags {
+  pub struct TypeParameterFlags: u8 {
     /// `const T`：函数、方法与 class 的类型参数。
     CONST = 1 => "const",
     /// 变型标注 `in T`：class、interface 与类型别名的类型参数。
@@ -751,13 +793,15 @@ bit_flags! {
 bit_flags! {
   /// 接口与对象类型成员（[`NodeData::PropertySignature`]、[`NodeData::MethodSignature`]、
   /// [`NodeData::IndexSignature`]）的标记。
-  pub struct TypeMemberFlags {
+  pub struct TypeMemberFlags: u8 {
     /// 可选成员 `a?: T`、`m?(): T`。
     OPTIONAL = 1 => "optional",
     /// `readonly` 修饰符：只用于属性与索引签名。
     READONLY = 2 => "readonly",
     /// 计算属性名 `[expression]`。
     COMPUTED = 4 => "computed",
+    /// class 中的 `static` 索引签名。
+    STATIC = 8 => "static",
   }
 }
 
@@ -786,7 +830,7 @@ impl TypeMemberFlags {
 
 bit_flags! {
   /// 正则字面量的 flags（ES2026 §22.2.6.4 `get RegExp.prototype.flags` 列出的八个）。
-  pub struct RegExpFlags {
+  pub struct RegExpFlags: u8 {
     /// `d`：hasIndices。
     HAS_INDICES = 1 => "d",
     /// `g`：global。
@@ -1117,9 +1161,19 @@ impl<'src, 'arena> Ast<'src, 'arena> {
     self.extras[index as usize]
   }
 
-  /// 去掉 `id` 外层的 [`NodeData::AnnotatedBinding`]，返回其中的绑定；其他节点原样返回。
+  /// 去掉参数 `id` 外层的 [`NodeData::ModifiedParameter`]，其他节点原样返回。
+  pub(crate) fn unmodified(&self, id: NodeId) -> NodeId {
+    match self.data(id) {
+      NodeData::ModifiedParameter { parameter, .. } => parameter,
+      _ => id,
+    }
+  }
+
+  /// 去掉 `id` 外层的 [`NodeData::ModifiedParameter`] 与 [`NodeData::AnnotatedBinding`]，返回其中的
+  /// 绑定；其他节点原样返回。
   #[must_use]
   pub fn unannotated(&self, id: NodeId) -> NodeId {
+    let id = self.unmodified(id);
     match self.data(id) {
       NodeData::AnnotatedBinding { binding, .. } => binding,
       _ => id,
@@ -1203,6 +1257,66 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       flags = flags.with(FunctionFlags::RETURN_TYPE);
     }
     (self.add_children(parameters), flags)
+  }
+
+  /// class 的 TypeScript 签名部分；`id` 不是 class 时返回 `None`。
+  ///
+  /// 节点存放在 extras 中类体之前，由 [`ClassFlags`] 的
+  /// [`TYPE_PARAMETERS`](ClassFlags::TYPE_PARAMETERS) 与 [`IMPLEMENTS`](ClassFlags::IMPLEMENTS) 标出：
+  /// 两位都置位时依次是 `[type_parameters, implements, 元素…]`。
+  ///
+  /// # Panics
+  ///
+  /// `id` 不属于这棵 AST 时 panic。
+  #[must_use]
+  pub fn class_signature(&self, id: NodeId) -> Option<ClassSignature> {
+    match self.data(id) {
+      NodeData::ClassDeclaration { body, flags, .. }
+      | NodeData::ClassExpression { body, flags, .. } => {
+        Some(self.class_signature_before(body, flags))
+      }
+      _ => None,
+    }
+  }
+
+  /// 读取类体 `body` 之前、由 `flags` 标出的签名节点。
+  pub(crate) fn class_signature_before(
+    &self,
+    body: NodeRange,
+    flags: ClassFlags,
+  ) -> ClassSignature {
+    let mut at = body.start as usize;
+    let mut take = |present: bool| {
+      present.then(|| {
+        at -= 1;
+        self.extras[at]
+      })
+    };
+    let implements = take(flags.contains(ClassFlags::IMPLEMENTS));
+    let type_parameters = take(flags.contains(ClassFlags::TYPE_PARAMETERS));
+    ClassSignature {
+      type_parameters,
+      implements,
+    }
+  }
+
+  /// 追加类体的元素列表，签名节点放在它之前（布局见 [`Self::class_signature`]）。返回元素列表与
+  /// 签名位。
+  pub(crate) fn add_class_body(
+    &mut self,
+    signature: ClassSignature,
+    elements: &[NodeId],
+  ) -> (NodeRange, ClassFlags) {
+    let mut flags = ClassFlags::NONE;
+    if let Some(id) = signature.type_parameters {
+      self.extras.push(id);
+      flags = flags.with(ClassFlags::TYPE_PARAMETERS);
+    }
+    if let Some(id) = signature.implements {
+      self.extras.push(id);
+      flags = flags.with(ClassFlags::IMPLEMENTS);
+    }
+    (self.add_children(elements), flags)
   }
 
   /// 添加节点数据、节点span信息

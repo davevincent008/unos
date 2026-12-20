@@ -3,10 +3,10 @@
 
 use super::{WireField, WireTag};
 use crate::ast::{
-  AssignmentOp, BinaryOp, BindingFlags, ClassElementFlags, CookedText, FunctionFlags, ImportPhase,
-  KeywordTypeKind, MappedTypeModifier, MethodKind, ModuleKeyword, NodeId, NodeRange, PropertyKind,
-  RegExpFlags, StringRef, TextRef, TypeMemberFlags, TypeOperatorKind, TypeParameterFlags, UnaryOp,
-  UpdateOp, VariableKind,
+  AssignmentOp, BinaryOp, BindingFlags, ClassElementFlags, ClassFlags, CookedText, FunctionFlags,
+  ImportPhase, KeywordTypeKind, MappedTypeModifier, MethodKind, ModuleKeyword, NodeId, NodeRange,
+  PropertyKind, RegExpFlags, StringRef, TextRef, TypeMemberFlags, TypeOperatorKind,
+  TypeParameterFlags, UnaryOp, UpdateOp, VariableKind,
 };
 use std::fmt::Write;
 

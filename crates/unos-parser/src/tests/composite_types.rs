@@ -80,12 +80,6 @@ fn function_and_constructor_types() {
     8,
     ParseErrorKind::RequiredElementAfterOptional,
   );
-  // 参数属性尚未支持（tsc 的 TS2369 不是语法诊断）。
-  assert_type_error(
-    "(public a) => B",
-    1,
-    ParseErrorKind::Unsupported(UnsupportedSyntax::Parameter(TokenKind::Ident)),
-  );
 }
 
 #[test]

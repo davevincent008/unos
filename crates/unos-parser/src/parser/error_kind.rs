@@ -141,8 +141,8 @@ pub enum ParseErrorKind {
   /// TypeScript：for-in/of 头部的声明带类型注解（tsc `checkGrammarForInOrForOfStatement` 的 TS2404、
   /// TS2483）；位置是声明符。
   ForInOfTypeAnnotation,
-  /// TypeScript：类字段的计算属性名既不是字符串、数字字面量，也不是 `a`、`a.b` 形式的名称（tsc
-  /// `checkGrammarProperty` 的 TS1166）；位置是 `[`。
+  /// TypeScript：类字段、重载签名或 ambient 方法的计算属性名既不是字符串、数字字面量，也不是 `a`、`a.b` 形式的名称（tsc
+  /// `checkGrammarProperty` 的 TS1166、`checkGrammarMethod` 的 TS1165 与 TS1168）；位置是 `[`。
   DynamicClassFieldName,
   /// TypeScript：catch 参数的类型注解不是 `any` 或 `unknown`（tsc checker.go `checkCatchClause` 的
   /// TS1196）；位置是类型。只报告从语法上就能确定的类型，类型引用、联合等取决于类型信息，接受。
@@ -483,8 +483,23 @@ pub enum ParseErrorKind {
   /// class 体中有多个 constructor（ES2026 §15.7.1 PrototypePropertyNameList 中的
   /// `"constructor"` 不能多于一个）。tsc 的 TS2392 来自 checker 的普通诊断，TypeScript 模式接受。
   DuplicateConstructor,
+  /// TypeScript：class 成员或参数的修饰符不能用在这里、重复、顺序不对或不能组合（tsc grammarchecks.go
+  /// `checkGrammarModifiers` 的 TS1024、TS1028–TS1031、TS1042、TS1071、TS1090、TS1242–TS1244、TS1248、
+  /// TS1253、TS1274、TS18010、TS18019）；位置是修饰符。
+  InvalidModifier,
+  /// TypeScript：`this` 参数带装饰器或修饰符（tsc parser.go `parseParameterEx` 的 TS1433），或参数属性
+  /// 是绑定模式（`checkGrammarModifiers` 的 TS1187）、剩余参数（TS1317）；位置是参数的开头。
+  InvalidParameterModifier,
+  /// TypeScript：class 重复的 `extends`、`implements` 子句，`implements` 之后的 `extends`，或多于一个
+  /// 基类（tsc `checkGrammarClassDeclarationHeritageClauses` 的 TS1172–TS1175）；位置是多余的子句或逗号。
+  InvalidClassHeritage,
+  /// TypeScript：`abstract` 访问器有函数体（tsc `checkGrammarAccessor`，TS1318）；位置是访问器的名称。
+  AbstractAccessorImplementation,
+  /// TypeScript：重载签名是 generator（tsc `checkGrammarForGenerator`，TS1222）；位置是函数声明的
+  /// 开头或方法的名称。
+  GeneratorOverload,
   /// constructor 是 getter、setter、generator 或 async 方法（ES2026 §15.7.1 的 SpecialMethod），
-  /// 或者 TypeScript 中带 `async`、`static` 修饰符的 constructor（grammarchecks.go 的
+  /// 或者 TypeScript 中带 `async`、`static`、`override` 修饰符的 constructor（grammarchecks.go 的
   /// `checkGrammarModifiers`，TS1089）。
   InvalidConstructor,
   /// 字段名为 `constructor`，或 static 字段名为 `constructor`（ES2026 §15.7.1；tsc 的 TS18006）。
@@ -986,6 +1001,21 @@ impl fmt::Display for ParseErrorKind {
         f.write_str("an optional chain cannot contain private identifiers")
       }
       Self::DuplicateConstructor => f.write_str("a class may only have one constructor"),
+      Self::InvalidModifier => {
+        f.write_str("this modifier cannot be used here or in this order with the other modifiers")
+      }
+      Self::InvalidParameterModifier => f.write_str(
+        "modifiers cannot be applied to 'this' parameters, binding patterns, or rest parameters",
+      ),
+      Self::InvalidClassHeritage => f.write_str(
+        "a class may have one 'extends' clause with a single class, followed by one 'implements' clause",
+      ),
+      Self::AbstractAccessorImplementation => {
+        f.write_str("an abstract accessor cannot have an implementation")
+      }
+      Self::GeneratorOverload => {
+        f.write_str("an overload signature cannot be declared as a generator")
+      }
       Self::InvalidConstructor => f.write_str(
         "a class constructor cannot be a getter, setter, generator, async or static method",
       ),
