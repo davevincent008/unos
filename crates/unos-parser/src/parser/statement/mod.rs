@@ -544,8 +544,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///   声明，报尚未支持而不是语法错误：TypeScript 的 `type`、`declare`、`namespace`、`module`、
   ///   `abstract`、`global`，对应
   ///   `tsc/internal/parser/parser.go` 的 `isStartOfDeclaration`，它们之后的 token 须与关键字
-  ///   位于同一行（`nextTokenIsIdentifierOrKeywordOnSameLine` 等）。TypeScript Script 顶层的
-  ///   `await` 也是标识符，`await using x` 同样报尚未支持。
+  ///   位于同一行（`nextTokenIsIdentifierOrKeywordOnSameLine` 等）。TypeScript `[~Await]` 中的
+  ///   `await x` 同样报尚未支持（`await using x` 已由 [`Self::statement_list_item`] 按声明解析）。
   ///
   /// 只在出错时调用，不增加成功路径的开销。
   #[cold]

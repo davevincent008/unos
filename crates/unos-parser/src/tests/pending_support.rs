@@ -102,20 +102,4 @@ fn for_statement_forms_waiting_for_other_features() {
     (error.offset as usize, error.kind),
     (4, ParseErrorKind::Unsupported(UnsupportedSyntax::ForAwait)),
   );
-  // 顶层的 `await using` 同样取决于文件是否为模块（`checkGrammarAwaitOrAwaitUsing`）。
-  for (source, offset) in [
-    ("await using x = a;", 0),
-    ("for (await using x of xs) ;", 5),
-    ("for (await using x = a;;) ;", 5),
-  ] {
-    let error = parse_with_options(source, &arena, ParseOptions::default()).unwrap_err();
-    assert_eq!(
-      (error.offset as usize, error.kind),
-      (
-        offset,
-        ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelStatement)
-      ),
-      "{source:?}"
-    );
-  }
 }

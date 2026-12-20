@@ -863,6 +863,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         | NodeData::AssignmentExpression { .. }
         | NodeData::ConditionalExpression { .. }
         | NodeData::SequenceExpression { .. }
+        | NodeData::AwaitExpression { .. }
     ) {
       return Err(invalid());
     }
