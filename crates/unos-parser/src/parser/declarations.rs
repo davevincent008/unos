@@ -377,7 +377,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let name = self.identifier(NameRole::IdentifierName)?;
       self.scratch.list.push(name);
     }
-    let mut body = self.module_block()?;
+    let mut body = self.module_block(false)?;
     // 由内向外建立点分名称的各层，内层都从自己的名称开始、到体的 `}` 结束。
     for i in (top + 1..self.scratch.list.len()).rev() {
       let name = self.scratch.list[i];
@@ -412,7 +412,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     declare: bool,
   ) -> Result<NodeId, Failed> {
     let body = if self.state.current_token.kind == TokenKind::LBrace {
-      Some(self.module_block()?)
+      Some(self.module_block(true)?)
     } else {
       self.statement_semicolon()?;
       None
@@ -436,21 +436,28 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 重新解析的顶层语句置 await 上下文，`.mts` 与 `moduleDetection: force` 的文件也是，所以体中的
   /// `await x` 是没有 await 上下文的 AwaitExpression，`getThisContainer` 又停在 ModuleDeclaration，
   /// checker 报 TS1308，见 [`Self::script_await`]。
-  fn module_block(&mut self) -> Result<NodeId, Failed> {
+  ///
+  /// `ambient_module` 表示这是以字符串命名的模块或 `global` 的体，见 [`Context::AMBIENT_MODULE`]。
+  fn module_block(&mut self, ambient_module: bool) -> Result<NodeId, Failed> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::LBrace)?.start;
       let top = parser.scratch.list.len();
       let context = parser
         .state
         .context
-        .without(Context::AWAIT)
+        .without(Context::AWAIT.with(Context::AMBIENT_MODULE))
         .with(Context::NAMESPACE);
+      let context = if ambient_module {
+        context.with(Context::AMBIENT_MODULE)
+      } else {
+        context
+      };
       parser.with_context(context, |parser| {
         parser.statement_list(BodyKind::ModuleBlock)
       })?;
       if parser.state.context.contains(Context::AMBIENT) {
         for i in top..parser.scratch.list.len() {
-          parser.check_ambient_statement(parser.scratch.list[i])?;
+          parser.check_ambient_statement(parser.scratch.list[i], ambient_module)?;
         }
       }
       parser.expect(TokenKind::RBrace)?;
@@ -462,7 +469,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// ambient 模块声明的体中的一项只能是声明（含 `import a = …` 与 `export = a`）。其他语句由 checker.go
   /// `checkGrammarStatementInAmbientContext` 在首个 token 处报 TS1036，空语句 `;` 也是；`using`
   /// 与 `await using` 由 `checkGrammarVariableDeclarationList` 报 TS1545、TS1546。变量的初始值见 [`Self::check_ambient_declarations`]。
-  fn check_ambient_statement(&self, statement: NodeId) -> Result<(), Failed> {
+  ///
+  /// `ambient_module` 表示体属于以字符串命名的模块或 `global`：其中 `export =` 与 `export default`
+  /// 的表达式只能是标识符或限定名，见 [`Self::check_ambient_export_expression`]。
+  fn check_ambient_statement(&self, statement: NodeId, ambient_module: bool) -> Result<(), Failed> {
     match self.ast.data(statement) {
       NodeData::VariableDeclaration {
         kind: VariableKind::Using | VariableKind::AwaitUsing,
@@ -479,9 +489,42 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       | NodeData::ModuleDeclaration { .. }
       | NodeData::ImportDeclaration { .. }
       | NodeData::ImportEqualsDeclaration { .. }
-      | NodeData::ExportAllDeclaration { .. }
-      | NodeData::ExportAssignment { .. } => Ok(()),
+      | NodeData::ExportAllDeclaration { .. } => Ok(()),
+      NodeData::ExportAssignment {
+        expression: declaration,
+      }
+      | NodeData::ExportDefaultDeclaration { declaration } => {
+        if ambient_module {
+          self.check_ambient_export_expression(declaration)?;
+        }
+        Ok(())
+      }
       _ => Err(self.error_at(statement, ParseErrorKind::StatementInAmbientContext)),
+    }
+  }
+
+  /// ambient 上下文中 `export =` 与 `export default` 的表达式只能是 EntityNameExpression：标识符，或
+  /// 名称是标识符、对象也是 EntityNameExpression 的属性访问（ast/utilities.go `IsEntityNameExpression`）。
+  /// 否则 checker.go `checkExportAssignment` 用 `grammarErrorOnNode` 在表达式处报 TS2714。命名空间
+  /// 的体中 `checkExportAssignment` 先以普通诊断返回（`isContainedByNamespace`），不检查这一条。
+  /// `export default` 后接的函数、class 与接口声明不是表达式，不检查。tsc 的 `a?.b` 也是属性访问，
+  /// 这里的 ChainExpression 因此透明。
+  fn check_ambient_export_expression(&self, expression: NodeId) -> Result<(), Failed> {
+    let mut node = expression;
+    loop {
+      match self.ast.data(node) {
+        NodeData::Identifier { .. }
+        | NodeData::FunctionDeclaration { .. }
+        | NodeData::ClassDeclaration { .. }
+        | NodeData::InterfaceDeclaration { .. } => return Ok(()),
+        NodeData::ChainExpression { expression } => node = expression,
+        NodeData::StaticMemberExpression {
+          object, property, ..
+        } if matches!(self.ast.data(property), NodeData::Identifier { .. }) => node = object,
+        _ => {
+          return Err(self.error_at(expression, ParseErrorKind::AmbientExportExpression));
+        }
+      }
     }
   }
 

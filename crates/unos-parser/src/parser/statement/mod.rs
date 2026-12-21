@@ -229,14 +229,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  /// TypeScript 模块声明的体中的 export 声明，当前 token 是 `export`。`export default` 在 ambient
-  /// 上下文之外报 TS1319（grammarchecks.go），ambient 上下文中允许，尚未支持。
+  /// TypeScript 模块声明的体中的 export 声明，当前 token 是 `export`。`export default` 与顶层
+  /// 相同，命名空间中带 `default` 的声明报 TS1319，见 [`Self::check_namespace_default_export`]。
   #[inline(never)]
   fn module_block_export(&mut self) -> Result<NodeId, Failed> {
-    if self.peek_token()?.kind == TokenKind::Default {
-      return Err(self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax));
+    let next = self.peek_token()?;
+    let statement = self.export_declaration(None)?;
+    if next.kind == TokenKind::Default {
+      self.check_namespace_default_export(statement, next.span.start)?;
     }
-    self.export_declaration(None)
+    Ok(statement)
   }
 
   /// 语句列表中以装饰器开头的声明，当前 token 是 `@`：class 声明，或顶层的 `@d export class C {}`

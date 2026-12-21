@@ -1623,15 +1623,68 @@ fn typescript_export_forms() {
       ]
     );
   }
-  // 尚未支持的导出形式（parser.go `parseDeclarationWorker`）；JavaScript 中都是语法错误。
+  // `export default interface`（parser.go `parseDeclarationWorker` 先于 `parseExportAssignment`
+  // 处理），见 `typescript_export_default_interfaces`；JavaScript 中是语法错误。
   let source = "export default interface I {}";
-  for options in ts_contexts() {
-    assert_unsupported(source, options);
-  }
+  assert_ts_shapes(source, &["(export default (interface I))"]);
   assert_js_syntax_error(source);
   // 这些词在 JavaScript 中只是标识符时的写法。
   for source in ["var type; export { type };", "var as; export { as as as };"] {
     assert_accepts(source, module(Language::JavaScript));
+  }
+}
+
+#[test]
+fn typescript_export_default_interfaces() {
+  // parser.go `parseDeclarationWorker`：`export default` 之后的 `interface` 与 `abstract class` 是声明，
+  // 先于 `parseExportAssignment`。接口须有名称：`interface` 之后同一行不是名称时是标识符表达式
+  // （`isStartOfDeclaration`），按保留字报 TS1212（binder.go `checkContextualIdentifier`）。
+  // 默认导出的接口与同名或别的默认导出合并，重复与冲突由 checker 报告（TS2528 等），不是语法诊断。
+  // TypeScript main `fa381208`：compiler/exportDefaultInterface.ts、
+  // exportDefaultInterfaceAndFunctionOverloads.ts、exportDefaultInterfaceClassAndValue.ts 与
+  // allowImportClausesToMergeWithTypes.ts 都没有 `.errors.txt` 基线。
+  assert_ts_shapes(
+    "export default interface A<T> extends B<T> { value: number; }",
+    &["(export default (interface A))"],
+  );
+  assert_ts_shapes(
+    "export default function foo(value: number): number\nexport default function foo(value: string | number) { return 1 }\nexport default interface Foo {}",
+    &[
+      "(export default (function foo))",
+      "(export default (function foo))",
+      "(export default (interface Foo))",
+    ],
+  );
+  assert_ts_shapes(
+    "const foo = 1\nexport default foo\nexport default class Foo {}\nexport default interface Foo {}",
+    &[
+      "(const foo)",
+      "(export default foo)",
+      "(export default (class Foo))",
+      "(export default (interface Foo))",
+    ],
+  );
+  for options in ts_contexts() {
+    for (source, offset, kind) in [
+      // grammarchecks.go `checkGrammarModifiers`：装饰器不能修饰接口（TS1206）。
+      (
+        "@dec export default interface I {}",
+        0,
+        ParseErrorKind::DecoratorNotAllowed,
+      ),
+      (
+        "export default interface {}",
+        15,
+        ParseErrorKind::ReservedWordAsIdentifier,
+      ),
+      (
+        "export default interface\nI {}",
+        15,
+        ParseErrorKind::ReservedWordAsIdentifier,
+      ),
+    ] {
+      assert_source_error(source, options, offset, kind);
+    }
   }
 }
 
