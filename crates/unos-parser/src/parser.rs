@@ -372,6 +372,11 @@ impl Context {
   /// TypeScript：参数可以有装饰器（utilities.go `NodeCanBeDecorated`）：位于 class 声明的
   /// constructor、方法或 setter 的参数中。函数边界与类型中的签名清除它。
   const PARAMETER_DECORATORS: Self = Self(1 << 17);
+  /// TypeScript：位于命名空间或模块声明的体中，中间没有函数边界。tsc 的 `getThisContainer` 停在
+  /// ModuleDeclaration，体中的 AwaitExpression、`for await` 与 `await using` 不在顶层；体也不在
+  /// await 上下文中（只有 `reparseTopLevelAwait` 重新解析的顶层语句才是），见 [`Parser::script_await`]。
+  /// 不能借用 [`Self::FUNCTION`]：体中的 `return` 仍是错误。
+  const NAMESPACE: Self = Self(1 << 18);
   /// 箭头函数从外层沿用的位：箭头函数没有自己的 `new.target`、`arguments` 与 `super`（ES2026
   /// §15.3；Contains 进入箭头函数查找 NewTarget、SuperProperty 与 SuperCall）。
   const ARROW_INHERITED: Self =
@@ -471,9 +476,18 @@ struct State {
   /// 是否为模块要看完整个文件才知道，由 [`Parser::program`] 在结尾判定，见
   /// [`Parser::check_script_top_level_await`]。
   top_level_await: Option<ParseError>,
-  /// TypeScript：最早一处 `[~Await]` 中、函数之外作名称的 `await` 的位置；没有时为 `u32::MAX`。
-  /// 文件是模块时 tsc 会在 await 上下文中重新解析这些语句，见
-  /// [`Parser::check_script_top_level_await`]。
+  /// TypeScript：最早一处命名空间体中（函数之外）的 AwaitExpression、`for await` 或 `await using`，
+  /// 诊断是 TS1308、TS1103、TS2852，与文件是否为模块无关；文件是模块而有作名称的 `await` 时，tsc
+  /// 会重新解析，也在结尾判定，见 [`Parser::check_script_top_level_await`]。
+  namespace_await: Option<ParseError>,
+  /// TypeScript：最外层命名空间声明开始以来最早一处作名称（IdentifierName 除外）的 `await`，不论是否
+  /// 在函数或类型中；没有时为 `u32::MAX`。tsc 的 `statementHasAwaitIdentifier` 也不区分这些位置，
+  /// 文件是模块时据此重新解析整条顶层语句，见 `Parser::module_declaration`。
+  namespace_await_name: u32,
+  /// TypeScript：最早一处 `[~Await]` 中、函数之外作名称的 `await` 的位置（[`crate::SourceType::Module`]
+  /// 中只有命名空间的体在 `[~Await]` 中），或命名空间体中有 AwaitExpression 等写法的顶层语句中任意
+  /// 位置作名称的 `await`；没有时为 `u32::MAX`。文件是模块时 tsc 会在 await 上下文中重新解析这些
+  /// 语句，见 [`Parser::check_script_top_level_await`]。
   await_name_offset: u32,
   /// TypeScript：最近一处 `[~Await]` 顶层的 AwaitExpression 中 `await` 的位置；没有时为
   /// `u32::MAX`。cover 括号成为普通箭头的参数时，若它在括号之内，这处 `await` 就在箭头函数中，
@@ -515,6 +529,8 @@ impl State {
       await_offset: u32::MAX,
       yield_offset: u32::MAX,
       top_level_await: None,
+      namespace_await: None,
+      namespace_await_name: u32::MAX,
       await_name_offset: u32::MAX,
       last_script_await_expression: u32::MAX,
       unique_symbol_offset: u32::MAX,
@@ -695,7 +711,10 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     let scope = self.enter_scope();
     self.statement_list(BodyKind::Program)?;
     self.exit_module_scope(scope, top)?;
-    if self.state.top_level_await.is_some() || self.state.await_name_offset != u32::MAX {
+    if self.state.top_level_await.is_some()
+      || self.state.namespace_await.is_some()
+      || self.state.await_name_offset != u32::MAX
+    {
       self.check_script_top_level_await(top)?;
     }
     if self.state.unique_symbol_offset != u32::MAX {

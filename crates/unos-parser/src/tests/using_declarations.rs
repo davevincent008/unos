@@ -476,6 +476,46 @@ fn typescript_await_using_outside_async_functions() {
   }
 }
 
+/// 命名空间的体不是顶层，也不在 await 上下文中（见 `tests/await_expression.rs` 的
+/// `typescript_await_in_namespace_bodies`）：`checkGrammarAwaitOrAwaitUsing` 报 TS2852，与文件是否为
+/// 模块无关。
+#[test]
+fn typescript_await_using_in_namespace_bodies() {
+  for source in [
+    "namespace N { await using x = a; }",
+    "namespace N { { await using x = a; } }",
+    "namespace N { for (await using x of xs) ; }",
+    "namespace A { export namespace B { await using x = a; } }",
+    "module M { await using x = a; }",
+  ] {
+    for (source, source_type) in [
+      (source.to_owned(), SourceType::Script),
+      (source.to_owned(), SourceType::Module),
+      (format!("{source} export {{}};"), SourceType::Script),
+    ] {
+      assert_error(
+        &source,
+        options(Language::TypeScript, source_type),
+        source.find("await").unwrap(),
+        ParseErrorKind::AwaitUsingOutsideAsyncFunction,
+      );
+    }
+  }
+  // 文件不是模块时与顶层的 TS2853 一起比较，报最早的一处。
+  assert_error(
+    "await using y = b; namespace N { await using x = a; }",
+    options(Language::TypeScript, SourceType::Script),
+    0,
+    ParseErrorKind::AwaitUsingAtScriptTopLevel,
+  );
+  for source_type in [SourceType::Script, SourceType::Module] {
+    let arena = Bump::new();
+    let source = "namespace N { async function f() { await using x = a; } }";
+    parse_with_options(source, &arena, options(Language::TypeScript, source_type))
+      .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+  }
+}
+
 /// TypeScript Script 顶层（含顶层的块与 `for` 头部）的 `await using`：文件不是模块时 tsc
 /// `checkGrammarAwaitOrAwaitUsing` 报 TS2853，位置是 `await`。是否为模块见
 /// `tsc/internal/ast/parseoptions.go` 的 `isFileProbablyExternalModule`，要看完整个文件，标志可以

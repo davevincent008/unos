@@ -780,16 +780,25 @@ fn pending_declarations() {
   ] {
     assert_ts_error(source, needle, ParseErrorKind::Unsupported(syntax));
   }
-  // conformance/externalModules/topLevelAwait.2.ts：Module 顶层的 ambient 声明中作名称的 `await`
-  let source = "declare namespace N { const await: any; }";
+  // conformance/externalModules/topLevelAwait.2.ts：Module 中 ambient 声明里作名称的 `await`。
+  // 模块顶层的报 AmbientAwait；命名空间的体首次解析时不在 await 上下文中，名称合法，但 tsc 会在
+  // await 上下文中重新解析整条语句（parser.go `reparseTopLevelAwait`），报 TopLevelAwaitReparse。
   let arena = Bump::new();
   let options = options(Language::TypeScript).with_source_type(SourceType::Module);
-  let error = parse_with_options(source, &arena, options).unwrap_err();
-  assert_eq!(
-    (error.offset as usize, error.kind),
+  for (source, syntax) in [
+    ("declare const await: any;", UnsupportedSyntax::AmbientAwait),
     (
-      source.find("await").unwrap(),
-      ParseErrorKind::Unsupported(UnsupportedSyntax::AmbientAwait)
-    )
-  );
+      "declare namespace N { const await: any; }",
+      UnsupportedSyntax::TopLevelAwaitReparse,
+    ),
+  ] {
+    let error = parse_with_options(source, &arena, options).unwrap_err();
+    assert_eq!(
+      (error.offset as usize, error.kind),
+      (
+        source.find("await").unwrap(),
+        ParseErrorKind::Unsupported(syntax)
+      )
+    );
+  }
 }

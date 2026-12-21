@@ -299,7 +299,33 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///   内层声明嵌套在外层的 `body` 中。
   /// - `module "m"` 与 `global`：体可以省略，以分号结束。ambient 上下文之外的字符串名称由
   ///   `checkModuleDeclaration` 报 TS1035；`global` 不带 `declare` 时的 TS2669、TS2670 是普通诊断。
+  ///
+  /// 最外层的命名空间声明是一条顶层语句。体中（函数之外）有 AwaitExpression、`for await` 或
+  /// `await using` 时（见 [`Self::script_await`]），若这条语句中任意位置还有作名称的 `await`
+  /// （parser.go `newIdentifier` 置 `statementHasAwaitIdentifier`，函数与类型中的也算），文件是模块时
+  /// tsc 会在 await 上下文中重新解析整条语句，体中的写法随之合法：记入 `await_name_offset`，模块中
+  /// 报尚未支持。
   fn module_declaration(
+    &mut self,
+    start: u32,
+    declare: bool,
+    body_kind: BodyKind,
+  ) -> Result<NodeId, Failed> {
+    if self.state.context.contains(Context::NAMESPACE) {
+      return self.module_declaration_inner(start, declare, body_kind);
+    }
+    let outer = self.state.namespace_await.take();
+    self.state.namespace_await_name = u32::MAX;
+    let node = self.module_declaration_inner(start, declare, body_kind)?;
+    let state = &mut self.state;
+    if let Some(error) = std::mem::replace(&mut state.namespace_await, outer) {
+      state.namespace_await.get_or_insert(error);
+      state.await_name_offset = state.await_name_offset.min(state.namespace_await_name);
+    }
+    Ok(node)
+  }
+
+  fn module_declaration_inner(
     &mut self,
     start: u32,
     declare: bool,
@@ -405,11 +431,23 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 模块声明的体 `{ … }`（parser.go `parseModuleBlock`）。语句与块中的相同，另可有 import、
   /// export 声明；ambient 上下文中只能有声明，在体结束后由 [`Self::check_ambient_statement`]
   /// 逐条检查。每层计一层嵌套深度。
+  ///
+  /// 体在 [`Context::NAMESPACE`] 中解析，并清除 [`Context::AWAIT`]：tsc 只给 `reparseTopLevelAwait`
+  /// 重新解析的顶层语句置 await 上下文，`.mts` 与 `moduleDetection: force` 的文件也是，所以体中的
+  /// `await x` 是没有 await 上下文的 AwaitExpression，`getThisContainer` 又停在 ModuleDeclaration，
+  /// checker 报 TS1308，见 [`Self::script_await`]。
   fn module_block(&mut self) -> Result<NodeId, Failed> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::LBrace)?.start;
       let top = parser.scratch.list.len();
-      parser.statement_list(BodyKind::ModuleBlock)?;
+      let context = parser
+        .state
+        .context
+        .without(Context::AWAIT)
+        .with(Context::NAMESPACE);
+      parser.with_context(context, |parser| {
+        parser.statement_list(BodyKind::ModuleBlock)
+      })?;
       if parser.state.context.contains(Context::AMBIENT) {
         for i in top..parser.scratch.list.len() {
           parser.check_ambient_statement(parser.scratch.list[i])?;
