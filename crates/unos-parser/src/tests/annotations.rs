@@ -757,12 +757,16 @@ fn nested_return_type_speculation_is_bounded() {
     "a ? (b) : T => c ? (d): U => e : g;",
     "(? a (b) (T=> (? c (d=>(ref U) e) g)))",
   );
+  assert_arrow(
+    "a ? (b): T[] => <T>b : c;",
+    "(? a (b=>(array (ref T)) <T>b) c)",
+  );
   for source in [
     "a ? (b): T => c ? (d): U => e : f : g;",
     "a ? (b): T => c ? (d): U[] => e : f : g;",
     "a ? (b): T => { return c ? (d): U | V => e : f; } : g;",
-    // 函数体含尚未支持的语法
-    "a ? (b): T[] => b as T : c;",
+    // 函数体含尚未支持的语法：`?` 分支中带返回类型的泛型箭头函数
+    "a ? (b): T => c ? <U>(d): U => d : e : f;",
   ] {
     let error = shape_of(source, Language::TypeScript).unwrap_err();
     assert!(!error.kind.is_syntax_error(), "{source:?}: {error}");

@@ -12,7 +12,7 @@
 
 use crate::ast::{NodeData, NodeId};
 use crate::parser::{
-  Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
+  Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, is_name_token,
 };
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
@@ -68,8 +68,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         TokenKind::Bang if self.is_ts() && !self.state.current_token.line_break_before => {
           self.non_null(expression)?
         }
+        // 实例化表达式 `@d<T>`、`@d<T>()`（`checkGrammarDecorator` 跳过 ExpressionWithTypeArguments）。
         TokenKind::Less | TokenKind::LessLess if self.is_ts() => {
-          return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
+          match self.instantiation(expression)? {
+            Some(instantiation) => instantiation,
+            None => return Ok(expression),
+          }
         }
         TokenKind::Dot
         | TokenKind::LParen

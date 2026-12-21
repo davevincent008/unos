@@ -64,29 +64,3 @@ fn declarations_in_case_clauses() {
     ),
   );
 }
-
-#[test]
-fn typescript_assertions_in_case_tests() {
-  // TypeScript main `parseCaseClause` 用 `parseExpressionAllowIn` 解析测试表达式，`as`、
-  // `satisfies` 断言可以出现在 `:` 之前。类型断言尚未支持，由 `expect_after_expression` 报告。
-  let options = ParseOptions {
-    language: Language::TypeScript,
-    ..ParseOptions::default()
-  };
-  for (source, needle) in [
-    ("switch (a) { case b as T: }", "as T"),
-    ("switch (a) { case b satisfies T: }", "satisfies"),
-    ("switch (a as T) {}", "as T"),
-  ] {
-    let arena = Bump::new();
-    let error = parse_with_options(source, &arena, options).unwrap_err();
-    assert_eq!(
-      (error.offset as usize, error.kind),
-      (
-        at(source, needle),
-        ParseErrorKind::Unsupported(UnsupportedSyntax::TypeAssertion)
-      ),
-      "{source:?}"
-    );
-  }
-}

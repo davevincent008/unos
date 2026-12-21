@@ -12,8 +12,7 @@ use super::literals::at;
 use crate::ast::{Ast, ClassElementFlags, NodeData, NodeId, Span};
 use crate::semantic::{self, AnalyzeOptions, ScopeKind};
 use crate::{
-  Language, ParseErrorKind, ParseOptions, Proposals, SourceType, UnsupportedSyntax,
-  parse_with_options, syntax,
+  Language, ParseErrorKind, ParseOptions, Proposals, SourceType, parse_with_options, syntax,
 };
 use bumpalo::Bump;
 
@@ -462,7 +461,7 @@ fn typescript_accessor_grammar() {
   assert_error(source, typescript, "@d", kind);
 }
 
-/// TypeScript 的非空断言可以出现在装饰器中；类型实参等待支持。参数装饰器与带修饰符的 class 见
+/// TypeScript 的非空断言与类型实参可以出现在装饰器中。参数装饰器与带修饰符的 class 见
 /// `class_members_ts` 模块。
 #[test]
 fn typescript_forms() {
@@ -472,8 +471,22 @@ fn typescript_forms() {
     parse_with_options(source, &arena, typescript).unwrap();
     assert_syntax_error(source, module(Language::JavaScript));
   }
-  let kind = ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments);
-  assert_error("@a<T>() class C {}", typescript, "<T>", kind);
+  // parser.go `parseDecoratorExpression` 经 `parseLeftHandSideExpressionOrHigher` 试探类型实参；
+  // grammarchecks.go `checkGrammarDecorator` 把 ExpressionWithTypeArguments 当作其中的表达式检查。
+  for (source, expected) in [
+    ("@a<T>() class C {}", "(class @(call (<> a (ref T))) C)"),
+    (
+      "@a.b<T>() class C {}",
+      "(class @(call (<> (. a b) (ref T))) C)",
+    ),
+    // `class` 能开始表达式，同一行时 `<` 不开始类型实参（见下方的反例）；换行之后可以。
+    ("@a<T>\nclass C {}", "(class @(<> a (ref T)) C)"),
+  ] {
+    assert_class(source, typescript, expected);
+  }
+  let kind = ParseErrorKind::InstantiationExpressionPropertyAccess;
+  assert_error("@a<T>.b class C {}", typescript, "<T>", kind);
+  assert_syntax_error("@a<T> class C {}", typescript);
 }
 
 /// class 的装饰器按外层的严格性与 `[Yield, Await]` 解析（Test262

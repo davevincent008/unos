@@ -76,6 +76,43 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
     ),
     NodeData::ChainExpression { expression } => format!("(chain {})", shape(ast, expression)),
     NodeData::NonNullExpression { expression } => format!("({} !)", shape(ast, expression)),
+    // `(as a (ref T))`、`(satisfies a (ref T))`，类型按 `types::describe` 书写。
+    NodeData::AsExpression { expression, ty } => format!(
+      "(as {} {})",
+      shape(ast, expression),
+      super::types::describe(ast, ty)
+    ),
+    NodeData::SatisfiesExpression { expression, ty } => format!(
+      "(satisfies {} {})",
+      shape(ast, expression),
+      super::types::describe(ast, ty)
+    ),
+    // `(cast (ref T) a)`：尖括号类型断言 `<T>a`。
+    NodeData::TypeAssertion { ty, expression } => format!(
+      "(cast {} {})",
+      super::types::describe(ast, ty),
+      shape(ast, expression)
+    ),
+    // `(<> f (ref T) (ref U))`：带类型实参的表达式，类型按 `types::describe` 书写。
+    NodeData::ExpressionWithTypeArguments {
+      expression,
+      type_arguments,
+    } => {
+      let mut text = format!("(<> {}", shape(ast, expression));
+      for &argument in ast.children(type_arguments) {
+        text.push(' ');
+        text.push_str(&super::types::describe(ast, argument));
+      }
+      text.push(')');
+      text
+    }
+    // `(tag f 模板元素数)`
+    NodeData::TaggedTemplateExpression { tag, quasi } => {
+      let NodeData::TemplateLiteral { quasis, .. } = ast.data(quasi) else {
+        panic!("tagged template without a template literal");
+      };
+      format!("(tag {} {})", shape(ast, tag), ast.children(quasis).len())
+    }
     NodeData::CallExpression {
       callee,
       arguments,
@@ -561,12 +598,33 @@ fn nullish_mixing_that_only_javascript_rejects() {
     0,
     ParseErrorKind::InvalidAssignmentTarget,
   );
-  // 尚未支持的 `as` 表达式可能让 `??` 成为其他二元表达式的操作数，TypeScript 模式不能断定非法。
-  let source = format!("{PREFIX}a && b ?? c as T ?? e;");
-  let arena = Bump::new();
-  let error = parse(&source, &arena).unwrap_err();
-  assert!(!error.kind.is_syntax_error(), "{source:?}: {error}");
-  assert_eq!(error.offset as usize, PREFIX.len() + 12, "{source:?}");
+  // `as` 断言在 `??` 的右操作数之内；`(a && b) ?? (c as T)` 的父节点是 `??`，tsc 不检查。
+  let typescript = ParseOptions {
+    language: Language::TypeScript,
+    ..ParseOptions::default()
+  };
+  assert_shapes_with_options(
+    &[(
+      "a && b ?? c as T ?? e",
+      "(?? (?? (&& a b) (as c (ref T))) e)",
+    )],
+    typescript,
+  );
+  // 断言之后提前结束（microsoft/TypeScript#63527）：`??` 的父节点是 `*`，同样不检查。
+  assert_shapes_with_options(
+    &[(
+      "(a && b ?? c + d as T * e)",
+      "(group (* (?? (&& a b) (as (+ c d) (ref T))) e))",
+    )],
+    typescript,
+  );
+  // 父节点是条件表达式时检查（TS5076）。
+  assert_error_with_options(
+    typescript,
+    "a && b ?? c as T ? d : e;",
+    0,
+    ParseErrorKind::MixedNullishCoalescing,
+  );
 }
 
 #[test]

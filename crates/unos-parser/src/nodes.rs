@@ -798,8 +798,9 @@ macro_rules! for_each_node {
         asserts: bool,
       },
       /// TypeScript 中带类型实参的表达式 `expression<type_arguments>`（TypeScript main
-      /// `tsc/internal/parser/parser.go` `parseExpressionWithTypeArguments`）。目前只作 class 的
-      /// `super_class`。
+      /// `tsc/internal/parser/parser.go` `parseExpressionWithTypeArguments`）：class 的 `super_class`、
+      /// 实例化表达式 `f<T>`（`parseMemberExpressionRest`），以及带类型实参的调用、`new` 与带标签模板
+      /// 的被调用者或标签（`f<T>(x)` 的 `callee` 是 `f<T>`）。Span 到类型实参的 `>` 为止。
       ExpressionWithTypeArguments = 127 {
         expression: NodeId,
         type_arguments: NodeRange,
@@ -811,6 +812,24 @@ macro_rules! for_each_node {
         decorators: Option<NodeId>,
         parameter: NodeId,
         modifiers: ClassElementFlags,
+      },
+      /// TypeScript 的类型断言 `expression as ty`，`as const` 中的 `const` 是名为 `const` 的
+      /// TypeReference（TypeScript main `tsc/internal/parser/parser.go` `parseBinaryExpressionRest`、
+      /// `makeAsExpression`）。优先级同关系运算符，`as` 之前不能换行。
+      AsExpression = 129 {
+        expression: NodeId,
+        ty: NodeId,
+      },
+      /// TypeScript 的 `expression satisfies ty`（同上 `makeSatisfiesExpression`），规则同 AsExpression。
+      SatisfiesExpression = 130 {
+        expression: NodeId,
+        ty: NodeId,
+      },
+      /// TypeScript 的尖括号类型断言 `<ty>expression`（同上 `parseTypeAssertion`）。操作数是一元
+      /// 表达式（`parseSimpleUnaryExpression`），整体与一元运算同级，不能作 `**` 的左操作数（TS17007）。
+      TypeAssertion = 131 {
+        ty: NodeId,
+        expression: NodeId,
       },
     }
   };

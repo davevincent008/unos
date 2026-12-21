@@ -47,6 +47,24 @@ pub fn build_workloads() -> Vec<Workload> {
   let relational = "a = i < n ? x << 2 : y >>> 1, b >= c;\n".repeat(20_000);
   // TypeScript 的非空断言：成员链、调用、可选链与赋值目标中的后缀 `!`，各自生成 NonNullExpression。
   let non_null = "a!.b = c.d!(e!)!, f?.g!.h, i![0]!++;\n".repeat(20_000);
+  // TypeScript 的类型断言：`as`、`as const`、`satisfies` 与关系运算同级，断言之后还要检查下一个
+  // 运算符是否结合更紧（microsoft/TypeScript#63527）。
+  let assertions =
+    "a = b as T, c = [d] as const, e = f + g as U satisfies V, h = (i as W) * j;\n".repeat(20_000);
+  // TypeScript 表达式中的类型实参：调用、`new`、实例化表达式与带标签模板保留类型实参；`i < n`、
+  // `a < b > c` 先过有界前瞻，`a < b, c > d` 试探解析后回退为比较。
+  let type_arguments = concat!(
+    "a = f<T>(b), c = new C<D, E[]>(), g = h.i<J | K>, l = m<N>`o`, p = q?.r<S>(t);\n",
+    "for (i = 0; i < n; i++) u = v < w > x, y = (z < a, b > c);\n",
+  )
+  .repeat(10_000);
+  // TypeScript 表达式开头的 `<`：尖括号类型断言与泛型箭头函数。`<T>(a)` 先试探泛型箭头，`)` 之后
+  // 不是 `=>` 时回退为断言。
+  let angle_brackets = concat!(
+    "a = <T>b, c = <U[]>d.e, f = <T>(g) + 1, h = <V>-i;\n",
+    "j = <T>(k: T): T => k, l = async <T, U>(m, n?: U) => m, o = <const T extends P>(q) => q;\n",
+  )
+  .repeat(10_000);
   let lexical =
     "function f(a) { let b = a, c; { const d = b; var e = d; } const g = e; }\n".repeat(10_000);
   // 类型注解的各个位置：变量、函数与方法的参数和返回类型、类字段、catch 参数与箭头函数。最后一行
@@ -512,6 +530,21 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "non-null-ts",
       source: non_null,
+      options: typescript,
+    },
+    Workload {
+      name: "assertions-ts",
+      source: assertions,
+      options: typescript,
+    },
+    Workload {
+      name: "type-arguments-ts",
+      source: type_arguments,
+      options: typescript,
+    },
+    Workload {
+      name: "angle-brackets-ts",
+      source: angle_brackets,
       options: typescript,
     },
     Workload {

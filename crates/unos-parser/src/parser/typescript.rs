@@ -1,14 +1,15 @@
 use super::type_members::TypeMemberOwner;
 use super::type_parameters::TypeParameterOwner;
 use super::{
-  Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
+  Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
+  is_name_token,
 };
-use crate::ast::{NodeData, NodeId};
-use crate::parser::Token;
-use crate::parser::identifier::Contextual;
-use crate::parser::lexer::Lexer;
+use crate::ast::{NodeData, NodeId, NodeRange};
+use crate::parser::identifier::{Contextual, decoded_name_is};
+use crate::parser::lexer::{Lexer, Rescan};
+use crate::parser::{Scratch, Token};
 
-/// [`Parser::may_start_type_arguments_in_expression`] 最多前瞻的 token 数。
+/// [`Parser::type_arguments_lookahead`] 最多前瞻的 token 数。
 ///
 /// 每个 `<` 的前瞻代价因此有固定上限，`a < b < c < …` 这样的长链仍是线性的；超过上限时
 /// 保守地报尚未支持。常见的比较 `i < n;` 只需前瞻 2 个 token。
@@ -63,6 +64,18 @@ fn cannot_continue_type(kind: TokenKind) -> bool {
   )
 }
 
+/// [`Parser::type_arguments_lookahead`] 的结论。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Lookahead {
+  /// tsc 一定不会得到类型实参：`<` 是二元运算符。
+  No,
+  /// 不能确定。
+  Maybe,
+  /// 括号配对后最外层的 `>` 之后满足 `canFollowTypeArgumentsInExpression`：只要其间的类型能解析，
+  /// tsc 就得到类型实参。
+  Closes,
+}
+
 /// 前瞻中尚未闭合的括号。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Open {
@@ -73,7 +86,7 @@ enum Open {
 }
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
-  /// 当前的 `<` 或 `<<` 是否可能开始类型实参列表；返回 `false` 时它一定是二元运算符。
+  /// 当前的 `<` 或 `<<` 能否开始类型实参列表的快速判断；返回 [`Lookahead::No`] 时它一定是二元运算符。
   ///
   /// 对应 TypeScript main（核对时为 `e0fce98e`）`tsc/internal/parser/parser.go` 的
   /// `tryParseTypeArgumentsInExpression`：`<<` 先由 `reScanLessThanToken` 拆成 `<`，再按逗号
@@ -88,8 +101,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - 最外层的 `>` 紧跟 `>` 或 `=`：重新扫描得到 `>>`、`>=` 等，不是单个 `>`。
   /// - `>` 之后的 token 让 `canFollowTypeArgumentsInExpression` 返回 `false`。
   ///
-  /// 其余情况（类型语法、超出前瞻上限、lexer 报错）返回 `true`，由调用方报尚未支持。
-  pub(super) fn may_start_type_arguments_in_expression(&self) -> bool {
+  /// 这些情况返回 [`Lookahead::No`]。最外层的 `>` 之后满足 `canFollowTypeArgumentsInExpression` 时
+  /// 返回 [`Lookahead::Closes`]；其余情况（类型语法、超出前瞻上限、lexer 报错）返回
+  /// [`Lookahead::Maybe`]。后两者都要由 [`Self::type_arguments_in_expression`] 真正解析类型才能确定。
+  pub(super) fn type_arguments_lookahead(&self) -> Lookahead {
     let mut lexer = self.lexer.clone();
     let mut stack = [Open::Angle; 2 * TYPE_ARGUMENT_LOOKAHEAD];
     // `<<` 中的第二个 `<` 开始第一个类型实参，即泛型函数类型 `<T>(…) => …` 的类型参数。
@@ -102,7 +117,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let mut after_dot = false;
     for _ in 0..TYPE_ARGUMENT_LOOKAHEAD {
       let Ok(token) = lexer.next() else {
-        return true;
+        return Lookahead::Maybe;
       };
       let kind = token.kind;
       if depth > 0 {
@@ -116,7 +131,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           && cannot_continue_type(kind)
           && !matches!(kind, TokenKind::Equal | TokenKind::Colon)
         {
-          return false;
+          return Lookahead::No;
         }
         // 括号内的内容按任意类型语法跳过，只跟踪括号配对。
         let open = match kind {
@@ -137,7 +152,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
               _ => Open::Angle,
             };
             if stack[depth - 1] != open {
-              return true;
+              return Lookahead::Maybe;
             }
             depth -= 1;
             if open != Open::Angle {
@@ -147,9 +162,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           }
           // 类型中只有计算属性名含表达式；其中的正则字面量可能被 lexer 切错，不再继续判断。
           // 模板字面量类型的 `${` 之后，克隆的 lexer 不会重扫 `}`，同样停下。
-          TokenKind::Slash | TokenKind::SlashEqual | TokenKind::TemplateHead => return true,
+          TokenKind::Slash | TokenKind::SlashEqual | TokenKind::TemplateHead => {
+            return Lookahead::Maybe;
+          }
           // 缺少右括号时 tsc 同样找不到 `>`。
-          TokenKind::Eof => return false,
+          TokenKind::Eof => return Lookahead::No,
           _ => None,
         };
         if let Some(open) = open {
@@ -167,7 +184,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if after_dot {
         // parser.go 的 `parseEntityName` 在 `.` 之后接受任意 IdentifierName；否则报错恢复，结果不确定。
         if !is_name_token(kind) {
-          return true;
+          return Lookahead::Maybe;
         }
         after_dot = false;
         after_type = true;
@@ -175,7 +192,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
 
       match kind {
-        TokenKind::Greater => return self.can_follow_type_arguments(lexer),
+        TokenKind::Greater => {
+          return if self.can_follow_type_arguments(lexer) {
+            Lookahead::Closes
+          } else {
+            Lookahead::No
+          };
+        }
         TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
           stack[0] = match kind {
             TokenKind::LParen => Open::Paren,
@@ -199,21 +222,31 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         // `a < b ? c : d` 是条件表达式；换行后的 `?` 同样结束类型。其余的 `?` 是 JSDoc 的
         // `T?` 或前缀 `?T`。
         TokenKind::Question => {
-          return !after_type || (!token.line_break_before && !Self::type_follows(lexer));
+          return if !after_type || (!token.line_break_before && !Self::type_follows(lexer)) {
+            Lookahead::Maybe
+          } else {
+            Lookahead::No
+          };
         }
         // 在类型开头时分别是负数字面量类型、JSDoc 的 `*` 和 `?`（`parseNonArrayType` 把 `??`
         // 重新扫描成 `?`）；在完整类型之后不能延续类型。
-        TokenKind::Minus | TokenKind::Star | TokenKind::QuestionQuestion => return !after_type,
+        TokenKind::Minus | TokenKind::Star | TokenKind::QuestionQuestion => {
+          return if after_type {
+            Lookahead::No
+          } else {
+            Lookahead::Maybe
+          };
+        }
         // 类型开头的 `!` 是 JSDoc 前缀（`parseJSDocNonNullableType`），之后还需要一个类型；完整
         // 类型之后同一行的 `!` 是 JSDoc 后缀 `T!`（`parsePostfixTypeOrHigher`），类型仍然完整。
         // 换行后的 `!` 不延续类型，列表在此结束，随后缺少 `>`。
         TokenKind::Bang => {
           if after_type && token.line_break_before {
-            return false;
+            return Lookahead::No;
           }
         }
         // 条件类型、`infer X extends Y` 和函数类型都需要真正解析类型才能判断。
-        TokenKind::Extends | TokenKind::Arrow => return true,
+        TokenKind::Extends | TokenKind::Arrow => return Lookahead::Maybe,
         // 字面量类型和类型名称。完整类型之后的名称或字面量不能延续类型（`in`、`instanceof`
         // 等关键字运算符也在这里）；`keyof`、`typeof` 等前缀之后还需要一个类型。
         kind
@@ -227,15 +260,125 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
             ) =>
         {
           if after_type {
-            return false;
+            return Lookahead::No;
           }
           after_type = !self.is_type_operator_prefix(token);
         }
-        kind if cannot_continue_type(kind) => return false,
-        _ => return true,
+        kind if cannot_continue_type(kind) => return Lookahead::No,
+        _ => return Lookahead::Maybe,
       }
     }
-    true
+    Lookahead::Maybe
+  }
+
+  /// TypeScript：当前的 `<` 或 `<<` 若开始表达式中的类型实参（parser.go
+  /// `tryParseTypeArgumentsInExpression`），解析它们并返回列表；否则不消费任何 token，返回 `None`，
+  /// `<` 由调用方按二元运算符处理。
+  ///
+  /// 先用 [`Self::type_arguments_lookahead`] 排除多数比较与移位，其余情况从检查点真正解析：`<<` 拆成
+  /// `<`，按逗号分隔解析类型，之后须是单个 `>`（`reScanGreaterThanToken` 不能合并出 `>>`、`>=`），
+  /// 且下一个 token 满足 [`Self::can_follow_type_arguments`]。不满足时回到检查点。
+  ///
+  /// tsc 的列表解析带错误恢复，只看最后有没有 `>`。这里类型解析出错时：
+  /// - 缺少 token（[`ParseErrorKind::UnexpectedToken`]、[`ParseErrorKind::ExpectedType`]）对应 tsc
+  ///   的列表提前结束、找不到 `>`，回到检查点；
+  /// - 结构完整但违反语法规则的类型（如元组元素的顺序）在 tsc 中照样得到类型实参，随后报语法类
+  ///   诊断。前瞻已确认括号配对后有可接续的 `>`（[`Lookahead::Closes`]）时报这个错误，否则报尚未支持；
+  /// - 尚未支持的语法照常报告；类型嵌套超出深度上限时报尚未支持。
+  ///
+  /// 试探中只解析类型，回退的总量与类型的嵌套层数成正比（嵌套受深度上限约束）；类型实参内的计算
+  /// 属性名中再遇到可能的类型实参时报尚未支持，不嵌套试探。
+  #[inline(never)]
+  pub(super) fn type_arguments_in_expression(&mut self) -> Result<Option<NodeRange>, Failed> {
+    let start = self.state.current_token.span.start;
+    if self
+      .scratch
+      .failed_type_arguments
+      .binary_search(&start)
+      .is_ok()
+    {
+      return Ok(None);
+    }
+    let lookahead = self.type_arguments_lookahead();
+    if lookahead == Lookahead::No {
+      return Ok(None);
+    }
+    if self.state.in_type_arguments {
+      return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
+    }
+    let checkpoint = self.checkpoint();
+    self.state.in_type_arguments = true;
+    let result = self.type_argument_list_in_expression();
+    self.state.in_type_arguments = false;
+    match result {
+      Ok(Some(list)) => Ok(Some(list)),
+      Ok(None) => {
+        self.rewind(checkpoint);
+        Ok(None)
+      }
+      Err(failed) => match self.failure.kind(&failed) {
+        // 类型嵌套超出深度上限时无法判断 tsc 会不会得到 `>`（`a < a < a < …` 也可能是比较）。
+        ParseErrorKind::NestingTooDeep { .. } => Err(self.fail(ParseError {
+          offset: start,
+          kind: ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments),
+        })),
+        kind if !kind.is_syntax_error() => Err(failed),
+        ParseErrorKind::UnexpectedToken { .. } | ParseErrorKind::ExpectedType => {
+          self.remember_failed_type_arguments(checkpoint.open_type_arguments());
+          self.rewind(checkpoint);
+          Ok(None)
+        }
+        _ if lookahead == Lookahead::Closes => Err(failed),
+        _ => Err(self.fail(ParseError {
+          offset: start,
+          kind: ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments),
+        })),
+      },
+    }
+  }
+
+  /// 试探因缺少 token 失败时，类型中仍未闭合的类型实参列表（`open_type_arguments` 在 `top` 之上的
+  /// 部分）都包含出错位置。从这些 `<` 开始的表达式试探解析同样的 token、在同一处出错（表达式中还
+  /// 要求 `>` 之后能接续，只会更严格），所以记下它们，之后直接回退。
+  ///
+  /// 没有这个记录时，`a < [b, …], a < [b, …], …` 中每个 `<` 的试探都要解析到末尾，总量是源码长度
+  /// 乘以嵌套层数。记录只在末尾追加更大的位置，保持升序；不追加的位置照常试探，只影响耗时。
+  #[cold]
+  fn remember_failed_type_arguments(&mut self, top: usize) {
+    let Scratch {
+      open_type_arguments,
+      failed_type_arguments,
+      ..
+    } = &mut self.scratch;
+    for &less in &open_type_arguments[top..] {
+      if failed_type_arguments.last().is_none_or(|&last| last < less) {
+        failed_type_arguments.push(less);
+      }
+    }
+  }
+
+  /// [`Self::type_arguments_in_expression`] 的解析部分：列表之后不是可接续的单个 `>` 时返回 `None`。
+  fn type_argument_list_in_expression(&mut self) -> Result<Option<NodeRange>, Failed> {
+    if self.state.current_token.kind == TokenKind::LessLess {
+      self.rescan_current(Rescan::LessThan)?;
+    }
+    self.advance()?;
+    let top = self.scratch.list.len();
+    loop {
+      let ty = self.ts_type()?;
+      self.scratch.list.push(ty);
+      if self.state.current_token.kind != TokenKind::Comma {
+        break;
+      }
+      self.advance()?;
+    }
+    if self.state.current_token.kind != TokenKind::Greater
+      || !self.can_follow_type_arguments(self.lexer.clone())
+    {
+      return Ok(None);
+    }
+    self.advance()?;
+    Ok(Some(self.flush_list(top)))
   }
 
   /// `token` 是否为需要后接类型的前缀：`keyof`、`unique`、`readonly`、`infer`、`asserts`、
@@ -301,17 +444,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 最外层的 `>` 能否结束类型实参列表：对应 `reScanGreaterThanToken` 与
-  /// `canFollowTypeArgumentsInExpression`。`lexer` 紧接在这个 `>` 之后。
-  fn can_follow_type_arguments(&self, mut lexer: Lexer<'_>) -> bool {
+  /// `canFollowTypeArgumentsInExpression`（parser.go）。`lexer` 紧接在这个 `>` 之后。
+  ///
+  /// `(` 与模板之后总是类型实参；`<`、`>`、`+`、`-` 之后总不是。其余 token 前有换行、是二元运算符
+  /// （`isBinaryOperator`，`[~In]` 中不含 `in`），或不能开始表达式（`isStartOfExpression`）时是。
+  pub(super) fn can_follow_type_arguments(&self, mut lexer: Lexer<'_>) -> bool {
     if matches!(lexer.peek_byte(), Some(b'>' | b'=')) {
       return false;
     }
     let Ok(next) = lexer.next() else {
-      // `@` 等尚不能扫描的 token
+      // 不能扫描的字符不开始表达式。
       return true;
     };
     match next.kind {
-      // `f<T>(…)` 与带类型实参的标签模板 `` f<T>`…` ``。
       TokenKind::LParen | TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead => true,
       TokenKind::Less | TokenKind::Greater | TokenKind::Plus | TokenKind::Minus => false,
       _ if next.line_break_before => true,
@@ -327,17 +472,29 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       | TokenKind::EqualEqualEqual
       | TokenKind::BangEqualEqual
       | TokenKind::LessEqual
-      | TokenKind::In
       | TokenKind::Instanceof
       | TokenKind::LessLess
       | TokenKind::Star
       | TokenKind::Slash
       | TokenKind::Percent
       | TokenKind::StarStar => true,
+      TokenKind::In => !self.state.context.contains(Context::DISALLOW_IN),
+      // 名称开始表达式；转义的 `as`、`satisfies` 在 tsc 中仍是关键字（另报 TS1260）。
       TokenKind::Ident => {
-        next.contains_escape || matches!(next.contextual, Contextual::As | Contextual::Satisfies)
+        matches!(next.contextual, Contextual::As | Contextual::Satisfies)
+          || (next.contains_escape && {
+            let text = self.ast.source_text(next.span);
+            decoded_name_is(text, "as") || decoded_name_is(text, "satisfies")
+          })
       }
-      // `isStartOfExpression` 中不需要再前瞻的 token：`b < c > d` 是两个比较。
+      // `import` 只在后接 `(`、`<`、`.` 时开始表达式（`isStartOfLeftHandSideExpression`）。
+      TokenKind::Import => !lexer.next().is_ok_and(|after| {
+        matches!(
+          after.kind,
+          TokenKind::LParen | TokenKind::Less | TokenKind::LessLess | TokenKind::Dot
+        )
+      }),
+      // `isStartOfExpression` 中的其余 token：`b < c > d` 是两个比较。
       TokenKind::String
       | TokenKind::Number
       | TokenKind::BigInt
@@ -359,9 +516,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       | TokenKind::Tilde
       | TokenKind::Delete
       | TokenKind::Typeof
-      | TokenKind::Void => false,
-      // 其余 token 不能开始表达式（`;`、`)`、`,`、输入结束等），或需要更多前瞻（`import`、
-      // 上下文中的 `await`、`yield`）。
+      | TokenKind::Void
+      | TokenKind::Await
+      | TokenKind::Yield
+      | TokenKind::PrivateName => false,
+      // 不能开始表达式的 token：`;`、`)`、`,`、`.`、`?.`、`=`、保留字、输入结束等。
       _ => true,
     }
   }

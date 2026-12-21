@@ -492,6 +492,9 @@ pub enum ParseErrorKind {
   /// TypeScript：可选链中的私有名称，例如 `a?.b.#x`（parser.go `parsePropertyAccessExpressionRest`
   /// 的 TS18030）；位置是私有名称。ES2026 §13.3 允许 `?. PrivateIdentifier`，JavaScript 模式接受。
   PrivateNameInOptionalChain,
+  /// TypeScript：实例化表达式之后的属性访问，例如 `f<T>.x`、`f<T>?.x`（parser.go
+  /// `parsePropertyAccessExpressionRest` 的 TS1477）；位置是 `.` 或 `?.`。
+  InstantiationExpressionPropertyAccess,
   /// class 体中有多个 constructor（ES2026 §15.7.1 PrototypePropertyNameList 中的
   /// `"constructor"` 不能多于一个）。tsc 的 TS2392 来自 checker 的普通诊断，TypeScript 模式接受。
   DuplicateConstructor,
@@ -540,6 +543,8 @@ pub enum ParseErrorKind {
   /// `super` 之后不是实参或成员访问，例如 `super;`、`super?.x`，以及 JavaScript 的 `new super()`
   /// （ES2026 §13.3.7；tsc 的 TS17011）。
   UnexpectedSuper,
+  /// TypeScript：`super<T>` 带类型实参（parser.go `parseSuperExpression` 的 TS2754）；位置是 `<`。
+  SuperTypeArguments,
   /// JavaScript：方法、class 字段初始值与 static 块之外的 `super.x`、`super[x]`（ES2026 §15.2.1、
   /// §16.1.1、§16.2.1 的 Contains SuperProperty）。tsc 由 checker 报普通诊断，TypeScript 模式接受。
   SuperPropertyNotAllowed,
@@ -1024,6 +1029,9 @@ impl fmt::Display for ParseErrorKind {
       Self::PrivateNameInOptionalChain => {
         f.write_str("an optional chain cannot contain private identifiers")
       }
+      Self::InstantiationExpressionPropertyAccess => {
+        f.write_str("an instantiation expression cannot be followed by a property access")
+      }
       Self::DuplicateConstructor => f.write_str("a class may only have one constructor"),
       Self::InvalidModifier => {
         f.write_str("this modifier cannot be used here or in this order with the other modifiers")
@@ -1065,6 +1073,7 @@ impl fmt::Display for ParseErrorKind {
       Self::UnexpectedSuper => {
         f.write_str("'super' must be followed by an argument list or member access")
       }
+      Self::SuperTypeArguments => f.write_str("'super' may not use type arguments"),
       Self::SuperPropertyNotAllowed => {
         f.write_str("'super' property access is only valid inside methods")
       }

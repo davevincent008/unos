@@ -6,10 +6,7 @@
 //! 转义错误，两种模式接受与拒绝的输入相同。
 
 use crate::ast::{Ast, NodeData, NodeId, Span, TextRef};
-use crate::{
-  Language, ParseError, ParseErrorKind, ParseOptions, TokenKind, UnsupportedSyntax,
-  parse_with_options,
-};
+use crate::{Language, ParseError, ParseErrorKind, ParseOptions, TokenKind, parse_with_options};
 use bumpalo::Bump;
 
 const PREFIX: &str = "var a = ";
@@ -491,18 +488,26 @@ fn template_substitutions_count_one_nesting_level() {
 }
 
 #[test]
-fn typescript_type_arguments_before_templates_are_pending() {
+fn typescript_type_arguments_before_templates() {
   // tsc canFollowTypeArgumentsInExpression accepts a template after `>`: `f<T>`x`` is a tagged
-  // template with type arguments.
+  // template whose tag is the ExpressionWithTypeArguments `f<T>`.
   let arena = Bump::new();
-  for source in ["var a = f<T>`x`;", "var a = f<T>`x${y}`;"] {
-    let error = parse_with_options(source, &arena, options(Language::TypeScript)).unwrap_err();
+  for source in [
+    "var a = f<T>`x`;",
+    "var a = f<T>`x${y}`;",
+    "var a = f.g<T>`x`;",
+  ] {
+    let ast = parse_with_options(source, &arena, options(Language::TypeScript)).unwrap();
+    let NodeData::TaggedTemplateExpression { tag, .. } = ast.data(initializer(&ast)) else {
+      panic!("{source:?}");
+    };
+    assert!(
+      matches!(ast.data(tag), NodeData::ExpressionWithTypeArguments { .. }),
+      "{source:?}"
+    );
     assert_eq!(
-      (error.offset as usize, error.kind),
-      (
-        9,
-        ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments)
-      ),
+      ast.span(tag).end as usize,
+      source.find('`').unwrap(),
       "{source:?}"
     );
   }

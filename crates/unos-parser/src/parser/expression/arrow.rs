@@ -19,9 +19,10 @@ use crate::ast::{
 };
 use crate::parser::function::FunctionHead;
 use crate::parser::identifier::Contextual;
+use crate::parser::type_parameters::TypeParameterOwner;
 use crate::parser::{
-  Context, Failed, NameRole, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, is_name_token,
-  validate_name,
+  Context, Failed, NameRole, ParseErrorKind, Parser, Token, TokenKind, UnsupportedSyntax,
+  is_name_token, validate_name,
 };
 
 /// [`Parser::cover_operand`] 的结果。
@@ -60,6 +61,18 @@ struct ArrowHead {
   cover: bool,
 }
 
+/// 泛型箭头函数 `=>` 之前的部分，参数是 `scratch.list[top..]` 的各项。
+#[derive(Clone, Copy)]
+struct GenericArrowHead {
+  start: u32,
+  top: usize,
+  type_parameters: NodeId,
+  return_type: Option<NodeId>,
+  function_flags: FunctionFlags,
+  /// 参数所在的上下文。
+  context: Context,
+}
+
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 赋值层的第一个操作数：`(` 与未转义的 `async` 可能开始箭头函数，其余返回
   /// [`Operand::NotCover`]，由调用方交给 [`Self::prefix`]。成功路径上只多一次 token 种类比较；
@@ -69,6 +82,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     match self.state.current_token.kind {
       TokenKind::LParen => self.parenthesized_or_arrow(flags),
       TokenKind::Ident if self.at_contextual(Contextual::Async) => self.async_operand(flags),
+      TokenKind::Less if self.is_ts() => self.generic_arrow_operand(flags),
       // YieldExpression 也只在 AssignmentExpression 层（ES2026 §13.15），同样不能作运算符的
       // 操作数。不在赋值层时 `[+Yield]` 中的 `yield` 按名称校验报保留字。
       TokenKind::Yield if self.state.context.contains(Context::YIELD) => {
@@ -335,6 +349,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if next.kind == TokenKind::LParen {
         return self.async_call_or_arrow(flags);
       }
+      if next.kind == TokenKind::Less && self.is_ts() {
+        let after = lexer.next().map_err(|error| self.fail(error))?;
+        if self.may_start_generic_arrow(after) {
+          return Ok(match self.generic_arrow(FunctionFlags::ASYNC, flags)? {
+            Some(arrow) => Operand::Complete(arrow),
+            None => Operand::NotCover,
+          });
+        }
+      }
       if is_name_token(next.kind)
         && next.kind != TokenKind::Function
         && lexer
@@ -345,6 +368,160 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
     }
     Ok(Operand::NotCover)
+  }
+
+  /// TypeScript：赋值层的 `<`。之后是名称或 `const` 时可能是泛型箭头函数（parser.go
+  /// `nextIsParenthesizedArrowFunctionExpression` 返回 Unknown），试探之；否则返回
+  /// [`Operand::NotCover`]，由 [`Self::prefix`] 按尖括号类型断言解析。
+  #[inline(never)]
+  fn generic_arrow_operand(&mut self, flags: ExpressionFlags) -> Result<Operand, Failed> {
+    let next = self.peek_token()?;
+    if !self.may_start_generic_arrow(next) {
+      return Ok(Operand::NotCover);
+    }
+    Ok(match self.generic_arrow(FunctionFlags::NONE, flags)? {
+      Some(arrow) => Operand::Complete(arrow),
+      None => Operand::NotCover,
+    })
+  }
+
+  /// `<` 之后的 `token` 能否开始泛型箭头函数的类型参数：parser.go `isIdentifier`（`yield`、`await`
+  /// 只在相应上下文之外算标识符）或 `const`。
+  fn may_start_generic_arrow(&self, token: Token) -> bool {
+    match token.kind {
+      TokenKind::Ident | TokenKind::Const => true,
+      TokenKind::Yield => !self.state.context.contains(Context::YIELD),
+      TokenKind::Await => !self.state.context.contains(Context::AWAIT),
+      _ => false,
+    }
+  }
+
+  /// TypeScript：试探泛型箭头函数 `<T>(…) => …`、`async <T>(…) => …`。当前 token 是 `<` 或
+  /// `async`（`flags` 为 [`FunctionFlags::ASYNC`]）。
+  ///
+  /// 同 parser.go `parseParenthesizedArrowFunctionExpression(allowAmbiguity=false)`：类型参数、完整的
+  /// 参数列表、`)` 与可选的返回类型之后须是 `=>`，到此提交并解析函数体；之前任何一步失败都回到
+  /// 检查点并返回 `None`，由调用方按类型断言（或以 `async` 为名称的表达式）解析。参数直接按函数参数
+  /// 解析，不经 cover。
+  ///
+  /// 失败的位置记入 `Scratch::failed_generic_arrows`（tsc 的 `notParenthesizedArrow`）：参数默认值中
+  /// 嵌套的泛型箭头试探失败后，外层回退重解析时不再试探，避免指数级回溯；嵌套 d 层时总量是 O(d²)，
+  /// d 受深度上限约束。尚未支持的语法与实现上限照常报告。
+  ///
+  /// 在 `?` 分支中（[`ExpressionFlags::ARROW_NEEDS_COLON`]）带返回类型时，tsc 还要看函数体之后是否
+  /// 紧跟 `:`，报尚未支持。
+  #[cold]
+  #[inline(never)]
+  fn generic_arrow(
+    &mut self,
+    function_flags: FunctionFlags,
+    flags: ExpressionFlags,
+  ) -> Result<Option<NodeId>, Failed> {
+    let start = self.state.current_token.span.start;
+    let memo = &self.scratch.failed_generic_arrows;
+    let Err(index) = memo.binary_search(&start) else {
+      return Ok(None);
+    };
+    let checkpoint = self.checkpoint();
+    let arrow =
+      self.with_parameter_segment(|parser| parser.generic_arrow_segment(function_flags, flags))?;
+    if arrow.is_none() {
+      self.rewind(checkpoint);
+      self.scratch.failed_generic_arrows.insert(index, start);
+    }
+    Ok(arrow)
+  }
+
+  /// [`Self::generic_arrow`] 在独立的参数记录段中的部分：试探失败时返回 `None`，由调用方回退。
+  fn generic_arrow_segment(
+    &mut self,
+    function_flags: FunctionFlags,
+    flags: ExpressionFlags,
+  ) -> Result<Option<NodeId>, Failed> {
+    let head = match self.generic_arrow_head(function_flags) {
+      Ok(head) => head,
+      Err(failed) if !self.failure.is_syntax_error(&failed) => return Err(failed),
+      Err(_) => return Ok(None),
+    };
+    if flags.contains(ExpressionFlags::ARROW_NEEDS_COLON) && head.return_type.is_some() {
+      return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
+    }
+    self.generic_arrow_rest(head, flags).map(Some)
+  }
+
+  /// [`Self::generic_arrow`] 的试探部分：到 `=>` 为止，参数留在 `scratch.list[top..]`。
+  fn generic_arrow_head(
+    &mut self,
+    function_flags: FunctionFlags,
+  ) -> Result<GenericArrowHead, Failed> {
+    let start = self.state.current_token.span.start;
+    if function_flags.is_async() {
+      self.advance()?;
+    }
+    let type_parameters = self.type_parameter_list(TypeParameterOwner::Function)?;
+    // ES2026 §15.9 AsyncArrowHead 与 tsc 的 `parseParametersWorker`：async 箭头的参数在 await
+    // 上下文中解析。
+    let context = if function_flags.is_async() {
+      self.state.context.with(Context::AWAIT)
+    } else {
+      self.state.context
+    };
+    self.expect(TokenKind::LParen)?;
+    let top = self.scratch.list.len();
+    self.with_context(context, |parser| {
+      while parser.state.current_token.kind != TokenKind::RParen {
+        let parameter = parser.parameter()?;
+        parser.scratch.list.push(parameter);
+        if parser.state.current_token.kind != TokenKind::Comma {
+          break;
+        }
+        parser.advance()?;
+      }
+      Ok(())
+    })?;
+    self.expect(TokenKind::RParen)?;
+    let return_type = self.return_type()?;
+    let found = self.state.current_token.kind;
+    if found != TokenKind::Arrow {
+      return Err(self.error(ParseErrorKind::UnexpectedToken {
+        expected: TokenKind::Arrow,
+        found,
+      }));
+    }
+    Ok(GenericArrowHead {
+      start,
+      top,
+      type_parameters,
+      return_type,
+      function_flags,
+      context,
+    })
+  }
+
+  /// 泛型箭头函数确定之后：参数的语法类检查（可选参数之后的必选参数、参数中的 `await`、`yield`），
+  /// 以及函数体。
+  fn generic_arrow_rest(
+    &mut self,
+    head: GenericArrowHead,
+    flags: ExpressionFlags,
+  ) -> Result<NodeId, Failed> {
+    self.check_optional_parameters(head.top)?;
+    self.check_parameter_marks(
+      head.function_flags.is_async() || head.context.contains(Context::AWAIT),
+      head.context.contains(Context::YIELD),
+    )?;
+    self.check_script_await_in_arrow_parameters(head.start)?;
+    let (parameters, signature) =
+      self.flush_parameters(head.top, Some(head.type_parameters), head.return_type);
+    let body = self.arrow_body(head.function_flags, parameters, flags)?;
+    Ok(self.finish(
+      head.start,
+      NodeData::ArrowFunctionExpression {
+        parameters,
+        body,
+        flags: head.function_flags.with(signature),
+      },
+    ))
   }
 
   /// `async x => …`。当前 token 是 `async`，其后是同一行的名称和 `=>`。

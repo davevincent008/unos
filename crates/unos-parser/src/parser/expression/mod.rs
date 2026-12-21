@@ -14,8 +14,8 @@ use super::{
 use crate::Proposals;
 use crate::ast::source_offset;
 use crate::ast::{
-  AssignmentOp, BinaryOp, BindingFlags, FunctionFlags, ImportPhase, NodeData, NodeId, Span,
-  StringRef, TextRef, UnaryOp, UpdateOp,
+  AssignmentOp, BinaryOp, BindingFlags, FunctionFlags, ImportPhase, NodeData, NodeId, NodeRange,
+  Span, StringRef, TextRef, UnaryOp, UpdateOp,
 };
 use crate::parser::identifier::{Contextual, decoded_name_is};
 use crate::parser::private_names::PrivateUse;
@@ -31,6 +31,8 @@ const ASSIGNMENT_BINDING_POWER: u8 = 2;
 /// 低于赋值层判断（[`Parser::nullish_parent_unchecked`]），所以不能直接用赋值层的下限。
 const SEQUENCE_ITEM_BINDING_POWER: u8 = 1;
 const PREFIX_BINDING_POWER: u8 = 40;
+/// 关系运算符（`<`、`in`、`instanceof` 与 TypeScript 的 `as`、`satisfies`）的左结合力。
+const RELATIONAL_BINDING_POWER: u8 = 15;
 
 /// `kind` 对应的二元运算符与左、右结合力。
 ///
@@ -72,6 +74,28 @@ const fn infix_binding_power(kind: TokenKind) -> Option<(BinaryOp, u8, u8)> {
   })
 }
 
+/// 二元运算符 `operator` 的左结合力，与 [`infix_binding_power`] 一致。
+const fn binary_left_binding_power(operator: BinaryOp) -> u8 {
+  match operator {
+    BinaryOp::LogicalOr | BinaryOp::NullishCoalesce => 3,
+    BinaryOp::LogicalAnd => 5,
+    BinaryOp::BitwiseOr => 7,
+    BinaryOp::BitwiseXor => 9,
+    BinaryOp::BitwiseAnd => 11,
+    BinaryOp::Equal | BinaryOp::NotEqual | BinaryOp::StrictEqual | BinaryOp::StrictNotEqual => 13,
+    BinaryOp::In
+    | BinaryOp::Instanceof
+    | BinaryOp::LessThan
+    | BinaryOp::GreaterThan
+    | BinaryOp::LessThanEqual
+    | BinaryOp::GreaterThanEqual => RELATIONAL_BINDING_POWER,
+    BinaryOp::LeftShift | BinaryOp::SignedRightShift | BinaryOp::UnsignedRightShift => 17,
+    BinaryOp::Add | BinaryOp::Subtract => 19,
+    BinaryOp::Multiply | BinaryOp::Divide | BinaryOp::Remainder => 21,
+    BinaryOp::Exponentiate => 23,
+  }
+}
+
 /// 赋值运算符对应的 [`AssignmentOp`]（ES2026 §13.15 AssignmentOperator 与 `&&=`、`||=`、`??=`）。
 #[inline(always)]
 const fn assignment_operator(kind: TokenKind) -> Option<AssignmentOp> {
@@ -108,8 +132,9 @@ const fn continues_below(kind: TokenKind) -> u8 {
     TokenKind::Question | TokenKind::Arrow => ASSIGNMENT_BINDING_POWER + 1,
     // 可能重新扫描为 `>>`、`>>>`，它们的优先级比 `>` 高；也可能是 `>>=`，交给后面判断。
     TokenKind::Greater => continues_below(TokenKind::GreaterGreater),
-    // TypeScript 的 `as`、`satisfies` 在任何下限都要报尚未支持。
-    TokenKind::Ident => u8::MAX,
+    // TypeScript 的 `as`、`satisfies` 与关系运算符同级。JavaScript 中运算符位置的名称总是错误，
+    // 进入运算链后再报。
+    TokenKind::Ident => RELATIONAL_BINDING_POWER + 1,
     _ => match infix_binding_power(kind) {
       Some((_, left_bp, _)) => left_bp + 1,
       None if assignment_operator(kind).is_some() => ASSIGNMENT_BINDING_POWER + 1,
@@ -304,14 +329,22 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           return self.after_arrow(arrow, min_bp, flags);
         }
         // TypeScript 的 `as`、`satisfies`：parser.go 的 `parseBinaryExpressionRest` 在运算符位置、
-        // 同一行遇到这两个上下文关键字时生成类型断言。`async as => as` 已在赋值层的第一个
-        // 操作数处解析为箭头函数，不会到达这里。
-        if self.is_ts()
-          && kind == TokenKind::Ident
+        // 同一行遇到这两个上下文关键字时生成类型断言，优先级同关系运算符。`async as => as` 已在
+        // 赋值层的第一个操作数处解析为箭头函数，不会到达这里。
+        if kind == TokenKind::Ident
+          && self.is_ts()
           && !self.state.current_token.line_break_before
           && (self.at_contextual(Contextual::As) || self.at_contextual(Contextual::Satisfies))
         {
-          return Err(self.unsupported(UnsupportedSyntax::TypeAssertion));
+          if RELATIONAL_BINDING_POWER < min_bp {
+            break;
+          }
+          let (assertion, stop) = self.type_assertion(left)?;
+          left = assertion;
+          if stop {
+            break;
+          }
+          continue;
         }
         if min_bp > ASSIGNMENT_BINDING_POWER {
           break;
@@ -326,7 +359,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if operator == BinaryOp::Exponentiate
         && matches!(
           self.ast.data(left),
-          NodeData::UnaryExpression { .. } | NodeData::AwaitExpression { .. }
+          NodeData::UnaryExpression { .. }
+            | NodeData::AwaitExpression { .. }
+            | NodeData::TypeAssertion { .. }
         )
       {
         return Err(self.error(ParseErrorKind::UnaryBeforeExponentiation));
@@ -352,6 +387,64 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
 
     Ok(left)
+  }
+
+  /// TypeScript 的类型断言 `left as T`、`left satisfies T`（TypeScript main
+  /// `tsc/internal/parser/parser.go` `parseBinaryExpressionRest`）。当前 token 是同一行的 `as` 或
+  /// `satisfies`，调用方已按关系运算符的优先级确认可以接上。
+  ///
+  /// 返回断言节点，以及运算链是否就此结束：去掉断言后，下一个运算符若比本层最后一个二元运算符
+  /// 结合得更紧，tsc 不再接着解析（microsoft/TypeScript#63527），`a + b as T * c` 因此在 `*` 处报错，
+  /// `a as T * c` 仍是 `(a as T) * c`。断言链最底层的操作数是一元运算或 `await` 时，其后的 `**`
+  /// 同样是语法错误（`reportInvalidExponentiationLeftOperand`）。
+  #[inline(never)]
+  fn type_assertion(&mut self, left: NodeId) -> Result<(NodeId, bool), Failed> {
+    let satisfies = self.at_contextual(Contextual::Satisfies);
+    self.advance()?;
+    let ty = self.ts_type()?;
+    let start = self.ast.span(left).start;
+    let assertion = self.finish(
+      start,
+      if satisfies {
+        NodeData::SatisfiesExpression {
+          expression: left,
+          ty,
+        }
+      } else {
+        NodeData::AsExpression {
+          expression: left,
+          ty,
+        }
+      },
+    );
+    if self.state.current_token.kind == TokenKind::Greater {
+      self.state.current_token = self.lexer.rescan_greater_than(self.state.current_token);
+    }
+    let Some((next, next_bp, _)) = infix_binding_power(self.state.current_token.kind) else {
+      return Ok((assertion, false));
+    };
+    // 本层最后一个操作数：剥去之前连续的断言。它不是本层的二元运算时，tsc 视为最高优先级。
+    let mut base = left;
+    while let NodeData::AsExpression { expression, .. }
+    | NodeData::SatisfiesExpression { expression, .. } = self.ast.data(base)
+    {
+      base = expression;
+    }
+    let stop = match self.ast.data(base) {
+      NodeData::BinaryExpression { operator, .. } => {
+        let last_bp = binary_left_binding_power(operator);
+        next_bp > last_bp || (next == BinaryOp::Exponentiate && next_bp == last_bp)
+      }
+      NodeData::UnaryExpression { .. }
+      | NodeData::AwaitExpression { .. }
+      | NodeData::TypeAssertion { .. }
+        if next == BinaryOp::Exponentiate =>
+      {
+        return Err(self.error(ParseErrorKind::UnaryBeforeExponentiation));
+      }
+      _ => false,
+    };
+    Ok((assertion, stop))
   }
 
   /// 二元运算链 `left` 之后的条件、赋值（下限不超过赋值层时）和逗号（下限为 0 时）。
@@ -551,10 +644,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `var x = a && b ?? c` 和 `x = (a && b ?? c)` 报。`??` 的优先级低于其余二元运算符，只能
   /// 在下限不超过赋值层的调用里形成，成为该调用结果的根，或被其后的 `?`、`||`、`??`、`,`
   /// 包住：`?` 使父节点成为条件表达式，必须检查；其余情况由 `binary_parent` 和当前 token 判断。
-  /// 同一行的 `as`、`satisfies` 在右操作数内部就报尚未支持，不会到达这里。
+  ///
+  /// 比 `??` 结合更紧的运算符只在 TypeScript 断言之后的提前结束时出现（见 [`Self::type_assertion`]）：
+  /// `a && b ?? c + d as T * e` 中 `??` 的父节点是 `*`，同样不检查。`[~In]` 中的 `in` 不是运算符。
   fn nullish_parent_unchecked(&self, min_bp: u8, binary_parent: bool) -> bool {
     match self.state.current_token.kind {
       TokenKind::PipePipe | TokenKind::QuestionQuestion => true,
+      TokenKind::In => binary_parent,
+      kind if infix_binding_power(kind).is_some() => true,
       TokenKind::Question => false,
       TokenKind::Comma => binary_parent || min_bp < ASSIGNMENT_BINDING_POWER,
       // `a && b ?? c = d` 的左侧不是 LeftHandSideExpression，随后会报语法错误。
@@ -582,6 +679,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Await if self.state.context.contains(Context::AWAIT) => self.await_expression(),
       TokenKind::Await => self.await_outside_await_context(),
       TokenKind::PrivateName => self.private_name_in(min_bp),
+      TokenKind::Less if self.is_ts() => self.angle_type_assertion(),
       _ => {
         let argument = self.left_hand_side()?;
         self.postfix_update(argument)
@@ -595,7 +693,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 同样只在 `#x` 之后紧跟 `in` 时接受。
   #[cold]
   fn private_name_in(&mut self, min_bp: u8) -> Result<NodeId, Failed> {
-    const RELATIONAL_BINDING_POWER: u8 = 15;
     if min_bp > RELATIONAL_BINDING_POWER
       || self.state.context.contains(Context::DISALLOW_IN)
       || self.peek_token()?.kind != TokenKind::In
@@ -639,6 +736,20 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.validate_delete_operand(argument)?;
     }
     Ok(self.finish(start, NodeData::UnaryExpression { operator, argument }))
+  }
+
+  /// TypeScript 的尖括号类型断言 `< Type > UnaryExpression`（parser.go `parseSimpleUnaryExpression`、
+  /// `parseTypeAssertion`），与一元运算同级。泛型箭头函数 `<T>(x) => x` 已由赋值层的
+  /// [`Self::cover_operand`] 试探；`++<T>x`、`new <T>x` 中的 `<` 不经过这里，是语法错误（tsc 的
+  /// `parsePrimaryExpression` 不接受 `<`）。JavaScript 中 `<` 不能开始表达式；JSX 还没有语言选项。
+  #[inline(never)]
+  fn angle_type_assertion(&mut self) -> Result<NodeId, Failed> {
+    let start = self.state.current_token.span.start;
+    self.advance()?;
+    let ty = self.ts_type()?;
+    self.expect(TokenKind::Greater)?;
+    let expression = self.expression_bp(PREFIX_BINDING_POWER, ExpressionFlags::NONE)?;
+    Ok(self.finish(start, NodeData::TypeAssertion { ty, expression }))
   }
 
   /// `await UnaryExpression`（ES2026 §15.8 AwaitExpression，§13.5 UnaryExpression 的一种），
@@ -868,7 +979,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 赋值运算符左侧的检查（ES2026 §13.15.1）。错误位置是左侧的起点。
   ///
-  /// - 两种模式：左侧不是 LeftHandSideExpression 时报 InvalidAssignmentTarget。
+  /// - 两种模式：左侧不是 LeftHandSideExpression 时报 InvalidAssignmentTarget。TypeScript 的
+  ///   `a as T = 1` 同样如此（parser.go `parseAssignmentExpressionOrHigher` 先判断
+  ///   `isLeftHandSideExpression`），加括号的 `(a as T) = 1` 由 checker 校验。
   /// - JavaScript：AssignmentTargetType 须为 simple；`=` 和复合赋值另外接受 web-compat，
   ///   逻辑赋值不接受。Test262 `2e58f87d` 的
   ///   test/annexB/language/expressions/assignmenttargettype/callexpression{,-in-compound-assignment}.js
@@ -899,6 +1012,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         | NodeData::ConditionalExpression { .. }
         | NodeData::SequenceExpression { .. }
         | NodeData::AwaitExpression { .. }
+        | NodeData::AsExpression { .. }
+        | NodeData::SatisfiesExpression { .. }
+        | NodeData::TypeAssertion { .. }
     ) {
       return Err(invalid());
     }
@@ -989,15 +1105,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         // 之后的 token 不能再延续 LeftHandSideExpression。
         TokenKind::QuestionDot => return self.optional_chain(expression),
         // TypeScript 的类型实参 `f<T>(x)`、`a<T>`：tsc 在这里试探 `tryParseTypeArgumentsInExpression`。
-        // 先判断语言，JavaScript 的 `<` 不做额外工作。
-        TokenKind::Less | TokenKind::LessLess
-          if self.is_ts() && self.may_start_type_arguments_in_expression() =>
-        {
-          // class 的 `extends` 之后，`<` 总是开始 heritage 的类型实参，由 `super_class_rest` 解析。
-          if self.ast.span(expression).start == self.state.heritage_start {
-            return Ok(expression);
+        // 先判断语言，JavaScript 的 `<` 不做额外工作。不是类型实参时 `<` 留给二元运算链（class 的
+        // `extends` 之后则由 `super_class_rest` 按类型实参解析）。
+        TokenKind::Less | TokenKind::LessLess if self.is_ts() => {
+          match self.instantiation(expression)? {
+            Some(instantiation) => instantiation,
+            None => return Ok(expression),
           }
-          return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
         }
         // TypeScript 的非空断言 `a!`：parser.go 的 `parseMemberExpressionRest` 在没有 `?.` 且
         // `!` 之前没有换行时生成 NonNullExpression。JavaScript 中这里的 `!` 是语法错误。
@@ -1034,10 +1148,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead => {
           return Err(self.error(ParseErrorKind::OptionalChainTemplate));
         }
-        TokenKind::Less | TokenKind::LessLess
-          if self.is_ts() && self.may_start_type_arguments_in_expression() =>
-        {
-          return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
+        TokenKind::Less | TokenKind::LessLess if self.is_ts() => {
+          match self.instantiation(expression)? {
+            Some(instantiation) => instantiation,
+            None => break,
+          }
         }
         // parser.go 的 `tryReparseOptionalChain`：`!` 之后的成员访问与调用仍属同一条链。
         TokenKind::Bang if self.is_ts() && !self.state.current_token.line_break_before => {
@@ -1066,12 +1181,66 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::PrivateName if self.is_ts() => {
         Err(self.error(ParseErrorKind::ExpectedPropertyName))
       }
-      // `a?.<T>()`：tsc 在 `?.` 之后试探 `tryParseTypeArgumentsInExpression`。
+      // `a?.<T>()`：parser.go 的 `parseCallExpressionRest` 在 `?.` 之后试探
+      // `tryParseTypeArgumentsInExpression`，得到类型实参时之后必须是实参列表（模板见上）。
       TokenKind::Less | TokenKind::LessLess if self.is_ts() => {
-        Err(self.unsupported(UnsupportedSyntax::TypeArguments))
+        let Some(type_arguments) = self.type_arguments_in_expression()? else {
+          return Err(self.error(ParseErrorKind::ExpectedPropertyName));
+        };
+        match self.state.current_token.kind {
+          TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead => {
+            Err(self.error(ParseErrorKind::OptionalChainTemplate))
+          }
+          TokenKind::LParen => {
+            let callee = self.with_type_arguments(object, type_arguments);
+            self.call(callee, true)
+          }
+          found => Err(self.error(ParseErrorKind::UnexpectedToken {
+            expected: TokenKind::LParen,
+            found,
+          })),
+        }
       }
       _ => self.member_name(object, question_dot.end, true),
     }
+  }
+
+  /// TypeScript：试探 `expression` 之后的类型实参（见 [`Self::type_arguments_in_expression`]），得到时
+  /// 包成 ExpressionWithTypeArguments。之后是调用、`new` 的实参或模板时，类型实参属于它们；单独出现时
+  /// 是实例化表达式。parser.go `parsePropertyAccessExpressionRest`：实例化表达式之后不能接属性访问
+  /// （TS1477，位置是 `<`），`a<T>?.[0]`、`a<T>?.(b)` 可以。
+  fn instantiation(&mut self, expression: NodeId) -> Result<Option<NodeId>, Failed> {
+    let less = self.state.current_token.span.start;
+    let Some(type_arguments) = self.type_arguments_in_expression()? else {
+      return Ok(None);
+    };
+    let instantiation = self.with_type_arguments(expression, type_arguments);
+    let property_access = match self.state.current_token.kind {
+      TokenKind::Dot => true,
+      TokenKind::QuestionDot => {
+        let next = self.peek_token()?.kind;
+        next == TokenKind::PrivateName || is_name_token(next)
+      }
+      _ => false,
+    };
+    if property_access {
+      return Err(self.fail(ParseError {
+        offset: less,
+        kind: ParseErrorKind::InstantiationExpressionPropertyAccess,
+      }));
+    }
+    Ok(Some(instantiation))
+  }
+
+  /// `expression<type_arguments>` 节点，Span 到类型实参的 `>` 为止。
+  fn with_type_arguments(&mut self, expression: NodeId, type_arguments: NodeRange) -> NodeId {
+    self.finish(
+      self.ast.span(expression).start,
+      NodeData::ExpressionWithTypeArguments {
+        expression,
+        type_arguments,
+      },
+    )
   }
 
   /// TypeScript 的非空断言 `expression!`，当前 token 是同一行的 `!`（只在 TypeScript 中调用）。
@@ -1253,8 +1422,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// `new` 的 callee：基本表达式之后的 `.name`、`[expr]`，不含调用（ES2026 §13.3
-  /// MemberExpression）。TypeScript 的非空断言同 [`Self::left_hand_side_rest`]（`new a!()`），
-  /// 类型实参尚未支持。
+  /// MemberExpression）。TypeScript 的非空断言与类型实参同 [`Self::left_hand_side_rest`]（`new a!()`、
+  /// `new C<T>()`）。
   fn member_rest(&mut self, mut expression: NodeId) -> Result<NodeId, Failed> {
     loop {
       expression = match self.state.current_token.kind {
@@ -1264,10 +1433,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead => {
           self.tagged_template(expression)?
         }
-        TokenKind::Less | TokenKind::LessLess
-          if self.is_ts() && self.may_start_type_arguments_in_expression() =>
-        {
-          return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
+        // `new C<T>()`：parser.go `parseNewExpressionOrNewDotTarget` 经 `parseMemberExpressionRest`
+        // 得到 ExpressionWithTypeArguments，类型实参属于 `new`。
+        TokenKind::Less | TokenKind::LessLess if self.is_ts() => {
+          match self.instantiation(expression)? {
+            Some(instantiation) => instantiation,
+            None => return Ok(expression),
+          }
         }
         TokenKind::Bang if self.is_ts() && !self.state.current_token.line_break_before => {
           self.non_null(expression)?
@@ -1448,18 +1620,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// Module 与普通函数中不能有 `super`（§16.1.1、§16.2.1、§15.2.1），只有派生类的 constructor
   /// 能调用 `super(…)`（§15.7.1、§13.2.5.1 的 HasDirectSuper）。TypeScript 中这些都由 checker 的
   /// `checkSuperExpression` 报普通诊断（TS2335、TS2337、TS2660），只有 parser.go
-  /// `parseSuperExpression` 的 TS17011（`super` 之后不是 `(`、`.`、`[`）是语法诊断；`super<T>(…)`
-  /// 的类型实参尚未支持。
+  /// `parseSuperExpression` 的 TS17011（`super` 之后不是 `(`、`.`、`[`）与 TS2754（`super<T>`）是语法
+  /// 诊断。
   fn super_expression(&mut self) -> Result<NodeId, Failed> {
     let span = self.state.current_token.span;
     self.advance()?;
     let allowed = match self.state.current_token.kind {
       TokenKind::LParen => Context::SUPER_CALL,
       TokenKind::Dot | TokenKind::LBracket => Context::SUPER_PROPERTY,
-      TokenKind::Less | TokenKind::LessLess if self.is_ts() => {
-        return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
-      }
-      _ => return Err(self.error(ParseErrorKind::UnexpectedSuper)),
+      // parser.go `parseSuperExpression`：`super<T>` 得到类型实参时报 TS2754，否则 `super` 之后不是
+      // `(`、`.`、`[`，报 TS17011。两者都是语法诊断。
+      _ => return Err(self.super_without_access()),
     };
     if !self.is_ts() && !self.state.context.contains(allowed) {
       return Err(self.fail(ParseError {
@@ -1472,6 +1643,36 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }));
     }
     Ok(self.ast.add_node(NodeData::Super, span))
+  }
+
+  /// `super` 之后不是 `(`、`.`、`[` 时的诊断。
+  #[cold]
+  fn super_without_access(&mut self) -> Failed {
+    let less = self.state.current_token.span.start;
+    if self.is_ts()
+      && matches!(
+        self.state.current_token.kind,
+        TokenKind::Less | TokenKind::LessLess
+      )
+    {
+      match self.type_arguments_in_expression() {
+        Err(failed) => return failed,
+        // 之后是模板时 tsc 把 `super` 恢复成缺少名称的属性访问，只报 TS17011（位置是模板）。
+        Ok(Some(_))
+          if !matches!(
+            self.state.current_token.kind,
+            TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead
+          ) =>
+        {
+          return self.fail(ParseError {
+            offset: less,
+            kind: ParseErrorKind::SuperTypeArguments,
+          });
+        }
+        Ok(_) => {}
+      }
+    }
+    self.error(ParseErrorKind::UnexpectedSuper)
   }
 
   /// `new` 之后的 `super`。
@@ -1552,12 +1753,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Super => self.super_expression(),
       // `import(…)` 与 `import.meta`。必须位于名称分支之前，否则未转义的关键字会被当成保留字名称。
       TokenKind::Import => self.import_expression(false),
-      // TypeScript 的尖括号类型断言 `<T>x` 和泛型箭头函数 `<T>(x) => x`（parser.go 的
-      // `parseSimpleUnaryExpression`、`isParenthesizedArrowFunctionExpressionWorker`）。JavaScript
-      // 中 `<` 不能开始表达式；JSX 还没有语言选项。
-      TokenKind::Less if self.is_ts() => {
-        Err(self.unsupported(UnsupportedSyntax::ExpressionStart(TokenKind::Less)))
-      }
       // 这个分支必须位于 True、`False`、`Null` 字面量分支之后，否则普通字面量会被送进名称校验
       kind if is_name_token(kind) => self.identifier(NameRole::Reference),
       _ => self.primary_rest(),

@@ -345,6 +345,9 @@ const LAYOUT = Object.freeze({
     126: ["TypePredicate", ["name", "node"], ["ty", "node?"], ["asserts", "bool"]],
     127: ["ExpressionWithTypeArguments", ["expression", "node"], ["type_arguments", "list"]],
     128: ["ModifiedParameter", ["decorators", "node?"], ["parameter", "node"], ["modifiers", "ClassElementFlags"]],
+    129: ["AsExpression", ["expression", "node"], ["ty", "node"]],
+    130: ["SatisfiesExpression", ["expression", "node"], ["ty", "node"]],
+    131: ["TypeAssertion", ["ty", "node"], ["expression", "node"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

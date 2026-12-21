@@ -11,9 +11,7 @@
 //!   报普通诊断（TS2779 等），TypeScript 模式接受。
 
 use super::expressions::{assert_error_with_options, assert_shapes_with_options};
-use crate::{
-  Language, ParseErrorKind, ParseOptions, SourceType, UnsupportedSyntax, parse_with_options,
-};
+use crate::{Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, parse_with_options};
 use bumpalo::Bump;
 
 const BOTH: [Language; 2] = [Language::JavaScript, Language::TypeScript];
@@ -148,23 +146,56 @@ fn question_dot_needs_a_chain_element() {
     );
     // `new a?.b()`：见 `new_and_this`。
   }
-  // JavaScript 中 `?.` 之后的 `<` 不开始类型实参；TypeScript 的 `a?.<T>()` 尚未支持。
+  // JavaScript 中 `?.` 之后的 `<` 不开始类型实参。
   assert_rejects(
     "a?.<T>();",
     "<",
     ParseErrorKind::ExpectedPropertyName,
     script(Language::JavaScript),
   );
-  for (source, needle, syntax) in [
-    ("a?.<T>();", "<", UnsupportedSyntax::TypeArguments),
-    ("a?.b<T>();", "<", UnsupportedSyntax::TypeArguments),
+  // TypeScript：parser.go `parseCallExpressionRest` 在 `?.` 之后试探类型实参，得到时之后必须是实参
+  // 列表；`?.` 之后的模板是 TS1358。
+  let ts = script(Language::TypeScript);
+  for (source, needle, kind) in [
+    (
+      "a?.<T>;",
+      ";",
+      ParseErrorKind::UnexpectedToken {
+        expected: TokenKind::LParen,
+        found: TokenKind::Semi,
+      },
+    ),
+    ("a?.<T>`x`;", "`x`", ParseErrorKind::OptionalChainTemplate),
+    (
+      "a?.<T>.b;",
+      ".b",
+      ParseErrorKind::UnexpectedToken {
+        expected: TokenKind::LParen,
+        found: TokenKind::Dot,
+      },
+    ),
+    ("a?.< b;", "<", ParseErrorKind::ExpectedPropertyName),
   ] {
-    assert_rejects(
-      source,
-      needle,
-      ParseErrorKind::Unsupported(syntax),
-      script(Language::TypeScript),
-    );
+    assert_rejects(source, needle, kind, ts);
+  }
+}
+
+#[test]
+fn typescript_type_arguments_in_optional_chains() {
+  assert_shapes_with_options(
+    &[
+      ("a?.<T>()", "(chain (?call (<> a (ref T))))"),
+      ("a?.<T>(b).c", "(chain (. (?call (<> a (ref T)) b) c))"),
+      ("a?.b<T>()", "(chain (call (<> (?. a b) (ref T))))"),
+      ("a?.b<T>", "(chain (<> (?. a b) (ref T)))"),
+      ("a?.b<T>?.(c)", "(chain (?call (<> (?. a b) (ref T)) c))"),
+    ],
+    script(Language::TypeScript),
+  );
+  // 实例化表达式之后的属性访问（TS1477），位置是 `<`。
+  for source in ["a?.b<T>.c;", "a?.b<T>?.c;"] {
+    let kind = ParseErrorKind::InstantiationExpressionPropertyAccess;
+    assert_rejects(source, "<", kind, script(Language::TypeScript));
   }
 }
 

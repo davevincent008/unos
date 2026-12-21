@@ -5,9 +5,7 @@
 
 use super::expressions::{PREFIX, assert_error_with_options, assert_shapes_with_options, shape};
 use crate::ast::NodeData;
-use crate::{
-  Language, ParseErrorKind, ParseOptions, SourceType, UnsupportedSyntax, parse_with_options,
-};
+use crate::{Language, ParseErrorKind, ParseOptions, SourceType, parse_with_options};
 use bumpalo::Bump;
 
 const BOTH: [Language; 2] = [Language::JavaScript, Language::TypeScript];
@@ -119,12 +117,23 @@ fn new_errors() {
     &[("new a()?.b", "(chain (?. (new a) b))")],
     ParseOptions::default(),
   );
-  // TypeScript 的类型实参 `new A<T>()` 尚未支持。
+  // TypeScript：parser.go `parseNewExpressionOrNewDotTarget` 经 `parseMemberExpressionRest` 得到
+  // ExpressionWithTypeArguments，类型实参属于 `new`；没有实参列表时同样合法。
+  assert_shapes_with_options(
+    &[
+      ("new A<T>()", "(new (<> A (ref T)))"),
+      ("new A<T>(b)", "(new (<> A (ref T)) b)"),
+      ("new a.B<T>", "(new (<> (. a B) (ref T)))"),
+      ("new A<T>().b", "(. (new (<> A (ref T))) b)"),
+      ("new new A<T>()()", "(new (new (<> A (ref T))))"),
+    ],
+    ParseOptions::default(),
+  );
   assert_error_with_options(
     ParseOptions::default(),
-    "new A<T>();",
+    "new A<T>.b();",
     5,
-    ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments),
+    ParseErrorKind::InstantiationExpressionPropertyAccess,
   );
 }
 
