@@ -5,9 +5,7 @@
 //! （TS2335、TS2337、TS2660），TypeScript 模式接受。
 
 use super::expressions::assert_shapes_with_options;
-use crate::{
-  Language, ParseErrorKind, ParseOptions, SourceType, UnsupportedSyntax, parse_with_options,
-};
+use crate::{Language, ParseErrorKind, ParseOptions, SourceType, parse_with_options};
 use bumpalo::Bump;
 
 const BOTH: [Language; 2] = [Language::JavaScript, Language::TypeScript];
@@ -119,17 +117,23 @@ fn super_must_be_followed_by_arguments_or_a_member_access() {
     );
     assert_accepts(source, script(Language::TypeScript));
   }
-  // TypeScript：`super<T>()` 的类型实参（parser.go 的 `tryParseTypeArgumentsInExpression`）。
-  let source = "class C extends B { constructor() { super<T>(); } }";
-  let arena = Bump::new();
-  let error = parse_with_options(source, &arena, script(Language::TypeScript)).unwrap_err();
-  assert_eq!(
-    (error.offset as usize, error.kind),
-    (
-      at_last(source, "<"),
-      ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments)
-    )
-  );
+  // TypeScript：parser.go `parseSuperExpression` 试探类型实参，得到时报 TS2754（位置是 `<`）；
+  // 之后是模板时只报 TS17011（位置是模板）；不是类型实参时 `super` 之后是 `<`，报 TS17011。
+  for (body, needle, kind) in [
+    ("super<T>();", "<", ParseErrorKind::SuperTypeArguments),
+    ("super<T>.x;", "<", ParseErrorKind::SuperTypeArguments),
+    ("super<T>`x`;", "`x`", ParseErrorKind::UnexpectedSuper),
+    ("super < x;", "<", ParseErrorKind::UnexpectedSuper),
+  ] {
+    let source = format!("class C extends B {{ constructor() {{ {body} }} }}");
+    let arena = Bump::new();
+    let error = parse_with_options(&source, &arena, script(Language::TypeScript)).unwrap_err();
+    assert_eq!(
+      (error.offset as usize, error.kind),
+      (at_last(&source, needle), kind),
+      "{source:?}"
+    );
+  }
 }
 
 #[test]

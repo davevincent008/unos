@@ -170,70 +170,116 @@ fn typescript_relational_operators_that_cannot_be_type_arguments() {
 }
 
 #[test]
-fn typescript_reports_possible_type_arguments_as_unsupported() {
-  // 合法的 TypeScript：tsc 把这些 `<` 解析为类型实参（调用或实例化表达式），或者有界前瞻无法
-  // 排除这种可能。实现类型实参之前都报尚未支持，错误位置是 `<`。
-  for tail in [
-    // `(` 跟在 `>` 之后：调用。
-    "f<T>(x);",
-    "a < b, c > (d);",
-    "f<T.U, V[]>(x);",
-    "f<T | U & V>(x);",
-    "f<Array<T>>(x);",
-    "a<<T>() => T>(b);",
-    // 换行、二元运算符或不能开始表达式的 token 跟在 `>` 之后：实例化表达式。
-    "f<T>\ny;",
-    "f<T>;",
-    "f<T> || g;",
-    "f<T> as U;",
-    // 需要真正解析类型才能判断：条件类型、函数类型、负数字面量类型、JSDoc 类型。
-    "a < b extends c ? d : e;",
-    "a < (b) => c;",
-    "a < b ? -1 : 1;",
-    "a < * > (b);",
-    "a < keyof * > (b);",
-  ] {
-    let source = format!("{PREFIX}{tail}");
-    let error = parses_in(TS, &source).unwrap_err();
-    assert!(!error.kind.is_syntax_error(), "{source:?}: {error}");
-    assert_eq!(
-      (error.offset as usize, error.kind),
+fn typescript_parses_type_arguments_in_expressions() {
+  // `tryParseTypeArgumentsInExpression`：`<` 之后能解析出类型列表、单个 `>`，且下一个 token 满足
+  // `canFollowTypeArgumentsInExpression` 时是类型实参；之后是 `(` 时为调用，否则为实例化表达式。
+  // 调用的类型实参挂在被调用者的 ExpressionWithTypeArguments 上。
+  assert_shapes_in(
+    TS,
+    &[
+      // `(` 跟在 `>` 之后：调用。
+      ("f<T>(x)", "(call (<> f (ref T)) x)"),
+      ("a < b, c > (d)", "(call (<> a (ref b) (ref c)) d)"),
       (
-        PREFIX.len() + tail.find('<').unwrap(),
-        ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments)
+        "f<T.U, V[]>(x)",
+        "(call (<> f (ref T.U) (array (ref V))) x)",
       ),
-      "{source:?}"
-    );
+      ("f<Array<T>>(x)", "(call (<> f (ref Array (ref T))) x)"),
+      (
+        "a<<T>() => T>(b)",
+        "(call (<> a (fn (<> (tp T)) (): (ref T))) b)",
+      ),
+      ("f<T>(x)(y)", "(call (call (<> f (ref T)) x) y)"),
+      ("a.b<T>(x)", "(call (<> (. a b) (ref T)) x)"),
+      ("f<T>`x`", "(tag (<> f (ref T)) 1)"),
+      // 换行、二元运算符或不能开始表达式的 token 跟在 `>` 之后：实例化表达式。
+      ("f<T>", "(<> f (ref T))"),
+      ("f<T> || g", "(|| (<> f (ref T)) g)"),
+      ("f<T> as U", "(as (<> f (ref T)) (ref U))"),
+      // `[` 能开始表达式，`>` 之后不能接续：比较。
+      ("f<T>[0]", "(> (< f T) [0])"),
+      // 需要真正解析类型才能判断：条件类型、函数类型、负数字面量类型。
+      (
+        "a < b extends c ? d : e > (f)",
+        "(call (<> a (if (ref b) (ref c) (ref d) (ref e))) f)",
+      ),
+      ("a < (b) => c > (d)", "(call (<> a (fn (b): (ref c))) d)"),
+      // 类型解析失败、没有 `>`，或 `>` 之后不能接续时回退为比较。
+      ("a < b ? -1 : 1", "(? (< a b) (- 1) 1)"),
+      ("a < b > c", "(> (< a b) c)"),
+      ("a < b > -c", "(> (< a b) (- c))"),
+      ("f < T > (x) && g", "(&& (call (<> f (ref T)) x) g)"),
+    ],
+  );
+}
+
+#[test]
+fn typescript_type_argument_errors() {
+  // `f<T>` 之后换行：实例化表达式，下一行是新语句（`canFollowTypeArgumentsInExpression` 在换行时
+  // 返回 true）。
+  assert!(parses_in(TS, "f<T>\ny;").is_ok());
+  // 类型实参试探失败后按比较解析：`a < b` 之后的 `extends` 是语法错误（tsc 的 TS1005）。
+  assert!(
+    parses_in(TS, "a < b extends c ? d : e;")
+      .unwrap_err()
+      .kind
+      .is_syntax_error()
+  );
+  // parser.go `parsePropertyAccessExpressionRest`：实例化表达式之后的属性访问报 TS1477，位置是 `<`。
+  let kind = ParseErrorKind::InstantiationExpressionPropertyAccess;
+  for tail in ["f<T>.x;", "f<T>?.x;", "f<T>?.#x;", "f<T>.x();"] {
+    assert_error_in(TS, tail, 1, kind);
   }
+  // `?.[` 与 `?.(` 不是属性访问。
+  assert!(parses_in(TS, "f<T>?.[0];").is_ok());
+  assert!(parses_in(TS, "f<T>?.(x);").is_ok());
+  // 结构完整但违反语法规则的类型：前瞻已确认 `>` 之后能接续时，tsc 照样得到类型实参并报语法类
+  // 诊断（`checkTupleType` 的 TS1257）。
+  assert_error_in(
+    TS,
+    "f<[a?, b]>(x);",
+    7,
+    ParseErrorKind::RequiredElementAfterOptional,
+  );
 }
 
 #[test]
 fn type_argument_lookahead_stays_bounded_on_long_chains() {
-  // 每个 `<` 的前瞻至多 TYPE_ARGUMENT_LOOKAHEAD 个 token，左结合长链不累计嵌套层数，总耗时
-  // 是线性的。超过前瞻上限仍无法排除类型实参时报尚未支持，不报语法错误。
+  // `<` 处先用有界前瞻（至多 TYPE_ARGUMENT_LOOKAHEAD 个 token）过滤，再在检查点上试探解析类型
+  // 实参；试探只解析类型，嵌套受深度上限约束，左结合长链的总耗时是线性的。
   for operator in ["<", "<<", "<=", ">", ">>", ">>>"] {
     let source = format!("{PREFIX}a{};", format!(" {operator} a").repeat(20_000));
     assert!(parses_in(JS, &source).is_ok(), "{operator}");
     let typescript = parses_in(TS, &source);
-    if matches!(operator, "<" | "<<") {
-      // 前瞻在上限内看不到 `;`：`a < a < a < …` 也可能是嵌套的类型实参。
+    if operator == "<" {
+      // tsc 把 `a < a < a < …` 逐层解析为嵌套的类型实参，直到遇到 `;` 才回退为比较；嵌套超出
+      // 深度上限时无法判断，报尚未支持，不报语法错误。
       assert_eq!(
         typescript.unwrap_err().kind,
         ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments),
         "{operator}"
       );
     } else {
+      // `<<` 拆开后，第二个 `<` 开始泛型函数类型的类型参数，之后的运算符不是 `,` 或 `>`，试探
+      // 立即回退。
       assert!(typescript.is_ok(), "{operator}");
     }
   }
+  // 第一个 `<` 的试探把之后的每个 `<` 都读作更深一层的类型实参，到末尾才失败；这些仍未闭合的
+  // 列表记为必然失败，之后的 `<` 不再重复试探，总耗时线性。
+  let wide = format!(
+    "{PREFIX}({}a);",
+    format!("a < [{}], ", "b, ".repeat(1_000)).repeat(200)
+  );
+  assert_eq!(parses_in(TS, &wide), Ok(()));
+  let chains = format!("x = a{};\n", " < a".repeat(200)).repeat(1_000);
+  assert_eq!(parses_in(TS, &chains), Ok(()));
   // 每条语句的前瞻在 `;` 处结束，不受后续语句影响。
   let statements = "i < n; x << 1; a < b ? c : d;\n".repeat(20_000);
   assert!(parses_in(TS, &statements).is_ok());
 
+  // 前瞻看不到列表结尾时照样试探解析。
   let commas = format!("{PREFIX}(a < b{} > (c));", ", b".repeat(100));
-  assert_eq!(
-    parses_in(TS, &commas).unwrap_err().kind,
-    ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments)
-  );
+  assert!(parses_in(TS, &commas).is_ok());
   assert!(parses_in(JS, &commas).is_ok());
 }

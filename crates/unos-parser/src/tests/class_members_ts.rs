@@ -212,6 +212,13 @@ fn heritage() {
     ),
     ("class C extends B<T>\n{}", "[] extends B (ref T)"),
     ("class C extends f()<T> {}", "[] extends f() (ref T)"),
+    // 表达式中的类型实参属于其中的调用（`tryParseTypeArgumentsInExpression`）；之后不能接续表达式的
+    // 类型实参由 `parseExpressionWithTypeArguments` 读取。
+    ("class C extends f<T>() {}", "[] extends f<T>()"),
+    (
+      "class C extends mixin<T>(B)<U> {}",
+      "[] extends mixin<T>(B) (ref U)",
+    ),
   ] {
     assert_class(source, expected);
   }
@@ -235,11 +242,21 @@ fn heritage() {
     "(",
     ParseErrorKind::Unsupported(UnsupportedSyntax::InterfaceHeritage),
   );
-  // 类型实参之后仍是表达式的写法随表达式中的类型实参支持。
-  for source in ["class C extends f<T>() {}", "class C extends A<T>.B {}"] {
-    let kind = ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments);
-    assert_error(source, "<", kind);
-  }
+  // parser.go `parsePropertyAccessExpressionRest`：实例化表达式之后的属性访问报 TS1477，位置是 `<`。
+  assert_error(
+    "class C extends A<T>.B {}",
+    "<",
+    ParseErrorKind::InstantiationExpressionPropertyAccess,
+  );
+  // `[` 能开始表达式，`A<T>` 之后不是可接续的类型实参，按 heritage 的类型实参读取后缺少 `{`。
+  let arena = Bump::new();
+  let error = parse_with_options(
+    "class C extends A<T>[0] {}",
+    &arena,
+    options(Language::TypeScript),
+  )
+  .unwrap_err();
+  assert!(error.kind.is_syntax_error(), "{error}");
   // checker.go `checkClassDeclaration` 的 TS1211。
   assert_error(
     "class implements I {}",

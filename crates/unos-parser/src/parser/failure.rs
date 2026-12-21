@@ -48,6 +48,21 @@ impl FailureSlot {
   }
 }
 
+impl FailureSlot {
+  /// `failed` 的诊断种类；诊断留在槽中。
+  #[cold]
+  pub(super) fn kind(&self, failed: &Failed) -> ParseErrorKind {
+    let Failed(()) = failed;
+    let error = self
+      .0
+      .take()
+      .expect("a Failed is only built with its error");
+    let kind = error.kind;
+    self.0.set(Some(error));
+    kind
+  }
+}
+
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 记下诊断 `error`，返回供 `Err` 携带的标记。
   #[cold]

@@ -36,8 +36,16 @@ pub(super) struct Checkpoint {
   list: usize,
   names: usize,
   labels: usize,
+  open_type_arguments: usize,
   declarations: DeclarationsMark,
   private_names: PrivateScope,
+}
+
+impl Checkpoint {
+  /// 快照时 `Scratch::open_type_arguments` 的长度。
+  pub(super) fn open_type_arguments(&self) -> usize {
+    self.open_type_arguments
+  }
 }
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
@@ -50,6 +58,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       list: self.scratch.list.len(),
       names: self.scratch.names.len(),
       labels: self.scratch.labels.len(),
+      open_type_arguments: self.scratch.open_type_arguments.len(),
       declarations: self.scratch.declarations.mark(),
       private_names: self.scratch.private_names.mark(),
     }
@@ -60,7 +69,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     debug_assert!(
       self.scratch.list.len() >= checkpoint.list
         && self.scratch.names.len() >= checkpoint.names
-        && self.scratch.labels.len() >= checkpoint.labels,
+        && self.scratch.labels.len() >= checkpoint.labels
+        && self.scratch.open_type_arguments.len() >= checkpoint.open_type_arguments,
       "scratch stacks only grow between a checkpoint and its rewind"
     );
     self.lexer.reset_to(checkpoint.cursor);
@@ -69,6 +79,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.scratch.list.truncate(checkpoint.list);
     self.scratch.names.truncate(checkpoint.names);
     self.scratch.labels.truncate(checkpoint.labels);
+    self
+      .scratch
+      .open_type_arguments
+      .truncate(checkpoint.open_type_arguments);
     self.scratch.declarations.rewind(checkpoint.declarations);
     self.scratch.private_names.rewind(checkpoint.private_names);
   }

@@ -18,8 +18,7 @@ use super::identifier::Contextual;
 use super::private_names::PrivateKind;
 use super::type_parameters::TypeParameterOwner;
 use super::{
-  BodyKind, Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind,
-  UnsupportedSyntax, is_name_token,
+  BodyKind, Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, is_name_token,
 };
 use crate::Proposals;
 use crate::ast::{
@@ -147,9 +146,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         // ClassHeritage：`extends LeftHandSideExpression`。
         let super_class = if parser.state.current_token.kind == TokenKind::Extends {
           parser.advance()?;
-          if parser.is_ts() {
-            parser.state.heritage_start = parser.state.current_token.span.start;
-          }
           let super_class = parser.with_nesting_depth(Self::left_hand_side)?;
           Some(if parser.is_ts() {
             parser.super_class_rest(super_class)?
@@ -197,6 +193,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// TypeScript：`extends` 的表达式 `super_class` 之后的类型实参（parser.go
   /// `parseExpressionWithTypeArguments`）。class 只能有一个基类，`,` 报 TS1174。
+  ///
+  /// `extends mixin<T>(B)` 与后接模板的 `extends f<T>` 中表达式试探得到的类型实参属于调用或模板，已在
+  /// `super_class` 中；类型实参之后不能接续表达式（如 `extends B<T> {`）时，试探回退到 `<`，
+  /// 这里再按类型实参解析。
   fn super_class_rest(&mut self, super_class: NodeId) -> Result<NodeId, Failed> {
     let token = self.state.current_token;
     let mut result = super_class;
@@ -212,22 +212,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           type_arguments,
         },
       );
-      // 类型实参之后表达式还在继续，如 `extends mixin<T>(B)`：类型实参属于其中的调用。
-      if matches!(
-        self.state.current_token.kind,
-        TokenKind::LParen
-          | TokenKind::Dot
-          | TokenKind::QuestionDot
-          | TokenKind::LBracket
-          | TokenKind::Bang
-          | TokenKind::NoSubstitutionTemplate
-          | TokenKind::TemplateHead
-      ) {
-        return Err(self.fail(ParseError {
-          offset: token.span.start,
-          kind: ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments),
-        }));
-      }
     }
     if self.state.current_token.kind == TokenKind::Comma {
       return Err(self.error(ParseErrorKind::InvalidClassHeritage));

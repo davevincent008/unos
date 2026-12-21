@@ -51,6 +51,13 @@ pub fn build_workloads() -> Vec<Workload> {
   // 运算符是否结合更紧（microsoft/TypeScript#63527）。
   let assertions =
     "a = b as T, c = [d] as const, e = f + g as U satisfies V, h = (i as W) * j;\n".repeat(20_000);
+  // TypeScript 表达式中的类型实参：调用、`new`、实例化表达式与带标签模板保留类型实参；`i < n`、
+  // `a < b > c` 先过有界前瞻，`a < b, c > d` 试探解析后回退为比较。
+  let type_arguments = concat!(
+    "a = f<T>(b), c = new C<D, E[]>(), g = h.i<J | K>, l = m<N>`o`, p = q?.r<S>(t);\n",
+    "for (i = 0; i < n; i++) u = v < w > x, y = (z < a, b > c);\n",
+  )
+  .repeat(10_000);
   let lexical =
     "function f(a) { let b = a, c; { const d = b; var e = d; } const g = e; }\n".repeat(10_000);
   // 类型注解的各个位置：变量、函数与方法的参数和返回类型、类字段、catch 参数与箭头函数。最后一行
@@ -521,6 +528,11 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "assertions-ts",
       source: assertions,
+      options: typescript,
+    },
+    Workload {
+      name: "type-arguments-ts",
+      source: type_arguments,
       options: typescript,
     },
     Workload {

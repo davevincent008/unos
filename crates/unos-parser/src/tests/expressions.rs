@@ -87,6 +87,26 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
       shape(ast, expression),
       super::types::describe(ast, ty)
     ),
+    // `(<> f (ref T) (ref U))`：带类型实参的表达式，类型按 `types::describe` 书写。
+    NodeData::ExpressionWithTypeArguments {
+      expression,
+      type_arguments,
+    } => {
+      let mut text = format!("(<> {}", shape(ast, expression));
+      for &argument in ast.children(type_arguments) {
+        text.push(' ');
+        text.push_str(&super::types::describe(ast, argument));
+      }
+      text.push(')');
+      text
+    }
+    // `(tag f 模板元素数)`
+    NodeData::TaggedTemplateExpression { tag, quasi } => {
+      let NodeData::TemplateLiteral { quasis, .. } = ast.data(quasi) else {
+        panic!("tagged template without a template literal");
+      };
+      format!("(tag {} {})", shape(ast, tag), ast.children(quasis).len())
+    }
     NodeData::CallExpression {
       callee,
       arguments,

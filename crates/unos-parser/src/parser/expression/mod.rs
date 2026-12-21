@@ -14,8 +14,8 @@ use super::{
 use crate::Proposals;
 use crate::ast::source_offset;
 use crate::ast::{
-  AssignmentOp, BinaryOp, BindingFlags, FunctionFlags, ImportPhase, NodeData, NodeId, Span,
-  StringRef, TextRef, UnaryOp, UpdateOp,
+  AssignmentOp, BinaryOp, BindingFlags, FunctionFlags, ImportPhase, NodeData, NodeId, NodeRange,
+  Span, StringRef, TextRef, UnaryOp, UpdateOp,
 };
 use crate::parser::identifier::{Contextual, decoded_name_is};
 use crate::parser::private_names::PrivateUse;
@@ -1085,15 +1085,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         // 之后的 token 不能再延续 LeftHandSideExpression。
         TokenKind::QuestionDot => return self.optional_chain(expression),
         // TypeScript 的类型实参 `f<T>(x)`、`a<T>`：tsc 在这里试探 `tryParseTypeArgumentsInExpression`。
-        // 先判断语言，JavaScript 的 `<` 不做额外工作。
-        TokenKind::Less | TokenKind::LessLess
-          if self.is_ts() && self.may_start_type_arguments_in_expression() =>
-        {
-          // class 的 `extends` 之后，`<` 总是开始 heritage 的类型实参，由 `super_class_rest` 解析。
-          if self.ast.span(expression).start == self.state.heritage_start {
-            return Ok(expression);
+        // 先判断语言，JavaScript 的 `<` 不做额外工作。不是类型实参时 `<` 留给二元运算链（class 的
+        // `extends` 之后则由 `super_class_rest` 按类型实参解析）。
+        TokenKind::Less | TokenKind::LessLess if self.is_ts() => {
+          match self.instantiation(expression)? {
+            Some(instantiation) => instantiation,
+            None => return Ok(expression),
           }
-          return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
         }
         // TypeScript 的非空断言 `a!`：parser.go 的 `parseMemberExpressionRest` 在没有 `?.` 且
         // `!` 之前没有换行时生成 NonNullExpression。JavaScript 中这里的 `!` 是语法错误。
@@ -1130,10 +1128,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead => {
           return Err(self.error(ParseErrorKind::OptionalChainTemplate));
         }
-        TokenKind::Less | TokenKind::LessLess
-          if self.is_ts() && self.may_start_type_arguments_in_expression() =>
-        {
-          return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
+        TokenKind::Less | TokenKind::LessLess if self.is_ts() => {
+          match self.instantiation(expression)? {
+            Some(instantiation) => instantiation,
+            None => break,
+          }
         }
         // parser.go 的 `tryReparseOptionalChain`：`!` 之后的成员访问与调用仍属同一条链。
         TokenKind::Bang if self.is_ts() && !self.state.current_token.line_break_before => {
@@ -1162,12 +1161,66 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::PrivateName if self.is_ts() => {
         Err(self.error(ParseErrorKind::ExpectedPropertyName))
       }
-      // `a?.<T>()`：tsc 在 `?.` 之后试探 `tryParseTypeArgumentsInExpression`。
+      // `a?.<T>()`：parser.go 的 `parseCallExpressionRest` 在 `?.` 之后试探
+      // `tryParseTypeArgumentsInExpression`，得到类型实参时之后必须是实参列表（模板见上）。
       TokenKind::Less | TokenKind::LessLess if self.is_ts() => {
-        Err(self.unsupported(UnsupportedSyntax::TypeArguments))
+        let Some(type_arguments) = self.type_arguments_in_expression()? else {
+          return Err(self.error(ParseErrorKind::ExpectedPropertyName));
+        };
+        match self.state.current_token.kind {
+          TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead => {
+            Err(self.error(ParseErrorKind::OptionalChainTemplate))
+          }
+          TokenKind::LParen => {
+            let callee = self.with_type_arguments(object, type_arguments);
+            self.call(callee, true)
+          }
+          found => Err(self.error(ParseErrorKind::UnexpectedToken {
+            expected: TokenKind::LParen,
+            found,
+          })),
+        }
       }
       _ => self.member_name(object, question_dot.end, true),
     }
+  }
+
+  /// TypeScript：试探 `expression` 之后的类型实参（见 [`Self::type_arguments_in_expression`]），得到时
+  /// 包成 ExpressionWithTypeArguments。之后是调用、`new` 的实参或模板时，类型实参属于它们；单独出现时
+  /// 是实例化表达式。parser.go `parsePropertyAccessExpressionRest`：实例化表达式之后不能接属性访问
+  /// （TS1477，位置是 `<`），`a<T>?.[0]`、`a<T>?.(b)` 可以。
+  fn instantiation(&mut self, expression: NodeId) -> Result<Option<NodeId>, Failed> {
+    let less = self.state.current_token.span.start;
+    let Some(type_arguments) = self.type_arguments_in_expression()? else {
+      return Ok(None);
+    };
+    let instantiation = self.with_type_arguments(expression, type_arguments);
+    let property_access = match self.state.current_token.kind {
+      TokenKind::Dot => true,
+      TokenKind::QuestionDot => {
+        let next = self.peek_token()?.kind;
+        next == TokenKind::PrivateName || is_name_token(next)
+      }
+      _ => false,
+    };
+    if property_access {
+      return Err(self.fail(ParseError {
+        offset: less,
+        kind: ParseErrorKind::InstantiationExpressionPropertyAccess,
+      }));
+    }
+    Ok(Some(instantiation))
+  }
+
+  /// `expression<type_arguments>` 节点，Span 到类型实参的 `>` 为止。
+  fn with_type_arguments(&mut self, expression: NodeId, type_arguments: NodeRange) -> NodeId {
+    self.finish(
+      self.ast.span(expression).start,
+      NodeData::ExpressionWithTypeArguments {
+        expression,
+        type_arguments,
+      },
+    )
   }
 
   /// TypeScript 的非空断言 `expression!`，当前 token 是同一行的 `!`（只在 TypeScript 中调用）。
@@ -1349,8 +1402,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// `new` 的 callee：基本表达式之后的 `.name`、`[expr]`，不含调用（ES2026 §13.3
-  /// MemberExpression）。TypeScript 的非空断言同 [`Self::left_hand_side_rest`]（`new a!()`），
-  /// 类型实参尚未支持。
+  /// MemberExpression）。TypeScript 的非空断言与类型实参同 [`Self::left_hand_side_rest`]（`new a!()`、
+  /// `new C<T>()`）。
   fn member_rest(&mut self, mut expression: NodeId) -> Result<NodeId, Failed> {
     loop {
       expression = match self.state.current_token.kind {
@@ -1360,10 +1413,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead => {
           self.tagged_template(expression)?
         }
-        TokenKind::Less | TokenKind::LessLess
-          if self.is_ts() && self.may_start_type_arguments_in_expression() =>
-        {
-          return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
+        // `new C<T>()`：parser.go `parseNewExpressionOrNewDotTarget` 经 `parseMemberExpressionRest`
+        // 得到 ExpressionWithTypeArguments，类型实参属于 `new`。
+        TokenKind::Less | TokenKind::LessLess if self.is_ts() => {
+          match self.instantiation(expression)? {
+            Some(instantiation) => instantiation,
+            None => return Ok(expression),
+          }
         }
         TokenKind::Bang if self.is_ts() && !self.state.current_token.line_break_before => {
           self.non_null(expression)?
@@ -1544,18 +1600,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// Module 与普通函数中不能有 `super`（§16.1.1、§16.2.1、§15.2.1），只有派生类的 constructor
   /// 能调用 `super(…)`（§15.7.1、§13.2.5.1 的 HasDirectSuper）。TypeScript 中这些都由 checker 的
   /// `checkSuperExpression` 报普通诊断（TS2335、TS2337、TS2660），只有 parser.go
-  /// `parseSuperExpression` 的 TS17011（`super` 之后不是 `(`、`.`、`[`）是语法诊断；`super<T>(…)`
-  /// 的类型实参尚未支持。
+  /// `parseSuperExpression` 的 TS17011（`super` 之后不是 `(`、`.`、`[`）与 TS2754（`super<T>`）是语法
+  /// 诊断。
   fn super_expression(&mut self) -> Result<NodeId, Failed> {
     let span = self.state.current_token.span;
     self.advance()?;
     let allowed = match self.state.current_token.kind {
       TokenKind::LParen => Context::SUPER_CALL,
       TokenKind::Dot | TokenKind::LBracket => Context::SUPER_PROPERTY,
-      TokenKind::Less | TokenKind::LessLess if self.is_ts() => {
-        return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
-      }
-      _ => return Err(self.error(ParseErrorKind::UnexpectedSuper)),
+      // parser.go `parseSuperExpression`：`super<T>` 得到类型实参时报 TS2754，否则 `super` 之后不是
+      // `(`、`.`、`[`，报 TS17011。两者都是语法诊断。
+      _ => return Err(self.super_without_access()),
     };
     if !self.is_ts() && !self.state.context.contains(allowed) {
       return Err(self.fail(ParseError {
@@ -1568,6 +1623,36 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }));
     }
     Ok(self.ast.add_node(NodeData::Super, span))
+  }
+
+  /// `super` 之后不是 `(`、`.`、`[` 时的诊断。
+  #[cold]
+  fn super_without_access(&mut self) -> Failed {
+    let less = self.state.current_token.span.start;
+    if self.is_ts()
+      && matches!(
+        self.state.current_token.kind,
+        TokenKind::Less | TokenKind::LessLess
+      )
+    {
+      match self.type_arguments_in_expression() {
+        Err(failed) => return failed,
+        // 之后是模板时 tsc 把 `super` 恢复成缺少名称的属性访问，只报 TS17011（位置是模板）。
+        Ok(Some(_))
+          if !matches!(
+            self.state.current_token.kind,
+            TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead
+          ) =>
+        {
+          return self.fail(ParseError {
+            offset: less,
+            kind: ParseErrorKind::SuperTypeArguments,
+          });
+        }
+        Ok(_) => {}
+      }
+    }
+    self.error(ParseErrorKind::UnexpectedSuper)
   }
 
   /// `new` 之后的 `super`。

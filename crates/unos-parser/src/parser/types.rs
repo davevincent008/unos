@@ -439,7 +439,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 类型位置的类型实参 `<A, B>`，当前 token 是 `<`。空列表与尾逗号是语法类错误（grammarchecks.go
   /// `checkGrammarTypeArguments` 的 TS1099、TS1009），在 `>` 处报缺少类型。
   pub(super) fn type_arguments(&mut self) -> Result<NodeRange, Failed> {
+    let less = self.state.current_token.span.start;
     self.expect(TokenKind::Less)?;
+    // 表达式中的类型实参试探：记下未闭合的列表，出错时留在栈上（见 `type_arguments_in_expression`）。
+    let speculating = self.state.in_type_arguments;
+    if speculating {
+      self.scratch.open_type_arguments.push(less);
+    }
     let top = self.scratch.list.len();
     loop {
       let ty = self.ts_type()?;
@@ -450,6 +456,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.advance()?;
     }
     self.expect(TokenKind::Greater)?;
+    if speculating {
+      self.scratch.open_type_arguments.pop();
+    }
     Ok(self.flush_list(top))
   }
 

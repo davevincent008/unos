@@ -482,9 +482,6 @@ struct State {
   /// TypeScript：最早一处位置不当的 `unique symbol` 类型的起点，没有时为 `u32::MAX`。允许它的声明
   /// 在类型解析完后清除，其余由 [`Parser::program`] 在结尾报告，见 `Parser::allow_unique_symbol`。
   unique_symbol_offset: u32,
-  /// TypeScript：最近一个 class 的 `extends` 之后表达式的起点，没有时为 `u32::MAX`。同一起点的
-  /// LeftHandSideExpression 只有这个表达式自己（其中嵌套的表达式起点更靠后），因此不必恢复。
-  heritage_start: u32,
   /// TypeScript：`infer X extends C` 之后是 `?`，`C` 其实是以 `infer X` 结尾的类型之后的条件类型的
   /// `extends` 类型。由 `Parser::infer_type` 写入，外层的 `Parser::ts_type` 随即取走。
   pending_extends: Option<NodeId>,
@@ -500,6 +497,9 @@ struct State {
   function_head: FunctionHead,
   /// 外层正在进行的试探层数，见 [`checkpoint`]。
   speculation_depth: u8,
+  /// TypeScript：正在试探表达式中的类型实参（见 `Parser::type_arguments_in_expression`）。其中
+  /// 计算属性名里的 `<` 不再试探，保证回退的总量是线性的。
+  in_type_arguments: bool,
 }
 
 impl State {
@@ -518,7 +518,6 @@ impl State {
       await_name_offset: u32::MAX,
       last_script_await_expression: u32::MAX,
       unique_symbol_offset: u32::MAX,
-      heritage_start: u32::MAX,
       pending_extends: None,
       scope_rules: false,
       class_depth: 0,
@@ -527,6 +526,7 @@ impl State {
         parameters: NodeRange { start: 0, len: 0 },
       },
       speculation_depth: 0,
+      in_type_arguments: false,
     }
   }
 }
@@ -553,6 +553,14 @@ struct Scratch {
   labels: Vec<statement::Label>,
   /// 私有名称的声明与未解析的引用，见 [`private_names`]。
   private_names: private_names::PrivateNames,
+  /// 表达式中试探类型实参时，类型里尚未闭合的类型实参列表的 `<` 位置，由外到内排列。
+  ///
+  /// 只在试探中记录；试探因缺少 token 失败时，这些列表就是出错位置所在的列表，见
+  /// [`Parser::type_arguments_in_expression`]。
+  open_type_arguments: Vec<u32>,
+  /// 已知在表达式中试探类型实参必然失败的 `<` 位置，升序。不随试探回溯截断：它记录的是源码
+  /// 位置上的事实。
+  failed_type_arguments: Vec<u32>,
   /// 正则 pattern 校验的分组、字符类栈与名称表，见 [`regexp`]。
   regexp: regexp::RegExpScratch,
 }

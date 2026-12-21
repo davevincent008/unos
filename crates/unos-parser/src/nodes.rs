@@ -798,8 +798,9 @@ macro_rules! for_each_node {
         asserts: bool,
       },
       /// TypeScript 中带类型实参的表达式 `expression<type_arguments>`（TypeScript main
-      /// `tsc/internal/parser/parser.go` `parseExpressionWithTypeArguments`）。目前只作 class 的
-      /// `super_class`。
+      /// `tsc/internal/parser/parser.go` `parseExpressionWithTypeArguments`）：class 的 `super_class`、
+      /// 实例化表达式 `f<T>`（`parseMemberExpressionRest`），以及带类型实参的调用、`new` 与带标签模板
+      /// 的被调用者或标签（`f<T>(x)` 的 `callee` 是 `f<T>`）。Span 到类型实参的 `>` 为止。
       ExpressionWithTypeArguments = 127 {
         expression: NodeId,
         type_arguments: NodeRange,
