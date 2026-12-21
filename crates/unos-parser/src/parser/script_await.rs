@@ -14,12 +14,16 @@
 //!   parser.go 的 `reparseTopLevelAwait` 在 await 上下文中重新解析含作名称的 `await` 的顶层语句。
 //!
 //! 顶层由 `ast.IsInTopLevelContext` 判定：`getThisContainer` 是源文件。枚举成员置
-//! [`Context::FUNCTION`] 位，按非顶层处理（见 `Parser::enum_declaration`）。tsc 也把命名空间的体
-//! 看作非顶层，但体沿用外层的 await 上下文：文件是模块时重新解析后接受，不是模块时报 TS1308、
-//! TS1103、TS2852。`Context` 分不出命名空间的体，后一种情况报顶层的诊断，同样拒绝。
+//! [`Context::FUNCTION`] 位，按非顶层处理（见 `Parser::enum_declaration`）。命名空间与模块声明的
+//! 体也不是顶层，但其中可以有 `return` 之外的语句，置 [`Context::NAMESPACE`] 位：体中的这三种写法
+//! 报 TS1308、TS1103、TS2852，与文件是否为模块无关。只有一种例外：文件是模块而这条顶层语句含作名称的
+//! `await` 时，tsc 在 await 上下文中重新解析整条语句，体中的写法随之合法，与顶层的一样报尚未支持。
+//! 这些诊断也在文件结束时报告，见 [`Parser::check_script_top_level_await`]。
 
 use super::identifier::is_name_token;
-use super::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
+use super::{
+  Context, Failed, ParseError, ParseErrorKind, Parser, SourceType, TokenKind, UnsupportedSyntax,
+};
 use crate::ast::{Ast, NodeData, NodeId};
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
@@ -43,21 +47,28 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// TypeScript `[~Await]` 中按 tsc 解析的 `await`，当前 token 是 `await`：函数（含普通箭头函数与
-  /// 方法）中报 `in_function`；函数之外记下 `at_top_level`，由 [`Self::check_script_top_level_await`]
-  /// 在文件结束时判定，只保留最早的一处。class 的 static 块在 `[+Await]` 中，不会到这里。
+  /// 方法）中报 `in_function`；命名空间的体中记下 `in_function`，顶层记下 `at_top_level`，都由
+  /// [`Self::check_script_top_level_await`] 在文件结束时判定，各保留最早的一处。class 的 static 块在
+  /// `[+Await]` 中，不会到这里。
   #[cold]
   pub(super) fn script_await(
     &mut self,
     in_function: ParseErrorKind,
     at_top_level: ParseErrorKind,
   ) -> Result<(), Failed> {
-    if self.state.context.contains(Context::FUNCTION) {
+    let context = self.state.context;
+    if context.contains(Context::FUNCTION) {
       return Err(self.error(in_function));
     }
-    if self.state.top_level_await.is_none() {
-      self.state.top_level_await = Some(ParseError {
+    let (slot, kind) = if context.contains(Context::NAMESPACE) {
+      (&mut self.state.namespace_await, in_function)
+    } else {
+      (&mut self.state.top_level_await, at_top_level)
+    };
+    if slot.is_none() {
+      *slot = Some(ParseError {
         offset: self.state.current_token.span.start,
-        kind: at_top_level,
+        kind,
       });
     }
     Ok(())
@@ -78,49 +89,70 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }))
   }
 
-  /// 记录一处作名称（IdentifierName 除外）的 `await`。只记 TypeScript `[~Await]` 中函数之外的：
-  /// 文件是模块时，tsc 在 await 上下文中重新解析它所在的顶层语句，结果可能不同。
+  /// 记录一处作名称（IdentifierName 除外）的 `await`。`await_name_offset` 只记 TypeScript
+  /// `[~Await]` 中函数之外的：文件是模块时，tsc 在 await 上下文中重新解析它所在的顶层语句，结果可能
+  /// 不同。[`crate::SourceType::Module`] 的顶层在 `[+Await]` 中，只有命名空间的体会记下；接口成员
+  /// 之类也不在 `[Await]` 中，重新解析后结果不变，不记。命名空间中的另见
+  /// `Parser::module_declaration`。
   #[inline]
   pub(super) fn record_await_name(&mut self, offset: u32) {
-    if self.is_ts()
-      && !self
-        .state
+    let is_ts = self.is_ts();
+    let script = self.options.source_type == SourceType::Script;
+    let state = &mut self.state;
+    state.namespace_await_name = state.namespace_await_name.min(offset);
+    if is_ts
+      && !state
         .context
         .contains(Context::AWAIT.with(Context::FUNCTION))
+      && (script || state.context.contains(Context::NAMESPACE))
     {
-      self.state.await_name_offset = self.state.await_name_offset.min(offset);
+      state.await_name_offset = state.await_name_offset.min(offset);
     }
   }
 
-  /// 文件结束时判定 TypeScript Script 顶层的 `await`。`top` 是顶层语句在 `scratch.list` 中的起点。
+  /// 文件结束时判定 TypeScript 函数之外的 `await`。`top` 是顶层语句在 `scratch.list` 中的起点。
   ///
   /// - 文件不是模块：顶层的 AwaitExpression、`for await` 与 `await using` 报
   ///   [`ParseErrorKind::AwaitExpressionAtScriptTopLevel`]（TS1375）、
   ///   [`ParseErrorKind::ForAwaitAtScriptTopLevel`]（TS1431）、
-  ///   [`ParseErrorKind::AwaitUsingAtScriptTopLevel`]（TS2853），取最早的一处，与 tsc 首个诊断一致；
-  ///   作名称的 `await` 合法。
-  /// - 文件是模块：这三种写法接受。作名称的 `await` 所在的语句 tsc 会在 await 上下文中重新解析
-  ///   （`await (x)` 成为 AwaitExpression，`var await` 成为错误），一遍解析做不到，报
-  ///   [`UnsupportedSyntax::TopLevelAwaitReparse`]；调用方可以改用 [`crate::SourceType::Module`]。
+  ///   [`ParseErrorKind::AwaitUsingAtScriptTopLevel`]（TS2853），命名空间体中的报
+  ///   [`ParseErrorKind::AwaitExpressionOutsideAsyncFunction`]（TS1308）、
+  ///   [`ParseErrorKind::ForAwaitOutsideAsyncFunction`]（TS1103）、
+  ///   [`ParseErrorKind::AwaitUsingOutsideAsyncFunction`]（TS2852），两者合起来取最早的一处，与 tsc
+  ///   首个诊断一致；作名称的 `await` 合法。
+  /// - 文件是模块：顶层的三种写法接受。作名称的 `await` 所在的语句 tsc 会在 await 上下文中重新解析
+  ///   （`await (x)` 成为 AwaitExpression，`var await` 成为错误，命名空间体中的三种写法也随之合法），
+  ///   一遍解析做不到，报 [`UnsupportedSyntax::TopLevelAwaitReparse`]；否则命名空间体中的照常报错。
   ///
-  /// 模块的判定见 [`top_level_module_indicator`]。`moduleDetection: force` 与 `.mts` 之类由调用方
-  /// 给出 [`crate::SourceType::Module`]，那时顶层在 `[+Await]` 中，不会到这里。只在出现过上述写法时运行。
+  /// 模块的判定见 [`top_level_module_indicator`]，[`crate::SourceType::Module`]（`.mts`、
+  /// `moduleDetection: force`）总是模块：那时顶层在 `[+Await]` 中，只有命名空间的体会到这里。只在出现过
+  /// 上述写法时运行。
   #[cold]
   #[inline(never)]
   pub(super) fn check_script_top_level_await(&self, top: usize) -> Result<(), Failed> {
-    if !top_level_module_indicator(&self.ast, &self.scratch.list[top..]) {
-      return match self.state.top_level_await {
+    let state = &self.state;
+    let module = self.options.source_type == SourceType::Module
+      || top_level_module_indicator(&self.ast, &self.scratch.list[top..]);
+    if !module {
+      let earliest = match (state.top_level_await, state.namespace_await) {
+        (Some(a), Some(b)) => Some(if a.offset <= b.offset { a } else { b }),
+        (a, b) => a.or(b),
+      };
+      return match earliest {
         Some(error) => Err(self.fail(error)),
         None => Ok(()),
       };
     }
-    if self.state.await_name_offset != u32::MAX {
+    if state.await_name_offset != u32::MAX {
       return Err(self.fail(ParseError {
-        offset: self.state.await_name_offset,
+        offset: state.await_name_offset,
         kind: ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelAwaitReparse),
       }));
     }
-    Ok(())
+    match state.namespace_await {
+      Some(error) => Err(self.fail(error)),
+      None => Ok(()),
+    }
   }
 }
 

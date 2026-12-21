@@ -528,6 +528,163 @@ fn typescript_await_in_detected_modules() {
   );
 }
 
+/// 命名空间与模块声明的体不是顶层：TypeScript main（`fa381208a351c8293d38ea796aed80374e92b87a`）
+/// `tsc/internal/ast/utilities.go` 的 `GetThisContainer` 停在 ModuleDeclaration，`IsInTopLevelContext`
+/// 为假；体也不在 await 上下文中（parser.go 只给 `reparseTopLevelAwait` 重新解析的顶层语句置
+/// `NodeFlagsAwaitContext`，`.mts` 与 `moduleDetection: force` 的文件也是）。所以
+/// `checkGrammarAwaitOrAwaitUsing` 报 TS1308、`checkGrammarForInOrForOfStatement` 报 TS1103，与文件
+/// 是否为模块无关。体中的 `return` 仍是错误（TS1108）。
+#[test]
+fn typescript_await_in_namespace_bodies() {
+  let ts = Language::TypeScript;
+  for (source, kind) in [
+    (
+      "namespace N { await x; }",
+      ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    ),
+    (
+      "namespace N { for await (x of xs) ; }",
+      ParseErrorKind::ForAwaitOutsideAsyncFunction,
+    ),
+    (
+      "module M { if (a) { f(await 1); } }",
+      ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    ),
+    (
+      "namespace A.B { export const y = await x; }",
+      ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    ),
+    (
+      "namespace A { namespace B { await x; } }",
+      ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    ),
+    (
+      "namespace A { export namespace B { for await (const x of xs) ; } }",
+      ParseErrorKind::ForAwaitOutsideAsyncFunction,
+    ),
+    // 类的计算属性名在外层的上下文中（`GetThisContainer` 越过 ComputedPropertyName 与类）。
+    (
+      "namespace N { class C { [await x]() {} } }",
+      ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    ),
+    (
+      "namespace N { (a = await x) => a; }",
+      ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    ),
+  ] {
+    for options in [script(ts), module(ts)] {
+      assert_rejects(source, "await", kind, options);
+    }
+    for detected in [format!("export {{}}; {source}"), format!("export {source}")] {
+      assert_rejects(&detected, "await", kind, script(ts));
+    }
+  }
+  // 文件不是模块时与顶层的 TS1375 一起比较，报最早的一处；是模块时顶层的接受。
+  assert_rejects(
+    "await y; namespace N { await x; }",
+    "await y",
+    ParseErrorKind::AwaitExpressionAtScriptTopLevel,
+    script(ts),
+  );
+  assert_rejects(
+    "namespace N { await x; } await y;",
+    "await x",
+    ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    script(ts),
+  );
+  assert_rejects(
+    "await y; namespace N { await x; } export {};",
+    "await x",
+    ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    script(ts),
+  );
+  // 后一条命名空间语句中的也报告。
+  assert_rejects(
+    "namespace A {} namespace B { await x; }",
+    "await",
+    ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    module(ts),
+  );
+  for options in [script(ts), module(ts)] {
+    assert_rejects(
+      "namespace N { return; }",
+      "return",
+      ParseErrorKind::ReturnOutsideFunction,
+      options,
+    );
+  }
+  // async 函数、async 箭头与 class 的 static 块有自己的 await 上下文。
+  for source in [
+    "namespace N { async function f() { await x; for await (y of ys) ; } }",
+    "namespace N { export const f = async () => await x; }",
+    "namespace N { class C { async m() { await x; } } }",
+    "namespace N { await; f(await); }",
+  ] {
+    assert_accepts(source, script(ts));
+  }
+  for source in [
+    "namespace N { async function f() { await x; for await (y of ys) ; } }",
+    "namespace N { export const f = async () => await x; }",
+    "await x; namespace N { async function f() { await y; } } export {};",
+  ] {
+    assert_accepts(source, script(ts));
+    assert_accepts(source, module(ts));
+  }
+}
+
+/// 文件是模块而命名空间声明这条顶层语句中有作名称的 `await` 时，tsc 在 await 上下文中重新解析整条
+/// 语句（parser.go `parseToplevelStatement` 的 `statementHasAwaitIdentifier` 与 `reparseTopLevelAwait`），
+/// 体中的 `await x` 随之合法、`var await` 随之成为错误；名称在函数或类型中也算。一遍解析做不到，报
+/// 尚未支持，位置是最早的名称。文件不是模块时不重新解析，照常报错或接受。
+#[test]
+fn typescript_await_names_in_namespace_bodies() {
+  let ts = Language::TypeScript;
+  let reparse = ParseErrorKind::Unsupported(crate::UnsupportedSyntax::TopLevelAwaitReparse);
+  for (source, needle) in [
+    (
+      "namespace N { await x; function f() { await(1); } }",
+      "await(",
+    ),
+    ("namespace N { let y: await; await x; }", "await;"),
+    ("namespace N { var await; }", "await"),
+    ("namespace A { namespace B { f(await); } }", "await"),
+  ] {
+    assert_rejects(source, needle, reparse, module(ts));
+    assert_rejects(
+      &format!("{source} export {{}};"),
+      needle,
+      reparse,
+      script(ts),
+    );
+  }
+  assert_rejects(
+    "namespace N { await x; function f() { await(1); } }",
+    "await x",
+    ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    script(ts),
+  );
+  for source in [
+    "namespace N { var await; }",
+    "namespace N { function f() { var await; } }",
+  ] {
+    assert_accepts(source, script(ts));
+  }
+  // 别的顶层语句中的名称不影响：那条语句重新解析，命名空间这条不会。
+  assert_rejects(
+    "function f() { await(1); } namespace N { await x; }",
+    "await x",
+    ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    module(ts),
+  );
+  // 属性名不是名称（`parseIdentifierName` 不置 `statementHasAwaitIdentifier`）。
+  assert_rejects(
+    "namespace N { a.await; ({ await: 1 }); await x; }",
+    "await x",
+    ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+    module(ts),
+  );
+}
+
 /// 后面不是同一行的标识符、关键字或字面量时，TypeScript `[~Await]` 中的 `await` 仍是标识符
 /// （`isAwaitExpression`），不是模块的文件照常接受。
 #[test]
