@@ -283,6 +283,99 @@ fn type_alias_names_are_types() {
 }
 
 #[test]
+fn interfaces_in_statement_lists() {
+  // parser.go parseStatement: `interface` followed by an identifier on the same line starts a
+  // declaration (isStartOfDeclaration → parseDeclaration) in every statement list, like a type
+  // alias. Neither the binder nor grammarchecks.go reports its position; TypeScript main
+  // `fa381208`: tsc/testdata/tests/cases/conformance/types/localTypes/localTypes1.ts (function
+  // bodies) and tsc/testdata/tests/cases/compiler/divergentAccessors1.ts (blocks) have no
+  // `.errors.txt` baseline.
+  for (source, expected) in [
+    (
+      "function f() { interface I {} }",
+      "(function interface I {})",
+    ),
+    (
+      "{ interface I { a: string } }",
+      "(block interface I { a: string })",
+    ),
+    (
+      "switch (a) { case 1: interface I {} default: interface J {} }",
+      "(switch (case interface I {}) (case interface J {}))",
+    ),
+    (
+      "function f() { { interface I<T> extends A<T> { a?: T } } }",
+      "(function (block interface I<T> extends A<T> { a?: T }))",
+    ),
+    (
+      "const f = () => { interface I {} };",
+      "const f = () => { interface I {} };",
+    ),
+    (
+      "class C { static { interface I {} } m() { interface J { x: I } } }",
+      "class C { static { interface I {} } m() { interface J { x: I } } }",
+    ),
+    (
+      "namespace N { function f() { interface I {} } }",
+      "(namespace N { (function interface I {}) })",
+    ),
+    // Interfaces merge, and their names are types, so a value with the same name is no conflict.
+    (
+      "function f() { interface I {} interface I { b: 1 } let I = 1; }",
+      "(function interface I {} interface I { b: 1 } let I = 1;)",
+    ),
+  ] {
+    assert_ts(source, expected);
+    assert_js_rejects(source);
+  }
+}
+
+#[test]
+fn interface_names_in_statement_lists() {
+  // binder.go checkContextualIdentifier (TS1212): `yield` in a generator and `await` in an async
+  // function are reserved, as for interfaces at the top level.
+  use ParseErrorKind::ReservedWordAsIdentifier;
+  assert_ts_error(
+    "function* g() { interface yield {} }",
+    "yield",
+    ReservedWordAsIdentifier,
+  );
+  assert_ts_error(
+    "async function f() { interface await {} }",
+    "await {",
+    ReservedWordAsIdentifier,
+  );
+  // Without a name on the same line, `interface` is an identifier expression (TS1212).
+  assert_ts_error(
+    "function f() {\ninterface\nI {} }",
+    "interface",
+    ReservedWordAsIdentifier,
+  );
+}
+
+#[test]
+fn interfaces_in_blocks_are_block_scoped() {
+  let source = "function f() { { interface I {} interface I {} } interface J {} }";
+  let arena = Bump::new();
+  let tree = syntax::parse(source, &arena, options(Language::TypeScript)).unwrap();
+  let model = semantic::analyze(&tree, AnalyzeOptions { check: true }).unwrap();
+  let scopes: Vec<(ScopeKind, NameSpace)> = model
+    .names()
+    .iter()
+    .filter(|n| n.is_declaration && n.space == NameSpace::Type)
+    .map(|n| (model.scopes()[n.scope.index()].kind, n.space))
+    .collect();
+  assert_eq!(
+    scopes,
+    [
+      (ScopeKind::Block, NameSpace::Type),
+      (ScopeKind::Block, NameSpace::Type),
+      (ScopeKind::FunctionBody, NameSpace::Type),
+    ]
+  );
+}
+
+#[test]
 fn enums() {
   // parser.go parseEnumDeclaration and parseEnumMember: a comma-separated list with an optional
   // trailing comma; names come from parsePropertyName.
