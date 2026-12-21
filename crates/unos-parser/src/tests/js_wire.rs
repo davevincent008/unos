@@ -824,6 +824,7 @@ fn javascript_reads_every_wire_tag() {
     "abstract class Full<T> extends Decorated<T> implements Shape { constructor(@d private readonly a) {}\n",
     "  static [k: string]: A; protected abstract m?(): B; declare x; }\n",
     "var asserted = shape as const satisfies Shape;\n",
+    "var cast = <Shape>shape;\n",
   );
   // `with` is a syntax error in strict code, so it lives in a separate sloppy JavaScript Script,
   // together with function expressions and arrow functions (both bodies and both flag values),
@@ -1752,6 +1753,13 @@ fn javascript_reads_every_wire_tag() {
       "            Identifier(\"const\")\n",
       "        TypeReference\n",
       "          Identifier(\"Shape\")\n",
+      "  VariableDeclaration(var, false)\n",
+      "    VariableDeclarator\n",
+      "      Identifier(\"cast\")\n",
+      "      TypeAssertion\n",
+      "        TypeReference\n",
+      "          Identifier(\"Shape\")\n",
+      "        Identifier(\"shape\")\n",
     )
   );
 }

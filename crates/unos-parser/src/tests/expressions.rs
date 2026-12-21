@@ -87,6 +87,12 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
       shape(ast, expression),
       super::types::describe(ast, ty)
     ),
+    // `(cast (ref T) a)`：尖括号类型断言 `<T>a`。
+    NodeData::TypeAssertion { ty, expression } => format!(
+      "(cast {} {})",
+      super::types::describe(ast, ty),
+      shape(ast, expression)
+    ),
     // `(<> f (ref T) (ref U))`：带类型实参的表达式，类型按 `types::describe` 书写。
     NodeData::ExpressionWithTypeArguments {
       expression,

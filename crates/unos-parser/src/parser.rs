@@ -561,6 +561,9 @@ struct Scratch {
   /// 已知在表达式中试探类型实参必然失败的 `<` 位置，升序。不随试探回溯截断：它记录的是源码
   /// 位置上的事实。
   failed_type_arguments: Vec<u32>,
+  /// 泛型箭头函数试探失败的 `<`（或 `async`）位置，升序，见 [`Parser::generic_arrow`]。不随试探
+  /// 回溯截断。
+  failed_generic_arrows: Vec<u32>,
   /// 正则 pattern 校验的分组、字符类栈与名称表，见 [`regexp`]。
   regexp: regexp::RegExpScratch,
 }

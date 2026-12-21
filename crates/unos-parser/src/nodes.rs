@@ -825,6 +825,12 @@ macro_rules! for_each_node {
         expression: NodeId,
         ty: NodeId,
       },
+      /// TypeScript 的尖括号类型断言 `<ty>expression`（同上 `parseTypeAssertion`）。操作数是一元
+      /// 表达式（`parseSimpleUnaryExpression`），整体与一元运算同级，不能作 `**` 的左操作数（TS17007）。
+      TypeAssertion = 131 {
+        ty: NodeId,
+        expression: NodeId,
+      },
     }
   };
 }

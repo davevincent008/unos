@@ -24,8 +24,6 @@ pub enum UnsupportedSyntax {
 
   /// 尚未实现的运算符。
   Operator(TokenKind),
-  /// 以该 token 开头的表达式，例如 `this`、`new`、对象字面量、正则字面量、模块顶层的 `await`。
-  ExpressionStart(TokenKind),
   /// 箭头函数，包括 async 箭头函数。
   ArrowFunction,
 
@@ -223,9 +221,6 @@ impl fmt::Display for UnsupportedSyntax {
         "'await' as a top-level name in a file detected as a module is not supported yet; parse it as a module",
       ),
       Self::Operator(operator) => write!(f, "operator {operator} is not supported yet"),
-      Self::ExpressionStart(found) => {
-        write!(f, "expressions starting with {found} are not supported yet")
-      }
       Self::ArrowFunction => f.write_str("arrow functions are not supported yet"),
       Self::TypeAnnotation => f.write_str("type annotations are not supported yet"),
       Self::Type => f.write_str("import attributes of a module declaration are not supported yet"),

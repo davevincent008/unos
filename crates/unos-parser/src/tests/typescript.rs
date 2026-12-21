@@ -438,8 +438,7 @@ fn pending_typescript_forms() {
   // Valid TypeScript that this parser does not yet support. These are active
   // regressions for current diagnostics, not conformance passes; promote each
   // case to a positive test when its syntax lands.
-  use TokenKind::Less;
-  use UnsupportedSyntax::{ExpressionStart, InterfaceHeritage, Statement, TopLevelStatement};
+  use UnsupportedSyntax::{InterfaceHeritage, Statement, TopLevelStatement};
   for (source, offset, syntax) in [
     // Interfaces inside function bodies and blocks.
     ("function f() { interface I {} }", 15, Statement),
@@ -447,11 +446,6 @@ fn pending_typescript_forms() {
     // parser.go (parseExpressionWithTypeArguments): heritage elements other than entity names
     // depend on the checker (TS2499).
     ("interface I extends f() {}", 21, InterfaceHeritage),
-    // parser.go (parseSimpleUnaryExpression, isParenthesizedArrowFunctionExpressionWorker):
-    // angle-bracket assertions and generic arrow functions.
-    ("var a = <T>b;", 8, ExpressionStart(Less)),
-    ("var a = <T>(b) => b;", 8, ExpressionStart(Less)),
-    ("++<T>a;", 2, ExpressionStart(Less)),
     // ES2026 §15.9 CoverCallExpressionAndAsyncArrowHead parses `async (…)` as a call first;
     // parser.go (isParenthesizedArrowFunctionExpression) also accepts TypeScript modifiers there.
     (

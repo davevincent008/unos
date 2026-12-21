@@ -58,6 +58,13 @@ pub fn build_workloads() -> Vec<Workload> {
     "for (i = 0; i < n; i++) u = v < w > x, y = (z < a, b > c);\n",
   )
   .repeat(10_000);
+  // TypeScript 表达式开头的 `<`：尖括号类型断言与泛型箭头函数。`<T>(a)` 先试探泛型箭头，`)` 之后
+  // 不是 `=>` 时回退为断言。
+  let angle_brackets = concat!(
+    "a = <T>b, c = <U[]>d.e, f = <T>(g) + 1, h = <V>-i;\n",
+    "j = <T>(k: T): T => k, l = async <T, U>(m, n?: U) => m, o = <const T extends P>(q) => q;\n",
+  )
+  .repeat(10_000);
   let lexical =
     "function f(a) { let b = a, c; { const d = b; var e = d; } const g = e; }\n".repeat(10_000);
   // 类型注解的各个位置：变量、函数与方法的参数和返回类型、类字段、catch 参数与箭头函数。最后一行
@@ -533,6 +540,11 @@ pub fn build_workloads() -> Vec<Workload> {
     Workload {
       name: "type-arguments-ts",
       source: type_arguments,
+      options: typescript,
+    },
+    Workload {
+      name: "angle-brackets-ts",
+      source: angle_brackets,
       options: typescript,
     },
     Workload {

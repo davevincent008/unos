@@ -707,11 +707,12 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           continue;
         }
         // 括号、非空断言与类型断言中的名称仍是外层的赋值目标：`(x) = 1`、`x! = 1`、
-        // `(x as T) = 1`；类型不含值引用。
+        // `(x as T) = 1`、`(<T>x) = 1`；类型不含值引用。
         ParenthesizedExpression { expression }
         | NonNullExpression { expression }
         | AsExpression { expression, .. }
-        | SatisfiesExpression { expression, .. } => {
+        | SatisfiesExpression { expression, .. }
+        | TypeAssertion { expression, .. } => {
           id = expression;
           continue;
         }

@@ -359,7 +359,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if operator == BinaryOp::Exponentiate
         && matches!(
           self.ast.data(left),
-          NodeData::UnaryExpression { .. } | NodeData::AwaitExpression { .. }
+          NodeData::UnaryExpression { .. }
+            | NodeData::AwaitExpression { .. }
+            | NodeData::TypeAssertion { .. }
         )
       {
         return Err(self.error(ParseErrorKind::UnaryBeforeExponentiation));
@@ -433,7 +435,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         let last_bp = binary_left_binding_power(operator);
         next_bp > last_bp || (next == BinaryOp::Exponentiate && next_bp == last_bp)
       }
-      NodeData::UnaryExpression { .. } | NodeData::AwaitExpression { .. }
+      NodeData::UnaryExpression { .. }
+      | NodeData::AwaitExpression { .. }
+      | NodeData::TypeAssertion { .. }
         if next == BinaryOp::Exponentiate =>
       {
         return Err(self.error(ParseErrorKind::UnaryBeforeExponentiation));
@@ -675,6 +679,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Await if self.state.context.contains(Context::AWAIT) => self.await_expression(),
       TokenKind::Await => self.await_outside_await_context(),
       TokenKind::PrivateName => self.private_name_in(min_bp),
+      TokenKind::Less if self.is_ts() => self.angle_type_assertion(),
       _ => {
         let argument = self.left_hand_side()?;
         self.postfix_update(argument)
@@ -731,6 +736,20 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.validate_delete_operand(argument)?;
     }
     Ok(self.finish(start, NodeData::UnaryExpression { operator, argument }))
+  }
+
+  /// TypeScript 的尖括号类型断言 `< Type > UnaryExpression`（parser.go `parseSimpleUnaryExpression`、
+  /// `parseTypeAssertion`），与一元运算同级。泛型箭头函数 `<T>(x) => x` 已由赋值层的
+  /// [`Self::cover_operand`] 试探；`++<T>x`、`new <T>x` 中的 `<` 不经过这里，是语法错误（tsc 的
+  /// `parsePrimaryExpression` 不接受 `<`）。JavaScript 中 `<` 不能开始表达式；JSX 还没有语言选项。
+  #[inline(never)]
+  fn angle_type_assertion(&mut self) -> Result<NodeId, Failed> {
+    let start = self.state.current_token.span.start;
+    self.advance()?;
+    let ty = self.ts_type()?;
+    self.expect(TokenKind::Greater)?;
+    let expression = self.expression_bp(PREFIX_BINDING_POWER, ExpressionFlags::NONE)?;
+    Ok(self.finish(start, NodeData::TypeAssertion { ty, expression }))
   }
 
   /// `await UnaryExpression`（ES2026 §15.8 AwaitExpression，§13.5 UnaryExpression 的一种），
@@ -995,6 +1014,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         | NodeData::AwaitExpression { .. }
         | NodeData::AsExpression { .. }
         | NodeData::SatisfiesExpression { .. }
+        | NodeData::TypeAssertion { .. }
     ) {
       return Err(invalid());
     }
@@ -1733,12 +1753,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Super => self.super_expression(),
       // `import(…)` 与 `import.meta`。必须位于名称分支之前，否则未转义的关键字会被当成保留字名称。
       TokenKind::Import => self.import_expression(false),
-      // TypeScript 的尖括号类型断言 `<T>x` 和泛型箭头函数 `<T>(x) => x`（parser.go 的
-      // `parseSimpleUnaryExpression`、`isParenthesizedArrowFunctionExpressionWorker`）。JavaScript
-      // 中 `<` 不能开始表达式；JSX 还没有语言选项。
-      TokenKind::Less if self.is_ts() => {
-        Err(self.unsupported(UnsupportedSyntax::ExpressionStart(TokenKind::Less)))
-      }
       // 这个分支必须位于 True、`False`、`Null` 字面量分支之后，否则普通字面量会被送进名称校验
       kind if is_name_token(kind) => self.identifier(NameRole::Reference),
       _ => self.primary_rest(),
