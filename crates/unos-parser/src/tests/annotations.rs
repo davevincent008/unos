@@ -762,7 +762,7 @@ fn nested_return_type_speculation_is_bounded() {
     "a ? (b): T => c ? (d): U[] => e : f : g;",
     "a ? (b): T => { return c ? (d): U | V => e : f; } : g;",
     // 函数体含尚未支持的语法
-    "a ? (b): T[] => b as T : c;",
+    "a ? (b): T[] => <T>b : c;",
   ] {
     let error = shape_of(source, Language::TypeScript).unwrap_err();
     assert!(!error.kind.is_syntax_error(), "{source:?}: {error}");

@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/davevincent008/unos/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/davevincent008/unos/actions/workflows/ci.yml)
 
-用 Rust 实现面向 JavaScript 与 TypeScript 的高性能词法分析器、语法解析器项目。长期目标是实现完整 JavaScript 与 TypeScript parser，包括 JSX/TSX 和 TypeScript 声明文件，性能对标 [Yuku](https://yuku.fyi/parser/ast/)。JavaScript 模式已覆盖 ES2026 的全部词法、语法与早期错误（含 Annex B），在固定的 Test262 提交上通过全部适用用例；TypeScript 目前只支持下述少量专有语法（如顶层接口、对象类型、非空断言 `a!`），其余 TypeScript 语法、JSX/TSX 和声明文件尚未实现。性能对比以两边共同支持的语法子集为准。
+用 Rust 实现面向 JavaScript 与 TypeScript 的高性能词法分析器、语法解析器项目。长期目标是实现完整 JavaScript 与 TypeScript parser，包括 JSX/TSX 和 TypeScript 声明文件，性能对标 [Yuku](https://yuku.fyi/parser/ast/)。JavaScript 模式已覆盖 ES2026 的全部词法、语法与早期错误（含 Annex B），在固定的 Test262 提交上通过全部适用用例；TypeScript 目前只支持下述少量专有语法（如顶层接口、对象类型、非空断言 `a!`、`as`/`satisfies` 断言），其余 TypeScript 语法、JSX/TSX 和声明文件尚未实现。性能对比以两边共同支持的语法子集为准。
 
 ## Workspace 和解析库
 
@@ -132,6 +132,8 @@ TypeScript 模式下，操作数之后的 `<`、`<<` 可能开始类型实参，
 不带括号的一元表达式不能作 `**` 的左操作数：`-2 ** 2`、`!a ** b` 被拒绝，`(-2) ** 2`、`-(2 ** 2)` 和 `2 ** -2` 被接受。
 
 严格的 JavaScript 代码中，`delete x` 报告 `DeleteOfIdentifier`，带括号的标识符如 `delete ((x))` 同样报告（ES2026 §13.5.1.1）。TypeScript 模式按 binder 的 `checkStrictModeDeleteExpression`，拒绝 `delete x`、接受 `delete (x)`。`delete 1` 等非引用操作数在两种模式下都接受。TypeScript 模式下，成员访问或调用之后同一行的 `!` 是非空断言（`NonNullExpression`，parser.go 的 `parseMemberExpressionRest`）：`a!.b`、`f()!`、`new a!()`，也可以出现在可选链中，链在其后继续（`a?.b!.c`）。它可以作赋值、更新、for-in/of 与解构的目标，由 checker 校验。JavaScript 中它是语法错误。
+
+TypeScript 模式下，与操作数同一行的 `as`、`satisfies` 生成 `AsExpression`、`SatisfiesExpression`（parser.go 的 `parseBinaryExpressionRest`），包括 `as const`，其中的 `const` 是 `TypeReference`。它们与关系运算符同级：`a + b as T` 断言整个和，`a == b as T` 断言 `b`。与 tsc 一致（microsoft/TypeScript#63527），断言之后的运算符若比本层最后一个二元运算符结合更紧，运算链就此结束：`a + b as T * c` 是语法错误，`a as T * c` 是 `(a as T) * c`；`!a as T ** b` 报告 `UnaryBeforeExponentiation`。断言不是 LeftHandSideExpression，`a as T = b` 报告 `InvalidAssignmentTarget`；加括号的断言可以作赋值、更新、解构与 for-in/of 的目标，由 checker 校验。JavaScript 中它们是语法错误。尖括号断言 `<T>x` 尚未支持。
 
 `++` 和 `--` 都生成 `UpdateExpression`，可以作为 `**` 的左操作数，例如 `--a ** 2` 和 `a++ ** 2`。后置更新运算符须与操作数在同一行，注释里的换行也算。前置更新运算符可以与操作数分行。在当前 JavaScript 子集里，操作数须为标识符或成员表达式，可以带括号。`f()++` 这样的调用只在非严格的 Script 代码中按 ES2026 §8.6.4 的 web-compat 规则接受，严格代码拒绝。TypeScript 模式接受 `++1`、`1--` 这样的语法形式，TS2357 等操作数诊断由类型检查器负责。按 binder 的严格模式语法规则，TypeScript 模式拒绝直接以 `eval` 或 `arguments` 为操作数的更新表达式。
 
@@ -313,6 +315,8 @@ extras_count 个 u32 子节点 ID
 | 126 | `TypePredicate` | `[name_id, type_id, asserts]`；`x is T`、`asserts x`、`asserts x is T`；`name_id` 是 `Identifier` 或 `ThisType`；`asserts x` 的 `type_id` 为 `0xFFFFFFFF` |
 | 127 | `ExpressionWithTypeArguments` | `[expression_id, type_arguments_start, type_arguments_count]`；TypeScript 中 class 的 `extends` 之后的 `B<T>` |
 | 128 | `ModifiedParameter` | `[decorators_id, parameter_id, modifiers]`；TypeScript 的参数属性或带装饰器的参数，包住原来的参数节点；没有装饰器时 `decorators_id` 为 `0xFFFFFFFF`；`modifiers` 使用 `MethodDefinition` 与 `PropertyDefinition` 的位（可访问性、`readonly`、`override`） |
+| 129 | `AsExpression` | `[expression_id, type_id]`；TypeScript 的 `expression as T`，包括 `as const`，其中的 `const` 是 `TypeReference` |
+| 130 | `SatisfiesExpression` | `[expression_id, type_id]`；TypeScript 的 `expression satisfies T` |
 
 tag 编号和 payload 布局以 `crates/unos-parser/src/nodes.rs` 中的节点清单为唯一来源。测试会核对本表每行开头的 payload 字名与清单生成的一致，以及 `js/read.mjs` 中的布局表和编码表与清单一致；设置 `UNOS_BLESS=1` 运行测试可重新生成读取器的表。JavaScript 读取器按这些表通过 `DataView` 遍历记录，遇到未知节点 tag 或枚举编码会报错。
 

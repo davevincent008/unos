@@ -790,6 +790,12 @@ fn names_record_reads_and_writes() {
     ParseOptions::default(),
     &[Write, ReadWrite, Read, Read],
   );
+  // 类型断言中的名称同样是赋值目标，类型中的同名类型引用不是值引用。
+  check(
+    "(x as x) = 1; (x satisfies T)++; [x as T] = y; x as T;",
+    ParseOptions::default(),
+    &[Write, ReadWrite, Write, Read],
+  );
 }
 
 /// 声明写入的不是自己声明的绑定：块级函数求值时写入 var 绑定（Annex B.3.2，ES2026 §10.2.11、

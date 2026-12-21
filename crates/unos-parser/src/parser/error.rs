@@ -28,8 +28,6 @@ pub enum UnsupportedSyntax {
   ExpressionStart(TokenKind),
   /// 箭头函数，包括 async 箭头函数。
   ArrowFunction,
-  /// TypeScript 的 `as` 或 `satisfies` 表达式。
-  TypeAssertion,
 
   /// TypeScript 的类型注解。
   TypeAnnotation,
@@ -229,7 +227,6 @@ impl fmt::Display for UnsupportedSyntax {
         write!(f, "expressions starting with {found} are not supported yet")
       }
       Self::ArrowFunction => f.write_str("arrow functions are not supported yet"),
-      Self::TypeAssertion => f.write_str("`as` and `satisfies` expressions are not supported yet"),
       Self::TypeAnnotation => f.write_str("type annotations are not supported yet"),
       Self::Type => f.write_str("import attributes of a module declaration are not supported yet"),
       Self::InterfaceHeritage => f.write_str(

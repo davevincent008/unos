@@ -439,9 +439,7 @@ fn pending_typescript_forms() {
   // regressions for current diagnostics, not conformance passes; promote each
   // case to a positive test when its syntax lands.
   use TokenKind::Less;
-  use UnsupportedSyntax::{
-    ExpressionStart, InterfaceHeritage, Statement, TopLevelStatement, TypeAssertion,
-  };
+  use UnsupportedSyntax::{ExpressionStart, InterfaceHeritage, Statement, TopLevelStatement};
   for (source, offset, syntax) in [
     // Interfaces inside function bodies and blocks.
     ("function f() { interface I {} }", 15, Statement),
@@ -454,10 +452,6 @@ fn pending_typescript_forms() {
     ("var a = <T>b;", 8, ExpressionStart(Less)),
     ("var a = <T>(b) => b;", 8, ExpressionStart(Less)),
     ("++<T>a;", 2, ExpressionStart(Less)),
-    // TypeScript main: tsc/internal/parser/parser.go (parseVariableDeclaration, parseTypeAnnotation,
-    // parseParameter, parseFunctionDeclaration, parseAsExpression, parseSatisfiesExpression).
-    ("var a = b as string;", 10, TypeAssertion),
-    ("var a = b satisfies string;", 10, TypeAssertion),
     // ES2026 §15.9 CoverCallExpressionAndAsyncArrowHead parses `async (…)` as a call first;
     // parser.go (isParenthesizedArrowFunctionExpression) also accepts TypeScript modifiers there.
     (
@@ -535,12 +529,6 @@ fn pending_typescript_forms() {
       15,
       UnsupportedSyntax::ArrowFunction,
     ),
-    ("var a = async as string;", 14, TypeAssertion),
-    // parser.go (parseIfStatement, parseWhileStatement, parseDoStatement) parse the condition with
-    // parseExpressionAllowIn, which includes parseAsExpression and parseSatisfiesExpression.
-    ("if (a as boolean) {}", 6, TypeAssertion),
-    ("while (a satisfies T) {}", 9, TypeAssertion),
-    ("do {} while (a as boolean)", 15, TypeAssertion),
   ] {
     assert_pending_ts(source, offset, syntax);
   }

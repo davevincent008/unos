@@ -706,8 +706,12 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           id = binding;
           continue;
         }
-        // 括号与非空断言中的名称仍是外层的赋值目标：`(x) = 1`、`x! = 1`。
-        ParenthesizedExpression { expression } | NonNullExpression { expression } => {
+        // 括号、非空断言与类型断言中的名称仍是外层的赋值目标：`(x) = 1`、`x! = 1`、
+        // `(x as T) = 1`；类型不含值引用。
+        ParenthesizedExpression { expression }
+        | NonNullExpression { expression }
+        | AsExpression { expression, .. }
+        | SatisfiesExpression { expression, .. } => {
           id = expression;
           continue;
         }

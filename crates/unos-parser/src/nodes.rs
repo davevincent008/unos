@@ -812,6 +812,18 @@ macro_rules! for_each_node {
         parameter: NodeId,
         modifiers: ClassElementFlags,
       },
+      /// TypeScript 的类型断言 `expression as ty`，`as const` 中的 `const` 是名为 `const` 的
+      /// TypeReference（TypeScript main `tsc/internal/parser/parser.go` `parseBinaryExpressionRest`、
+      /// `makeAsExpression`）。优先级同关系运算符，`as` 之前不能换行。
+      AsExpression = 129 {
+        expression: NodeId,
+        ty: NodeId,
+      },
+      /// TypeScript 的 `expression satisfies ty`（同上 `makeSatisfiesExpression`），规则同 AsExpression。
+      SatisfiesExpression = 130 {
+        expression: NodeId,
+        ty: NodeId,
+      },
     }
   };
 }

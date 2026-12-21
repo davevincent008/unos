@@ -31,6 +31,8 @@ const ASSIGNMENT_BINDING_POWER: u8 = 2;
 /// 低于赋值层判断（[`Parser::nullish_parent_unchecked`]），所以不能直接用赋值层的下限。
 const SEQUENCE_ITEM_BINDING_POWER: u8 = 1;
 const PREFIX_BINDING_POWER: u8 = 40;
+/// 关系运算符（`<`、`in`、`instanceof` 与 TypeScript 的 `as`、`satisfies`）的左结合力。
+const RELATIONAL_BINDING_POWER: u8 = 15;
 
 /// `kind` 对应的二元运算符与左、右结合力。
 ///
@@ -72,6 +74,28 @@ const fn infix_binding_power(kind: TokenKind) -> Option<(BinaryOp, u8, u8)> {
   })
 }
 
+/// 二元运算符 `operator` 的左结合力，与 [`infix_binding_power`] 一致。
+const fn binary_left_binding_power(operator: BinaryOp) -> u8 {
+  match operator {
+    BinaryOp::LogicalOr | BinaryOp::NullishCoalesce => 3,
+    BinaryOp::LogicalAnd => 5,
+    BinaryOp::BitwiseOr => 7,
+    BinaryOp::BitwiseXor => 9,
+    BinaryOp::BitwiseAnd => 11,
+    BinaryOp::Equal | BinaryOp::NotEqual | BinaryOp::StrictEqual | BinaryOp::StrictNotEqual => 13,
+    BinaryOp::In
+    | BinaryOp::Instanceof
+    | BinaryOp::LessThan
+    | BinaryOp::GreaterThan
+    | BinaryOp::LessThanEqual
+    | BinaryOp::GreaterThanEqual => RELATIONAL_BINDING_POWER,
+    BinaryOp::LeftShift | BinaryOp::SignedRightShift | BinaryOp::UnsignedRightShift => 17,
+    BinaryOp::Add | BinaryOp::Subtract => 19,
+    BinaryOp::Multiply | BinaryOp::Divide | BinaryOp::Remainder => 21,
+    BinaryOp::Exponentiate => 23,
+  }
+}
+
 /// 赋值运算符对应的 [`AssignmentOp`]（ES2026 §13.15 AssignmentOperator 与 `&&=`、`||=`、`??=`）。
 #[inline(always)]
 const fn assignment_operator(kind: TokenKind) -> Option<AssignmentOp> {
@@ -108,8 +132,9 @@ const fn continues_below(kind: TokenKind) -> u8 {
     TokenKind::Question | TokenKind::Arrow => ASSIGNMENT_BINDING_POWER + 1,
     // 可能重新扫描为 `>>`、`>>>`，它们的优先级比 `>` 高；也可能是 `>>=`，交给后面判断。
     TokenKind::Greater => continues_below(TokenKind::GreaterGreater),
-    // TypeScript 的 `as`、`satisfies` 在任何下限都要报尚未支持。
-    TokenKind::Ident => u8::MAX,
+    // TypeScript 的 `as`、`satisfies` 与关系运算符同级。JavaScript 中运算符位置的名称总是错误，
+    // 进入运算链后再报。
+    TokenKind::Ident => RELATIONAL_BINDING_POWER + 1,
     _ => match infix_binding_power(kind) {
       Some((_, left_bp, _)) => left_bp + 1,
       None if assignment_operator(kind).is_some() => ASSIGNMENT_BINDING_POWER + 1,
@@ -304,14 +329,22 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           return self.after_arrow(arrow, min_bp, flags);
         }
         // TypeScript 的 `as`、`satisfies`：parser.go 的 `parseBinaryExpressionRest` 在运算符位置、
-        // 同一行遇到这两个上下文关键字时生成类型断言。`async as => as` 已在赋值层的第一个
-        // 操作数处解析为箭头函数，不会到达这里。
-        if self.is_ts()
-          && kind == TokenKind::Ident
+        // 同一行遇到这两个上下文关键字时生成类型断言，优先级同关系运算符。`async as => as` 已在
+        // 赋值层的第一个操作数处解析为箭头函数，不会到达这里。
+        if kind == TokenKind::Ident
+          && self.is_ts()
           && !self.state.current_token.line_break_before
           && (self.at_contextual(Contextual::As) || self.at_contextual(Contextual::Satisfies))
         {
-          return Err(self.unsupported(UnsupportedSyntax::TypeAssertion));
+          if RELATIONAL_BINDING_POWER < min_bp {
+            break;
+          }
+          let (assertion, stop) = self.type_assertion(left)?;
+          left = assertion;
+          if stop {
+            break;
+          }
+          continue;
         }
         if min_bp > ASSIGNMENT_BINDING_POWER {
           break;
@@ -352,6 +385,62 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
 
     Ok(left)
+  }
+
+  /// TypeScript 的类型断言 `left as T`、`left satisfies T`（TypeScript main
+  /// `tsc/internal/parser/parser.go` `parseBinaryExpressionRest`）。当前 token 是同一行的 `as` 或
+  /// `satisfies`，调用方已按关系运算符的优先级确认可以接上。
+  ///
+  /// 返回断言节点，以及运算链是否就此结束：去掉断言后，下一个运算符若比本层最后一个二元运算符
+  /// 结合得更紧，tsc 不再接着解析（microsoft/TypeScript#63527），`a + b as T * c` 因此在 `*` 处报错，
+  /// `a as T * c` 仍是 `(a as T) * c`。断言链最底层的操作数是一元运算或 `await` 时，其后的 `**`
+  /// 同样是语法错误（`reportInvalidExponentiationLeftOperand`）。
+  #[inline(never)]
+  fn type_assertion(&mut self, left: NodeId) -> Result<(NodeId, bool), Failed> {
+    let satisfies = self.at_contextual(Contextual::Satisfies);
+    self.advance()?;
+    let ty = self.ts_type()?;
+    let start = self.ast.span(left).start;
+    let assertion = self.finish(
+      start,
+      if satisfies {
+        NodeData::SatisfiesExpression {
+          expression: left,
+          ty,
+        }
+      } else {
+        NodeData::AsExpression {
+          expression: left,
+          ty,
+        }
+      },
+    );
+    if self.state.current_token.kind == TokenKind::Greater {
+      self.state.current_token = self.lexer.rescan_greater_than(self.state.current_token);
+    }
+    let Some((next, next_bp, _)) = infix_binding_power(self.state.current_token.kind) else {
+      return Ok((assertion, false));
+    };
+    // 本层最后一个操作数：剥去之前连续的断言。它不是本层的二元运算时，tsc 视为最高优先级。
+    let mut base = left;
+    while let NodeData::AsExpression { expression, .. }
+    | NodeData::SatisfiesExpression { expression, .. } = self.ast.data(base)
+    {
+      base = expression;
+    }
+    let stop = match self.ast.data(base) {
+      NodeData::BinaryExpression { operator, .. } => {
+        let last_bp = binary_left_binding_power(operator);
+        next_bp > last_bp || (next == BinaryOp::Exponentiate && next_bp == last_bp)
+      }
+      NodeData::UnaryExpression { .. } | NodeData::AwaitExpression { .. }
+        if next == BinaryOp::Exponentiate =>
+      {
+        return Err(self.error(ParseErrorKind::UnaryBeforeExponentiation));
+      }
+      _ => false,
+    };
+    Ok((assertion, stop))
   }
 
   /// 二元运算链 `left` 之后的条件、赋值（下限不超过赋值层时）和逗号（下限为 0 时）。
@@ -551,10 +640,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `var x = a && b ?? c` 和 `x = (a && b ?? c)` 报。`??` 的优先级低于其余二元运算符，只能
   /// 在下限不超过赋值层的调用里形成，成为该调用结果的根，或被其后的 `?`、`||`、`??`、`,`
   /// 包住：`?` 使父节点成为条件表达式，必须检查；其余情况由 `binary_parent` 和当前 token 判断。
-  /// 同一行的 `as`、`satisfies` 在右操作数内部就报尚未支持，不会到达这里。
+  ///
+  /// 比 `??` 结合更紧的运算符只在 TypeScript 断言之后的提前结束时出现（见 [`Self::type_assertion`]）：
+  /// `a && b ?? c + d as T * e` 中 `??` 的父节点是 `*`，同样不检查。`[~In]` 中的 `in` 不是运算符。
   fn nullish_parent_unchecked(&self, min_bp: u8, binary_parent: bool) -> bool {
     match self.state.current_token.kind {
       TokenKind::PipePipe | TokenKind::QuestionQuestion => true,
+      TokenKind::In => binary_parent,
+      kind if infix_binding_power(kind).is_some() => true,
       TokenKind::Question => false,
       TokenKind::Comma => binary_parent || min_bp < ASSIGNMENT_BINDING_POWER,
       // `a && b ?? c = d` 的左侧不是 LeftHandSideExpression，随后会报语法错误。
@@ -595,7 +688,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 同样只在 `#x` 之后紧跟 `in` 时接受。
   #[cold]
   fn private_name_in(&mut self, min_bp: u8) -> Result<NodeId, Failed> {
-    const RELATIONAL_BINDING_POWER: u8 = 15;
     if min_bp > RELATIONAL_BINDING_POWER
       || self.state.context.contains(Context::DISALLOW_IN)
       || self.peek_token()?.kind != TokenKind::In
@@ -868,7 +960,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 赋值运算符左侧的检查（ES2026 §13.15.1）。错误位置是左侧的起点。
   ///
-  /// - 两种模式：左侧不是 LeftHandSideExpression 时报 InvalidAssignmentTarget。
+  /// - 两种模式：左侧不是 LeftHandSideExpression 时报 InvalidAssignmentTarget。TypeScript 的
+  ///   `a as T = 1` 同样如此（parser.go `parseAssignmentExpressionOrHigher` 先判断
+  ///   `isLeftHandSideExpression`），加括号的 `(a as T) = 1` 由 checker 校验。
   /// - JavaScript：AssignmentTargetType 须为 simple；`=` 和复合赋值另外接受 web-compat，
   ///   逻辑赋值不接受。Test262 `2e58f87d` 的
   ///   test/annexB/language/expressions/assignmenttargettype/callexpression{,-in-compound-assignment}.js
@@ -899,6 +993,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         | NodeData::ConditionalExpression { .. }
         | NodeData::SequenceExpression { .. }
         | NodeData::AwaitExpression { .. }
+        | NodeData::AsExpression { .. }
+        | NodeData::SatisfiesExpression { .. }
     ) {
       return Err(invalid());
     }
