@@ -226,6 +226,14 @@ pub enum ParseErrorKind {
   /// `export` 修饰以字符串命名的模块或 `global`（tsc grammarchecks.go `checkGrammarModifiers`，
   /// TS2668）。
   ExportOnAmbientModule,
+  /// 命名空间的体中带 `default` 修饰符的声明，例如 `namespace N { export default class C {} }`
+  /// （tsc grammarchecks.go `checkGrammarModifiers`，TS1319）；位置是 `default`。以字符串命名的模块与
+  /// `global` 的体中允许。
+  DefaultExportInNamespace,
+  /// ambient 模块中 `export =` 或 `export default` 的表达式不是标识符或限定名，例如
+  /// `declare module "m" { export default 1; }`（tsc checker.go `checkExportAssignment` 的
+  /// `grammarErrorOnNode`，TS2714）；位置是表达式。
+  AmbientExportExpression,
   /// `import type` 同时有默认导入与具名绑定，例如 `import type a, { b } from "m"`（tsc grammarchecks.go
   /// `checkGrammarImportClause`，TS1363）；位置是 `type`。
   TypeOnlyImportWithDefaultAndNamed,
@@ -831,6 +839,12 @@ impl fmt::Display for ParseErrorKind {
       Self::QuotedModuleName => f.write_str("only ambient modules can use quoted names"),
       Self::ExportOnAmbientModule => f.write_str(
         "'export' modifier cannot be applied to ambient modules and module augmentations",
+      ),
+      Self::DefaultExportInNamespace => {
+        f.write_str("a default export can only be used in an ECMAScript-style module")
+      }
+      Self::AmbientExportExpression => f.write_str(
+        "the expression of an export assignment must be an identifier or qualified name in an ambient context",
       ),
       Self::TypeOnlyImportWithDefaultAndNamed => f.write_str(
         "a type-only import can specify a default import or named bindings, but not both",

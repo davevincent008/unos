@@ -638,16 +638,94 @@ fn namespace_errors() {
 }
 
 #[test]
-fn pending_namespaces() {
-  for (source, needle) in [
-    ("namespace N { export default 1; }", "export"),
-    ("declare module 'm' { export default 1; }", "export"),
+fn export_default_in_module_bodies() {
+  // parser.go `parseModuleBlock` 按 `parseStatement` 解析体，`export default` 与顶层相同。TypeScript
+  // main `fa381208`：compiler/es5ExportDefaultClassDeclaration4.ts、
+  // es5ExportDefaultFunctionDeclaration4.ts、exportDefaultVariable.ts、typeAliasExport.ts 与
+  // moduleAugmentationOfAlias.ts 都没有 `.errors.txt` 基线。
+  for (source, expected) in [
+    (
+      "declare module 'm' { export default io; }",
+      "(declare module 'm' { export default io; })",
+    ),
+    (
+      "declare module \"foo\" { export default class C { method(): C; } export var after: C; }",
+      "(declare module \"foo\" { export default class C { method(): C; } (export var after: C;) })",
+    ),
+    (
+      "declare module \"bar\" { export default function func(): typeof func; var b: 1; }",
+      "(declare module \"bar\" { export default function func(): typeof func; var b: 1; })",
+    ),
+    (
+      "declare module './a' { export default interface I { x: number; } }",
+      "(declare module './a' { export default interface I { x: number; } })",
+    ),
+    (
+      "declare module 'a' { export default undefined\n export var a; }",
+      "(declare module 'a' { export default undefined (export var a;) })",
+    ),
+    (
+      "declare module 'm' { export default a.b?.c; }",
+      "(declare module 'm' { export default a.b?.c; })",
+    ),
+    (
+      "declare global { export default interface I {} }",
+      "(declare global global { export default interface I {} })",
+    ),
+    // checker.go `checkExportAssignment`：命名空间中的 `export default 表达式` 由 `isContainedByNamespace`
+    // 之后的 `c.error` 报 TS1319（compiler/parserExportAssignment9.ts），不是语法诊断。
+    (
+      "namespace N { export default 1; }",
+      "(namespace N { export default 1; })",
+    ),
+    (
+      "declare namespace N { export default 1 + 1; }",
+      "(declare namespace N { export default 1 + 1; })",
+    ),
   ] {
-    assert_ts_error(
-      source,
-      needle,
-      ParseErrorKind::Unsupported(UnsupportedSyntax::TypeScriptModuleSyntax),
-    );
+    assert_ts(source, expected);
+    assert_js_rejects(source);
+  }
+  // grammarchecks.go `checkGrammarModifiers`：容器是命名空间（不是以字符串命名的模块或 `global`）时，
+  // 带 `default` 修饰符的声明在 `default` 处报 TS1319。compiler/exportDefaultFunctionInNamespace.ts、
+  // exportDefaultClassInNamespace.ts。
+  for (source, needle) in [
+    ("namespace N { export default function () {} }", "default"),
+    (
+      "namespace N { export default async function () {} }",
+      "default",
+    ),
+    ("namespace N { export default class {} }", "default"),
+    (
+      "namespace N { export default abstract class C {} }",
+      "default",
+    ),
+    ("namespace N { export default interface I {} }", "default"),
+    (
+      "declare namespace N { export default function f(): void; }",
+      "default",
+    ),
+    (
+      "declare module 'm' { namespace N { export default class C {} } }",
+      "default class",
+    ),
+  ] {
+    assert_ts_error(source, needle, ParseErrorKind::DefaultExportInNamespace);
+  }
+  // checker.go `checkExportAssignment`：ambient 模块中 `export =` 与 `export default` 的表达式须是
+  // EntityNameExpression，否则在表达式处用 `grammarErrorOnNode` 报 TS2714
+  // （compiler/ambientExportDefaultErrors.ts）。
+  for (source, needle) in [
+    ("declare module 'm' { export default 1; }", "1"),
+    ("declare module 'm' { export default 2 + 2; }", "2 + 2"),
+    (
+      "declare module 'm' { export default typeof Foo.default; }",
+      "typeof",
+    ),
+    ("declare module 'm' { export default a[0]; }", "a[0]"),
+    ("declare module 'm' { export = 2 + 2; }", "2 + 2"),
+  ] {
+    assert_ts_error(source, needle, ParseErrorKind::AmbientExportExpression);
   }
 }
 

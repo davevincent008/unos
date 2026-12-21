@@ -12,8 +12,8 @@ use crate::ast::source_offset;
 use crate::ast::{FunctionFlags, ModuleKeyword, NodeData, NodeId, NodeRange, VariableKind};
 use crate::parser::identifier::{Contextual, validate_name};
 use crate::parser::{
-  ContextualKeyword, Failed, Language, NameRole, ParseError, ParseErrorKind, Parser, SourceType,
-  TokenKind, UnsupportedSyntax,
+  Context, ContextualKeyword, Failed, Language, NameRole, ParseError, ParseErrorKind, Parser,
+  SourceType, TokenKind, UnsupportedSyntax,
 };
 
 /// TypeScript 中 `export` 之后开始 TS 专有声明的上下文关键字（parser.go 的
@@ -243,7 +243,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// `export default …`，当前 token 是 `default`。`function`、`async function`（同一行）与
   /// `class` 开始可以省略名称的声明，其余是以分号结束的 AssignmentExpression（ES2026 §16.2.3 的
-  /// 前瞻限制）。
+  /// 前瞻限制）。命名空间中的限制见 [`Self::check_namespace_default_export`]。
   fn export_default(&mut self, start: u32, decorators: Option<NodeId>) -> Result<NodeId, Failed> {
     self.advance()?;
     let token = self.state.current_token;
@@ -277,7 +277,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       _ => {
         // tsc 的 `parseExportAssignment` 之前由 `parseDeclarationWorker` 处理
-        // `export default abstract class …` 与 `export default interface …`，后者尚未支持。
+        // `export default abstract class …` 与 `export default interface …`。
         if self.at_abstract_class()? {
           let class_start = decorators.map_or(token.span.start, |id| self.ast.span(id).start);
           let class = self.abstract_class_declaration(class_start, decorators, true)?;
@@ -287,7 +287,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           ));
         }
         if self.at_interface_declaration()? {
-          return Err(self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax));
+          return self.export_default_interface(start, decorators);
         }
         let expression = self.assignment_expression()?;
         self.statement_semicolon()?;
@@ -295,6 +295,58 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
     };
     Ok(self.finish(start, NodeData::ExportDefaultDeclaration { declaration }))
+  }
+
+  /// `export default interface I {}`，当前 token 是 `interface`（parser.go `parseDeclarationWorker`）。
+  /// 接口没有可省略名称的形式：`interface` 之后同一行不是名称时是标识符表达式（`isStartOfDeclaration`），
+  /// 由调用方按保留字报 TS1212。装饰器不能修饰接口（grammarchecks.go `checkGrammarModifiers` 的
+  /// TS1206）。单独成函数：并入 [`Self::export_default`] 会让内联后的 [`Self::export_declaration`]
+  /// 在每条 export 声明上多出约 9 条指令。
+  #[inline(never)]
+  fn export_default_interface(
+    &mut self,
+    start: u32,
+    decorators: Option<NodeId>,
+  ) -> Result<NodeId, Failed> {
+    if let Some(decorators) = decorators {
+      return Err(self.decorator_not_allowed(decorators));
+    }
+    let declaration = self.interface_declaration(self.state.current_token.span.start, false)?;
+    Ok(self.finish(start, NodeData::ExportDefaultDeclaration { declaration }))
+  }
+
+  /// 模块声明的体中的 `export default`，`statement` 是解析出的 export 声明，`default` 是 `default` 的
+  /// 位置。带 `default` 修饰符的声明只能在以字符串命名的模块与 `global` 的体中，命名空间中由
+  /// grammarchecks.go `checkGrammarModifiers` 在 `default` 处报 TS1319（容器是 ModuleDeclaration
+  /// 而 `IsAmbientModule` 为假）。`export default 表达式` 在命名空间中的 TS1319 来自 checker.go
+  /// `checkExportAssignment`（`isContainedByNamespace` 之后的 `c.error`），不是语法诊断，接受。
+  ///
+  /// 声明解析完再检查：声明中的解析错误因此先于 TS1319 报告，与 tsc 一致（checker 的语法诊断只在文件
+  /// 没有解析错误时出现）。
+  #[cold]
+  pub(in crate::parser) fn check_namespace_default_export(
+    &self,
+    statement: NodeId,
+    default: u32,
+  ) -> Result<(), Failed> {
+    if self.state.context.contains(Context::AMBIENT_MODULE) {
+      return Ok(());
+    }
+    let NodeData::ExportDefaultDeclaration { declaration } = self.ast.data(statement) else {
+      return Ok(());
+    };
+    if matches!(
+      self.ast.data(declaration),
+      NodeData::FunctionDeclaration { .. }
+        | NodeData::ClassDeclaration { .. }
+        | NodeData::InterfaceDeclaration { .. }
+    ) {
+      return Err(self.fail(ParseError {
+        offset: default,
+        kind: ParseErrorKind::DefaultExportInNamespace,
+      }));
+    }
+    Ok(())
   }
 
   /// `export` 之后的 VariableStatement 或 Declaration（ES2026 §16.2.3），名称按 Module 顶层的

@@ -377,6 +377,10 @@ impl Context {
   /// await 上下文中（只有 `reparseTopLevelAwait` 重新解析的顶层语句才是），见 [`Parser::script_await`]。
   /// 不能借用 [`Self::FUNCTION`]：体中的 `return` 仍是错误。
   const NAMESPACE: Self = Self(1 << 18);
+  /// TypeScript：与 [`Self::NAMESPACE`] 同时置位，表示直接所在的模块声明是 ambient 模块（以字符串命名或
+  /// `global`，ast/utilities.go `IsAmbientModule`）。grammarchecks.go `checkGrammarModifiers` 只在
+  /// 这里允许带 `default` 修饰符的声明，其他命名空间的体中报 TS1319。每个模块体按自己的名称重新设置。
+  const AMBIENT_MODULE: Self = Self(1 << 19);
   /// 箭头函数从外层沿用的位：箭头函数没有自己的 `new.target`、`arguments` 与 `super`（ES2026
   /// §15.3；Contains 进入箭头函数查找 NewTarget、SuperProperty 与 SuperCall）。
   const ARROW_INHERITED: Self =
