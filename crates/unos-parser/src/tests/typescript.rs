@@ -438,11 +438,8 @@ fn pending_typescript_forms() {
   // Valid TypeScript that this parser does not yet support. These are active
   // regressions for current diagnostics, not conformance passes; promote each
   // case to a positive test when its syntax lands.
-  use UnsupportedSyntax::{InterfaceHeritage, Statement, TopLevelStatement};
+  use UnsupportedSyntax::InterfaceHeritage;
   for (source, offset, syntax) in [
-    // Interfaces inside function bodies and blocks.
-    ("function f() { interface I {} }", 15, Statement),
-    ("{ interface I {} }", 2, TopLevelStatement),
     // parser.go (parseExpressionWithTypeArguments): heritage elements other than entity names
     // depend on the checker (TS2499).
     ("interface I extends f() {}", 21, InterfaceHeritage),

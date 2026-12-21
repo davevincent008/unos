@@ -374,12 +374,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     position: StatementPosition,
   ) -> Result<NodeId, Failed> {
     if self.at_interface_declaration()? {
-      // 函数体、块和子句中的接口声明待支持。
-      return if matches!(body_kind, Some(BodyKind::Program | BodyKind::ModuleBlock)) {
-        let start = self.state.current_token.span.start;
-        self.interface_declaration(start, false)
-      } else {
-        Err(self.unsupported_statement())
+      // 接口声明可以出现在任何语句列表中：顶层、函数体、块、`case` 子句、`static {}` 块与命名空间体
+      // （parser.go `parseStatement` 经 `isStartOfDeclaration` 进入 `parseDeclaration`，没有按所在
+      // 位置报告的语法诊断，与类型别名相同）。子句或标签语句的体（Statement 位置）待支持。
+      return match body_kind {
+        Some(_) => {
+          let start = self.state.current_token.span.start;
+          self.interface_declaration(start, false)
+        }
+        None => Err(self.unsupported_statement()),
       };
     }
     // 其他 TypeScript 声明以 `type`、`namespace`、`module`、`global`、`declare`、`abstract` 开始，

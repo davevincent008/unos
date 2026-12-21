@@ -44,23 +44,3 @@ fn typescript_functions_in_statement_position() {
     );
   }
 }
-
-#[test]
-fn declarations_in_case_clauses() {
-  // TypeScript 的接口声明可以出现在 `case` 子句中，尚未支持。函数与 class 声明已经支持，
-  // 见 `nested_functions`、`classes` 模块。
-  let source = "switch (a) { default: interface I {} }";
-  let arena = Bump::new();
-  let options = ParseOptions {
-    language: Language::TypeScript,
-    ..ParseOptions::default()
-  };
-  let error = parse_with_options(source, &arena, options).unwrap_err();
-  assert_eq!(
-    (error.offset as usize, error.kind),
-    (
-      at(source, "interface"),
-      ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelStatement)
-    ),
-  );
-}
