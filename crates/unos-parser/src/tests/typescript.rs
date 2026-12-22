@@ -438,90 +438,43 @@ fn pending_typescript_forms() {
   // Valid TypeScript that this parser does not yet support. These are active
   // regressions for current diagnostics, not conformance passes; promote each
   // case to a positive test when its syntax lands.
-  use UnsupportedSyntax::InterfaceHeritage;
-  for (source, offset, syntax) in [
-    // parser.go (parseExpressionWithTypeArguments): heritage elements other than entity names
-    // depend on the checker (TS2499).
-    ("interface I extends f() {}", 21, InterfaceHeritage),
-    // ES2026 §15.9 CoverCallExpressionAndAsyncArrowHead parses `async (…)` as a call first;
-    // parser.go (isParenthesizedArrowFunctionExpression) also accepts TypeScript modifiers there.
-    (
-      "var a = async (public x) => x;",
-      15,
-      UnsupportedSyntax::ArrowFunction,
-    ),
-    (
-      "var a = async (readonly x) => x;",
-      15,
-      UnsupportedSyntax::ArrowFunction,
-    ),
-    // parser.go (nextIsParenthesizedArrowFunctionExpression): `(` followed by a modifier and an
-    // identifier is an arrow function; the modifiers again only draw TS2369.
-    (
-      "var f = (public a) => 1;",
-      9,
-      UnsupportedSyntax::ArrowFunction,
-    ),
-    (
-      "var f = (private a, b) => 1;",
-      9,
-      UnsupportedSyntax::ArrowFunction,
-    ),
-    (
-      "var f = (protected a) => 1;",
-      9,
-      UnsupportedSyntax::ArrowFunction,
-    ),
-    (
-      "var f = (readonly a) => 1;",
-      9,
-      UnsupportedSyntax::ArrowFunction,
-    ),
-    (
-      "var f = (override a) => 1;",
-      9,
-      UnsupportedSyntax::ArrowFunction,
-    ),
-    (
-      "var f = (public readonly a) => 1;",
-      9,
-      UnsupportedSyntax::ArrowFunction,
-    ),
-    (
-      "function g() { return (public a) => a; }",
-      23,
-      UnsupportedSyntax::ArrowFunction,
-    ),
-    // parser.go (isParenthesizedArrowFunctionExpressionWorker returns Unknown for `(a,`;
-    // parsePossibleParenthesizedArrowFunctionExpression then parses the parameter list):
-    // later parameters accept modifiers too, which again only draw TS2369 (checkParameter).
-    (
-      "var f = (a, public b) => 1;",
-      12,
-      UnsupportedSyntax::ArrowFunction,
-    ),
-    (
-      "var f = (a, readonly b) => 1;",
-      12,
-      UnsupportedSyntax::ArrowFunction,
-    ),
-    (
-      "var f = (a, override b) => 1;",
-      12,
-      UnsupportedSyntax::ArrowFunction,
-    ),
-    (
-      "var f = (a = 1, private b) => 1;",
-      16,
-      UnsupportedSyntax::ArrowFunction,
-    ),
-    (
-      "var f = (a, b, protected c) => 1;",
-      15,
-      UnsupportedSyntax::ArrowFunction,
-    ),
+  //
+  // parser.go (parseExpressionWithTypeArguments): heritage elements other than entity names
+  // depend on the checker (TS2499).
+  assert_pending_ts(
+    "interface I extends f() {}",
+    21,
+    UnsupportedSyntax::InterfaceHeritage,
+  );
+}
+
+#[test]
+fn arrow_parameters_accept_property_modifiers() {
+  // parser.go (nextIsParenthesizedArrowFunctionExpression): `(` followed by a modifier and an
+  // identifier is an arrow function, also after `async`. For `(a,` it returns Unknown and
+  // parsePossibleParenthesizedArrowFunctionExpression parses the parameter list, so later
+  // parameters accept modifiers too. Outside constructors they only draw TS2369
+  // (checker.go checkParameter). AST shapes are checked in `class_members_ts.rs`.
+  let arena = Bump::new();
+  for source in [
+    "var a = async (public x) => x;",
+    "var a = async (readonly x) => x;",
+    "var f = (public a) => 1;",
+    "var f = (private a, b) => 1;",
+    "var f = (protected a) => 1;",
+    "var f = (readonly a) => 1;",
+    "var f = (override a) => 1;",
+    "var f = (public readonly a) => 1;",
+    "function g() { return (public a) => a; }",
+    "var f = (a, public b) => 1;",
+    "var f = (a, readonly b) => 1;",
+    "var f = (a, override b) => 1;",
+    "var f = (a = 1, private b) => 1;",
+    "var f = (a, b, protected c) => 1;",
   ] {
-    assert_pending_ts(source, offset, syntax);
+    if let Err(error) = parse_ts(source, &arena) {
+      panic!("{source:?}: {error}");
+    }
   }
 }
 

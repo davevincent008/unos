@@ -715,3 +715,150 @@ fn many_modifiers() {
   parse_with_options(&source, &arena, options(Language::TypeScript)).unwrap();
   assert_eq!(ClassElementFlags::NONE, ClassElementFlags::default());
 }
+
+/// 箭头函数 cover 括号中的参数修饰符：parser.go `nextIsParenthesizedArrowFunctionExpression` 把 `(` 后的
+/// 修饰符加标识符判为箭头函数，之后的参数由 `parseParameterEx` 按参数列表解析。constructor 之外的参数属性
+/// 是 checker.go `checkParameter` 的普通诊断 TS2369，接受。官方用例 `compiler/ArrowFunctionExpression1.ts`、
+/// `compiler/readonlyInNonPropertyParameters.ts` 与
+/// `conformance/types/objectTypeLiteral/callSignatures/callSignaturesWithAccessibilityModifiersOnParameters.ts`。
+#[test]
+fn modified_arrow_parameters() {
+  for (source, expected) in [
+    ("(public a) => 0;", "[public]a"),
+    ("(readonly x) => 0;", "[readonly]x"),
+    (
+      "(private readonly a: T = b) => {};",
+      "[private | readonly]a: T = b",
+    ),
+    ("(override a?) => 0;", "[override]a?"),
+    ("(x, private y) => {};", "x, [private]y"),
+    (
+      "(public x, y: T, protected z) => 0;",
+      "[public]x, y: T, [protected]z",
+    ),
+    ("(public x, { y }, ...z): T => 0;", "[public]x, { y }, ...z"),
+    ("(public x,) => 0;", "[public]x"),
+    (
+      "async (public a, readonly b) => 0;",
+      "[public]a, [readonly]b",
+    ),
+    ("async (a, public b): T => 0;", "a, [public]b"),
+    // 默认值中的 cover 各自独立。
+    (
+      "({ a = 1 }, public b = ({ c = 1 }) => c) => 0;",
+      "{ a = 1 }, [public]b = ({ c = 1 }) => c",
+    ),
+    // 修饰符后没有同一行的名称时，它就是参数名。
+    ("(readonly) => 0;", "readonly"),
+    // 可选参数之后的默认值与剩余参数不算必选（TS1016）。
+    ("(public a?, b = 1) => 0;", "[public]a?, b = 1"),
+    (
+      "async (public a?, b = 1, ...c) => 0;",
+      "[public]a?, b = 1, ...c",
+    ),
+    ("(readonly, override) => 0;", "readonly, override"),
+    // 首项之后的 `as` 可以是带修饰符的参数名。
+    ("(b, readonly as) => 0;", "b, [readonly]as"),
+    ("(b, public as: T, c) => 0;", "b, [public]as: T, c"),
+  ] {
+    let arena = Bump::new();
+    let ts = options(Language::TypeScript);
+    let ast = parse_with_options(source, &arena, ts).unwrap_or_else(|e| panic!("{source:?}: {e}"));
+    let NodeData::Program { statements } = ast.data(ast.root()) else {
+      unreachable!()
+    };
+    let NodeData::ExpressionStatement { expression } = ast.data(ast.children(statements)[0]) else {
+      panic!("{source:?}");
+    };
+    let NodeData::ArrowFunctionExpression { parameters, .. } = ast.data(expression) else {
+      panic!("{source:?}");
+    };
+    let parameters: Vec<_> = ast
+      .children(parameters)
+      .iter()
+      .map(|&id| parameter(&ast, id))
+      .collect();
+    assert_eq!(parameters.join(", "), expected, "{source:?}");
+    let parsed = syntax::parse(source, &arena, ts).unwrap();
+    semantic::analyze(&parsed, AnalyzeOptions { check: true })
+      .unwrap_or_else(|e| panic!("{source:?}: {e}"));
+  }
+  // `(b, readonly as T)` 是断言；首项的 `readonly as` 也不开始参数（microsoft/TypeScript#44466）。
+  for source in [
+    "(b, readonly as T);",
+    "(readonly as T);",
+    // 首项带修饰符时一定是箭头函数，`?` 分支中的 `:` 是返回类型。
+    "x ? (public a): T => a : b;",
+    "x ? (a, public b) => a : c;",
+  ] {
+    assert_accepts(source);
+  }
+}
+
+#[test]
+fn invalid_modified_arrow_parameters() {
+  let ts = options(Language::TypeScript);
+  for (source, needle, kind) in [
+    // grammarchecks.go `checkGrammarModifiers`：顺序（TS1029）与重复（TS1030）
+    (
+      "(readonly override a) => 0;",
+      "override",
+      ParseErrorKind::InvalidModifier,
+    ),
+    (
+      "(b, readonly readonly a) => 0;",
+      "readonly a",
+      ParseErrorKind::InvalidModifier,
+    ),
+    // `checkGrammarParameterList`（TS1016）
+    (
+      "(public a?, b) => 0;",
+      "b)",
+      ParseErrorKind::RequiredElementAfterOptional,
+    ),
+    (
+      "(a?, public b) => 0;",
+      "public b",
+      ParseErrorKind::RequiredElementAfterOptional,
+    ),
+    // async 箭头的参数在 await 上下文中解析，参数名不能是 `await`。
+    (
+      "async (readonly await) => 0;",
+      "await",
+      ParseErrorKind::ReservedWordAsIdentifier,
+    ),
+  ] {
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, ts).unwrap_err();
+    assert_eq!(
+      (error.offset as usize, error.kind),
+      (source.find(needle).unwrap(), kind),
+      "{source:?}"
+    );
+  }
+  for source in [
+    // 带修饰符的项只能是箭头参数。
+    "(public a);",
+    "(b, readonly a);",
+    "async (readonly a);",
+    "x ? (public a) : b;",
+    // 一元运算的操作数不能是箭头函数。
+    "-(readonly a) => 0;",
+    "(readonly as) => 0;",
+    "(public\na) => 0;",
+    "(public static a) => 0;",
+    "(b, readonly {a}) => 0;",
+    "(readonly ...a) => 0;",
+    "(public eval) => 0;",
+  ] {
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, ts).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+  }
+  // JavaScript 没有参数修饰符。
+  for source in ["(readonly a) => 0;", "async (b, readonly a) => 0;"] {
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, options(Language::JavaScript)).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+  }
+}

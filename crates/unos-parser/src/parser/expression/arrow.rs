@@ -151,8 +151,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 语法错误。各项可能成为参数中的解构模式，按 [`Self::pattern_candidate`] 解析。
   ///
   /// TypeScript 中项之后紧跟 `:`、`?:`、`?,`、`?=`、`?)` 时是带标注的参数，在这里解析完整（见
-  /// [`Self::annotated_cover_parameter`]）。`(` 或 `,` 之后的参数属性修饰符（见
-  /// [`Self::at_modifier_arrow_parameter`]）尚未支持。
+  /// [`Self::annotated_cover_parameter`]）。`(` 或 `,` 之后带参数属性修饰符的项
+  /// （见 [`Self::at_modifier_arrow_parameter`]）也直接解析为参数。
   fn cover_items(&mut self, allow_arrow: bool) -> Result<Cover, Failed> {
     const ARROW_ONLY: Cover = Cover {
       arrow_only: true,
@@ -172,8 +172,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.advance()?;
       return Ok(DEFINITE);
     }
-    if self.is_ts() && self.at_modifier_arrow_parameter() {
-      return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
+    if parameters
+      && self.at_modifier_arrow_parameter(true)
+      && self.modified_cover_parameters(self.scratch.list.len(), &mut cover)?
+    {
+      return Ok(cover);
     }
     if self.state.current_token.kind == TokenKind::DotDotDot {
       cover.definite = true;
@@ -216,8 +219,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           break;
         }
         parser.advance()?;
-        if parser.is_ts() && parser.at_modifier_arrow_parameter() {
-          return Err(parser.unsupported(UnsupportedSyntax::ArrowFunction));
+        if parameters
+          && parser.at_modifier_arrow_parameter(false)
+          && parser.modified_cover_parameters(top, &mut cover)?
+        {
+          return Ok(cover);
         }
         if parser.state.current_token.kind == TokenKind::RParen {
           if !allow_arrow {
@@ -234,6 +240,46 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       parser.expect_after_expression(TokenKind::RParen)?;
       Ok(cover)
+    })
+  }
+
+  /// TypeScript：cover 中带参数属性修饰符的一项，当前 token 满足
+  /// [`Self::at_modifier_arrow_parameter`]。它只能是箭头参数；parser.go
+  /// `nextIsParenthesizedArrowFunctionExpression` 只看首项就判为箭头函数。各项从 `scratch.list[top]` 开始。
+  #[cold]
+  #[inline(never)]
+  fn modified_cover_parameter(&mut self, top: usize, cover: &mut Cover) -> Result<NodeId, Failed> {
+    cover.arrow_only = true;
+    cover.definite |= self.scratch.list.len() == top;
+    // 之前各项留下的 cover 记录与这个参数的默认值无关。
+    let outer = self.take_cover_error();
+    let parameter = self.modified_parameter()?;
+    self.merge_cover_error(outer);
+    Ok(parameter)
+  }
+
+  /// [`Self::cover_items`] 中从当前 token 开始、连续带修饰符的各项，解析后压栈。返回真表示随后的
+  /// `)` 已消费，括号结束；返回假时停在下一个不带修饰符的项上，由调用方继续。
+  ///
+  /// 与 `cover_items` 的循环分开，那里每一项都不多付指令。
+  #[cold]
+  #[inline(never)]
+  fn modified_cover_parameters(&mut self, top: usize, cover: &mut Cover) -> Result<bool, Failed> {
+    self.with_in_allowed(|parser| {
+      while parser.at_modifier_arrow_parameter(parser.scratch.list.len() == top) {
+        let parameter = parser.modified_cover_parameter(top, cover)?;
+        parser.scratch.list.push(parameter);
+        if parser.state.current_token.kind != TokenKind::Comma {
+          parser.expect_after_expression(TokenKind::RParen)?;
+          return Ok(true);
+        }
+        parser.advance()?;
+      }
+      if parser.state.current_token.kind == TokenKind::RParen {
+        parser.advance()?;
+        return Ok(true);
+      }
+      Ok(false)
     })
   }
 
@@ -281,6 +327,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let kind = self.state.current_token.kind;
     if !cover.arrow_only && kind != TokenKind::Arrow && kind != TokenKind::Colon {
       return Ok(None);
+    }
+    // 可选参数总使括号只能是箭头参数，不必在 `arrow_parameters` 中逐项记录
+    if cover.arrow_only && self.is_ts() {
+      self.check_optional_parameters(head.top)?;
     }
     let flags = if cover.definite {
       flags.without(ExpressionFlags::ARROW_NEEDS_COLON)
@@ -569,9 +619,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.expect(TokenKind::LParen)?;
     let top = self.scratch.list.len();
     let typescript = self.is_ts();
-    if typescript && self.at_modifier_arrow_parameter() {
-      return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
-    }
     let mut cover = Cover {
       arrow_only: false,
       definite: matches!(
@@ -586,31 +633,31 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     };
     self.with_in_allowed(|parser| {
       while parser.state.current_token.kind != TokenKind::RParen {
-        let argument = if parser.state.current_token.kind == TokenKind::DotDotDot {
-          let start = parser.state.current_token.span.start;
-          parser.advance()?;
-          let mut argument =
-            parser.pattern_candidate(ASSIGNMENT_BINDING_POWER, ExpressionFlags::NONE)?;
-          if typescript {
-            argument = parser.cover_parameter(argument, top, &mut cover)?;
-          }
-          parser.finish(start, NodeData::SpreadElement { argument })
-        } else {
-          let argument = parser.pattern_candidate(ASSIGNMENT_BINDING_POWER, parameter_flag)?;
-          if typescript {
-            parser.cover_parameter(argument, top, &mut cover)?
+        let argument =
+          if typescript && parser.at_modifier_arrow_parameter(parser.scratch.list.len() == top) {
+            parser.modified_cover_parameter(top, &mut cover)?
+          } else if parser.state.current_token.kind == TokenKind::DotDotDot {
+            let start = parser.state.current_token.span.start;
+            parser.advance()?;
+            let mut argument =
+              parser.pattern_candidate(ASSIGNMENT_BINDING_POWER, ExpressionFlags::NONE)?;
+            if typescript {
+              argument = parser.cover_parameter(argument, top, &mut cover)?;
+            }
+            parser.finish(start, NodeData::SpreadElement { argument })
           } else {
-            argument
-          }
-        };
+            let argument = parser.pattern_candidate(ASSIGNMENT_BINDING_POWER, parameter_flag)?;
+            if typescript {
+              parser.cover_parameter(argument, top, &mut cover)?
+            } else {
+              argument
+            }
+          };
         parser.scratch.list.push(argument);
         if parser.state.current_token.kind != TokenKind::Comma {
           break;
         }
         parser.advance()?;
-        if typescript && parser.at_modifier_arrow_parameter() {
-          return Err(parser.unsupported(UnsupportedSyntax::ArrowFunction));
-        }
       }
       parser.expect_after_expression(TokenKind::RParen)?;
       Ok(())
@@ -887,7 +934,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let ArrowHead { top, context, .. } = *head;
     let end = self.scratch.list.len();
     let mut simple = true;
-    let mut optional = false;
     for i in top..end {
       let item = self.scratch.list[i];
       match self.ast.data(item) {
@@ -896,23 +942,18 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
             .map_err(|kind| self.error_at(item, kind))?;
         }
         NodeData::ThisExpression if self.is_ts() => {}
-        data => {
-          optional |=
-            matches!(data, NodeData::AnnotatedBinding { flags, .. } if flags.is_optional());
+        _ => {
           simple = false;
           self.rewrite_arrow_parameter(item, context, i + 1 == end)?;
         }
       }
     }
-    if self.is_ts() {
-      // 没有可选参数时不可能出现 TS1016
-      if optional {
-        self.check_optional_parameters(top)?;
+    if !self.is_ts() {
+      if simple {
+        self.check_duplicate_parameters(top)?;
+      } else {
+        self.check_duplicate_bound_names(top)?;
       }
-    } else if simple {
-      self.check_duplicate_parameters(top)?;
-    } else {
-      self.check_duplicate_bound_names(top)?;
     }
     if head.cover {
       self.check_parameter_marks(

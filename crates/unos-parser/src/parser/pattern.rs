@@ -510,6 +510,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       // `( … , ...rest )`：cover 中已按绑定模式解析
       NodeData::RestElement { argument } => self.rewrite_binding_target(argument, context),
+      // TypeScript 中带修饰符的参数：cover 中已按参数解析，不会是剩余参数
+      NodeData::ModifiedParameter { parameter, .. } => {
+        self.rewrite_binding_element(parameter, context)
+      }
       _ => self.rewrite_binding_element(item, context),
     }
   }

@@ -268,7 +268,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     for &parameter in &self.scratch.list[top..] {
       match self.ast.data(self.ast.unmodified(parameter)) {
         NodeData::AnnotatedBinding { flags, .. } if flags.is_optional() => seen_optional = true,
-        NodeData::AssignmentPattern { .. } | NodeData::RestElement { .. } => {}
+        // 箭头函数 cover 中尚未改写的 `a = 1` 与 `...a` 同样不算必选
+        NodeData::AssignmentPattern { .. }
+        | NodeData::AssignmentExpression { .. }
+        | NodeData::RestElement { .. }
+        | NodeData::SpreadElement { .. } => {}
         _ if seen_optional => {
           return Err(self.error_at(parameter, ParseErrorKind::RequiredElementAfterOptional));
         }
