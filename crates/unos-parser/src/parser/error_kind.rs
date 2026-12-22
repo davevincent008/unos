@@ -602,7 +602,7 @@ impl ParseErrorKind {
   ///
   /// let arena = Bump::new();
   /// // 合法但尚未支持的语法
-  /// assert!(!parse("if (a) function f() {}", &arena).unwrap_err().kind.is_syntax_error());
+  /// assert!(!parse("enum E { #a }", &arena).unwrap_err().kind.is_syntax_error());
   /// // 确定非法的输入
   /// assert!(parse("var a = ;", &arena).unwrap_err().kind.is_syntax_error());
   /// ```

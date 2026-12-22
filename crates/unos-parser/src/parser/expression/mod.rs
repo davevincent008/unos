@@ -1883,13 +1883,32 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 因此这是合法输入。修饰符的判定沿用 [`Self::at_parameter_modifier`]，只接受能产生
   /// 参数属性的修饰符；`static` 等其他修饰符由 grammarchecks.go 报语法诊断。
   ///
+  /// `first` 表示这是 `(` 之后的首项。之后各项没有 `as` 的例外：试探时 `as` 是参数名，只有它之后
+  /// 的 token 能接在参数名之后时才成立，`(b, readonly as T)` 因此仍是断言。
+  ///
   /// 只在 TypeScript 模式下调用；当前 token 不是标识符时只多一次比较。
-  fn at_modifier_arrow_parameter(&self) -> bool {
-    self.state.current_token.kind == TokenKind::Ident
-      && self.at_parameter_modifier()
-      && self
-        .peek_token()
-        .is_ok_and(|next| next.contextual != Contextual::As)
+  fn at_modifier_arrow_parameter(&self, first: bool) -> bool {
+    if self.state.current_token.kind != TokenKind::Ident || !self.at_parameter_modifier() {
+      return false;
+    }
+    let mut lexer = self.lexer.clone();
+    match lexer.next() {
+      Ok(next) if next.contextual == Contextual::As => {
+        !first
+          && lexer.next().is_ok_and(|after| {
+            matches!(
+              after.kind,
+              TokenKind::Comma
+                | TokenKind::RParen
+                | TokenKind::Colon
+                | TokenKind::Equal
+                | TokenKind::Question
+            )
+          })
+      }
+      Ok(_) => true,
+      Err(_) => false,
+    }
   }
 
   /// 期望表达式之后紧跟 `kind`，返回它的 Span 并前进。

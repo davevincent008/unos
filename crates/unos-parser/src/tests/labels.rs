@@ -457,10 +457,21 @@ fn typescript_declarations_after_labels() {
     ("a: class C {}", 0),
     ("a: interface I {}", 0),
     ("a: enum E {}", 0),
+    ("a: const enum E {}", 0),
+    ("a: type T = b;", 0),
+    ("if (x) a: b: type T = c;", 10),
+    ("a: namespace N {}", 0),
+    ("a: module 'm' {}", 0),
+    ("a: global {}", 0),
+    ("a: declare var x;", 0),
+    ("a: declare class C {}", 0),
+    ("a: abstract class C {}", 0),
   ] {
     assert_error(source, ts, label, &ParseErrorKind::LabelNotAllowedHere);
   }
   assert_outline("a: b;", ts, "a: expr[b;]");
+  // 关键字之后换行时不是声明。
+  assert_outline("a: type\nT", ts, "a: expr[type] expr[T]");
 }
 
 #[test]

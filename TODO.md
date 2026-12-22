@@ -72,7 +72,7 @@
 - [x] 声明的类型参数（`parser/type_parameters.rs`，用例见 `tests/type_parameters.rs`）：函数声明与表达式、对象与 class 的方法、接口、类型别名；`const`、`in`、`out` 修饰符、`extends` 约束与 `=` 默认值，允许尾逗号。新节点 TypeParameterList(105)、TypeParameter(106)，函数的列表在 `Ast::function_signature` 中，接口与类型别名增加 `type_parameters` 字段。按 tsc 报 TS1098（空列表）、TS1273/TS1274/TS1277/TS1030/TS1029（修饰符）、TS1092/TS1094（constructor 与访问器）
 - [x] class 的类型参数：ClassDeclaration/ClassExpression 增加 `ClassFlags`（`abstract`、`declare` 与签名是否存在），类型参数和 `implements` 子句放在 extras 中类体之前（`Ast::class_signature`），同函数签名
 - [x] 参数属性修饰符、可选方法 `m?()`、函数/方法/构造重载签名
-- [ ] 箭头函数参数的修饰符 `(public a) => a`（TS2369 是普通诊断，合法），现报 `Unsupported(ArrowFunction)`
+- [x] 箭头函数参数的修饰符 `(public a) => a`（用例见 `tests/class_members_ts.rs`）：cover 中带修饰符的项直接按参数解析，TS2369 是普通诊断，接受
 - [x] 基础类型（`parser/types.rs`，用例见 `tests/types.rs`）：全部关键字类型（`null` 是 `LiteralType`；`intrinsic` 只在类型别名中有意义，随 `type` 声明处理）、`this`、字面量（含负数与 BigInt、无替换的模板）、类型引用与限定名（保留字可作类型名，与 tsc 一致）、类型位置的类型实参、数组、元组（命名、可选、剩余元素及顺序检查 TS1257/TS1265/TS1266/TS5085）、联合与交叉、括号
 - [x] 复合类型（`parser/type_operators.rs`，用例见 `tests/composite_types.rs`）：函数与构造类型（含泛型与 `abstract new`）、`keyof`、`unique symbol`、`readonly`、`typeof`（含 `typeof import(…)` 与类型实参）、索引访问、条件类型与 `infer X extends Y`、映射类型、模板字面量类型、`import()`（含 import attributes）、类型谓词与 `asserts`，JSDoc 类型在 `.ts` 中拒绝。新节点 116–126；`Context` 扩为 `u32`。`infer X extends Y` 之后是 `?` 时 tsc 回退重读 `Y`，这里直接把 `Y` 交给外层条件类型，不试探；条件类型 `:` 分支的长链在循环中解析，不计嵌套深度；`([`、`({` 用配对括号之后的 token 区分括号类型与函数类型。诊断 TS1330–TS1335、TS1338、TS1354、TS1385–TS1388、TS1453、TS7061、TS8020、TS17020。`static readonly` 字段的 `unique symbol` 随 class 修饰符完成
 - [x] parser 驱动的重扫描：类型实参开头的 `<<` 由 `Rescan::LessThan` 拆分（`<<=` 在 tsc 的 `ReScanLessThanToken` 中同样不拆）；`??`、`*=` 开头的 JSDoc 类型总是被拒绝，不需要拆分
@@ -89,7 +89,7 @@
 - [x] TS Script 顶层的 `await x` 与 `for await`（用例见 `tests/await_expression.rs`）：与 `await using` 一样按 tsc 解析（`isAwaitExpression` 的前瞻、任何上下文都接受 `for await`），函数与枚举中报 TS1308、TS1103，顶层的在文件结束时按 `isFileProbablyExternalModule` 判定，不是模块报 TS1375、TS1431、TS2853 中最早的一处；模块中的 TS1378、TS1432、TS2854 取决于选项，接受。文件是模块而顶层有作名称的 `await` 时报尚未支持（`TopLevelAwaitReparse`，tsc 的 `reparseTopLevelAwait`）。命名空间与模块声明的体 tsc 看作非顶层，也不在 await 上下文中，不论文件是否为模块都报 TS1308、TS1103、TS2852（`Context::NAMESPACE`）；文件是模块而这条顶层语句中有作名称的 `await` 时同样报 `TopLevelAwaitReparse`
 - [ ] 诊断与模式隔离：`tsc/internal` 中 scanner/parser、binder 语法类与 checker `checkGrammar*`/`grammarError*` 诊断；JS 模式下拒绝 TS 专有语法（`getAdditionalJSSyntacticDiagnostics`）
 
-已核对：TS `function f(public a) {}` 的 TS2369 由 checker 的 `checkParameter` 报告，不是语法诊断，接受；箭头函数的参数修饰符仍报 `Unsupported`。
+已核对：TS `function f(public a) {}` 的 TS2369 由 checker 的 `checkParameter` 报告，不是语法诊断，接受；箭头函数的参数相同。
 
 ## 阶段五：JSX/TSX 与声明文件
 

@@ -82,6 +82,14 @@ fn scan_scope_rules(parsed: &Parsed<'_, '_>) -> bool {
         .into_iter()
         .flatten()
         .any(|clause| matches!(ast.data(clause), NodeData::FunctionDeclaration { .. })),
+      // TypeScript 的循环体可以是函数声明，与 `if` 子句中的一样按块中的函数记录。
+      NodeData::WhileStatement { body, .. }
+      | NodeData::DoWhileStatement { body, .. }
+      | NodeData::ForStatement { body, .. }
+      | NodeData::ForInStatement { body, .. }
+      | NodeData::ForOfStatement { body, .. } => {
+        matches!(ast.data(body), NodeData::FunctionDeclaration { .. })
+      }
       _ => false,
     })
 }

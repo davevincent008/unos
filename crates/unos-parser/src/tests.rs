@@ -35,7 +35,6 @@ mod non_null_assertion;
 mod nulls;
 mod numbers;
 mod optional_chaining;
-mod pending_support;
 mod phase_imports;
 mod positions;
 mod private_names;

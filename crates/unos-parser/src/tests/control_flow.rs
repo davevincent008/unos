@@ -547,6 +547,40 @@ fn annex_b_function_declarations_in_if_clauses() {
 }
 
 #[test]
+fn function_declarations_in_typescript_clauses() {
+  // TypeScript main（`b7dbe4cb744bcc727f304952257b598c750c3970`）`parser.go` 的 `parseStatement` 在
+  // 任何语句位置都解析函数声明与 async 函数声明；binder 的
+  // `getStrictModeBlockScopeFunctionDeclarationMessage` 没有调用方，没有语法诊断。JavaScript 的
+  // 拒绝见 `declarations_are_not_statements`。
+  let cases = [
+    ("if (a) function f() {}", "if(a) function{  }"),
+    (
+      "if (a) function f() {} else async function g() {}",
+      "if(a) function{  } else function{  }",
+    ),
+    ("while (a) function f() {}", "while(a) function{  }"),
+    ("do function f() {} while (a)", "do function{  } while(a)"),
+    ("if (a) function* g() {}", "if(a) function{  }"),
+    ("if (a) async function f() {}", "if(a) function{  }"),
+    ("while (a) async function* f() {}", "while(a) function{  }"),
+    // 换行之后的 `function` 是新语句，子句是表达式语句 `async`。
+    (
+      "if (a) async\nfunction f() {}",
+      "if(a) expr[async] function{  }",
+    ),
+  ];
+  assert_outlines(&cases, options(Language::TypeScript));
+  assert_outlines(&cases, module(Language::TypeScript));
+  // 循环上下文不进入函数体。
+  assert_error(
+    "while (a) function f() { break; }",
+    options(Language::TypeScript),
+    25,
+    &ParseErrorKind::BreakOutsideIteration,
+  );
+}
+
+#[test]
 fn let_declarations_in_typescript_clauses() {
   // TypeScript main `parser.go` 的 `parseStatement` 按 `isLetDeclaration` 解析 `let` 声明，换行
   // 不影响判断；checker 的 `checkGrammarForDisallowedBlockScopedVariableStatement` 报 TS1156。

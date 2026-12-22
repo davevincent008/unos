@@ -262,14 +262,103 @@ fn type_alias_errors() {
   );
 }
 
+/// 子句（`if` 与循环的体）中的声明：parser.go `parseStatement` 在任何语句位置都解析声明，checker 的
+/// `checkEnumDeclaration` 没有按位置报告的语法诊断。
+/// `tsc/testdata/tests/cases/compiler/constEnumInEmbeddedStatements.ts`、
+/// `tsc/testdata/tests/cases/conformance/constEnums/constEnum4.ts`。
 #[test]
-fn pending_type_aliases() {
-  // A declaration as the body of `if` (parser.go parseStatement parses it as a declaration).
-  assert_ts_error(
-    "if (a) type A = B;",
-    "type",
-    ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelStatement),
-  );
+fn declarations_in_clauses() {
+  let clause = |source: &str| {
+    let arena = Bump::new();
+    let options = options(Language::TypeScript);
+    let ast =
+      parse_with_options(source, &arena, options).unwrap_or_else(|e| panic!("{source:?}: {e}"));
+    let NodeData::Program { statements } = ast.data(ast.root()) else {
+      unreachable!()
+    };
+    let outlines: Vec<_> = ast
+      .children(statements)
+      .iter()
+      .map(|&statement| {
+        let body = match ast.data(statement) {
+          NodeData::IfStatement {
+            consequent,
+            alternate,
+            ..
+          } => alternate.unwrap_or(consequent),
+          NodeData::WhileStatement { body, .. }
+          | NodeData::DoWhileStatement { body, .. }
+          | NodeData::ForStatement { body, .. }
+          | NodeData::ForInStatement { body, .. }
+          | NodeData::ForOfStatement { body, .. } => body,
+          _ => statement,
+        };
+        outline(&ast, body)
+      })
+      .collect();
+    let parsed = syntax::parse(source, &arena, options).unwrap();
+    semantic::analyze(&parsed, AnalyzeOptions { check: true })
+      .unwrap_or_else(|e| panic!("{source:?}: {e}"));
+    outlines.join(" ")
+  };
+  for (declaration, expected) in [
+    ("enum E {}", "(enum E)"),
+    ("const enum E {}", "(const enum E)"),
+  ] {
+    for (head, tail) in [
+      ("if (a) ", ""),
+      ("if (a) ; else ", ""),
+      ("while (a) ", ""),
+      ("do ", " while (a)"),
+      ("for (;;) ", ""),
+      ("for (a in b) ", ""),
+      ("for (a of b) ", ""),
+    ] {
+      let source = format!("{head}{declaration}{tail}");
+      assert_eq!(clause(&source), expected, "{source:?}");
+      let arena = Bump::new();
+      let error = parse_with_options(&source, &arena, options(Language::JavaScript)).unwrap_err();
+      assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+    }
+  }
+  // 声明之后的 `else` 仍与这个 `if` 配对；函数体中的子句相同。
+  assert_eq!(clause("if (a) const enum A {} else enum E {}"), "(enum E)");
+  clause("function f() { if (a) enum A {} while (a) const enum B {} }");
+  // 关键字之后换行时不是声明（`nextTokenIsIdentifierOnSameLine`）：子句是表达式语句。
+  assert_eq!(clause("if (a) type\nA = B"), "type A = B");
+  assert_eq!(clause("if (a) declare\nenum E {}"), "declare (enum E)");
+}
+
+#[test]
+fn rejected_declarations_in_clauses() {
+  use ParseErrorKind::{
+    DeclarationInStatementPosition, ModifierNotAllowedHere, NamespaceNotAtTopLevel,
+  };
+  for (declaration, kind) in [
+    // checker.go `checkModuleDeclaration`（TS1234、TS1235）
+    ("namespace N {}", NamespaceNotAtTopLevel),
+    ("module M {}", NamespaceNotAtTopLevel),
+    ("module 'm' {}", NamespaceNotAtTopLevel),
+    ("global {}", NamespaceNotAtTopLevel),
+    ("declare namespace N {}", NamespaceNotAtTopLevel),
+    // grammarchecks.go `findFirstIllegalModifier`（TS1184）
+    ("declare type A = B;", ModifierNotAllowedHere),
+    ("declare interface I {}", ModifierNotAllowedHere),
+    ("declare enum E {}", ModifierNotAllowedHere),
+    ("declare function f();", ModifierNotAllowedHere),
+    ("declare var x;", ModifierNotAllowedHere),
+    ("declare class C {}", ModifierNotAllowedHere),
+    // checker.go `checkTypeAliasDeclaration`、`checkInterfaceDeclaration`、`checkClassDeclaration`
+    // （TS1156），`compiler/typeInterfaceDeclarationsInBlockStatements1.ts`、
+    // `compiler/typeAliasDeclarationEmit3.ts`。
+    ("type A = B;", DeclarationInStatementPosition),
+    ("interface I {}", DeclarationInStatementPosition),
+    ("abstract class C {}", DeclarationInStatementPosition),
+  ] {
+    for head in ["if (a) ", "if (a) ; else ", "while (a) ", "for (;;) "] {
+      assert_ts_error(&format!("{head}{declaration}"), declaration, kind);
+    }
+  }
 }
 
 #[test]
@@ -463,15 +552,12 @@ fn enum_errors() {
 
 #[test]
 fn pending_enums() {
-  use UnsupportedSyntax::{EnumMember, TopLevelStatement};
-  for (source, needle, syntax) in [
-    // The checker reports private names in enums (TS18024).
-    ("enum E { #a }", "#a", EnumMember(TokenKind::PrivateName)),
-    ("if (a) enum E {}", "enum", TopLevelStatement),
-    ("if (a) const enum E {}", "const", TopLevelStatement),
-  ] {
-    assert_ts_error(source, needle, ParseErrorKind::Unsupported(syntax));
-  }
+  // The checker reports private names in enums (TS18024).
+  assert_ts_error(
+    "enum E { #a }",
+    "#a",
+    ParseErrorKind::Unsupported(UnsupportedSyntax::EnumMember(TokenKind::PrivateName)),
+  );
 }
 
 #[test]
