@@ -826,6 +826,7 @@ fn javascript_reads_every_wire_tag() {
     "  static [k: string]: A; protected abstract m?(): B; declare x; }\n",
     "var asserted = shape as const satisfies Shape;\n",
     "var cast = <Shape>shape;\n",
+    "interface Derived extends Space.f(cast), Shape { private static get g(); }\n",
   );
   // `with` is a syntax error in strict code, so it lives in a separate sloppy JavaScript Script,
   // together with function expressions and arrow functions (both bodies and both flag values),
@@ -1861,6 +1862,20 @@ fn javascript_reads_every_wire_tag() {
       "        TypeReference\n",
       "          Identifier(\"Shape\")\n",
       "        Identifier(\"shape\")\n",
+      "  InterfaceDeclaration(false)\n",
+      "    Identifier(\"Derived\")\n",
+      "    extends:\n",
+      "      HeritageClause\n",
+      "        CallExpression(false)\n",
+      "          StaticMemberExpression(false)\n",
+      "            Identifier(\"Space\")\n",
+      "            Identifier(\"f\")\n",
+      "          Identifier(\"cast\")\n",
+      "        TypeReference\n",
+      "          Identifier(\"Shape\")\n",
+      "    members:\n",
+      "      MethodSignature(get, static | private, none)\n",
+      "        Identifier(\"g\")\n",
     )
   );
 }

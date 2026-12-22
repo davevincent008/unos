@@ -1,5 +1,6 @@
 use super::type_members::TypeMemberOwner;
 use super::type_parameters::TypeParameterOwner;
+use super::types::EntityName;
 use super::{
   Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
   is_name_token,
@@ -590,13 +591,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 接口的 `extends` 子句或 class 的 `implements` 子句，当前 token 是这个关键字（parser.go
-  /// `parseHeritageClause`）。
-  ///
-  /// 每一项由 `parseExpressionWithTypeArguments` 按 LeftHandSideExpression 解析，名称与 `a.b.c`
-  /// 形式的成员访问再由 `parseTypeHeritageClauseElement` 转成类型引用，这里直接按类型引用解析：
-  /// 首个名称按标识符引用校验，`.` 之后是 IdentifierName，同一行的 `<` 开始类型实参。其他表达式
-  /// （调用、`this`、`a?.b` 等）是否合法取决于 checker（TS2499、TS2500），报尚未支持。空列表与尾逗号由
-  /// grammarchecks.go `checkGrammarHeritageClause` 拒绝（TS1097、TS1009）。
+  /// `parseHeritageClause`）。空列表与尾逗号由 grammarchecks.go `checkGrammarHeritageClause` 拒绝
+  /// （TS1097、TS1009）。
   pub(super) fn heritage_clause(&mut self) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
     self.advance()?;
@@ -604,20 +600,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let mut comma = None;
     loop {
       let token = self.state.current_token;
-      match token.kind {
-        TokenKind::LBrace => {
-          let offset = comma.unwrap_or(token.span.start);
-          return Err(self.fail(ParseError {
-            offset,
-            kind: ParseErrorKind::InvalidHeritageList,
-          }));
-        }
-        TokenKind::Ident | TokenKind::Yield | TokenKind::Await => {}
-        _ => return Err(self.unsupported(UnsupportedSyntax::InterfaceHeritage)),
+      if token.kind == TokenKind::LBrace && !self.at_heritage_object()? {
+        let offset = comma.unwrap_or(token.span.start);
+        return Err(self.fail(ParseError {
+          offset,
+          kind: ParseErrorKind::InvalidHeritageList,
+        }));
       }
-      let name = self.identifier(NameRole::Reference)?;
-      let ty = self.type_reference_rest(name)?;
-      self.scratch.list.push(ty);
+      let element = self.heritage_element()?;
+      self.scratch.list.push(element);
       let token = self.state.current_token;
       match token.kind {
         TokenKind::Comma => {
@@ -626,11 +617,161 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }
         TokenKind::LBrace | TokenKind::Extends | TokenKind::Eof => break,
         TokenKind::Ident if self.at_contextual(Contextual::Implements) => break,
-        // 表达式的后续部分：调用、成员访问、非空断言、模板等。
-        _ => return Err(self.unsupported(UnsupportedSyntax::InterfaceHeritage)),
+        found => {
+          return Err(self.error(ParseErrorKind::UnexpectedToken {
+            expected: TokenKind::LBrace,
+            found,
+          }));
+        }
       }
     }
     let types = self.flush_list(top);
     Ok(self.finish(start, NodeData::HeritageClause { types }))
+  }
+
+  /// [`Self::heritage_clause`] 的一项（parser.go `parseTypeHeritageClauseElement`）：LeftHandSideExpression
+  /// 加可选的类型实参。名称与 `a.b.c` 是 TypeReference，其他表达式保留原样，它们只有 checker.go 的普通
+  /// 诊断（TS2499、TS2500）。
+  ///
+  /// 几乎总是名称，所以先按类型引用解析，之后还有后缀（调用、`!`、`?.` 等）时再把名称原地改写为成员
+  /// 访问，不回退重读。
+  fn heritage_element(&mut self) -> Result<NodeId, Failed> {
+    let token = self.state.current_token;
+    let start = token.span.start;
+    let is_name = match token.kind {
+      // `async function` 是函数表达式。
+      TokenKind::Ident if token.contextual == Contextual::Async => {
+        self.peek_token()?.kind != TokenKind::Function
+      }
+      TokenKind::Ident | TokenKind::Yield | TokenKind::Await => true,
+      _ => false,
+    };
+    if !is_name {
+      return self.heritage_expression();
+    }
+    let mut name = self.identifier(NameRole::Reference)?;
+    if self.state.current_token.kind == TokenKind::Dot {
+      name = self.entity_name_rest(name, EntityName::Query)?;
+    }
+    let less = self.state.current_token.span.start;
+    let type_arguments = self.heritage_type_arguments()?;
+    let ends = match self.state.current_token.kind {
+      TokenKind::Comma | TokenKind::LBrace | TokenKind::Extends | TokenKind::Eof => true,
+      _ => self.at_contextual(Contextual::Implements),
+    };
+    if ends && !self.has_private_name(name) {
+      let type_arguments = match type_arguments {
+        Some(type_arguments) => type_arguments,
+        None => self.ast.add_children(&[]),
+      };
+      return Ok(self.finish(
+        start,
+        NodeData::TypeReference {
+          name,
+          type_arguments,
+        },
+      ));
+    }
+    self.heritage_name_suffixes(name, less, type_arguments)
+  }
+
+  /// 名称 `name`（与它在 `less` 处的类型实参）不是类型引用时，改写为表达式并接上其余后缀。
+  #[cold]
+  #[inline(never)]
+  fn heritage_name_suffixes(
+    &mut self,
+    name: NodeId,
+    less: u32,
+    type_arguments: Option<NodeRange>,
+  ) -> Result<NodeId, Failed> {
+    self.state.facts.heritage_expressions = true;
+    let mut entity = name;
+    while let NodeData::QualifiedName { left, right } = self.ast.data(entity) {
+      self.ast.set_data(
+        entity,
+        NodeData::StaticMemberExpression {
+          object: left,
+          property: right,
+          optional: false,
+        },
+      );
+      entity = left;
+    }
+    let mut expression = name;
+    if let Some(type_arguments) = type_arguments {
+      expression = self.with_type_arguments(name, type_arguments);
+      // 类型实参之后不能接续时（`canFollowTypeArgumentsInExpression`），tsc 把它们当作这一项的末尾。
+      let after = self.lexer.at_offset(self.state.prev_token_end as usize);
+      if !self.can_follow_type_arguments(after) {
+        return Ok(expression);
+      }
+      self.check_instantiation_access(less)?;
+    }
+    let expression = self.with_nesting_depth(|parser| parser.member_suffixes(expression))?;
+    self.heritage_expression_rest(expression)
+  }
+
+  /// 不以名称开头的一项，例如 `this`、`(a)`、`class {}`。
+  #[cold]
+  #[inline(never)]
+  fn heritage_expression(&mut self) -> Result<NodeId, Failed> {
+    self.state.facts.heritage_expressions = true;
+    // parser.go `isStartOfLeftHandSideExpression` 不含装饰器与 JSX。
+    if matches!(
+      self.state.current_token.kind,
+      TokenKind::At | TokenKind::Less
+    ) {
+      return Err(self.error(ParseErrorKind::ExpectedExpression));
+    }
+    let expression = self.with_nesting_depth(Self::left_hand_side)?;
+    self.heritage_expression_rest(expression)
+  }
+
+  /// heritage 子句中 `expression` 之后的类型实参（parser.go `parseExpressionWithTypeArguments`）。
+  pub(super) fn heritage_expression_rest(&mut self, expression: NodeId) -> Result<NodeId, Failed> {
+    Ok(match self.heritage_type_arguments()? {
+      Some(type_arguments) => self.with_type_arguments(expression, type_arguments),
+      None => expression,
+    })
+  }
+
+  /// parser.go `parseTypeArguments`：`<` 之前可以换行。
+  #[inline]
+  fn heritage_type_arguments(&mut self) -> Result<Option<NodeRange>, Failed> {
+    match self.state.current_token.kind {
+      TokenKind::Less => {}
+      TokenKind::LessLess => self.rescan_current(Rescan::LessThan)?,
+      _ => return Ok(None),
+    }
+    self.type_arguments().map(Some)
+  }
+
+  /// 实体名 `name` 中是否有私有名称（`a.#b`）：它不能作类型引用
+  /// （`isValidHeritageTypeReferenceExpression`）。
+  fn has_private_name(&self, mut name: NodeId) -> bool {
+    while let NodeData::QualifiedName { left, right } = self.ast.data(name) {
+      if matches!(self.ast.data(right), NodeData::PrivateIdentifier { .. }) {
+        return true;
+      }
+      name = left;
+    }
+    false
+  }
+
+  /// heritage 列表中的 `{` 是否开始对象字面量（parser.go `isValidHeritageClauseObjectLiteral`）：
+  /// `{}` 只有在之后还是列表或 `{` 时才是，否则是接口或 class 的体。
+  #[cold]
+  fn at_heritage_object(&self) -> Result<bool, Failed> {
+    let mut lexer = self.lexer.clone();
+    if lexer.next().map_err(|error| self.fail(error))?.kind != TokenKind::RBrace {
+      return Ok(true);
+    }
+    let next = lexer.next().map_err(|error| self.fail(error))?;
+    Ok(
+      matches!(
+        next.kind,
+        TokenKind::Comma | TokenKind::LBrace | TokenKind::Extends
+      ) || next.contextual == Contextual::Implements,
+    )
   }
 }

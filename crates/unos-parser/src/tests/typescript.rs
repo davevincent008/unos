@@ -1,8 +1,7 @@
 use super::parse_js;
 use crate::ast::{Ast, KeywordTypeKind, NodeData, NodeId, UpdateOp};
 use crate::{
-  Language, ParseError, ParseErrorKind, ParseOptions, TokenKind, UnsupportedSyntax, parse,
-  parse_with_options,
+  Language, ParseError, ParseErrorKind, ParseOptions, TokenKind, parse, parse_with_options,
 };
 use bumpalo::Bump;
 
@@ -415,37 +414,6 @@ fn rejects_extra_tokens_after_typescript_updates() {
       "{source:?}",
     );
   }
-}
-
-fn assert_pending_ts(source: &str, offset: usize, syntax: UnsupportedSyntax) {
-  let arena = Bump::new();
-  let Err(error) = parse_ts(source, &arena) else {
-    panic!("pending support changed for {source:?}; promote this case to a positive test");
-  };
-  assert!(
-    !error.kind.is_syntax_error(),
-    "valid input {source:?} reported as a syntax error: {error}"
-  );
-  assert_eq!(
-    (error.offset as usize, error.kind),
-    (offset, ParseErrorKind::Unsupported(syntax)),
-    "{source:?}"
-  );
-}
-
-#[test]
-fn pending_typescript_forms() {
-  // Valid TypeScript that this parser does not yet support. These are active
-  // regressions for current diagnostics, not conformance passes; promote each
-  // case to a positive test when its syntax lands.
-  //
-  // parser.go (parseExpressionWithTypeArguments): heritage elements other than entity names
-  // depend on the checker (TS2499).
-  assert_pending_ts(
-    "interface I extends f() {}",
-    21,
-    UnsupportedSyntax::InterfaceHeritage,
-  );
 }
 
 #[test]

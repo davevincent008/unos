@@ -166,7 +166,8 @@ pub enum ParseErrorKind {
   ExpectedMemberSeparator,
   /// TypeScript：接口或对象类型成员的修饰符不合法（tsc grammarchecks.go `checkGrammarModifiers`：
   /// 属性与方法签名上 `readonly` 之外的修饰符 TS1070，索引签名上 TS1071，方法签名上的 `readonly`
-  /// TS1024，重复的 `readonly` TS1030）；位置是修饰符。
+  /// TS1024，重复的 `readonly` TS1030；访问器签名上的 `readonly`、`abstract`、`async` 等以及顺序
+  /// 错误）；位置是修饰符。
   InvalidTypeMemberModifier,
   /// TypeScript：索引签名的参数不合法（tsc `checkGrammarIndexSignatureParameters`：参数不是恰好一个
   /// TS1096，尾逗号 TS1025，剩余参数 TS1017，修饰符 TS1018，`?` TS1019，初始值 TS1020，缺少类型

@@ -1,4 +1,4 @@
-//! TypeScript 中 class 成员与参数的修饰符。
+//! TypeScript 中 class 成员、参数与类型成员的修饰符。
 //!
 //! 对应 TypeScript main（核对时为 `b7dbe4cb`）`tsc/internal/parser/parser.go` 的 `parseModifiersEx`、
 //! `tryParseModifier`，以及 `tsc/internal/checker/grammarchecks.go` 的 `checkGrammarModifiers`。tsc 先
@@ -6,8 +6,8 @@
 
 use super::identifier::Contextual;
 use super::type_members::can_follow_modifier;
-use super::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind};
-use crate::ast::{ClassElementFlags, NodeData, NodeId};
+use super::{Context, Failed, Lexer, ParseError, ParseErrorKind, Parser, TokenKind};
+use crate::ast::{ClassElementFlags, NodeData, NodeId, TypeMemberFlags};
 use crate::parser::Token;
 
 /// ast.go `IsModifierKind` 中的各个修饰符。
@@ -115,6 +115,18 @@ impl Modifiers {
     self.is_async
   }
 
+  pub(super) fn is_readonly(self) -> bool {
+    self.flags.contains(ClassElementFlags::READONLY)
+  }
+
+  /// 首个不能出现在属性签名与索引签名上的修饰符的下标：`readonly` 之外的（TS1070、TS1071），或重复的
+  /// `readonly`（TS1030）。
+  fn first_invalid_on_type_member(self) -> Option<usize> {
+    let mut kinds = self.kinds().enumerate();
+    kinds
+      .find_map(|(index, modifier)| (index > 0 || modifier != Modifier::Readonly).then_some(index))
+  }
+
   /// 各修饰符的标志位。
   pub(super) fn flags(self) -> ClassElementFlags {
     self.flags
@@ -174,28 +186,35 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     })
   }
 
+  /// class 成员或参数开头的修饰符，见 [`Self::modifiers`]。
+  #[inline]
+  pub(super) fn class_modifiers(&mut self) -> Result<Modifiers, Failed> {
+    self.modifiers(false)
+  }
+
+  /// 接口或对象类型的成员开头的修饰符，见 [`Self::modifiers`]。
+  #[inline]
+  pub(super) fn type_member_modifiers(&mut self) -> Result<Modifiers, Failed> {
+    self.modifiers(true)
+  }
+
   /// 成员或参数开头的修饰符（parser.go `parseModifiersEx`）：其后能开始成员名时
   /// （`nextTokenCanFollowModifier`）才是修饰符，否则是成员名。`static {` 开始 static 块，第二个
-  /// `static` 总是成员名。
+  /// `static` 总是成员名。`const` 在 class 成员上与其他修饰符相同（`permitConstAsModifier`），在类型
+  /// 成员上只有后接 `enum` 时才是修饰符。
   #[inline(never)]
-  pub(super) fn class_modifiers(&mut self) -> Result<Modifiers, Failed> {
+  fn modifiers(&mut self, type_member: bool) -> Result<Modifiers, Failed> {
     let mut modifiers = Modifiers::EMPTY;
     let mut seen_static = false;
     while let Some(modifier) = self.modifier_word() {
       let token = self.state.current_token;
       let next = self.peek_token()?;
-      // 私有名称在 tsc 中同样算标识符（`tokenIsIdentifierOrKeyword`）。
-      let follows = can_follow_modifier(next) || next.kind == TokenKind::PrivateName;
+      let follows = can_follow_modifier(next);
       let same_line = !next.line_break_before;
       let is_modifier = match token.kind {
-        TokenKind::Default => matches!(
-          next.kind,
-          TokenKind::Class | TokenKind::Function | TokenKind::At
-        ),
-        TokenKind::Export => {
-          next.kind == TokenKind::At
-            || follows && !matches!(next.kind, TokenKind::Star | TokenKind::LBrace)
-        }
+        TokenKind::Default => self.default_is_modifier(self.lexer.clone())?,
+        TokenKind::Export => self.export_is_modifier()?,
+        TokenKind::Const if type_member => next.kind == TokenKind::Enum,
         _ if modifier == Modifier::Static => {
           !seen_static && follows && next.kind != TokenKind::LBrace
         }
@@ -209,6 +228,95 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.advance()?;
     }
     Ok(modifiers)
+  }
+
+  /// 当前的 `export` 是否为修饰符（parser.go `nextTokenCanFollowModifier` 的 `export` 分支）。`export`
+  /// 之后可以换行，所以 `export⏎a` 是修饰符，`export⏎default: T`、`export⏎type: T` 中则是成员名。
+  #[cold]
+  fn export_is_modifier(&self) -> Result<bool, Failed> {
+    let mut lexer = self.lexer.clone();
+    let mut next = lexer.next().map_err(|error| self.fail(error))?;
+    if next.kind == TokenKind::Default {
+      return self.default_is_modifier(lexer);
+    }
+    if next.kind == TokenKind::Ident && self.ast.source_text(next.span) == "type" {
+      next = lexer.next().map_err(|error| self.fail(error))?;
+    }
+    // `canFollowExportModifier`。
+    Ok(
+      next.kind == TokenKind::At
+        || can_follow_modifier(next)
+          && !matches!(next.kind, TokenKind::Star | TokenKind::LBrace)
+          && next.contextual != Contextual::As,
+    )
+  }
+
+  /// `default` 是否为修饰符（parser.go `nextTokenCanFollowDefaultKeyword`），`lexer` 的游标在它之后。
+  #[cold]
+  fn default_is_modifier(&self, mut lexer: Lexer<'_>) -> Result<bool, Failed> {
+    let next = lexer.next().map_err(|error| self.fail(error))?;
+    let expected = match next.contextual {
+      Contextual::Interface => return Ok(true),
+      Contextual::Abstract => TokenKind::Class,
+      Contextual::Async => TokenKind::Function,
+      _ => {
+        return Ok(matches!(
+          next.kind,
+          TokenKind::Class | TokenKind::Function | TokenKind::At
+        ));
+      }
+    };
+    let after = lexer.next().map_err(|error| self.fail(error))?;
+    Ok(after.kind == expected && !after.line_break_before)
+  }
+
+  /// 属性签名或索引签名上首个不合法的修饰符的位置（`checkGrammarModifiers`）。
+  #[inline]
+  pub(super) fn invalid_type_member_modifier(&self, modifiers: Modifiers) -> Option<u32> {
+    if modifiers.is_empty() {
+      return None;
+    }
+    let index = modifiers.first_invalid_on_type_member()?;
+    Some(self.modifier_offset(modifiers, index))
+  }
+
+  /// 接口与对象类型中访问器签名的修饰符。`checkGrammarModifiers` 对它没有单独的规则，与非 `abstract`
+  /// class 的访问器相同：可访问性修饰符、`static` 与 `override` 没有诊断。不合法时报
+  /// [`ParseErrorKind::InvalidTypeMemberModifier`]。
+  #[cold]
+  pub(super) fn accessor_signature_modifiers(
+    &self,
+    start: u32,
+    modifiers: Modifiers,
+    private: bool,
+  ) -> Result<TypeMemberFlags, Failed> {
+    let target = ModifierTarget::Accessor { private };
+    if let Err(failed) = self.check_modifiers(start, modifiers, target, false) {
+      let ParseError { offset, .. } = self.failure.take(failed);
+      return Err(self.type_member_modifier_error(offset));
+    }
+    let mut flags = TypeMemberFlags::NONE;
+    for (from, to) in [
+      (ClassElementFlags::STATIC, TypeMemberFlags::STATIC),
+      (ClassElementFlags::PUBLIC, TypeMemberFlags::PUBLIC),
+      (ClassElementFlags::PROTECTED, TypeMemberFlags::PROTECTED),
+      (ClassElementFlags::PRIVATE, TypeMemberFlags::PRIVATE),
+      (ClassElementFlags::OVERRIDE, TypeMemberFlags::OVERRIDE),
+    ] {
+      if modifiers.flags.contains(from) {
+        flags = flags.with(to);
+      }
+    }
+    Ok(flags)
+  }
+
+  /// 修饰符 `offset` 不合法（[`ParseErrorKind::InvalidTypeMemberModifier`]）。
+  #[cold]
+  pub(super) fn type_member_modifier_error(&self, offset: u32) -> Failed {
+    self.fail(ParseError {
+      offset,
+      kind: ParseErrorKind::InvalidTypeMemberModifier,
+    })
   }
 
   /// 按 `target` 检查修饰符的种类、顺序与组合（grammarchecks.go `checkGrammarModifiers`），报告第一个

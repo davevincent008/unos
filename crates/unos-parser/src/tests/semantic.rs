@@ -686,7 +686,7 @@ fn scope_rules_covers_every_scope_diagnostic() {
       }
       reported += 1;
       let tree = syntax::parse(src, &arena, options).unwrap();
-      assert!(tree.scope_rules, "{source_type:?} {src}");
+      assert!(tree.facts.scope_rules, "{source_type:?} {src}");
       assert_eq!(
         semantic::check(&tree).err(),
         Some(error),
@@ -718,7 +718,7 @@ fn scope_rules_stays_clear_without_lexical_names() {
   for src in cases {
     let arena = Bump::new();
     let tree = syntax::parse(src, &arena, js()).unwrap();
-    assert!(!tree.scope_rules, "{src}");
+    assert!(!tree.facts.scope_rules, "{src}");
     semantic::check(&tree).unwrap();
   }
   let arena = Bump::new();
@@ -727,7 +727,7 @@ fn scope_rules_stays_clear_without_lexical_names() {
     ..js()
   };
   let tree = syntax::parse("function f(){}", &arena, module).unwrap();
-  assert!(tree.scope_rules);
+  assert!(tree.facts.scope_rules);
 }
 
 /// 名为 `name` 的各处出现，按源码顺序。

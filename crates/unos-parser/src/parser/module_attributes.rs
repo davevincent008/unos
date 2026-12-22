@@ -156,7 +156,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           && self.at_accessor_keyword().ok()?
       }
     };
-    if modifiers.invalid == Some(start) {
+    if self.invalid_type_member_modifier(modifiers) == Some(start) {
       return at_start(ParseErrorKind::InvalidTypeMemberModifier);
     }
     if other_member {
@@ -167,7 +167,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if computed.is_some() {
       flags = flags.with(TypeMemberFlags::COMPUTED);
     }
-    if modifiers.readonly {
+    if modifiers.is_readonly() {
       flags = flags.with(TypeMemberFlags::READONLY);
     }
     if self.state.current_token.kind == TokenKind::Question {
@@ -176,7 +176,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     let after_key = self.state.current_token.kind;
     if matches!(after_key, TokenKind::LParen | TokenKind::Less) {
-      return at_start(if modifiers.first.is_some() {
+      return at_start(if !modifiers.is_empty() {
         ParseErrorKind::InvalidTypeMemberModifier
       } else {
         ParseErrorKind::ModuleAttributesMember

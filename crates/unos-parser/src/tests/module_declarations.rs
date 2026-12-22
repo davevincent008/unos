@@ -637,7 +637,7 @@ fn import_bindings_are_lexical_declarations() {
     // 分阶段检查与一遍检查报告同一个诊断。
     let arena = Bump::new();
     let tree = syntax::parse(source, &arena, module(Language::JavaScript)).unwrap();
-    assert!(tree.scope_rules, "{source}");
+    assert!(tree.facts.scope_rules, "{source}");
     assert_eq!(
       semantic::check(&tree).err(),
       parse_with_options(source, &arena, module(Language::JavaScript)).err(),
@@ -1138,7 +1138,7 @@ fn assert_js_module_error(source: &str, needle: &str, kind: ParseErrorKind) {
 fn assert_both_paths_agree(source: &str) {
   let arena = Bump::new();
   let tree = syntax::parse(source, &arena, module(Language::JavaScript)).unwrap();
-  assert!(tree.scope_rules, "{source}");
+  assert!(tree.facts.scope_rules, "{source}");
   assert_eq!(
     semantic::check(&tree).err(),
     parse_with_options(source, &arena, module(Language::JavaScript)).err(),

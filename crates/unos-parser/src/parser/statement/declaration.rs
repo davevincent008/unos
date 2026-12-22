@@ -123,7 +123,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     kind: VariableKind,
     for_head: bool,
   ) -> Result<NodeRange, Failed> {
-    self.state.scope_rules |= kind != VariableKind::Var;
+    self.state.facts.scope_rules |= kind != VariableKind::Var;
     if kind == VariableKind::AwaitUsing {
       if !self.state.context.contains(Context::AWAIT) {
         self.script_await(

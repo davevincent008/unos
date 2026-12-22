@@ -29,11 +29,6 @@ pub enum UnsupportedSyntax {
 
   /// TypeScript 的类型注解。
   TypeAnnotation,
-  /// 接口 `extends` 与 class `implements` 子句中名称与类型实参之外的表达式，例如 `extends f()`、`extends a?.b`。
-  InterfaceHeritage,
-  /// 接口与对象类型中尚未核对的成员形式：访问器签名前的修饰符，以及作修饰符的 `export`、
-  /// `default`；字段是遇到的 token。
-  TypeMember(TokenKind),
   /// 索引签名参数的类型是否合法取决于类型信息，例如类型引用（grammarchecks.go
   /// `checkGrammarIndexSignatureParameters` 的 TS1337、TS1268）。
   IndexSignatureParameterType,
@@ -221,12 +216,6 @@ impl fmt::Display for UnsupportedSyntax {
       Self::Operator(operator) => write!(f, "operator {operator} is not supported yet"),
       Self::ArrowFunction => f.write_str("arrow functions are not supported yet"),
       Self::TypeAnnotation => f.write_str("type annotations are not supported yet"),
-      Self::InterfaceHeritage => f.write_str(
-        "this expression in an interface extends or class implements clause is not supported yet",
-      ),
-      Self::TypeMember(found) => {
-        write!(f, "type members with {found} are not supported yet")
-      }
       Self::IndexSignatureParameterType => f.write_str(
         "index signature parameter types that depend on type information are not supported yet",
       ),

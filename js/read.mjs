@@ -171,6 +171,10 @@ const FLAGS = Object.freeze({
         [2, "readonly"],
         [4, "computed"],
         [8, "static"],
+        [16, "public"],
+        [32, "protected"],
+        [64, "private"],
+        [128, "override"],
     ]),
     ClassFlags: Object.freeze([
         [1, "type_parameters"],

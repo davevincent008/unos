@@ -721,7 +721,8 @@ macro_rules! for_each_node {
       TypeLiteral = 114 {
         members: NodeRange,
       },
-      /// 接口的 `extends types`（同上 `parseHeritageClause`）。`types` 是 TypeReference，不为空。
+      /// 接口的 `extends types` 或 class 的 `implements types`（同上 `parseHeritageClause`），不为空。
+      /// 名称是 TypeReference，其他各项是表达式（`parseTypeHeritageClauseElement`）。
       HeritageClause = 115 {
         types: NodeRange,
       },

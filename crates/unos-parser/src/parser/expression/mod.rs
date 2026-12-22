@@ -1094,6 +1094,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.left_hand_side_rest(primary)
   }
 
+  /// 已解析的 `expression` 之后的全部后缀，供 heritage 子句使用。
+  #[cold]
+  #[inline(never)]
+  pub(in crate::parser) fn member_suffixes(
+    &mut self,
+    expression: NodeId,
+  ) -> Result<NodeId, Failed> {
+    self.left_hand_side_rest(expression)
+  }
+
   /// [`Self::left_hand_side`] 中基本表达式之后的部分。`left_hand_side` 与 [`Self::postfix`]
   /// 共用，强制内联：`left_hand_side` 原本就内联了整个循环，拆出函数后不能多一层调用。
   #[cfg_attr(not(debug_assertions), inline(always))]
@@ -1220,6 +1230,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Ok(None);
     };
     let instantiation = self.with_type_arguments(expression, type_arguments);
+    self.check_instantiation_access(less)?;
+    Ok(Some(instantiation))
+  }
+
+  /// 类型实参（`<` 在 `less` 处）之后不能是属性访问（TS1477）。
+  #[inline]
+  pub(in crate::parser) fn check_instantiation_access(&self, less: u32) -> Result<(), Failed> {
     let property_access = match self.state.current_token.kind {
       TokenKind::Dot => true,
       TokenKind::QuestionDot => {
@@ -1234,11 +1251,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         kind: ParseErrorKind::InstantiationExpressionPropertyAccess,
       }));
     }
-    Ok(Some(instantiation))
+    Ok(())
   }
 
   /// `expression<type_arguments>` 节点，Span 到类型实参的 `>` 为止。
-  fn with_type_arguments(&mut self, expression: NodeId, type_arguments: NodeRange) -> NodeId {
+  pub(in crate::parser) fn with_type_arguments(
+    &mut self,
+    expression: NodeId,
+    type_arguments: NodeRange,
+  ) -> NodeId {
     self.finish(
       self.ast.span(expression).start,
       NodeData::ExpressionWithTypeArguments {

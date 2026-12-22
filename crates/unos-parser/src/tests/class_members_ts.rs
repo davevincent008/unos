@@ -11,8 +11,7 @@ use super::{Binding, binding};
 use crate::ast::{Ast, ClassElementFlags, FunctionFlags, NodeData, NodeId, Span};
 use crate::semantic::{self, AnalyzeOptions};
 use crate::{
-  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax,
-  parse_with_options, syntax,
+  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, parse_with_options, syntax,
 };
 use bumpalo::Bump;
 
@@ -200,6 +199,14 @@ fn heritage() {
       "[type_parameters | implements] (<> (tp T)) extends a.B (ref T) (ref U) implements I<T>, N.J | field [] x",
     ),
     ("class C implements I {}", "[implements] implements I"),
+    // 名称之外的表达式是 checker.go `checkClassLikeDeclaration` 的普通诊断 TS2500。
+    // conformance/classes/classDeclarations/classHeritageSpecification/classExtendingOptionalChain.ts
+    ("class C implements A?.B {}", "[implements] implements A?.B"),
+    (
+      "class C implements f<T>(x), I {}",
+      "[implements] implements f<T>(x), I",
+    ),
+    ("class C implements {} {}", "[implements] implements {}"),
     // parser.go `isImplementsClause`：表达式中 `implements` 之后是名称时开始子句。
     ("(class implements I {})", "[implements] implements I"),
     (
@@ -233,15 +240,10 @@ fn heritage() {
   ] {
     assert_error(source, needle, kind);
   }
-  // `checkGrammarHeritageClause`：TS1097、TS1009；TS2500 来自 checker，名称之外的表达式待支持。
+  // `checkGrammarHeritageClause`：TS1097、TS1009。
   let kind = ParseErrorKind::InvalidHeritageList;
   assert_error("class C implements {}", "{", kind);
   assert_error("class C implements A, {}", ", {", kind);
-  assert_error(
-    "class C implements f() {}",
-    "(",
-    ParseErrorKind::Unsupported(UnsupportedSyntax::InterfaceHeritage),
-  );
   // parser.go `parsePropertyAccessExpressionRest`：实例化表达式之后的属性访问报 TS1477，位置是 `<`。
   assert_error(
     "class C extends A<T>.B {}",
@@ -860,5 +862,41 @@ fn invalid_modified_arrow_parameters() {
     let arena = Bump::new();
     let error = parse_with_options(source, &arena, options(Language::JavaScript)).unwrap_err();
     assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+  }
+}
+
+/// parser.go `nextTokenCanFollowModifier`：`export`、`default` 是否为修饰符取决于之后的 token，与类型
+/// 成员相同（`tests/type_members.rs` 的 `export_and_default_as_type_member_names`）。
+#[test]
+fn export_and_default_as_field_names() {
+  for (member, expected) in [
+    (
+      "export\n default: T",
+      "[] | field [] export | field [] default: T",
+    ),
+    (
+      "export\n type: T",
+      "[] | field [] export | field [] type: T",
+    ),
+    ("export\n as: T", "[] | field [] export | field [] as: T"),
+    ("default\n a: T", "[] | field [] default | field [] a: T"),
+  ] {
+    assert_class(&format!("class C {{ {member} }}"), expected);
+  }
+  for (member, needle) in [
+    ("export a: T", "export"),
+    ("export\n type a: T", "export"),
+    ("default class: T", "default"),
+    ("default interface: T", "default"),
+    ("default abstract class: T", "default"),
+  ] {
+    if member.contains("type a") {
+      let arena = Bump::new();
+      let source = format!("class C {{ {member} }}");
+      let error = parse_with_options(&source, &arena, options(Language::TypeScript)).unwrap_err();
+      assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+    } else {
+      assert_member_error(member, needle, ParseErrorKind::InvalidModifier);
+    }
   }
 }

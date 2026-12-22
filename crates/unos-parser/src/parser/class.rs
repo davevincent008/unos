@@ -25,7 +25,6 @@ use crate::ast::{
   ClassElementFlags, ClassFlags, ClassSignature, FunctionFlags, MethodKind, NodeData, NodeId,
   NodeRange, TypeMemberFlags, UnaryOp,
 };
-use crate::parser::lexer::Rescan;
 
 /// [`Parser::class`] 解析的形式：类名是否可以省略、是否声明到所在作用域、生成哪种节点。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -198,21 +197,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `super_class` 中；类型实参之后不能接续表达式（如 `extends B<T> {`）时，试探回退到 `<`，
   /// 这里再按类型实参解析。
   fn super_class_rest(&mut self, super_class: NodeId) -> Result<NodeId, Failed> {
-    let token = self.state.current_token;
-    let mut result = super_class;
-    if matches!(token.kind, TokenKind::Less | TokenKind::LessLess) {
-      if token.kind == TokenKind::LessLess {
-        self.rescan_current(Rescan::LessThan)?;
-      }
-      let type_arguments = self.type_arguments()?;
-      result = self.finish(
-        self.ast.span(super_class).start,
-        NodeData::ExpressionWithTypeArguments {
-          expression: super_class,
-          type_arguments,
-        },
-      );
-    }
+    let result = self.heritage_expression_rest(super_class)?;
     if self.state.current_token.kind == TokenKind::Comma {
       return Err(self.error(ParseErrorKind::InvalidClassHeritage));
     }
@@ -264,7 +249,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     let name = self.identifier(NameRole::Binding)?;
     if form != ClassForm::Expression {
-      self.state.scope_rules = true;
+      self.state.facts.scope_rules = true;
       self.declare(name, true);
     }
     Ok(Some(name))

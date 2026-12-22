@@ -218,6 +218,22 @@ fn encodes_type_member_flags_and_signatures() {
 }
 
 #[test]
+fn encodes_accessor_signature_modifiers() {
+  // static 8、public 16、protected 32、private 64、override 128。
+  let source = "type A = { public static get a(); protected set b(v); private override get c() }";
+  let arena = Bump::new();
+  let options = crate::ParseOptions::default().with_language(crate::Language::TypeScript);
+  let ast = crate::parse_with_options(source, &arena, options).unwrap();
+  let bytes = ast.to_wire_bytes().unwrap();
+  let modifiers: Vec<u32> = (0..ast.node_count())
+    .map(|id| 24 + id * 36)
+    .filter(|&record| read_u32(&bytes, record) == 110)
+    .map(|record| read_u32(&bytes, record + 7 * 4))
+    .collect();
+  assert_eq!(modifiers, [8 | 16, 32, 64 | 128]);
+}
+
+#[test]
 fn encodes_null_with_zero_payload() {
   let prefix = "function f() { return ";
   let source = format!("{prefix}null; }}");
