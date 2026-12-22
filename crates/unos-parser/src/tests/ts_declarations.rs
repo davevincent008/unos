@@ -1173,8 +1173,8 @@ fn module_attribute_errors() {
     ("{ type: `a` }", "`a`", ModuleAttributeTypeNotString),
     ("{ type: { a: 'a' } }", "{ a:", ModuleAttributeTypeNotString),
     ("{ type: Value }", "Value", ModuleAttributeTypeNotString),
-    // `parseTypeLiteral` 不解析映射类型
-    ("{ [K in T]: 'a' }", "[", MappedTypeMember),
+    // `parseTypeLiteral` 不解析映射类型；TS7061 的范围是整个首个成员，排在 TS1554 之后
+    ("{ [K in T]: 'a' }", "[", InvalidModuleAttributeName),
     // `with` 之后必须是 `{`
     (
       "T",
@@ -1215,6 +1215,120 @@ fn module_attribute_errors() {
   .unwrap_err();
   // 非 ambient 的先报 TS1035
   assert_ts_error("module '*' with {} {}", "'*'", QuotedModuleName);
+}
+
+/// 有多处错误时报 tsc 输出的第一个（ast/diagnostic.go `CompareDiagnostics`）：首个 attribute 错误与
+/// 各成员的语法错误按位置、结尾、错误码排序，解析错误优先于两者（grammarchecks.go 的
+/// `hasParseDiagnostics`）。
+#[test]
+fn module_attribute_error_order() {
+  use ParseErrorKind::*;
+  for (attributes, needle, kind) in [
+    // 不同成员：先出现的在前
+    (
+      "{ readonly a: 'x'; public b: 'y' }",
+      "readonly",
+      ReadonlyModuleAttribute,
+    ),
+    (
+      "{ public b: 'y'; readonly a: 'x' }",
+      "public",
+      InvalidTypeMemberModifier,
+    ),
+    ("{ a: b; c: 'd' = 1 }", "b", ModuleAttributeTypeNotString),
+    (
+      "{ a: b; m(c?: d = 1): e }",
+      "b",
+      ModuleAttributeTypeNotString,
+    ),
+    // 首个 attribute 错误之后的不再报告
+    ("{ a: b; c?: 'd' }", "b", ModuleAttributeTypeNotString),
+    // 同一成员的修饰符
+    (
+      "{ readonly public a: 'x' }",
+      "readonly",
+      ReadonlyModuleAttribute,
+    ),
+    (
+      "{ readonly readonly a: 'x' }",
+      "readonly",
+      ReadonlyModuleAttribute,
+    ),
+    (
+      "{ public readonly a: 'x' }",
+      "public",
+      InvalidTypeMemberModifier,
+    ),
+    ("{ public a?: b }", "public", InvalidTypeMemberModifier),
+    (
+      "{ public a: { public b: c } }",
+      "public",
+      InvalidTypeMemberModifier,
+    ),
+    // 方法签名上的 `readonly`（TS1024）范围比整个成员（TS1552）短
+    (
+      "{ readonly m(): { public a: b } }",
+      "readonly",
+      InvalidTypeMemberModifier,
+    ),
+    // 类型内部的错误在类型的起点之后
+    (
+      "{ a: { public b: c } }",
+      "{ public",
+      ModuleAttributeTypeNotString,
+    ),
+    ("{ a?: { public b: c } }", "a?", OptionalModuleAttribute),
+    (
+      "{ a: 'x' | { public b: c } }",
+      "'x'",
+      ModuleAttributeTypeNotString,
+    ),
+    (
+      "{ 'resolution-mode': { public b: c } }",
+      "'resolution-mode'",
+      ResolutionModeModuleAttribute,
+    ),
+    // 初始值（TS1247）
+    ("{ a: 'x' = 1 }", "1", PropertySignatureInitializer),
+    ("{ a: b = 1 }", "b", ModuleAttributeTypeNotString),
+    ("{ a = 1 }", "a", MissingModuleAttributeType),
+    // 其他成员
+    ("{ get a(b): 'x' }", "get", ModuleAttributesMember),
+    ("{ (a?: b = 1): c }", "(", ModuleAttributesMember),
+    ("{ new (a?: b = 1): c }", "new", ModuleAttributesMember),
+    ("{ m(a?: b = 1): c }", "m", ModuleAttributesMember),
+    ("{ [...a]: 'x' }", "[", ModuleAttributesMember),
+    ("{ [a: T]: 'x' }", "[", ModuleAttributesMember),
+    // 计算属性名：TS1170 与 TS1554 范围相同，错误码较小
+    ("{ [a()]: 'x' }", "[", DynamicTypeMemberName),
+    ("{ [a()]?: 'x' }", "[", DynamicTypeMemberName),
+    (
+      "{ readonly [a()]: 'x' }",
+      "readonly",
+      ReadonlyModuleAttribute,
+    ),
+    // TS7061 在首个成员处
+    ("{ a: 'x'; [K in T]: 'y' }", "a", MappedTypeMember),
+    ("{ a: b; [K in T]: 'y' }", "a", MappedTypeMember),
+    ("{ a?: 'x'; [K in T]: 'y' }", "a", OptionalModuleAttribute),
+    ("{ [K in T]?: 'y' }", "[", OptionalModuleAttribute),
+    // 解析错误优先
+    ("{ a: b c: 'd' }", "c", ExpectedMemberSeparator),
+    ("{ readonly a: 'x'; b: }", "}", ExpectedType),
+    // 尚未支持的写法不掩盖确定的错误
+    ("{ a: b; export c: 'd' }", "b", ModuleAttributeTypeNotString),
+  ] {
+    let prefix = "declare module '*' with ";
+    let source = format!("{prefix}{attributes} {{}}");
+    let arena = Bump::new();
+    let error = parse_with_options(&source, &arena, options(Language::TypeScript)).unwrap_err();
+    let offset = prefix.len() + attributes.find(needle).unwrap();
+    assert_eq!(
+      (error.offset as usize, error.kind),
+      (offset, kind),
+      "{source:?}"
+    );
+  }
 }
 
 /// binder.go `bindModuleDeclaration` 的 TS1550：名称不含 `*` 时只有模块增强

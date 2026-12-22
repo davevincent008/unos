@@ -27,12 +27,12 @@ pub(super) enum TypeMemberOwner {
 /// 成员开头的修饰符（parser.go `parseModifiers`），只记下 grammarchecks.go `checkGrammarModifiers`
 /// 报错要用的位置：它按顺序检查每个修饰符，在第一个不合法的修饰符处报错。
 #[derive(Clone, Copy, Default)]
-struct Modifiers {
+pub(super) struct Modifiers {
   /// 首个修饰符：方法签名不能有任何修饰符，`readonly` 是 TS1024，其余是 TS1070。
-  first: Option<u32>,
+  pub(super) first: Option<u32>,
   /// 首个 `readonly` 以外的修饰符（TS1070、TS1071）或重复的 `readonly`（TS1030）。
-  invalid: Option<u32>,
-  readonly: bool,
+  pub(super) invalid: Option<u32>,
+  pub(super) readonly: bool,
 }
 
 /// 索引签名参数的类型能否用作键（grammarchecks.go `checkGrammarIndexSignatureParameters`）。
@@ -90,7 +90,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 一个成员连同其后的分隔符（parser.go `parseTypeMember`）。`first` 是所在列表首个成员的位置。
-  fn type_member(&mut self, key_context: Context, first: u32) -> Result<NodeId, Failed> {
+  pub(super) fn type_member(&mut self, key_context: Context, first: u32) -> Result<NodeId, Failed> {
     let token = self.state.current_token;
     let start = token.span.start;
     match token.kind {
@@ -145,7 +145,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 成员开头的修饰符（parser.go `parseModifiersEx` 与 `tryParseModifier`）：修饰符关键字之后
   /// 能开始成员名时（`nextTokenCanFollowModifier`）才是修饰符，否则是成员名。
-  fn type_member_modifiers(&mut self) -> Result<Modifiers, Failed> {
+  pub(super) fn type_member_modifiers(&mut self) -> Result<Modifiers, Failed> {
     let mut modifiers = Modifiers::default();
     let mut seen_static = false;
     loop {
@@ -214,7 +214,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 当前的 `get`、`set` 是否开始访问器签名：之后是 `[` 或字面量属性名，可以换行（parser.go
   /// `parseContextualModifier` 与 `canFollowGetOrSetKeyword`）。
-  fn at_accessor_keyword(&self) -> Result<bool, Failed> {
+  pub(super) fn at_accessor_keyword(&self) -> Result<bool, Failed> {
     let next = self.peek_token()?;
     Ok(next.kind == TokenKind::LBracket || is_literal_property_name(next.kind))
   }
@@ -230,7 +230,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 成员名（parser.go `parsePropertyName`）：IdentifierName、字符串、数字、BigInt、私有名称或
   /// 计算属性名。返回名称节点、`[` 的位置（计算属性名时）。
-  fn type_member_key(&mut self, key_context: Context) -> Result<(NodeId, Option<u32>), Failed> {
+  pub(super) fn type_member_key(
+    &mut self,
+    key_context: Context,
+  ) -> Result<(NodeId, Option<u32>), Failed> {
     let token = self.state.current_token;
     match token.kind {
       // 类体之外的私有名称由 checker.go 以普通诊断报告，不是语法错误。

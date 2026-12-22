@@ -11,6 +11,7 @@ mod failure;
 mod function;
 mod identifier;
 mod lexer;
+mod module_attributes;
 pub(crate) mod names;
 mod numeric_literal;
 mod pattern;
