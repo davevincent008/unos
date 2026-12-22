@@ -800,8 +800,16 @@ bit_flags! {
     READONLY = 2 => "readonly",
     /// 计算属性名 `[expression]`。
     COMPUTED = 4 => "computed",
-    /// class 中的 `static` 索引签名。
+    /// class 中的 `static` 索引签名，或访问器签名上没有诊断的 `static`。
     STATIC = 8 => "static",
+    /// 访问器签名的 `public`：tsc 对接口与对象类型的访问器没有诊断，以下三项相同。
+    PUBLIC = 16 => "public",
+    /// 访问器签名的 `protected`。
+    PROTECTED = 32 => "protected",
+    /// 访问器签名的 `private`。
+    PRIVATE = 64 => "private",
+    /// 访问器签名的 `override`。
+    OVERRIDE = 128 => "override",
   }
 }
 

@@ -450,22 +450,136 @@ fn invalid_type_member_modifiers() {
   ] {
     assert_error(source, needle, InvalidTypeMemberModifier);
   }
-  // 访问器签名前的修饰符与作修饰符的 `export`、`default` 尚未核对。
-  for (source, needle, token) in [
-    ("interface I { public get a(): T }", "get", TokenKind::Ident),
-    ("interface I { export a: T }", "export", TokenKind::Export),
+}
+
+#[test]
+fn export_and_default_as_type_member_names() {
+  // `nextTokenCanFollowModifier`：`export` 之后（可以换行）是 `canFollowExportModifier` 接受的 token 时
+  // 才是修饰符，`default` 之后须是 `nextTokenCanFollowDefaultKeyword` 接受的声明关键字；否则是成员名。
+  for (source, expected) in [
+    ("interface I { export: T }", "(prop export: (ref T))"),
+    ("interface I { export(): T }", "(method export (): (ref T))"),
     (
-      "interface I { default a: T }",
-      "default",
-      TokenKind::Default,
+      "interface I { default\n a: T }",
+      "(prop default) (prop a: (ref T))",
+    ),
+    (
+      "interface I { export\n default: T }",
+      "(prop export) (prop default: (ref T))",
+    ),
+    (
+      "interface I { export\n type: T }",
+      "(prop export) (prop type: (ref T))",
+    ),
+    (
+      "interface I { export\n as: T }",
+      "(prop export) (prop as: (ref T))",
+    ),
+    (
+      "interface I { default\n abstract\n class: T }",
+      "(prop default) (prop abstract) (prop class: (ref T))",
+    ),
+    (
+      "interface I { default\n async: T }",
+      "(prop default) (prop async: (ref T))",
     ),
   ] {
-    assert_error(
-      source,
-      needle,
-      ParseErrorKind::Unsupported(UnsupportedSyntax::TypeMember(token)),
-    );
+    assert_members(source, expected);
   }
+  // 是修饰符时报 TS1070。
+  for (source, needle) in [
+    ("interface I { export a: T }", "export"),
+    ("interface I { export\n a: T }", "export"),
+    ("interface I { export type a: T }", "export"),
+    ("interface I { export default class: T }", "export"),
+    ("interface I { default class: T }", "default"),
+    ("interface I { default\n interface: T }", "default"),
+    ("interface I { default abstract class: T }", "default"),
+    ("interface I { default async function(): T }", "default"),
+    ("interface I { export get a(): T }", "export"),
+    ("interface I { export [k: string]: T }", "export"),
+  ] {
+    assert_error(source, needle, ParseErrorKind::InvalidTypeMemberModifier);
+  }
+  // 是成员名时，同一行的下一个名称之前缺少分隔符（TS1005）。
+  for (source, needle) in [
+    ("interface I { default a: T }", "a: T"),
+    ("interface I { export default: T }", "default"),
+    ("interface I { export type: T }", "type"),
+    ("interface I { default abstract\n class: T }", "abstract"),
+    ("interface I { const a: T }", "a: T"),
+  ] {
+    assert_error(source, needle, ParseErrorKind::ExpectedMemberSeparator);
+  }
+}
+
+#[test]
+fn accessor_signature_modifiers() {
+  // `checkGrammarModifiers` 对接口与对象类型中的访问器没有单独的规则：可访问性修饰符、`static` 与
+  // `override` 没有诊断。
+  for (source, expected) in [
+    (
+      "interface I { public get a(): T }",
+      "(get public a (): (ref T))",
+    ),
+    (
+      "interface I { protected set a(v) }",
+      "(set protected a (v))",
+    ),
+    (
+      "interface I { private static override get [a](): T }",
+      "(get private static override [a] (): (ref T))",
+    ),
+    ("interface I { static get #a() }", "(get static #a ())"),
+    (
+      "var x: { static set a(v); b: T };",
+      "({} (set static a (v)) (prop b: (ref T)))",
+    ),
+    // `get` 之后不能开始成员名时，它是方法名。
+    ("interface I { get #a() }", "(get #a ())"),
+  ] {
+    assert_members(source, expected);
+  }
+  for (member, needle) in [
+    // TS1024、TS1242、TS1031、TS1275、TS1040/TS1042、TS1274
+    ("readonly get a(): T", "readonly"),
+    ("abstract get a(): T", "abstract"),
+    ("declare get a(): T", "declare"),
+    ("accessor get a(): T", "accessor"),
+    ("async get a(): T", "async"),
+    ("in get a(): T", "in "),
+    ("out get a(): T", "out"),
+    // TS1028、TS1029、TS1030
+    ("public private get a(): T", "private"),
+    ("static public set a(v)", "public"),
+    ("override static get a(): T", "static"),
+    ("override override get a(): T", "override get"),
+    // TS18010
+    ("private get #a(): T", "private"),
+  ] {
+    for source in [
+      format!("type A = {{ {member} }}"),
+      format!("namespace N {{ export var x: {{ {member} }} }}"),
+    ] {
+      assert_error(&source, needle, ParseErrorKind::InvalidTypeMemberModifier);
+    }
+  }
+  // 修饰符先于 `checkGrammarAccessor` 检查。
+  assert_error(
+    "interface I { readonly get a(b): T }",
+    "readonly",
+    ParseErrorKind::InvalidTypeMemberModifier,
+  );
+  assert_error(
+    "interface I { public get a() {} }",
+    "{}",
+    ParseErrorKind::ImplementationInAmbientContext,
+  );
+  // 私有名称同样能跟在修饰符之后（`tokenIsIdentifierOrKeyword`）。
+  assert_members(
+    "interface I { readonly #a: T }",
+    "(prop readonly #a: (ref T))",
+  );
 }
 
 #[test]
@@ -595,20 +709,262 @@ fn interface_heritage() {
   ] {
     assert_error(source, needle, kind);
   }
-  // 其他表达式是否合法取决于 checker（TS2499）。
-  for (source, needle) in [
-    ("interface I extends f() {}", "("),
-    ("interface I extends a?.b {}", "?."),
-    ("interface I extends this {}", "this"),
-    ("interface I extends A! {}", "!"),
-    ("interface I extends void {}", "void"),
+}
+
+#[test]
+fn heritage_expressions() {
+  // parser.go `parseTypeHeritageClauseElement`：每一项是 LeftHandSideExpression 加类型实参，不是名称时
+  // 保留为表达式；checker.go `checkInterfaceDeclaration` 的 TS2499 是普通诊断，接受。
+  for (source, expected) in [
+    // compiler/interfaceMayNotBeExtendedWitACall.ts
+    ("interface I extends f() {}", "(extends f())"),
+    // conformance/interfaces/interfaceDeclarations/interfaceExtendingOptionalChain.ts
+    ("interface I extends A?.B {}", "(extends A?.B)"),
+    (
+      "interface I extends A, b.c.d(1).e, B<T> {}",
+      "(extends (ref A) b.c.d(1).e (ref B (ref T)))",
+    ),
+    ("interface I extends this {}", "(extends this)"),
+    ("interface I extends (A) {}", "(extends (A))"),
+    ("interface I extends A! {}", "(extends A!)"),
+    ("interface I extends a[0] {}", "(extends a[0])"),
+    ("interface I extends 'a' {}", "(extends 'a')"),
+    ("interface I extends `a` {}", "(extends `a`)"),
+    ("interface I extends new A {}", "(extends new A)"),
+    ("interface I extends class {} {}", "(extends class {})"),
+    (
+      "interface I extends async function () {} {}",
+      "(extends async function () {})",
+    ),
+    ("interface I extends async() {}", "(extends async())"),
+    ("interface I extends async {}", "(extends (ref async))"),
+    // 类型实参：之后能接续时属于表达式，否则是这一项的末尾。
+    ("interface I extends f<T>(x) {}", "(extends f<T>(x))"),
+    ("interface I extends a.f<T>`x` {}", "(extends a.f<T>`x`)"),
+    ("interface I extends A<T>?.[0] {}", "(extends A<T>?.[0])"),
+    ("interface I extends f()<T> {}", "(extends f()<T>)"),
+    (
+      "interface I extends (A)<T>, B {}",
+      "(extends (A)<T> (ref B))",
+    ),
+    (
+      "interface I extends f<<T>(a: T) => T>(x) {}",
+      "(extends f<<T>(a: T) => T>(x))",
+    ),
+    // `parseTypeArguments` 不要求 `<` 在同一行。
+    ("interface I extends A\n<T> {}", "(extends (ref A (ref T)))"),
+    // `isValidHeritageClauseObjectLiteral`：`{}` 之后是 `,`、`{` 或另一个子句时是对象字面量。
+    ("interface I extends {} {}", "(extends {})"),
+    ("interface I extends {}, A {}", "(extends {} (ref A))"),
+    (
+      "interface I extends A, { a: 1 } {}",
+      "(extends (ref A) { a: 1 })",
+    ),
   ] {
-    assert_error(
-      source,
-      needle,
-      ParseErrorKind::Unsupported(UnsupportedSyntax::InterfaceHeritage),
+    assert_members(source, expected);
+  }
+  let expected = |expected, found| ParseErrorKind::UnexpectedToken { expected, found };
+  for (source, needle, kind) in [
+    // `isStartOfLeftHandSideExpression` 不含一元运算符、装饰器与 JSX。
+    (
+      "interface I extends void {}",
+      "void",
+      ParseErrorKind::ReservedWordAsIdentifier,
+    ),
+    (
+      "interface I extends @d class {} {}",
+      "@",
+      ParseErrorKind::ExpectedExpression,
+    ),
+    (
+      "interface I extends A.B, {}",
+      ",",
+      ParseErrorKind::InvalidHeritageList,
+    ),
+    (
+      "interface I extends f(), {}",
+      ",",
+      ParseErrorKind::InvalidHeritageList,
+    ),
+    (
+      "interface I extends A B {}",
+      "B",
+      expected(TokenKind::LBrace, TokenKind::Ident),
+    ),
+    // 类型实参之后不能接续（`canFollowTypeArgumentsInExpression`）。
+    (
+      "interface I extends A<T>[0] {}",
+      "[",
+      expected(TokenKind::LBrace, TokenKind::LBracket),
+    ),
+    (
+      "interface I extends A<T>! {}",
+      "!",
+      expected(TokenKind::LBrace, TokenKind::Bang),
+    ),
+    // `{` 之后不是 `}` 时总是对象字面量，之后缺少接口体。
+    (
+      "interface I extends { a: 1 }",
+      "never",
+      expected(TokenKind::LBrace, TokenKind::Eof),
+    ),
+    // TS1477。
+    (
+      "interface I extends A<T>.B {}",
+      "<",
+      ParseErrorKind::InstantiationExpressionPropertyAccess,
+    ),
+    (
+      "interface I extends A extends f() {}",
+      "extends f",
+      ParseErrorKind::DuplicateHeritageClause,
+    ),
+    (
+      "interface I extends f() implements B {}",
+      "implements",
+      ParseErrorKind::InterfaceImplements,
+    ),
+  ] {
+    if needle == "never" {
+      let arena = Bump::new();
+      let error = parse_with_options(source, &arena, options(Language::TypeScript)).unwrap_err();
+      assert_eq!((error.offset as usize, error.kind), (source.len(), kind));
+    } else {
+      assert_error(source, needle, kind);
+    }
+  }
+  // TSX 中 `<` 同样不能开始一项。
+  let arena = Bump::new();
+  let error = parse_with_options(
+    "interface I extends <a/> {}",
+    &arena,
+    options(Language::Tsx),
+  )
+  .unwrap_err();
+  assert_eq!(
+    (error.offset, error.kind),
+    (20, ParseErrorKind::ExpectedExpression)
+  );
+}
+
+#[test]
+fn heritage_names_become_member_expressions() {
+  // 名称先读作实体名，之后有后缀时原地改写，得到的节点与直接按表达式解析的相同。
+  let arena = Bump::new();
+  let shape = |ast: &Ast<'_, '_>| {
+    let last_call = (0..ast.node_count())
+      .map(|index| NodeId::new(u32::try_from(index).unwrap()))
+      .rfind(|&id| matches!(ast.data(id), NodeData::CallExpression { .. }))
+      .unwrap();
+    let mut out = Vec::new();
+    let mut todo = vec![last_call];
+    while let Some(id) = todo.pop() {
+      let children: Vec<NodeId> = match ast.data(id) {
+        NodeData::CallExpression { callee, .. } => vec![callee],
+        NodeData::StaticMemberExpression {
+          object,
+          property,
+          optional: false,
+        } => vec![object, property],
+        NodeData::ExpressionWithTypeArguments { expression, .. } => vec![expression],
+        NodeData::Identifier { .. } | NodeData::PrivateIdentifier { .. } => vec![],
+        other => panic!("unexpected {other:?}"),
+      };
+      out.push(ast.source_text(ast.span(id)).to_owned());
+      todo.extend(children);
+    }
+    out
+  };
+  let parse = |source: &str| {
+    let ast = parse_with_options(source, &arena, options(Language::TypeScript))
+      .unwrap_or_else(|e| panic!("{source:?}: {e}"));
+    shape(&ast)
+  };
+  for expression in ["f()", "a.b.c()", "a.b<T>(c)", "a.default.b(c)"] {
+    assert_eq!(
+      parse(&format!("interface I extends {expression} {{}}")),
+      parse(&format!("{expression};")),
+      "{expression}"
     );
   }
+  // 私有名称不能组成类型引用（`isValidHeritageTypeReferenceExpression` 只接受 Identifier 的链）。
+  let source = "class C { static #b; m() { interface I extends C.#b, C.#b.c<T>, C.d {} } }";
+  let ast = parse_with_options(source, &arena, options(Language::TypeScript)).unwrap();
+  let types = ast
+    .node_data()
+    .iter()
+    .find_map(|&data| match data {
+      NodeData::HeritageClause { types } => Some(types),
+      _ => None,
+    })
+    .unwrap();
+  let kinds: Vec<_> = ast
+    .children(types)
+    .iter()
+    .map(|&id| describe(&ast, id))
+    .collect();
+  assert_eq!(kinds, ["C.#b", "C.#b.c<T>", "(ref C.d)"]);
+}
+
+#[test]
+fn heritage_expressions_reference_values() {
+  // 表达式中的名称是值引用，类型引用中的不是；其中的函数照常建立作用域。
+  let arena = Bump::new();
+  for (source, expected) in [
+    (
+      "interface I extends a.b(c), D, E<F>, g<H>(k) {}",
+      ["a", "c", "g", "k"].as_slice(),
+    ),
+    (
+      "class C extends B implements f(x), D {}",
+      ["B", "f", "x"].as_slice(),
+    ),
+    (
+      "interface I extends f(function (p) { return p + q; }) {}",
+      ["f", "q"].as_slice(),
+    ),
+  ] {
+    let parsed = syntax::parse(source, &arena, options(Language::TypeScript)).unwrap();
+    let model = semantic::analyze(&parsed, semantic::AnalyzeOptions { check: true }).unwrap();
+    let ast = parsed.ast();
+    let mut names: Vec<_> = model
+      .unresolved()
+      .map(|name| ast.source_text(ast.span(name.node)))
+      .collect();
+    names.sort_unstable();
+    assert_eq!(names, expected, "{source:?}");
+  }
+}
+
+#[test]
+fn long_and_nested_heritage_expressions() {
+  let arena = Bump::new();
+  // 长链在循环中改写与接续，不计嵌套深度。
+  let chain = ".a".repeat(50_000);
+  for source in [
+    format!("interface I extends a{chain} {{}}"),
+    format!("interface I extends a{chain}() {{}}"),
+    format!("interface I extends a{}{chain} {{}}", "()".repeat(50_000)),
+  ] {
+    let ast = parse_with_options(&source, &arena, options(Language::TypeScript)).unwrap();
+    assert!(ast.to_wire_bytes().is_ok());
+  }
+  // 每层实参中再嵌一个 heritage 表达式：名称不回退重读，节点数与层数成正比。
+  let nodes = |depth: usize| {
+    let open = "interface I extends A.b<T>(function () { ";
+    let source = format!("{}{}", open.repeat(depth), " }) {}".repeat(depth));
+    let arena = Bump::new();
+    let ast = parse_with_options(&source, &arena, options(Language::TypeScript)).unwrap();
+    ast.node_count()
+  };
+  assert_eq!(nodes(41) - nodes(21), nodes(21) - nodes(1));
+  let deep = format!(
+    "interface I extends {}a{} {{}}",
+    "(".repeat(5_000),
+    ")".repeat(5_000)
+  );
+  let error = parse_with_options(&deep, &arena, options(Language::TypeScript)).unwrap_err();
+  assert!(matches!(error.kind, ParseErrorKind::NestingTooDeep { .. }));
 }
 
 #[test]

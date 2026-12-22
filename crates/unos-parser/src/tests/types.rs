@@ -213,11 +213,20 @@ pub(super) fn describe(ast: &Ast<'_, '_>, id: NodeId) -> String {
   }
 }
 
-/// 成员名连同 `readonly`、`[ ]` 与 `?`。
+/// 成员名连同修饰符、`[ ]` 与 `?`。
 fn member_key(ast: &Ast<'_, '_>, key: NodeId, modifiers: TypeMemberFlags) -> String {
   let mut out = String::new();
-  if modifiers.is_readonly() {
-    out += "readonly ";
+  for (flag, word) in [
+    (TypeMemberFlags::READONLY, "readonly "),
+    (TypeMemberFlags::PUBLIC, "public "),
+    (TypeMemberFlags::PROTECTED, "protected "),
+    (TypeMemberFlags::PRIVATE, "private "),
+    (TypeMemberFlags::STATIC, "static "),
+    (TypeMemberFlags::OVERRIDE, "override "),
+  ] {
+    if modifiers.contains(flag) {
+      out += word;
+    }
   }
   let name = describe(ast, key);
   if modifiers.is_computed() {

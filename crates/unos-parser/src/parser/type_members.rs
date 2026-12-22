@@ -5,6 +5,7 @@
 //! 成员有五种：属性签名、方法签名（含访问器签名）、调用签名、构造签名与索引签名。成员之间以 `,`
 //! 或 `;` 分隔，`}`、源码末尾与换行处可以省略（`parseTypeMemberSemicolon`）。
 
+use super::class_modifiers::Modifiers;
 use super::function::MethodShape;
 use super::identifier::{Contextual, NameRole, is_name_token};
 use super::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
@@ -22,17 +23,6 @@ pub(super) enum TypeMemberOwner {
   Interface,
   /// 类型位置的 `{ … }`。
   TypeLiteral,
-}
-
-/// 成员开头的修饰符（parser.go `parseModifiers`），只记下 grammarchecks.go `checkGrammarModifiers`
-/// 报错要用的位置：它按顺序检查每个修饰符，在第一个不合法的修饰符处报错。
-#[derive(Clone, Copy, Default)]
-pub(super) struct Modifiers {
-  /// 首个修饰符：方法签名不能有任何修饰符，`readonly` 是 TS1024，其余是 TS1070。
-  pub(super) first: Option<u32>,
-  /// 首个 `readonly` 以外的修饰符（TS1070、TS1071）或重复的 `readonly`（TS1030）。
-  pub(super) invalid: Option<u32>,
-  pub(super) readonly: bool,
 }
 
 /// 索引签名参数的类型能否用作键（grammarchecks.go `checkGrammarIndexSignatureParameters`）。
@@ -109,7 +99,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Ident
         if token.contextual == Contextual::None && !self.at_member_only_modifier() =>
       {
-        return self.property_or_method_signature(start, key_context, first, Modifiers::default());
+        return self.property_or_method_signature(start, key_context, first, Modifiers::EMPTY);
       }
       _ => {}
     }
@@ -118,80 +108,25 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if matches!(token.contextual, Contextual::Get | Contextual::Set)
       && self.at_accessor_keyword()?
     {
-      if modifiers.first.is_some() {
-        // 访问器签名上的修饰符由 `checkGrammarModifiers` 按访问器的规则检查，尚未核对。
-        return Err(self.unsupported(UnsupportedSyntax::TypeMember(TokenKind::Ident)));
-      }
       let shape = if token.contextual == Contextual::Get {
         MethodShape::Getter
       } else {
         MethodShape::Setter
       };
       self.advance()?;
-      return self.accessor_signature(start, shape, key_context);
+      return self.accessor_signature(start, shape, key_context, modifiers);
     }
     if token.kind == TokenKind::LBracket && self.at_index_signature()? {
-      if let Some(offset) = modifiers.invalid {
-        return Err(self.modifier_error(offset));
+      if let Some(offset) = self.invalid_type_member_modifier(modifiers) {
+        return Err(self.type_member_modifier_error(offset));
       }
       let mut flags = TypeMemberFlags::NONE;
-      if modifiers.readonly {
+      if modifiers.is_readonly() {
         flags = flags.with(TypeMemberFlags::READONLY);
       }
       return self.index_signature(start, flags);
     }
     self.property_or_method_signature(start, key_context, first, modifiers)
-  }
-
-  /// 成员开头的修饰符（parser.go `parseModifiersEx` 与 `tryParseModifier`）：修饰符关键字之后
-  /// 能开始成员名时（`nextTokenCanFollowModifier`）才是修饰符，否则是成员名。
-  pub(super) fn type_member_modifiers(&mut self) -> Result<Modifiers, Failed> {
-    let mut modifiers = Modifiers::default();
-    let mut seen_static = false;
-    loop {
-      let token = self.state.current_token;
-      let readonly = token.contextual == Contextual::Readonly;
-      let follows = match token.kind {
-        TokenKind::Const => self.peek_token()?.kind == TokenKind::Enum,
-        // `export` 与 `default` 之后的规则另有前瞻，类型成员中几乎不会出现。
-        TokenKind::Export | TokenKind::Default => {
-          let next = self.peek_token()?;
-          if can_follow_modifier(next) || next.kind == TokenKind::At {
-            return Err(self.unsupported(UnsupportedSyntax::TypeMember(token.kind)));
-          }
-          false
-        }
-        TokenKind::In => self.next_on_same_line_can_follow_modifier()?,
-        TokenKind::Ident => match token.contextual {
-          Contextual::Static if !seen_static => {
-            seen_static = true;
-            can_follow_modifier(self.peek_token()?)
-          }
-          Contextual::Public
-          | Contextual::Private
-          | Contextual::Protected
-          | Contextual::Readonly
-          | Contextual::Override
-          | Contextual::Abstract
-          | Contextual::Async => self.next_on_same_line_can_follow_modifier()?,
-          Contextual::None if self.at_member_only_modifier() => {
-            self.next_on_same_line_can_follow_modifier()?
-          }
-          _ => false,
-        },
-        _ => false,
-      };
-      if !follows {
-        return Ok(modifiers);
-      }
-      let offset = token.span.start;
-      modifiers.first.get_or_insert(offset);
-      if !readonly || modifiers.readonly {
-        modifiers.invalid.get_or_insert(offset);
-      }
-      modifiers.readonly |= readonly;
-      self.advance()?;
-    }
   }
 
   /// 当前 token 是否为词表外的修饰符 `declare`、`accessor`、`out`。多数成员名不是上下文关键字，
@@ -206,26 +141,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       )
   }
 
-  /// parser.go `nextTokenIsOnSameLineAndCanFollowModifier`。
-  fn next_on_same_line_can_follow_modifier(&self) -> Result<bool, Failed> {
-    let next = self.peek_token()?;
-    Ok(!next.line_break_before && can_follow_modifier(next))
-  }
-
   /// 当前的 `get`、`set` 是否开始访问器签名：之后是 `[` 或字面量属性名，可以换行（parser.go
   /// `parseContextualModifier` 与 `canFollowGetOrSetKeyword`）。
   pub(super) fn at_accessor_keyword(&self) -> Result<bool, Failed> {
     let next = self.peek_token()?;
     Ok(next.kind == TokenKind::LBracket || is_literal_property_name(next.kind))
-  }
-
-  /// 修饰符 `offset` 不合法（[`ParseErrorKind::InvalidTypeMemberModifier`]）。
-  #[cold]
-  fn modifier_error(&self, offset: u32) -> Failed {
-    self.fail(ParseError {
-      offset,
-      kind: ParseErrorKind::InvalidTypeMemberModifier,
-    })
   }
 
   /// 成员名（parser.go `parsePropertyName`）：IdentifierName、字符串、数字、BigInt、私有名称或
@@ -250,7 +170,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 访问器签名 `get key(): T`、`set key(value: T)`，`get`、`set` 已消费（parser.go
   /// `parseAccessorDeclaration` 的 `ParseFlagsType`）。
   ///
-  /// grammarchecks.go `checkGrammarAccessor` 依次检查：接口与对象类型中的访问器不能有函数体
+  /// grammarchecks.go 先检查修饰符（`checkGrammarModifiers`），再由 `checkGrammarAccessor` 依次检查：接口与对象类型中的访问器不能有函数体
   /// （TS1183）、不能有类型参数（TS1094）、参数个数与形式（TS1054、TS1049、TS1051–TS1053）、setter
   /// 不能有返回类型（TS1095）。
   fn accessor_signature(
@@ -258,10 +178,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     start: u32,
     shape: MethodShape,
     key_context: Context,
+    modifiers: Modifiers,
   ) -> Result<NodeId, Failed> {
     let (key, computed) = self.type_member_key(key_context)?;
     let signature_start = self.state.current_token.span.start;
     let (parameters, flags) = self.signature(TokenKind::Colon)?;
+    let mut member_flags = TypeMemberFlags::NONE;
+    if !modifiers.is_empty() {
+      let private = matches!(self.ast.data(key), NodeData::PrivateIdentifier { .. });
+      member_flags = self.accessor_signature_modifiers(start, modifiers, private)?;
+    }
     if self.state.current_token.kind == TokenKind::LBrace {
       return Err(self.error(ParseErrorKind::ImplementationInAmbientContext));
     }
@@ -281,18 +207,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     } else {
       MethodKind::Set
     };
-    let modifiers = if computed.is_some() {
-      TypeMemberFlags::COMPUTED
-    } else {
-      TypeMemberFlags::NONE
-    };
+    if computed.is_some() {
+      member_flags = member_flags.with(TypeMemberFlags::COMPUTED);
+    }
     Ok(self.finish(
       start,
       NodeData::MethodSignature {
         key,
         parameters,
         kind,
-        modifiers,
+        modifiers: member_flags,
         flags,
       },
     ))
@@ -324,8 +248,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::LParen | TokenKind::Less
     ) {
       let (parameters, signature) = self.signature(TokenKind::Colon)?;
-      if let Some(offset) = modifiers.first {
-        return Err(self.modifier_error(offset));
+      if let Some(offset) = modifiers.first() {
+        return Err(self.type_member_modifier_error(offset));
       }
       if let Some(bracket) = computed {
         self.check_type_member_name(key, bracket)?;
@@ -342,15 +266,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         },
       ));
     }
-    if modifiers.readonly {
+    if modifiers.is_readonly() {
       flags = flags.with(TypeMemberFlags::READONLY);
     }
     let ty = self.type_annotation()?;
-    if self.state.unique_symbol_offset != u32::MAX && modifiers.readonly {
+    if self.state.unique_symbol_offset != u32::MAX && modifiers.is_readonly() {
       self.allow_unique_symbol(ty);
     }
-    if let Some(offset) = modifiers.invalid {
-      return Err(self.modifier_error(offset));
+    if let Some(offset) = self.invalid_type_member_modifier(modifiers) {
+      return Err(self.type_member_modifier_error(offset));
     }
     if let Some(bracket) = computed {
       if matches!(
@@ -608,11 +532,12 @@ pub(super) fn can_follow_modifier(token: Token) -> bool {
   ) || is_literal_property_name(token.kind)
 }
 
-/// parser.go `isLiteralPropertyName`：标识符或关键字、字符串、数字与 BigInt。私有名称不算。
+/// parser.go `isLiteralPropertyName`：标识符或关键字、字符串、数字与 BigInt。私有名称在 tsc 中同样算
+/// 标识符（`tokenIsIdentifierOrKeyword`）。
 fn is_literal_property_name(kind: TokenKind) -> bool {
   matches!(
     kind,
-    TokenKind::String | TokenKind::Number | TokenKind::BigInt
+    TokenKind::String | TokenKind::Number | TokenKind::BigInt | TokenKind::PrivateName
   ) || is_name_token(kind)
 }
 

@@ -359,7 +359,23 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
     }
     self.todo.push(Event::Exit);
     self.list(body, Role::READ);
+    if let Some(signature) = self.ast.class_signature(id) {
+      self.heritage(signature.implements);
+    }
     self.optional(super_class);
+  }
+  /// TypeScript 接口的 `extends` 与 class 的 `implements` 子句：类型引用不含值引用，其余各项是表达式，
+  /// 其中的名称按读取访问，函数与 class 照常建立作用域。
+  fn heritage(&mut self, clause: Option<NodeId>) {
+    let Some(clause) = clause else { return };
+    let NodeData::HeritageClause { types } = self.ast.data(clause) else {
+      unreachable!("expected a heritage clause")
+    };
+    for &element in self.ast.children(types).iter().rev() {
+      if !matches!(self.ast.data(element), NodeData::TypeReference { .. }) {
+        self.node(element);
+      }
+    }
   }
   /// class 及其装饰器。class 的装饰器在外层作用域中求值（提案 decorators 的
   /// ClassDefinitionEvaluation 之前先求值 DecoratorListEvaluation），访问完才进入类作用域。
@@ -580,9 +596,11 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           }
           self.optional(decorators);
         }
-        InterfaceDeclaration { name, .. } | TypeAliasDeclaration { name, .. } => {
+        InterfaceDeclaration { name, extends, .. } => {
           self.name(name, Role::Type);
+          self.heritage(extends);
         }
+        TypeAliasDeclaration { name, .. } => self.name(name, Role::Type),
         // 枚举名是值；成员名不是引用，计算名称与初始值中的名称按读取访问。成员之间按名称互相
         // 引用（`B = A`）属于枚举自身的名称空间，这里的单文件模型不解析它们。
         EnumDeclaration { name, members, .. } => {
