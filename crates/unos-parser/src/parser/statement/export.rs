@@ -81,7 +81,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }))
       }
       _ => {
-        let declaration = self.exported_declaration(decorators)?;
+        let declaration = self.exported_declaration(decorators, start)?;
         if self.is_ts() {
           self.check_exported_ts_declaration(start, declaration)?;
         }
@@ -364,7 +364,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// `export` 之后的 VariableStatement 或 Declaration（ES2026 §16.2.3），名称按 Module 顶层的
   /// 规则声明：`var` 是 var 名，其余是词法名。TypeScript 中还有接口声明。
-  fn exported_declaration(&mut self, decorators: Option<NodeId>) -> Result<NodeId, Failed> {
+  ///
+  /// `start` 是 `export`（或其前的装饰器）的位置。
+  fn exported_declaration(
+    &mut self,
+    decorators: Option<NodeId>,
+    start: u32,
+  ) -> Result<NodeId, Failed> {
     let token = self.state.current_token;
     match token.kind {
       TokenKind::Var => self.variable_declaration(VariableKind::Var),
@@ -408,7 +414,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           return self.type_alias_declaration(token.span.start, false);
         }
         if self.is_ts()
-          && let Some(declaration) = self.exported_ts_declaration()?
+          && let Some(declaration) = self.exported_ts_declaration(start)?
         {
           return Ok(declaration);
         }
@@ -417,7 +423,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
             .iter()
             .any(|word| self.at_unescaped_word(word))
         {
-          return Err(self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax));
+          if decorators.is_some() {
+            return Err(self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax));
+          }
+          // tsc 按声明解析时报告修饰符的诊断；按表达式语句解析时 `export` 不能开始表达式（TS1128）。
+          return Err(match self.unusual_modifiers(start, BodyKind::Program) {
+            Some(failed) => failed,
+            None => self.unexpected_after_export(),
+          });
         }
         Err(self.unexpected_after_export())
       }
@@ -452,13 +465,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// TypeScript 中 `export` 之后的 `namespace`、`module`、`global` 与 `declare` 声明。
   #[inline(never)]
-  fn exported_ts_declaration(&mut self) -> Result<Option<NodeId>, Failed> {
+  fn exported_ts_declaration(&mut self, export_start: u32) -> Result<Option<NodeId>, Failed> {
     let start = self.state.current_token.span.start;
     if self.at_module_declaration()? || self.at_abstract_class()? {
       return self.ts_declaration(Some(BodyKind::Program));
     }
     if self.at_unescaped_word("declare") {
-      return self.declare_declaration(start, BodyKind::Program, None);
+      return self.declare_declaration(start, export_start, BodyKind::Program, None);
     }
     Ok(None)
   }

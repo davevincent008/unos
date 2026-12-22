@@ -21,6 +21,7 @@ mod regexp;
 pub(crate) mod scope;
 mod script_await;
 mod statement;
+mod statement_modifiers;
 mod string_literal;
 mod token_kind;
 mod type_members;
