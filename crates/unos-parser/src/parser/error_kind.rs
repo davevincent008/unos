@@ -563,10 +563,20 @@ pub enum ParseErrorKind {
   /// class 体中有多个 constructor（ES2026 §15.7.1 PrototypePropertyNameList 中的
   /// `"constructor"` 不能多于一个）。tsc 的 TS2392 来自 checker 的普通诊断，TypeScript 模式接受。
   DuplicateConstructor,
-  /// TypeScript：class 成员或参数的修饰符不能用在这里、重复、顺序不对或不能组合（tsc grammarchecks.go
-  /// `checkGrammarModifiers` 的 TS1024、TS1028–TS1031、TS1042、TS1071、TS1090、TS1242–TS1244、TS1248、
-  /// TS1253、TS1274、TS18010、TS18019）；位置是修饰符。
+  /// TypeScript：class 成员、参数或语句的修饰符不能用在这里、重复、顺序不对或不能组合（tsc grammarchecks.go
+  /// `checkGrammarModifiers` 的 TS1024、TS1028–TS1031、TS1042、TS1044、TS1071、TS1079、TS1090、
+  /// TS1242–TS1244、TS1248、TS1253、TS1274、TS1275、TS18010、TS18019），例如 `declare declare var x`、
+  /// `abstract declare class C {}`、`abstract interface I {}`、`declare import a = b`；位置是修饰符。
   InvalidModifier,
+  /// TypeScript：`export =`、`export default` 或 `export { … }` 之类的 export 声明前有修饰符，例如
+  /// `declare export = x`（tsc checker.go `checkExportAssignment` 的 TS1120、`checkExportDeclaration` 的
+  /// TS1193，`export as namespace` 为 grammarchecks.go `findFirstIllegalModifier` 的 TS1184）；位置是
+  /// 第一个修饰符。
+  ExportWithModifiers,
+  /// TypeScript：`namespace`、`module` 或 `type` 之后不是合法的名称，tsc 因此按表达式语句解析，在不能
+  /// 插入分号处报错，例如 `module { }`、`type void = I`（parser.go `parseErrorForMissingSemicolonAfter`
+  /// 的 TS1437、TS1439、TS2819、TS2457）；位置是名称处的 token。
+  InvalidDeclarationName,
   /// TypeScript：`this` 参数带装饰器或修饰符（tsc parser.go `parseParameterEx` 的 TS1433），或参数属性
   /// 是绑定模式（`checkGrammarModifiers` 的 TS1187）、剩余参数（TS1317）；位置是参数的开头。
   InvalidParameterModifier,
@@ -1150,6 +1160,10 @@ impl fmt::Display for ParseErrorKind {
         f.write_str("an instantiation expression cannot be followed by a property access")
       }
       Self::DuplicateConstructor => f.write_str("a class may only have one constructor"),
+      Self::ExportWithModifiers => f.write_str("an export assignment or declaration cannot have modifiers"),
+      Self::InvalidDeclarationName => {
+        f.write_str("a namespace or type alias must be given a valid name")
+      }
       Self::InvalidModifier => {
         f.write_str("this modifier cannot be used here or in this order with the other modifiers")
       }
