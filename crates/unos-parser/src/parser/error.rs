@@ -29,8 +29,6 @@ pub enum UnsupportedSyntax {
 
   /// TypeScript 的类型注解。
   TypeAnnotation,
-  /// `declare module "m" with { … }` 中由对象类型表示的 import attributes。
-  Type,
   /// 接口 `extends` 与 class `implements` 子句中名称与类型实参之外的表达式，例如 `extends f()`、`extends a?.b`。
   InterfaceHeritage,
   /// 接口与对象类型中尚未核对的成员形式：访问器签名前的修饰符，以及作修饰符的 `export`、
@@ -223,7 +221,6 @@ impl fmt::Display for UnsupportedSyntax {
       Self::Operator(operator) => write!(f, "operator {operator} is not supported yet"),
       Self::ArrowFunction => f.write_str("arrow functions are not supported yet"),
       Self::TypeAnnotation => f.write_str("type annotations are not supported yet"),
-      Self::Type => f.write_str("import attributes of a module declaration are not supported yet"),
       Self::InterfaceHeritage => f.write_str(
         "this expression in an interface extends or class implements clause is not supported yet",
       ),

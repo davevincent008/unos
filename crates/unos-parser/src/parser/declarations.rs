@@ -8,14 +8,15 @@
 //! 开始，只在 TypeScript 模式中由 [`Parser::ts_declaration`] 识别，JavaScript 的热路径不经过这里。
 
 use super::class::ClassModifiers;
+use super::type_members::TypeMemberOwner;
 use super::type_parameters::TypeParameterOwner;
 use super::{
   Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
   is_name_token,
 };
 use crate::ast::{
-  ClassFlags, FunctionFlags, KeywordTypeKind, ModuleKeyword, NodeData, NodeId, VariableKind,
-  source_offset,
+  ClassFlags, FunctionFlags, KeywordTypeKind, ModuleKeyword, NodeData, NodeId, TypeMemberFlags,
+  VariableKind, source_offset,
 };
 use crate::parser::identifier::Contextual;
 use crate::parser::script_await::top_level_module_indicator;
@@ -327,6 +328,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///   内层声明嵌套在外层的 `body` 中。
   /// - `module "m"` 与 `global`：体可以省略，以分号结束。ambient 上下文之外的字符串名称由
   ///   `checkModuleDeclaration` 报 TS1035；`global` 不带 `declare` 时的 TS2669、TS2670 是普通诊断。
+  /// - `module "m" with { … }`：见 [`Self::module_attributes`]。
   ///
   /// 最外层的命名空间声明是一条顶层语句。体中（函数之外）有 AwaitExpression、`for await` 或
   /// `await using` 时（见 [`Self::script_await`]），若这条语句中任意位置还有作名称的 `await`
@@ -373,7 +375,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     };
     if keyword == ModuleKeyword::Global {
       let name = self.identifier(NameRole::IdentifierName)?;
-      return self.ambient_module_rest(start, name, keyword, declare);
+      return self.ambient_module_rest(start, name, None, keyword, declare);
     }
     self.advance()?;
     if self.state.current_token.kind == TokenKind::String {
@@ -388,11 +390,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if !self.state.context.contains(Context::AMBIENT) {
         return Err(self.error_at(name, ParseErrorKind::QuotedModuleName));
       }
-      if self.state.current_token.kind == TokenKind::With {
-        // `declare module "m" with { … }` 的 import attributes 是对象类型，尚未支持。
-        return Err(self.unsupported(UnsupportedSyntax::Type));
-      }
-      return self.ambient_module_rest(start, name, keyword, declare);
+      let attributes = if self.state.current_token.kind == TokenKind::With {
+        Some(self.module_attributes(name)?)
+      } else {
+        None
+      };
+      return self.ambient_module_rest(start, name, attributes, keyword, declare);
     }
     let top = self.scratch.list.len();
     let name = self.identifier(NameRole::TypeBinding)?;
@@ -413,6 +416,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         self.ast.span(name).start,
         NodeData::ModuleDeclaration {
           name,
+          attributes: None,
           body: Some(body),
           keyword,
           declare: false,
@@ -424,6 +428,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       start,
       NodeData::ModuleDeclaration {
         name,
+        attributes: None,
         body: Some(body),
         keyword,
         declare,
@@ -431,11 +436,132 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ))
   }
 
-  /// `module "m"` 与 `global` 在名称之后的部分：可以省略的体。
+  /// `module "m"` 之后的 import attributes `with { … }`，当前 token 是 `with`，可以在换行之后
+  /// （parser.go `parseAmbientExternalModuleDeclaration`），返回其中的 TypeLiteral。
+  ///
+  /// 名称不含 `*` 时只有模块增强合法，留给 [`Self::check_module_attributes`] 判定。模块增强上的
+  /// attributes（TS1551）与多个 `*`（TS5061）是普通诊断。
+  #[cold]
+  #[inline(never)]
+  fn module_attributes(&mut self, name: NodeId) -> Result<NodeId, Failed> {
+    self.advance()?;
+    let start = self.state.current_token.span.start;
+    let members = self.type_members(TypeMemberOwner::TypeLiteral)?;
+    for &member in self.ast.children(members) {
+      self.check_module_attribute(member)?;
+    }
+    if !self.is_pattern_name(name) {
+      self.state.plain_module_attributes = true;
+    }
+    Ok(self.finish(start, NodeData::TypeLiteral { members }))
+  }
+
+  /// 模块声明的一条 import attribute，按 grammarchecks.go `checkGrammarImportAttributesType` 的顺序
+  /// 检查。成员自身的语法（如 `public` 的 TS1070）已由 [`Self::type_members`] 检查，所以成员的
+  /// 起点就是 `readonly`，没有修饰符时则是名称（计算属性名的 `[`）。
+  fn check_module_attribute(&self, member: NodeId) -> Result<(), Failed> {
+    let NodeData::PropertySignature { key, ty, modifiers } = self.ast.data(member) else {
+      return Err(self.error_at(member, ParseErrorKind::ModuleAttributesMember));
+    };
+    if modifiers.contains(TypeMemberFlags::READONLY) {
+      return Err(self.error_at(member, ParseErrorKind::ReadonlyModuleAttribute));
+    }
+    let Some(ty) = ty else {
+      return Err(self.error_at(member, ParseErrorKind::MissingModuleAttributeType));
+    };
+    if modifiers.contains(TypeMemberFlags::OPTIONAL) {
+      return Err(self.error_at(member, ParseErrorKind::OptionalModuleAttribute));
+    }
+    if modifiers.contains(TypeMemberFlags::COMPUTED)
+      || !matches!(
+        self.ast.data(key),
+        NodeData::Identifier { .. } | NodeData::StringLiteral { .. }
+      )
+    {
+      return Err(self.error_at(member, ParseErrorKind::InvalidModuleAttributeName));
+    }
+    if self.ast.name_or_string_bytes(key) == b"resolution-mode" {
+      return Err(self.error_at(key, ParseErrorKind::ResolutionModeModuleAttribute));
+    }
+    match self.ast.data(ty) {
+      NodeData::LiteralType { literal }
+        if matches!(self.ast.data(literal), NodeData::StringLiteral { .. }) =>
+      {
+        Ok(())
+      }
+      _ => Err(self.error_at(ty, ParseErrorKind::ModuleAttributeTypeNotString)),
+    }
+  }
+
+  /// 字符串模块名 `name` 是否含 `*`（tsc `tsc/internal/core/pattern.go` `TryParsePattern`）。
+  fn is_pattern_name(&self, name: NodeId) -> bool {
+    self.ast.name_or_string_bytes(name).contains(&b'*')
+  }
+
+  /// 文件结束时检查带 import attributes 而名称不含 `*` 的模块声明：不是模块增强时 binder.go
+  /// `bindModuleDeclaration` 在名称处报 TS1550。`top` 是顶层语句在 `scratch.list` 中的起点。
+  ///
+  /// 模块增强（ast/utilities.go `IsModuleAugmentationExternal`）是模块文件顶层的声明，或非模块
+  /// 文件中直接位于顶层 ambient 模块（以字符串命名或 `global`）体中的声明。
+  #[cold]
+  #[inline(never)]
+  pub(super) fn check_module_attributes(&self, top: usize) -> Result<(), Failed> {
+    let module = self.file_is_module(top);
+    for &statement in &self.scratch.list[top..] {
+      self.check_plain_module_attributes(statement, module, !module)?;
+    }
+    Ok(())
+  }
+
+  /// 按源码顺序检查 `statement` 与它体中的模块声明。`augmentation` 表示直接位于这里的声明是模块
+  /// 增强，`nested` 表示它是 ambient 模块时，体中的声明是模块增强。递归只经过 ModuleBlock，受
+  /// `max_nesting_depth` 限制；点分名称的各层不限层数，用循环走完。
+  fn check_plain_module_attributes(
+    &self,
+    statement: NodeId,
+    augmentation: bool,
+    nested: bool,
+  ) -> Result<(), Failed> {
+    let mut declaration = match self.ast.data(statement) {
+      NodeData::ExportNamedDeclaration {
+        declaration: Some(declaration),
+        ..
+      } => declaration,
+      _ => statement,
+    };
+    let mut ambient_module = false;
+    while let NodeData::ModuleDeclaration {
+      name,
+      attributes,
+      body,
+      keyword,
+      ..
+    } = self.ast.data(declaration)
+    {
+      if attributes.is_some() && !augmentation && !self.is_pattern_name(name) {
+        return Err(self.error_at(name, ParseErrorKind::ModuleAttributesWithoutPattern));
+      }
+      ambient_module = keyword == ModuleKeyword::Global
+        || matches!(self.ast.data(name), NodeData::StringLiteral { .. });
+      let Some(body) = body else {
+        return Ok(());
+      };
+      declaration = body;
+    }
+    if let NodeData::ModuleBlock { body } = self.ast.data(declaration) {
+      for &statement in self.ast.children(body) {
+        self.check_plain_module_attributes(statement, nested && ambient_module, false)?;
+      }
+    }
+    Ok(())
+  }
+
+  /// `module "m"` 与 `global` 在名称与 import attributes 之后的部分：可以省略的体。
   fn ambient_module_rest(
     &mut self,
     start: u32,
     name: NodeId,
+    attributes: Option<NodeId>,
     keyword: ModuleKeyword,
     declare: bool,
   ) -> Result<NodeId, Failed> {
@@ -449,6 +575,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       start,
       NodeData::ModuleDeclaration {
         name,
+        attributes,
         body,
         keyword,
         declare,

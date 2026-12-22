@@ -319,7 +319,7 @@ const LAYOUT = Object.freeze({
     100: ["TypeAliasDeclaration", ["name", "node"], ["type_parameters", "node?"], ["ty", "node"], ["declare", "bool"]],
     101: ["EnumDeclaration", ["name", "node"], ["members", "list"], ["is_const", "bool"], ["declare", "bool"]],
     102: ["EnumMember", ["name", "node"], ["initializer", "node?"], ["computed", "bool"]],
-    103: ["ModuleDeclaration", ["name", "node"], ["body", "node?"], ["keyword", "ModuleKeyword"], ["declare", "bool"]],
+    103: ["ModuleDeclaration", ["name", "node"], ["attributes", "node?"], ["body", "node?"], ["keyword", "ModuleKeyword"], ["declare", "bool"]],
     104: ["ModuleBlock", ["body", "list"]],
     105: ["TypeParameterList", ["parameters", "list"]],
     106: ["TypeParameter", ["name", "node"], ["constraint", "node?"], ["default", "node?"], ["flags", "TypeParameterFlags"]],

@@ -529,6 +529,10 @@ struct State {
   /// 不论 `CHECK` 与语言都记录，每处只是一次写入。新增词法声明类语法（class、import、
   /// `using`、块级函数等）时必须在此置位，debug 构建中由 `semantic` 的逐节点扫描核对。
   scope_rules: bool,
+  /// TypeScript：是否有带 import attributes 而名称不含 `*` 的 `module "m" with { … }`。它只有作模块
+  /// 增强才合法，取决于文件是否为模块，由 [`Parser::program`] 在结尾判定，见
+  /// `Parser::check_module_attributes`。
+  plain_module_attributes: bool,
   /// 外层类体的层数（不含 `extends` 子句），为 0 时私有名称不可能有声明，见 [`private_names`]。
   class_depth: u32,
   /// 正在解析的函数体所属函数的名称与参数，供函数体中的严格模式指令追溯校验
@@ -561,6 +565,7 @@ impl State {
       unique_symbol_offset: u32::MAX,
       pending_extends: None,
       scope_rules: false,
+      plain_module_attributes: false,
       class_depth: 0,
       function_head: FunctionHead {
         name: None,
@@ -750,6 +755,9 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
       || self.state.await_name_offset != u32::MAX
     {
       self.check_script_top_level_await(top)?;
+    }
+    if self.state.plain_module_attributes {
+      self.check_module_attributes(top)?;
     }
     if self.state.unique_symbol_offset != u32::MAX {
       return Err(self.fail(ParseError {
