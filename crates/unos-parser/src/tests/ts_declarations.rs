@@ -1407,3 +1407,143 @@ fn module_attributes_without_pattern() {
   let arena = Bump::new();
   parse_with_options(&source, &arena, script).unwrap();
 }
+
+/// 语句开头的修饰符组合（parser.go `scanStartOfDeclaration`，grammarchecks.go `checkGrammarModifiers`）。
+/// 用例出自 compiler/declareAbstractModifierOrder.ts、declareAlreadySeen.ts、declareModifierOnImport1.ts、
+/// exportAssignmentWithDeclare*.ts、importDeclWithDeclareModifier*.ts 与
+/// conformance/classes/classDeclarations/classAbstractKeyword/classAbstractWithInterface.ts。
+#[test]
+fn statement_modifier_combinations() {
+  use ParseErrorKind::{
+    AsyncInAmbientContext, DeclareInAmbientContext, ExportWithModifiers, InvalidModifier,
+    ModifierNotAllowedHere,
+  };
+  for (source, needle, kind) in [
+    // TS1029：`declare` 须在 `abstract` 之前，`export` 须在 `declare`、`abstract` 之前。
+    ("abstract declare class B {}", "declare", InvalidModifier),
+    (
+      "export abstract declare class D {}",
+      "declare",
+      InvalidModifier,
+    ),
+    (
+      "namespace x {} declare export import a = x.c;",
+      "export import",
+      InvalidModifier,
+    ),
+    ("declare export class C {}", "export", InvalidModifier),
+    // TS1030：重复的修饰符。
+    (
+      "namespace M { declare declare var x; }",
+      "declare var",
+      InvalidModifier,
+    ),
+    (
+      "namespace M { declare declare namespace N {} }",
+      "declare namespace",
+      InvalidModifier,
+    ),
+    (
+      "declare abstract abstract class C {}",
+      "abstract class",
+      InvalidModifier,
+    ),
+    // TS1242：只有 class 可以是 abstract。
+    ("abstract interface I {}", "abstract", InvalidModifier),
+    ("declare abstract enum E {}", "abstract", InvalidModifier),
+    ("abstract function f() {}", "abstract", InvalidModifier),
+    // TS1079：import 声明不能带 `declare`。
+    ("declare import a = b;", "declare", InvalidModifier),
+    ("declare import x from 'm';", "declare", InvalidModifier),
+    // TS1044、TS1024、TS1275：语句上的可访问性修饰符、`static`、`readonly` 与 `accessor`。
+    ("declare public class C {}", "public", InvalidModifier),
+    ("declare static class C {}", "static", InvalidModifier),
+    ("declare readonly var x;", "readonly", InvalidModifier),
+    ("declare accessor var x;", "accessor", InvalidModifier),
+    // TS1040、TS1038。
+    (
+      "declare async function f();",
+      "async",
+      AsyncInAmbientContext,
+    ),
+    (
+      "declare module 'm' { declare export import a = x.c; }",
+      "declare export",
+      DeclareInAmbientContext,
+    ),
+    // TS1120、TS1193：export 声明不能带修饰符。
+    ("var x; declare export = x;", "declare", ExportWithModifiers),
+    (
+      "var x; export declare export = x;",
+      "export declare",
+      ExportWithModifiers,
+    ),
+    ("declare export default x;", "declare", ExportWithModifiers),
+    ("declare export {};", "declare", ExportWithModifiers),
+    ("declare export * from 'm';", "declare", ExportWithModifiers),
+    // 模块与命名空间体之外，第一个修饰符不合法时报 TS1184（`findFirstIllegalModifier`）。
+    (
+      "function f() { declare declare var x; }",
+      "declare",
+      ModifierNotAllowedHere,
+    ),
+  ] {
+    assert_ts_error(source, needle, kind);
+  }
+  // `export` 之后按表达式语句解析：`export` 不能开始表达式（TS1128）。
+  assert_ts_error(
+    "export abstract @dec class C {}",
+    "abstract",
+    ParseErrorKind::UnexpectedToken {
+      expected: TokenKind::LBrace,
+      found: TokenKind::Ident,
+    },
+  );
+}
+
+/// tsc 不按声明解析的 `module`、`namespace`、`type` 与 `declare`：表达式语句之后不能插入分号时，
+/// parser.go `parseErrorForMissingSemicolonAfter` 报缺少名称，`declare` 例外，语句就此结束。用例出自
+/// compiler/anonymousModules.ts、externModule.ts、innerModExport1.ts 与
+/// conformance/types/typeAliases/reservedNamesInAliases.ts。
+#[test]
+fn words_that_do_not_start_declarations() {
+  use ParseErrorKind::InvalidDeclarationName;
+  for (source, needle) in [
+    // TS1437
+    ("module { export var foo = 1; }", "{"),
+    ("namespace {}", "{"),
+    ("namespace Outer { module { var a = 0; } }", "{ var"),
+    ("declare module {\n  export class XDate {}\n}", "{"),
+    // TS2819
+    ("namespace if {}", "if"),
+    // TS2457、TS1439
+    ("interface I {} type void = I;", "void"),
+    ("type {}", "{"),
+  ] {
+    assert_ts_error(source, needle, InvalidDeclarationName);
+  }
+  // `declare` 不开始声明时单独成为表达式语句。
+  assert_ts("declare foo;", "declare foo;");
+  assert_ts("declare declare foo;", "declare declare foo;");
+  assert_ts("declare x = 1;", "declare x = 1;");
+  // 之后的语句照常解析：`override x` 不能插入分号（tsc 的 TS1434）。
+  assert_ts_error(
+    "declare override x;",
+    "x;",
+    ParseErrorKind::UnexpectedToken {
+      expected: TokenKind::Semi,
+      found: TokenKind::Ident,
+    },
+  );
+  // conformance/es6/templates/templateStringInModuleName.ts：`module` 之后的模板是带标签模板。
+  assert_ts_error(
+    "declare module `M1` {\n}",
+    "{",
+    ParseErrorKind::UnexpectedToken {
+      expected: TokenKind::Semi,
+      found: TokenKind::LBrace,
+    },
+  );
+  // JavaScript 没有这一例外。
+  assert_js_rejects("declare foo;");
+}

@@ -74,7 +74,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       "namespace" | "module" | "global" if self.at_module_declaration()? => {
         self.module_declaration(start, false, body_kind).map(Some)
       }
-      "declare" => self.declare_declaration(start, body_kind, None),
+      "declare" => self.declare_declaration(start, start, body_kind, None),
       "abstract" if clause && self.at_abstract_class()? => {
         Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
       }
@@ -142,7 +142,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       && self.at_unescaped_word("declare")
       && matches!(self.declare_target()?, Some(DeclareTarget::Class { .. }))
     {
-      return self.declare_declaration(start, body_kind, Some(decorators));
+      return self.declare_declaration(start, start, body_kind, Some(decorators));
     }
     Ok(None)
   }
@@ -616,9 +616,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///   顶层也是 ambient 上下文，但 `declare` 合法。
   ///
   /// `decorators` 是 `declare` 之前的装饰器，只能用于 class。
+  ///
+  /// `statement_start` 是语句开头，`export declare …` 中是 `export`。其他修饰符、import 或 export 与
+  /// `declare` 的组合交给 [`Self::unusual_modifiers`]：tsc 按表达式语句解析时返回 `None`。
   pub(super) fn declare_declaration(
     &mut self,
     start: u32,
+    statement_start: u32,
     body_kind: BodyKind,
     decorators: Option<NodeId>,
   ) -> Result<Option<NodeId>, Failed> {
@@ -626,7 +630,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Ok(None);
     };
     if target == DeclareTarget::Unsupported {
-      return Err(self.unsupported_statement());
+      return match self.unusual_modifiers(statement_start, body_kind) {
+        Some(failed) => Err(failed),
+        None => Ok(None),
+      };
     }
     let top_level = matches!(body_kind, BodyKind::Program | BodyKind::ModuleBlock);
     if !top_level && target != DeclareTarget::Module {

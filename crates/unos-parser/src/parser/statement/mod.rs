@@ -6,6 +6,7 @@ use crate::Proposals;
 use crate::ast::{FunctionFlags, NodeData, NodeId, TextRef, VariableKind};
 use crate::parser::expression::legacy_escape_error;
 use crate::parser::identifier::{Contextual, decoded_name_is};
+use crate::parser::statement_modifiers::DeclarationStart;
 use crate::parser::string_literal::first_legacy_escape;
 
 mod declaration;
@@ -552,7 +553,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return self.labelled_statement(expression, position);
     }
     if let Err(failed) = self.statement_semicolon() {
-      return Err(self.expression_statement_error(expression, failed));
+      if self.is_ts() && self.declare_ends_statement(expression) {
+        return Ok(self.finish(
+          self.ast.span(expression).start,
+          NodeData::ExpressionStatement { expression },
+        ));
+      }
+      return Err(self.expression_statement_error(expression, failed, position));
     }
     Ok(self.finish(
       self.ast.span(expression).start,
@@ -574,7 +581,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 只在出错时调用，不增加成功路径的开销。
   #[cold]
-  fn expression_statement_error(&self, expression: NodeId, failed: Failed) -> Failed {
+  fn expression_statement_error(
+    &self,
+    expression: NodeId,
+    failed: Failed,
+    position: StatementPosition,
+  ) -> Failed {
     let error = self.failure.take(failed);
     let token = self.state.current_token;
     if !error.kind.is_syntax_error()
@@ -603,20 +615,56 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         kind: ParseErrorKind::DeclarationInStatementPosition,
       });
     }
-    let declaration = self.is_ts()
-      && matches!(
-        word(expression),
-        Some("type" | "declare" | "namespace" | "module" | "abstract" | "global")
-      );
-    if declaration {
-      // 指向关键字本身，而不是它之后的 token。
+    let word = match word(expression) {
+      Some(word @ ("type" | "declare" | "namespace" | "module" | "abstract" | "global"))
+        if self.is_ts() =>
+      {
+        word
+      }
+      _ => return self.fail(error),
+    };
+    // 尚未支持时指向关键字本身，而不是它之后的 token。
+    let unsupported = || {
       self.fail(ParseError {
         offset: start,
         ..self.failure.take(self.unsupported_statement())
       })
-    } else {
-      self.fail(error)
+    };
+    match self.scan_declaration_start(start) {
+      // tsc 按表达式语句解析，`parseErrorForMissingSemicolonAfter` 总是报错（`declare` 见
+      // `Self::declare_ends_statement`）：`namespace`、`module`、`type` 之后不是名称时报缺少名称。
+      DeclarationStart::Expression => match word {
+        "namespace" | "module" | "type" => self.error(ParseErrorKind::InvalidDeclarationName),
+        _ => self.fail(error),
+      },
+      DeclarationStart::Declaration { modifiers, kind } => match position {
+        StatementPosition::ListItem(body_kind) => {
+          match self.statement_modifier_error(&modifiers, kind, body_kind) {
+            Some(error) => self.fail(error),
+            None => unsupported(),
+          }
+        }
+        _ => unsupported(),
+      },
+      DeclarationStart::Unknown => unsupported(),
     }
+  }
+
+  /// TypeScript：表达式语句只是一个 `declare`，之后不能插入分号，而 tsc 不把它当作声明的开头
+  /// （parser.go `scanStartOfDeclaration`）。`parseErrorForMissingSemicolonAfter` 认为 `declare`
+  /// 开始的声明解析失败时已经报过错，不再报错，语句就此结束，例如 `declare foo;` 是两条表达式语句，
+  /// `declare module {}` 之后的 `module {}` 再报缺少名称。
+  #[cold]
+  fn declare_ends_statement(&self, expression: NodeId) -> bool {
+    matches!(
+      self.ast.data(expression),
+      NodeData::Identifier {
+        text: text @ TextRef::Source(_),
+      } if self.ast.text(text) == "declare"
+    ) && matches!(
+      self.scan_declaration_start(self.ast.span(expression).start),
+      DeclarationStart::Expression
+    )
   }
 
   /// ES2026 §14.2 Block：`{ StatementList? }`。与表达式和其他嵌套语句共用嵌套深度计数，
