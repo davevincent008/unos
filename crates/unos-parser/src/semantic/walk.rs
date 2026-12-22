@@ -113,6 +113,8 @@ struct Walk<'tree, 'src, 'arena, const CHECK: bool, const MODEL: bool> {
   module: bool,
   /// 整个文件都是严格模式代码：Module 与 TypeScript。
   always_strict: bool,
+  /// 见 `Parsed::heritage_expressions`。
+  heritage_expressions: bool,
   todo: Vec<Event>,
   scopes: Vec<Frame>,
   declarations: Declarations,
@@ -128,6 +130,7 @@ pub(super) fn run<const CHECK: bool, const MODEL: bool>(
     module: parsed.options.source_type == SourceType::Module,
     always_strict: parsed.options.source_type == SourceType::Module
       || parsed.options.language.is_typescript(),
+    heritage_expressions: parsed.heritage_expressions,
     todo: vec![Event::Node(ast.root(), Role::READ)],
     scopes: Vec::new(),
     declarations: Declarations::default(),
@@ -359,13 +362,16 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
     }
     self.todo.push(Event::Exit);
     self.list(body, Role::READ);
-    if let Some(signature) = self.ast.class_signature(id) {
+    if self.heritage_expressions
+      && let Some(signature) = self.ast.class_signature(id)
+    {
       self.heritage(signature.implements);
     }
     self.optional(super_class);
   }
   /// TypeScript 接口的 `extends` 与 class 的 `implements` 子句：类型引用不含值引用，其余各项是表达式，
-  /// 其中的名称按读取访问，函数与 class 照常建立作用域。
+  /// 其中的名称按读取访问，函数与 class 照常建立作用域。只在 [`Self::heritage_expressions`] 为真时调用。
+  #[cold]
   fn heritage(&mut self, clause: Option<NodeId>) {
     let Some(clause) = clause else { return };
     let NodeData::HeritageClause { types } = self.ast.data(clause) else {
@@ -598,7 +604,9 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         }
         InterfaceDeclaration { name, extends, .. } => {
           self.name(name, Role::Type);
-          self.heritage(extends);
+          if self.heritage_expressions {
+            self.heritage(extends);
+          }
         }
         TypeAliasDeclaration { name, .. } => self.name(name, Role::Type),
         // 枚举名是值；成员名不是引用，计算名称与初始值中的名称按读取访问。成员之间按名称互相

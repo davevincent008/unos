@@ -289,16 +289,16 @@ pub fn parse_with_options<'src, 'arena>(
   arena: &'arena Bump,
   options: ParseOptions,
 ) -> Result<Ast<'src, 'arena>, ParseError> {
-  parse_source::<true>(source, arena, options).map(|(ast, _)| ast)
+  parse_source::<true>(source, arena, options).map(|(ast, ..)| ast)
 }
 
-/// 解析源码，返回语法树和 [`Parser::scope_rules`]。`CHECK` 为假时不做作用域查重，
+/// 解析源码，返回语法树、[`State::scope_rules`] 和 [`State::heritage_expressions`]。`CHECK` 为假时不做作用域查重，
 /// 由 [`crate::semantic::check`] 在树上补做。
 pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
   source: &'src str,
   arena: &'arena Bump,
   options: ParseOptions,
-) -> Result<(Ast<'src, 'arena>, bool), ParseError> {
+) -> Result<(Ast<'src, 'arena>, bool, bool), ParseError> {
   if source.len() > u32::MAX as usize {
     return Err(ParseError {
       offset: 0,
@@ -311,7 +311,12 @@ pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
     .advance()
     .and_then(|()| parser.program())
     .map_err(|failed| parser.failure.take(failed))?;
-  Ok((parser.ast, parser.state.scope_rules))
+  let State {
+    scope_rules,
+    heritage_expressions,
+    ..
+  } = parser.state;
+  Ok((parser.ast, scope_rules, heritage_expressions))
 }
 
 impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
@@ -548,6 +553,10 @@ struct State {
   /// 不论 `CHECK` 与语言都记录，每处只是一次写入。新增词法声明类语法（class、import、
   /// `using`、块级函数等）时必须在此置位，debug 构建中由 `semantic` 的逐节点扫描核对。
   scope_rules: bool,
+  /// TypeScript：接口的 `extends` 或 class 的 `implements` 中是否出现过类型引用之外的表达式。为假时
+  /// [`crate::semantic::analyze`] 不访问这些子句：它们几乎总是只有类型引用，不含值引用，读取节点的
+  /// 缓存缺失却占遍历的大头。debug 构建中同样由 `semantic` 核对。
+  heritage_expressions: bool,
   /// TypeScript：是否有带 import attributes 而名称不含 `*` 的 `module "m" with { … }`。它只有作模块
   /// 增强才合法，取决于文件是否为模块，由 [`Parser::program`] 在结尾判定，见
   /// `Parser::check_module_attributes`。
@@ -584,6 +593,7 @@ impl State {
       unique_symbol_offset: u32::MAX,
       pending_extends: None,
       scope_rules: false,
+      heritage_expressions: false,
       plain_module_attributes: false,
       class_depth: 0,
       function_head: FunctionHead {

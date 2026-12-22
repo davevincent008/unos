@@ -95,6 +95,20 @@ fn scan_scope_rules(parsed: &Parsed<'_, '_>) -> bool {
     })
 }
 
+/// 逐节点扫描得出的 `heritage_expressions`，只在 debug 构建中核对 parser 的记录。
+#[cfg(debug_assertions)]
+fn scan_heritage_expressions(parsed: &Parsed<'_, '_>) -> bool {
+  use crate::ast::NodeData;
+  let ast = parsed.ast();
+  ast.node_data().iter().any(|node| match *node {
+    NodeData::HeritageClause { types } => ast
+      .children(types)
+      .iter()
+      .any(|&element| !matches!(ast.data(element), NodeData::TypeReference { .. })),
+    _ => false,
+  })
+}
+
 /// 检查 JS 声明名的作用域冲突。TS 的语法类诊断已由语法入口处理。
 ///
 /// # Errors
@@ -133,6 +147,12 @@ impl AnalyzeOptions {
 /// # Errors
 /// 开启检查时返回与 [`check`] 相同的诊断。
 pub fn analyze(parsed: &Parsed<'_, '_>, options: AnalyzeOptions) -> Result<Semantic, ParseError> {
+  #[cfg(debug_assertions)]
+  assert_eq!(
+    parsed.heritage_expressions,
+    scan_heritage_expressions(parsed),
+    "parser 记录的 heritage_expressions 与逐节点扫描不一致"
+  );
   if options.check && needs_scope_check(parsed) {
     walk::run::<true, true>(parsed)
   } else {

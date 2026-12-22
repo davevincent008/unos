@@ -923,6 +923,24 @@ fn heritage_expressions_reference_values() {
       "interface I extends f(function (p) { return p + q; }) {}",
       ["f", "q"].as_slice(),
     ),
+    // 只有类型引用的子句不访问；有一处表达式时全部访问，类型引用仍不是值引用。
+    (
+      "interface I extends A, B.C<D> {} class E implements A {}",
+      [].as_slice(),
+    ),
+    (
+      "interface I extends A {} class E implements B {} interface J extends C, f() {}",
+      ["f"].as_slice(),
+    ),
+    (
+      "class C { static #b; m() { interface I extends D.#b {} } }",
+      ["D"].as_slice(),
+    ),
+    // `?` 分支先试探箭头函数体，失败后回退重读。
+    (
+      "a ? (b): T => { interface I extends f() {} };",
+      ["a", "b", "f"].as_slice(),
+    ),
   ] {
     let parsed = syntax::parse(source, &arena, options(Language::TypeScript)).unwrap();
     let model = semantic::analyze(&parsed, semantic::AnalyzeOptions { check: true }).unwrap();

@@ -13,6 +13,8 @@ pub struct Parsed<'src, 'arena> {
   pub(crate) options: ParseOptions,
   /// 解析时是否遇到可能产生声明冲突的语法，见 `Parser::scope_rules`。
   pub(crate) scope_rules: bool,
+  /// heritage 子句中是否有类型引用之外的表达式，见 `State::heritage_expressions`。
+  pub(crate) heritage_expressions: bool,
 }
 
 impl<'src, 'arena> Parsed<'src, 'arena> {
@@ -48,11 +50,12 @@ pub fn parse<'src, 'arena>(
   arena: &'arena Bump,
   options: ParseOptions,
 ) -> Result<Parsed<'src, 'arena>, ParseError> {
-  let (ast, scope_rules) = parse_source::<false>(source, arena, options)?;
+  let (ast, scope_rules, heritage_expressions) = parse_source::<false>(source, arena, options)?;
   Ok(Parsed {
     ast,
     options,
     scope_rules,
+    heritage_expressions,
   })
 }
 
@@ -81,10 +84,11 @@ pub fn parse_checked<'src, 'arena>(
   arena: &'arena Bump,
   options: ParseOptions,
 ) -> Result<Parsed<'src, 'arena>, ParseError> {
-  let (ast, scope_rules) = parse_source::<true>(source, arena, options)?;
+  let (ast, scope_rules, heritage_expressions) = parse_source::<true>(source, arena, options)?;
   Ok(Parsed {
     ast,
     options,
     scope_rules,
+    heritage_expressions,
   })
 }

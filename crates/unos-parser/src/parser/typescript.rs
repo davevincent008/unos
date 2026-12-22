@@ -684,6 +684,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     less: u32,
     type_arguments: Option<NodeRange>,
   ) -> Result<NodeId, Failed> {
+    self.state.heritage_expressions = true;
     let mut entity = name;
     while let NodeData::QualifiedName { left, right } = self.ast.data(entity) {
       self.ast.set_data(
@@ -714,6 +715,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[cold]
   #[inline(never)]
   fn heritage_expression(&mut self) -> Result<NodeId, Failed> {
+    self.state.heritage_expressions = true;
     // parser.go `isStartOfLeftHandSideExpression` 不含装饰器与 JSX。
     if matches!(
       self.state.current_token.kind,
