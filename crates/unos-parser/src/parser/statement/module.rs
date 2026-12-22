@@ -494,6 +494,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 当前 token 是不含转义的上下文关键字 `keyword` 时消费它，否则报
   /// [`ParseErrorKind::ExpectedKeyword`]。
+  ///
+  /// 内联：调用方的 `keyword` 是常量，`as_str` 随之折叠。`ContextualKeyword` 有第三个变体之后，
+  /// 不内联的 `as_str` 要查表，Callgrind 实测这个函数多出约 2.7M Ir（+37%）。
+  #[inline]
   pub(super) fn expect_keyword(&mut self, keyword: ContextualKeyword) -> Result<(), Failed> {
     if !self.at_unescaped_word(keyword.as_str()) {
       return Err(self.error(ParseErrorKind::ExpectedKeyword {

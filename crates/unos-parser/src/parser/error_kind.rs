@@ -8,6 +8,8 @@ pub enum ContextualKeyword {
   From,
   /// `as`
   As,
+  /// `namespace`
+  Namespace,
 }
 
 impl ContextualKeyword {
@@ -17,6 +19,7 @@ impl ContextualKeyword {
     match self {
       Self::From => "from",
       Self::As => "as",
+      Self::Namespace => "namespace",
     }
   }
 }
@@ -234,6 +237,10 @@ pub enum ParseErrorKind {
   /// `declare module "m" { export default 1; }`（tsc checker.go `checkExportAssignment` 的
   /// `grammarErrorOnNode`，TS2714）；位置是表达式。
   AmbientExportExpression,
+  /// 声明文件顶层的变量、函数、class、枚举或模块声明没有 `declare` 或 `export` 修饰符（tsc
+  /// grammarchecks.go `checkGrammarTopLevelElementForRequiredDeclareModifier`，TS1046）；位置是声明的
+  /// 首个 token。
+  MissingDeclareModifier,
   /// `import type` 同时有默认导入与具名绑定，例如 `import type a, { b } from "m"`（tsc grammarchecks.go
   /// `checkGrammarImportClause`，TS1363）；位置是 `type`。
   TypeOnlyImportWithDefaultAndNamed,
@@ -843,6 +850,9 @@ impl fmt::Display for ParseErrorKind {
       Self::DefaultExportInNamespace => {
         f.write_str("a default export can only be used in an ECMAScript-style module")
       }
+      Self::MissingDeclareModifier => f.write_str(
+        "top-level declarations in .d.ts files must start with either a 'declare' or 'export' modifier",
+      ),
       Self::AmbientExportExpression => f.write_str(
         "the expression of an export assignment must be an identifier or qualified name in an ambient context",
       ),

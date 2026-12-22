@@ -251,6 +251,19 @@ pub fn in_comment(text: &str, masked: &[u8], diagnostic: &Diagnostic) -> bool {
   false
 }
 
+/// 跳过空白与注释后，`rest` 是否以单词 `word` 开始（之后不是标识符字符）。
+fn starts_with_word(rest: &[u8], word: &[u8]) -> bool {
+  let start = rest
+    .iter()
+    .position(|b| !b.is_ascii_whitespace() && *b != COMMENT)
+    .unwrap_or(rest.len());
+  let rest = &rest[start..];
+  rest.starts_with(word)
+    && !rest
+      .get(word.len())
+      .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'$')
+}
+
 /// 源文件顶层是否有 import、export 声明或 `import.meta`，即 tsc 的模块检测会不会把它当作模块
 /// （`tsc/internal/parser/parser.go` 的 `isFileProbablyExternalModule`）。
 ///
@@ -284,8 +297,14 @@ pub fn looks_like_module(masked: &[u8]) -> bool {
         let found = match &rest[..end] {
           b"import" if rest[end..].starts_with(b".meta") => true,
           b"import" => top_level && !matches!(next, Some(b'(' | b'.')),
-          // `export` 是保留字，可以跟在装饰器之后，不要求在语句开头
-          b"export" => depth == 0 && (i == 0 || masked[i - 1] != b'.'),
+          // `export` 是保留字，可以跟在装饰器之后，不要求在语句开头。声明文件的
+          // `export as namespace N` 不使文件成为模块（`isAnExternalModuleIndicatorNode` 不含
+          // NamespaceExportDeclaration）。
+          b"export" => {
+            depth == 0
+              && (i == 0 || masked[i - 1] != b'.')
+              && !starts_with_word(&rest[end..], b"as")
+          }
           _ => false,
         };
         if found {

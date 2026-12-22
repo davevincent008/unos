@@ -348,6 +348,7 @@ const LAYOUT = Object.freeze({
     129: ["AsExpression", ["expression", "node"], ["ty", "node"]],
     130: ["SatisfiesExpression", ["expression", "node"], ["ty", "node"]],
     131: ["TypeAssertion", ["ty", "node"], ["expression", "node"]],
+    132: ["NamespaceExportDeclaration", ["name", "node"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

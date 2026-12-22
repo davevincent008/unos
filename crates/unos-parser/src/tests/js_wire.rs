@@ -868,8 +868,16 @@ fn javascript_reads_every_wire_tag() {
       })
       .collect::<std::collections::BTreeSet<u32>>()
   };
+  // 声明文件才有的节点。
+  let declaration_source = "export as namespace Lib;\nexport declare const v: number;\n";
+  let declaration = ParseOptions::default().with_declaration_file(true);
+  let declaration_bytes = parse_with_options(declaration_source, &arena, declaration)
+    .unwrap()
+    .to_wire_bytes()
+    .unwrap();
   let mut tags = tags_of(&bytes);
   tags.extend(tags_of(&sloppy_bytes));
+  tags.extend(tags_of(&declaration_bytes));
   let all: std::collections::BTreeSet<u32> = WireTag::ALL.iter().map(|&tag| tag as u32).collect();
   assert_eq!(tags, all, "the fixtures must contain every wire tag");
 
@@ -1760,6 +1768,28 @@ fn javascript_reads_every_wire_tag() {
       "        TypeReference\n",
       "          Identifier(\"Shape\")\n",
       "        Identifier(\"shape\")\n",
+    )
+  );
+  let output = TempDir::new().run_reader_with_source(&declaration_bytes, declaration_source);
+  assert!(
+    output.status.success(),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    concat!(
+      "Program\n",
+      "  NamespaceExportDeclaration\n",
+      "    Identifier(\"Lib\")\n",
+      "  ExportNamedDeclaration(false)\n",
+      "    declaration:\n",
+      "      VariableDeclaration(const, true)\n",
+      "        VariableDeclarator\n",
+      "          AnnotatedBinding(none)\n",
+      "            Identifier(\"v\")\n",
+      "            KeywordType(number)\n",
+      "    specifiers:\n",
     )
   );
 }

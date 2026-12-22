@@ -18,8 +18,9 @@
 //!   JSX/TSX、声明文件与 JavaScript 四条线，分别统计，不合并。
 //! - 基线中该文件有语法类诊断时必须以语法错误拒绝，否则必须接受。诊断码的分类由检出中的 tsc
 //!   源码得出（见 `ts_cases/codes.rs`）。
-//! - `Unsupported(..)` 与实现上限的拒绝都计为未通过。JSX/TSX 与声明文件还没有对应的语言选项，
-//!   全部计为未通过；仍会按 TypeScript 解析一遍，只用来发现 panic。
+//! - `Unsupported(..)` 与实现上限的拒绝都计为未通过。JSX/TSX 还没有对应的语言选项，全部计为
+//!   未通过；仍会按 TypeScript 解析一遍，只用来发现 panic。声明文件按
+//!   `ParseOptions::with_declaration_file` 解析。
 //! - 注释里的诊断（JSDoc 类型、三斜线指令）不计。
 //! - 没有基线（上游跳过）、没有参与编译、诊断可能被 `@ts-ignore` 等抑制、只有产生位置不明或取决于
 //!   编译选项的诊断、以及各选项组合结论不同的文件不计入，单独列出数量。
@@ -144,9 +145,8 @@ impl Line {
   /// 解析器还没有语言选项的线，返回记入报告的原因。
   fn missing(self) -> Option<&'static str> {
     match self {
-      Self::TypeScript | Self::JavaScript => None,
+      Self::TypeScript | Self::Declaration | Self::JavaScript => None,
       Self::Jsx => Some("语言选项：JSX/TSX"),
-      Self::Declaration => Some("语言选项：声明文件"),
     }
   }
 }
@@ -374,6 +374,7 @@ fn options_for(line: Line, source: &Source, case: &Case) -> ParseOptions {
     })
     // tsc 对 JavaScript 文件同样无条件解析这些提案
     .with_proposals(Proposals::ALL)
+    .with_declaration_file(line == Line::Declaration)
 }
 
 fn main() -> ExitCode {

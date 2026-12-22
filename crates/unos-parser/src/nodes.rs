@@ -831,6 +831,12 @@ macro_rules! for_each_node {
         ty: NodeId,
         expression: NodeId,
       },
+      /// 声明文件中的 `export as namespace name;`（TypeScript main `tsc/internal/parser/parser.go`
+      /// `parseNamespaceExportDeclaration`），把模块的导出声明为全局名称 `name`（UMD 全局）。`name` 是
+      /// Identifier。只能出现在作为模块的声明文件的顶层。
+      NamespaceExportDeclaration = 132 {
+        name: NodeId,
+      },
     }
   };
 }

@@ -812,6 +812,8 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         | ImportAttribute { .. }
         | ExportSpecifier { .. }
         | ExternalModuleReference { .. }
+        // `export as namespace N` 的名称是全局别名，不在本文件的作用域中。
+        | NamespaceExportDeclaration { .. }
         | KeywordType { .. }
         | TypeReference { .. }
         | QualifiedName { .. }

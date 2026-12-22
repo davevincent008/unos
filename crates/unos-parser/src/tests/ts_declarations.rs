@@ -973,3 +973,118 @@ fn pending_declarations() {
     );
   }
 }
+
+/// 按声明文件解析（[`ParseOptions::declaration_file`]）。
+fn declaration_file(source_type: SourceType) -> ParseOptions {
+  options(Language::TypeScript)
+    .with_source_type(source_type)
+    .with_declaration_file(true)
+}
+
+#[test]
+fn declaration_files() {
+  // parser.go `parseSourceFileWorker` 给声明文件置 `NodeFlagsAmbient`：整个文件是 ambient 上下文，
+  // 顶层的 `declare` 是必需的，不报 TS1038（grammarchecks.go `checkGrammarModifiers` 只看父节点是
+  // ModuleBlock 的情形）。TypeScript main `fa381208`：compiler/ 下的 `.d.ts` 用例。
+  for source in [
+    "declare function f(): void;\ndeclare function f(a: string): void;",
+    "declare var a: number;\ndeclare let b: string, c;\ndeclare const d = 1;",
+    "declare class C { m(): void; get x(): number; }\ndeclare abstract class D {}",
+    "declare enum E { A }\ndeclare const enum F { B }",
+    "declare namespace N { function f(): void; var a; class C {} }\ndeclare global {}",
+    "declare module 'm' { export default io; }\ndeclare module 'n';",
+    "interface I { a: string }\ntype T = I | 1;",
+    "export declare function f(): void;\nexport interface I {}\nexport {};",
+    "import a = require('a');\nexport = a;",
+    "export default interface I {}\nexport default class C {}",
+    "export as namespace Lib;\nexport declare const v: number;",
+    "export declare const v: number;\nexport as namespace Lib;",
+    "declare var await: any;",
+  ] {
+    let arena = Bump::new();
+    parse_with_options(source, &arena, declaration_file(SourceType::Script))
+      .unwrap_or_else(|e| panic!("{source:?}: {e}"));
+    let parsed = syntax::parse(source, &arena, declaration_file(SourceType::Script)).unwrap();
+    semantic::analyze(&parsed, AnalyzeOptions { check: true })
+      .unwrap_or_else(|e| panic!("{source:?}: {e}"));
+  }
+  // `.d.mts` 总是模块（`SourceType::Module`），单独的 `export as namespace` 也可以。
+  let arena = Bump::new();
+  parse_with_options(
+    "export as namespace Lib;",
+    &arena,
+    declaration_file(SourceType::Module),
+  )
+  .unwrap();
+  // JavaScript 模式忽略这一项。
+  parse_with_options(
+    "function f() {} f();",
+    &arena,
+    declaration_file(SourceType::Script).with_language(Language::JavaScript),
+  )
+  .unwrap();
+}
+
+#[test]
+fn declaration_file_errors() {
+  use ParseErrorKind::{
+    AmbientExportExpression, DeclareInAmbientContext, GlobalModuleExportOutsideDeclarationFile,
+    ImplementationInAmbientContext, MissingDeclareModifier, StatementInAmbientContext,
+  };
+  for (source, needle, kind) in [
+    // grammarchecks.go `checkGrammarTopLevelElementForRequiredDeclareModifier`（TS1046）。
+    ("function f(): void;", "function", MissingDeclareModifier),
+    ("var a: number;", "var", MissingDeclareModifier),
+    ("class C {}", "class", MissingDeclareModifier),
+    ("abstract class C {}", "abstract", MissingDeclareModifier),
+    ("enum E {}", "enum", MissingDeclareModifier),
+    ("namespace N {}", "namespace", MissingDeclareModifier),
+    // checker.go `checkGrammarStatementInAmbientContext`（TS1036）与函数体（TS1183）。
+    ("f();", "f()", StatementInAmbientContext),
+    (
+      "declare function f() {}",
+      "{",
+      ImplementationInAmbientContext,
+    ),
+    // ambient 模块的体中仍是 TS1038。
+    (
+      "declare namespace N { declare var a; }",
+      "declare var",
+      DeclareInAmbientContext,
+    ),
+    // checker.go `checkExportAssignment`：容器是源文件，表达式须是名称（TS2714，
+    // compiler/ambientExportDefaultErrors.ts 的 foo.d.ts、foo2.d.ts）。
+    ("export default 2 + 2;", "2 + 2", AmbientExportExpression),
+    ("export = 2 + 2;", "2 + 2", AmbientExportExpression),
+    // binder.go `bindNamespaceExportDeclaration`：文件须是模块（TS1314），且在顶层（TS1316）。
+    // conformance/externalModules/umd-errors.ts 的 err1.d.ts、err2.d.ts。
+    (
+      "export as namespace Foo;",
+      "export",
+      GlobalModuleExportOutsideDeclarationFile,
+    ),
+    (
+      "declare module 'Foo' { export as namespace Bar; }",
+      "export",
+      GlobalModuleExportOutsideDeclarationFile,
+    ),
+  ] {
+    let arena = Bump::new();
+    let error =
+      parse_with_options(source, &arena, declaration_file(SourceType::Script)).unwrap_err();
+    let offset = source
+      .find(needle)
+      .unwrap_or_else(|| panic!("{needle:?} not in {source:?}"));
+    assert_eq!(
+      (error.offset as usize, error.kind),
+      (offset, kind),
+      "{source:?}"
+    );
+  }
+  // `.ts` 中 `export as namespace` 总是错误（TS1315）。
+  assert_ts_error(
+    "export as namespace Foo; export {};",
+    "export",
+    GlobalModuleExportOutsideDeclarationFile,
+  );
+}

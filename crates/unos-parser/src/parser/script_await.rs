@@ -159,7 +159,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 /// tsc `tsc/internal/ast/parseoptions.go` 的 `isFileProbablyExternalModule`：顶层语句 `statements` 中有
 /// import 声明、`import x = require(…)`、export 声明（含带 `export` 修饰的声明与 `export import`）或
 /// `export =`，或任意位置有 `import.meta`。
-fn top_level_module_indicator(ast: &Ast<'_, '_>, statements: &[NodeId]) -> bool {
+pub(super) fn top_level_module_indicator(ast: &Ast<'_, '_>, statements: &[NodeId]) -> bool {
   statements
     .iter()
     .any(|&statement| match ast.data(statement) {

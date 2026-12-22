@@ -161,6 +161,12 @@ pub struct ParseOptions {
 
   /// JavaScript 模式开启的 ES2026 之后的提案，默认 [`Proposals::NONE`]。
   pub proposals: Proposals,
+
+  /// TypeScript 声明文件（`.d.ts`、`.d.mts`、`.d.cts`），默认 `false`。整个文件是 ambient 上下文
+  /// （tsc parser.go `parseSourceFileWorker` 给声明文件置 `NodeFlagsAmbient`）：函数没有函数体、
+  /// 只能有声明、顶层声明须以 `declare` 或 `export` 开始，`export as namespace N;` 可以出现在作为
+  /// 模块的文件的顶层。JavaScript 模式忽略这一项。
+  pub declaration_file: bool,
 }
 
 impl Default for ParseOptions {
@@ -170,6 +176,7 @@ impl Default for ParseOptions {
       language: Language::default(),
       source_type: SourceType::default(),
       proposals: Proposals::NONE,
+      declaration_file: false,
     }
   }
 }
@@ -200,6 +207,13 @@ impl ParseOptions {
   #[must_use]
   pub const fn with_proposals(mut self, proposals: Proposals) -> Self {
     self.proposals = proposals;
+    self
+  }
+
+  /// 设置 [`Self::declaration_file`]。
+  #[must_use]
+  pub const fn with_declaration_file(mut self, declaration_file: bool) -> Self {
+    self.declaration_file = declaration_file;
     self
   }
 }
@@ -392,6 +406,9 @@ impl Context {
     let mut context = Self::default();
     if options.language == Language::TypeScript || module {
       context = context.with(Self::STRICT);
+    }
+    if options.language == Language::TypeScript && options.declaration_file {
+      context = context.with(Self::AMBIENT);
     }
     if module {
       context = context.with(Self::AWAIT);
@@ -714,6 +731,9 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     let top = self.scratch.list.len();
     let scope = self.enter_scope();
     self.statement_list(BodyKind::Program)?;
+    if self.state.context.contains(Context::AMBIENT) {
+      self.check_declaration_file_statements(top)?;
+    }
     self.exit_module_scope(scope, top)?;
     if self.state.top_level_await.is_some()
       || self.state.namespace_await.is_some()

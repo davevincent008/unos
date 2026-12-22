@@ -150,12 +150,14 @@ fn parse_options_builders_set_each_field() {
     .with_max_nesting_depth(7)
     .with_language(Language::JavaScript)
     .with_source_type(SourceType::Module)
-    .with_proposals(Proposals::DECORATORS);
+    .with_proposals(Proposals::DECORATORS)
+    .with_declaration_file(true);
   let expected = ParseOptions {
     max_nesting_depth: 7,
     language: Language::JavaScript,
     source_type: SourceType::Module,
     proposals: Proposals::DECORATORS,
+    declaration_file: true,
   };
   assert_eq!(options, expected);
 }

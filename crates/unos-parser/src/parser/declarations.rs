@@ -8,10 +8,11 @@
 //! 开始，只在 TypeScript 模式中由 [`Parser::ts_declaration`] 识别，JavaScript 的热路径不经过这里。
 
 use super::class::ClassModifiers;
+use super::script_await::top_level_module_indicator;
 use super::type_parameters::TypeParameterOwner;
 use super::{
-  Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
-  is_name_token,
+  Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, SourceType, TokenKind,
+  UnsupportedSyntax, is_name_token,
 };
 use crate::ast::{
   ClassFlags, FunctionFlags, KeywordTypeKind, ModuleKeyword, NodeData, NodeId, VariableKind,
@@ -489,7 +490,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       | NodeData::ModuleDeclaration { .. }
       | NodeData::ImportDeclaration { .. }
       | NodeData::ImportEqualsDeclaration { .. }
-      | NodeData::ExportAllDeclaration { .. } => Ok(()),
+      | NodeData::ExportAllDeclaration { .. }
+      | NodeData::NamespaceExportDeclaration { .. } => Ok(()),
       NodeData::ExportAssignment {
         expression: declaration,
       }
@@ -501,6 +503,42 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       _ => Err(self.error_at(statement, ParseErrorKind::StatementInAmbientContext)),
     }
+  }
+
+  /// 声明文件（[`crate::ParseOptions::declaration_file`]）顶层的各语句，`top` 是它们在
+  /// `scratch.list` 中的起点。与 ambient 模块的体一样只能是声明，`export =`、`export default` 的表达式
+  /// 只能是名称（见 [`Self::check_ambient_statement`]，容器是源文件而不是命名空间）；此外
+  /// grammarchecks.go `checkGrammarTopLevelElementForRequiredDeclareModifier` 要求变量、函数、class、
+  /// 枚举与模块声明带 `declare` 或 `export` 修饰符，否则在首个 token 处报 TS1046。接口、类型别名、
+  /// import 与 export 声明不受限。`export as namespace` 要求文件是模块（binder.go
+  /// `bindNamespaceExportDeclaration` 的 TS1314，模块的判定同 `isFileProbablyExternalModule`，它本身不算）。
+  #[cold]
+  pub(super) fn check_declaration_file_statements(&self, top: usize) -> Result<(), Failed> {
+    let statements = &self.scratch.list[top..];
+    for &statement in statements {
+      if let NodeData::NamespaceExportDeclaration { .. } = self.ast.data(statement)
+        && self.options.source_type == SourceType::Script
+        && !top_level_module_indicator(&self.ast, statements)
+      {
+        return Err(self.error_at(
+          statement,
+          ParseErrorKind::GlobalModuleExportOutsideDeclarationFile,
+        ));
+      }
+      self.check_ambient_statement(statement, true)?;
+      let declare = match self.ast.data(statement) {
+        NodeData::VariableDeclaration { declare, .. }
+        | NodeData::EnumDeclaration { declare, .. }
+        | NodeData::ModuleDeclaration { declare, .. } => declare,
+        NodeData::FunctionDeclaration { flags, .. } => flags.contains(FunctionFlags::DECLARE),
+        NodeData::ClassDeclaration { flags, .. } => flags.contains(ClassFlags::DECLARE),
+        _ => true,
+      };
+      if !declare {
+        return Err(self.error_at(statement, ParseErrorKind::MissingDeclareModifier));
+      }
+    }
+    Ok(())
   }
 
   /// ambient 上下文中 `export =` 与 `export default` 的表达式只能是 EntityNameExpression：标识符，或
@@ -554,7 +592,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if !top_level && target != DeclareTarget::Module {
       return Err(self.error(ParseErrorKind::ModifierNotAllowedHere));
     }
-    if top_level && self.state.context.contains(Context::AMBIENT) {
+    // grammarchecks.go `checkGrammarModifiers` 只在父节点是 ambient 的 ModuleBlock 时报 TS1038：声明文件
+    // 的顶层本身是 ambient，那里的 `declare` 是必需的。`export declare` 由导出语句以 Program 调用，
+    // 所以按 [`Context::NAMESPACE`] 判断是否在模块体中。
+    let context = self.state.context;
+    if top_level && context.contains(Context::AMBIENT) && context.contains(Context::NAMESPACE) {
       return Err(self.error(ParseErrorKind::DeclareInAmbientContext));
     }
     if target == DeclareTarget::Using {
