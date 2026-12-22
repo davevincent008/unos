@@ -66,7 +66,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         param = self.annotated_catch_parameter(param_start, param)?;
       }
       self.expect(TokenKind::RParen)?;
-      self.state.scope_rules = true;
+      self.state.facts.scope_rules = true;
       Some(param)
     } else {
       None

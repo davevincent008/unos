@@ -11,15 +11,15 @@ pub use model::{
 
 /// 没有词法声明（含 class 声明与块级函数声明）、catch 参数或 Module 函数声明时，所有 var 名都
 /// 可以重名，无需遍历语法树。
-/// 是否出现这些语法由 parser 记录（见 `Parser::scope_rules`）。
+/// 是否出现这些语法由 parser 记录（见 `SemanticFacts::scope_rules`）。
 fn needs_scope_check(parsed: &Parsed<'_, '_>) -> bool {
   #[cfg(debug_assertions)]
   assert_eq!(
-    parsed.scope_rules,
+    parsed.facts.scope_rules,
     scan_scope_rules(parsed),
     "parser 记录的 scope_rules 与逐节点扫描不一致：新增的声明类语法须在 parser 中置位"
   );
-  !parsed.options.language.is_typescript() && parsed.scope_rules
+  !parsed.options.language.is_typescript() && parsed.facts.scope_rules
 }
 
 /// 逐节点扫描得出的 `scope_rules`，只在 debug 构建中核对 parser 的记录。
@@ -95,6 +95,17 @@ fn scan_scope_rules(parsed: &Parsed<'_, '_>) -> bool {
     })
 }
 
+/// heritage 子句中是否有类型引用之外的表达式，由 parser 记录（见 `SemanticFacts::heritage_expressions`）。
+fn has_heritage_expressions(parsed: &Parsed<'_, '_>) -> bool {
+  #[cfg(debug_assertions)]
+  assert_eq!(
+    parsed.facts.heritage_expressions,
+    scan_heritage_expressions(parsed),
+    "parser 记录的 heritage_expressions 与逐节点扫描不一致"
+  );
+  parsed.facts.heritage_expressions
+}
+
 /// 逐节点扫描得出的 `heritage_expressions`，只在 debug 构建中核对 parser 的记录。
 #[cfg(debug_assertions)]
 fn scan_heritage_expressions(parsed: &Parsed<'_, '_>) -> bool {
@@ -147,12 +158,6 @@ impl AnalyzeOptions {
 /// # Errors
 /// 开启检查时返回与 [`check`] 相同的诊断。
 pub fn analyze(parsed: &Parsed<'_, '_>, options: AnalyzeOptions) -> Result<Semantic, ParseError> {
-  #[cfg(debug_assertions)]
-  assert_eq!(
-    parsed.heritage_expressions,
-    scan_heritage_expressions(parsed),
-    "parser 记录的 heritage_expressions 与逐节点扫描不一致"
-  );
   if options.check && needs_scope_check(parsed) {
     walk::run::<true, true>(parsed)
   } else {

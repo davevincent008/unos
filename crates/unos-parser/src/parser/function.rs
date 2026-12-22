@@ -188,7 +188,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         | BodyKind::ModuleBlock => false,
         BodyKind::Block | BodyKind::CaseClause => true,
       };
-      self.state.scope_rules |= lexical;
+      self.state.facts.scope_rules |= lexical;
       let annex_b = matches!(body_kind, BodyKind::Block | BodyKind::CaseClause)
         && flags.is_plain()
         && !self.strict();

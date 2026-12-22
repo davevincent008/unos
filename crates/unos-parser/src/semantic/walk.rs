@@ -113,7 +113,7 @@ struct Walk<'tree, 'src, 'arena, const CHECK: bool, const MODEL: bool> {
   module: bool,
   /// 整个文件都是严格模式代码：Module 与 TypeScript。
   always_strict: bool,
-  /// 见 `Parsed::heritage_expressions`。
+  /// 见 `SemanticFacts::heritage_expressions`。
   heritage_expressions: bool,
   todo: Vec<Event>,
   scopes: Vec<Frame>,
@@ -130,7 +130,7 @@ pub(super) fn run<const CHECK: bool, const MODEL: bool>(
     module: parsed.options.source_type == SourceType::Module,
     always_strict: parsed.options.source_type == SourceType::Module
       || parsed.options.language.is_typescript(),
-    heritage_expressions: parsed.heritage_expressions,
+    heritage_expressions: super::has_heritage_expressions(parsed),
     todo: vec![Event::Node(ast.root(), Role::READ)],
     scopes: Vec::new(),
     declarations: Declarations::default(),

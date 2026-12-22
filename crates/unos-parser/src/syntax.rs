@@ -3,7 +3,11 @@
 //! - [`parse`] 只构造语法树；需要作用域诊断时，将结果传给 [`crate::semantic::check`]。
 //! - [`parse_checked`] 与 [`crate::parse_with_options`] 一样一遍完成全部检查，首错顺序相同。
 
-use crate::{ParseError, ParseOptions, ast::Ast, parser::parse_source};
+use crate::{
+  ParseError, ParseOptions,
+  ast::Ast,
+  parser::{SemanticFacts, parse_source},
+};
 use bumpalo::Bump;
 
 /// 将语言和 Script/Module 上下文与解析结果绑定，供后续阶段使用。
@@ -11,10 +15,8 @@ use bumpalo::Bump;
 pub struct Parsed<'src, 'arena> {
   ast: Ast<'src, 'arena>,
   pub(crate) options: ParseOptions,
-  /// 解析时是否遇到可能产生声明冲突的语法，见 `Parser::scope_rules`。
-  pub(crate) scope_rules: bool,
-  /// heritage 子句中是否有类型引用之外的表达式，见 `State::heritage_expressions`。
-  pub(crate) heritage_expressions: bool,
+  /// 解析时留给语义阶段的记录。
+  pub(crate) facts: SemanticFacts,
 }
 
 impl<'src, 'arena> Parsed<'src, 'arena> {
@@ -50,12 +52,11 @@ pub fn parse<'src, 'arena>(
   arena: &'arena Bump,
   options: ParseOptions,
 ) -> Result<Parsed<'src, 'arena>, ParseError> {
-  let (ast, scope_rules, heritage_expressions) = parse_source::<false>(source, arena, options)?;
+  let (ast, facts) = parse_source::<false>(source, arena, options)?;
   Ok(Parsed {
     ast,
     options,
-    scope_rules,
-    heritage_expressions,
+    facts,
   })
 }
 
@@ -84,11 +85,10 @@ pub fn parse_checked<'src, 'arena>(
   arena: &'arena Bump,
   options: ParseOptions,
 ) -> Result<Parsed<'src, 'arena>, ParseError> {
-  let (ast, scope_rules, heritage_expressions) = parse_source::<true>(source, arena, options)?;
+  let (ast, facts) = parse_source::<true>(source, arena, options)?;
   Ok(Parsed {
     ast,
     options,
-    scope_rules,
-    heritage_expressions,
+    facts,
   })
 }

@@ -40,7 +40,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Err(self.error(ParseErrorKind::ModuleDeclarationOutsideModule));
     }
     self.advance()?;
-    self.state.scope_rules = true;
+    self.state.facts.scope_rules = true;
     let top = self.scratch.list.len();
     let mut phase = ImportPhase::Evaluation;
     if self.state.current_token.kind != TokenKind::String {

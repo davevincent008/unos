@@ -249,7 +249,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     let name = self.identifier(NameRole::Binding)?;
     if form != ClassForm::Expression {
-      self.state.scope_rules = true;
+      self.state.facts.scope_rules = true;
       self.declare(name, true);
     }
     Ok(Some(name))

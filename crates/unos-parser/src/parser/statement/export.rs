@@ -50,7 +50,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Err(self.error(ParseErrorKind::ModuleDeclarationOutsideModule));
     }
     self.advance()?;
-    self.state.scope_rules = true;
+    self.state.facts.scope_rules = true;
     self.note_export();
     if let Some(decorators) = decorators {
       self.check_decorated_export(decorators)?;
