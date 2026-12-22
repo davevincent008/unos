@@ -839,6 +839,74 @@ macro_rules! for_each_node {
       NamespaceExportDeclaration = 132 {
         name: NodeId,
       },
+      /// JSX 元素 `<a …>children</a>` 或自闭合元素 `<a … />`（TypeScript main
+      /// `tsc/internal/parser/parser.go` `parseJsxElementOrSelfClosingElementOrFragment`），只在
+      /// [`Language::Jsx`](crate::Language::Jsx) 与 [`Language::Tsx`](crate::Language::Tsx) 中出现。
+      /// `opening` 是 JsxOpeningElement；`children` 是 JsxText、JsxExpressionContainer、JsxSpreadChild、
+      /// JsxElement 或 JsxFragment；`closing` 是 JsxClosingElement，自闭合元素省略。
+      JsxElement = 133 {
+        opening: NodeId,
+        children: NodeRange,
+        closing: Option<NodeId>,
+      },
+      /// JSX 开始标签 `<name<type_arguments> attributes>` 或 `<name … />`（同上
+      /// `parseJsxOpeningOrSelfClosingElementOrOpeningFragment`）。`name` 是标签名：小写字母开头或含
+      /// `-` 的名称（tsc `IsIntrinsicJsxName`）是 JsxIdentifier，其余名称是作引用的 Identifier，`this`
+      /// 是 ThisExpression，`ns:tag` 是 JsxNamespacedName，`A.B` 是 StaticMemberExpression；
+      /// `type_arguments` 只在 TSX 中出现；`attributes` 是 JsxAttribute 或 JsxSpreadAttribute；
+      /// `self_closing` 表示以 `/>` 结束。
+      JsxOpeningElement = 134 {
+        name: NodeId,
+        type_arguments: NodeRange,
+        attributes: NodeRange,
+        self_closing: bool,
+      },
+      /// JSX 结束标签 `</name>`（同上 `parseJsxClosingElement`），`name` 的形式同 JsxOpeningElement，
+      /// 与开始标签的名称相同。
+      JsxClosingElement = 135 {
+        name: NodeId,
+      },
+      /// JSX Fragment `<>children</>`（同上），`children` 同 JsxElement。
+      JsxFragment = 136 {
+        children: NodeRange,
+      },
+      /// JSX 属性 `name="value"`、`name={expression}`、`name=<element />` 或只有名称的 `name`（同上
+      /// `parseJsxAttribute`）。`name` 是 JsxIdentifier 或 JsxNamespacedName；`value` 是 StringLiteral
+      /// （按原文，不解析 `\` 转义，可以跨行，HTML 实体保持原样）、JsxExpressionContainer、JsxElement
+      /// 或 JsxFragment。
+      JsxAttribute = 137 {
+        name: NodeId,
+        value: Option<NodeId>,
+      },
+      /// JSX 展开属性 `{...argument}`（同上 `parseJsxSpreadAttribute`）。
+      JsxSpreadAttribute = 138 {
+        argument: NodeId,
+      },
+      /// JSX 表达式容器 `{expression}`（同上 `parseJsxExpression`）：子节点或属性值。子节点可以是空的
+      /// `{}`、`{/* 注释 */}`，此时省略 `expression`。
+      JsxExpressionContainer = 139 {
+        expression: Option<NodeId>,
+      },
+      /// JSX 子节点中的展开 `{...expression}`（同上 `parseJsxExpression` 的 `dotDotDotToken`）。
+      JsxSpreadChild = 140 {
+        expression: NodeId,
+      },
+      /// JSX 子节点中的文本（tsc scanner.go `ScanJsxTokenEx` 的 `JsxText`），按原文，含首尾空白与换行，
+      /// HTML 实体保持原样。
+      JsxText = 141 {
+        text: TextRef,
+      },
+      /// JSX 中不作引用的名称：属性名、命名空间名的两部分，以及小写字母开头或含 `-` 的标签名（同上
+      /// `ScanJsxIdentifier`，名称可以含 `-`，不能含转义）。
+      JsxIdentifier = 142 {
+        text: TextRef,
+      },
+      /// JSX 命名空间名 `namespace:name`（同上 `parseJsxTagName`、`parseJsxAttributeName`），两部分都是
+      /// JsxIdentifier。
+      JsxNamespacedName = 143 {
+        namespace: NodeId,
+        name: NodeId,
+      },
     }
   };
 }

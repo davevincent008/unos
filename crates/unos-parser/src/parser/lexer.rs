@@ -1219,6 +1219,131 @@ impl<'src> Lexer<'src> {
     })
   }
 
+  /// JSX 子节点位置的 token（tsc scanner.go `ScanJsxTokenEx`）：从游标起扫描，不跳过空白与注释。
+  ///
+  /// 结果是 `<`、`</`（[`TokenKind::LessSlash`]，两个字符紧连）、`{`、源码末尾，或直到下一个 `{`、`<`
+  /// 之前的 [`TokenKind::JsxText`]（含空白、换行与 `//`、`/*` 之类的原文）。文本中的 `>` 与 `}` 是
+  /// 语法错误（tsc 的 TS1382、TS1381），报 [`ParseErrorKind::UnexpectedJsxTextCharacter`]。由 parser
+  /// 在开始标签的 `>`、子节点之后调用，游标须在上一个 token 之后。
+  pub(super) fn scan_jsx_child(&mut self) -> Result<Token, ParseError> {
+    let start = self.cursor;
+    let bytes = self.source.as_bytes();
+    let (kind, end) = match bytes.get(start) {
+      None => (TokenKind::Eof, start),
+      Some(b'<') if bytes.get(start + 1) == Some(&b'/') => (TokenKind::LessSlash, start + 2),
+      Some(b'<') => (TokenKind::Less, start + 1),
+      Some(b'{') => (TokenKind::LBrace, start + 1),
+      Some(_) => {
+        let mut at = start;
+        while let Some(&byte) = bytes.get(at) {
+          match byte {
+            b'{' | b'<' => break,
+            b'>' | b'}' => {
+              self.cursor = at;
+              return Err(self.err(ParseErrorKind::UnexpectedJsxTextCharacter {
+                character: char::from(byte),
+              }));
+            }
+            // `>`、`}`、`{`、`<` 都是 ASCII，UTF-8 的多字节字符不会被误认。
+            _ => at += 1,
+          }
+        }
+        (TokenKind::JsxText, at)
+      }
+    };
+    self.cursor = end;
+    Ok(Token {
+      kind,
+      span: Span::from_source_offsets(start, end),
+      line_break_before: false,
+      contains_escape: false,
+      contextual: Contextual::None,
+    })
+  }
+
+  /// 把刚扫描出的名称 token `token` 与紧随其后的 `-`、标识符字符合并成 JSX 标识符（tsc scanner.go
+  /// `ScanJsxIdentifier`，`IsIdentifierPartEx` 的 JSX 变体多出 `-`），例如 `data-id`、`aria-label`。
+  /// 合并后的 token 总是 [`TokenKind::Ident`]；之后没有 `-` 时原样返回。
+  ///
+  /// 不合并转义：tsc 合并后也对含转义的 JSX 名称报 TS17021，`-` 之后的 `\` 在这里留给下一个
+  /// token，同样是语法错误。
+  pub(super) fn extend_jsx_identifier(&mut self, token: Token) -> Token {
+    self.debug_assert_last_token(token);
+    let bytes = self.source.as_bytes();
+    let mut at = self.cursor;
+    while let Some(&byte) = bytes.get(at) {
+      if byte == b'-' || BYTE_CLASS[usize::from(byte)] & ID_PART != 0 {
+        at += 1;
+      } else if byte >= 0x80
+        && let Some(ch) = self.source[at..].chars().next()
+        && is_identifier_part(ch)
+      {
+        at += ch.len_utf8();
+      } else {
+        break;
+      }
+    }
+    if at == self.cursor {
+      return token;
+    }
+    self.cursor = at;
+    Token {
+      kind: TokenKind::Ident,
+      span: Span::from_source_offsets(token.span.start as usize, at),
+      contextual: Contextual::None,
+      ..token
+    }
+  }
+
+  /// JSX 属性 `=` 之后的字符串（tsc scanner.go `ScanJsxAttributeValue` 与 `scanString` 的
+  /// `jsxAttributeString`）：游标在 `=` 之后，先跳过空白与换行，若是引号就扫描到同一种引号为止，
+  /// 不解析 `\` 转义，可以跨行，返回 [`TokenKind::String`]（`contains_escape` 为假，值即引号之间的
+  /// 原文）。其余情形不移动游标、返回 `None`，由 parser 照常扫描下一个 token（tsc 同样回到常规扫描，
+  /// `=` 与引号之间有注释时得到的是普通字符串）。
+  pub(super) fn scan_jsx_attribute_string(&mut self) -> Result<Option<Token>, ParseError> {
+    let bytes = self.source.as_bytes();
+    let mut at = self.cursor;
+    let mut line_break_before = false;
+    loop {
+      match bytes.get(at) {
+        Some(b' ' | b'\t' | 0x0B | 0x0C) => at += 1,
+        Some(b'\n' | b'\r') => {
+          line_break_before = true;
+          at += 1;
+        }
+        Some(0x80..) => {
+          if is_ls_or_ps(bytes, at) {
+            line_break_before = true;
+            at += 3;
+          } else if let Some(ch) = self.source[at..].chars().next()
+            && is_unicode_whitespace(ch)
+          {
+            at += ch.len_utf8();
+          } else {
+            break;
+          }
+        }
+        _ => break,
+      }
+    }
+    let Some(&quote @ (b'"' | b'\'')) = bytes.get(at) else {
+      return Ok(None);
+    };
+    let Some(length) = bytes[at + 1..].iter().position(|&byte| byte == quote) else {
+      self.cursor = bytes.len();
+      return Err(self.err(ParseErrorKind::UnterminatedString));
+    };
+    let end = at + 1 + length + 1;
+    self.cursor = end;
+    Ok(Some(Token {
+      kind: TokenKind::String,
+      span: Span::from_source_offsets(at, end),
+      line_break_before,
+      contains_escape: false,
+      contextual: Contextual::None,
+    }))
+  }
+
   /// 重新扫描的共同前提：`token` 是最近一次扫描的结果，游标正好在它之后。
   #[inline]
   fn debug_assert_last_token(&self, token: Token) {

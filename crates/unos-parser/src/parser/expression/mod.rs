@@ -679,6 +679,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Await if self.state.context.contains(Context::AWAIT) => self.await_expression(),
       TokenKind::Await => self.await_outside_await_context(),
       TokenKind::PrivateName => self.private_name_in(min_bp),
+      TokenKind::Less if self.is_jsx() => self.jsx_element_expression(),
       TokenKind::Less if self.is_ts() => self.angle_type_assertion(),
       _ => {
         let argument = self.left_hand_side()?;
@@ -874,7 +875,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       | TokenKind::True
       | TokenKind::Typeof
       | TokenKind::Void => true,
-      TokenKind::Less => self.is_ts(),
+      TokenKind::Less => self.is_ts() || self.is_jsx(),
       _ => false,
     }
   }
@@ -919,9 +920,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let operator_span = self.state.current_token.span;
     self.advance()?;
     let argument = match self.options.language {
-      Language::JavaScript => self.expression_bp(PREFIX_BINDING_POWER, ExpressionFlags::NONE)?,
+      Language::JavaScript | Language::Jsx => {
+        self.expression_bp(PREFIX_BINDING_POWER, ExpressionFlags::NONE)?
+      }
       // TypeScript main `parser.go` 的 `parseUpdateExpression` 在这里只解析 LeftHandSideExpression。
-      Language::TypeScript | Language::TypeScriptDeclaration => {
+      Language::TypeScript | Language::TypeScriptDeclaration | Language::Tsx => {
         self.with_nesting_depth(Self::left_hand_side)?
       }
     };

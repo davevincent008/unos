@@ -744,6 +744,27 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         | CatchClause { param: None, .. }
         | DecoratorList { .. }
         | Decorator { .. } => self.children(data, Role::READ),
+        // JSX：开始标签名是 Identifier、ThisExpression 或成员表达式时按读取访问，JsxIdentifier 与命名空间名
+        // 不是引用；结束标签名重复开始标签名，不再访问。类型实参不含值引用，属性名也不是引用。
+        JsxElement {
+          opening, children, ..
+        } => {
+          self.list(children, Role::READ);
+          (id, role) = (opening, Role::READ);
+          continue;
+        }
+        JsxOpeningElement {
+          name, attributes, ..
+        } => {
+          self.list(attributes, Role::READ);
+          (id, role) = (name, Role::READ);
+          continue;
+        }
+        JsxAttribute { value, .. } => self.optional(value),
+        JsxFragment { .. }
+        | JsxSpreadAttribute { .. }
+        | JsxExpressionContainer { .. }
+        | JsxSpreadChild { .. } => self.children(data, Role::READ),
         // 属性名不是引用。
         StaticMemberExpression { object, .. } => {
           (id, role) = (object, Role::READ);
@@ -850,6 +871,10 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         | ImportType { .. }
         | TemplateLiteralType { .. }
         | TypePredicate { .. }
+        | JsxClosingElement { .. }
+        | JsxText { .. }
+        | JsxIdentifier { .. }
+        | JsxNamespacedName { .. }
         | Elision
         | EmptyStatement
         | DebuggerStatement

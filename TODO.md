@@ -27,7 +27,7 @@
 - [x] `ParseError` 体积：由 40 字节降到 16 字节且为 `Copy`（`offset` 改为 `u32`，13 种带名称的诊断不再保存 `String`，名称由 `ParseError::name(source)` 按偏移重新扫描惰性取回），`Result<NodeId, ParseError>` 也是 16 字节；失败路径不再堆分配，解析 Ir −0.39%
 - [x] AST 布局：`FunctionDeclaration`/`FunctionExpression` 的载荷已用满 24 字节，TypeScript 类型参数与返回类型不另占字段：`FunctionFlags` 的 `TYPE_PARAMETERS`（4）、`RETURN_TYPE`（8）置位时，节点 ID 依次存放在 extras 中紧挨参数列表之前（`Ast::add_function_parameters` 写入，`Ast::function_signature` 读取，三种函数节点相同）；JavaScript 不多占节点、字或 extras，wire 只多两个位名。调试树与 `js/read.mjs` 在布局字段之后打印签名节点。判断“普通函数”改用 `FunctionFlags::is_plain`，不再与 `NONE` 比较。TS 的布尔修饰符随各自语法追加到 `FunctionFlags`/`ClassElementFlags`，放不下的可选部分照此放在 extras 前缀或子节点；保持 `size_of::<NodeData>() <= 24` 与 wire 6 个 payload 字限制
 - [x] 由 `nodes!` 节点清单生成子节点遍历：`ast_children.rs` 生成 `NodeData::children_rev`（按字段声明顺序的逆序交给 `ChildSink`，字段类型经 `ChildField` 分派），`semantic/walk.rs` 只为作用域与名称角色手写分支，其余 23 种节点与数组/对象（含模式）走生成遍历；debug 构建断言字段顺序即源码顺序。`visit` 仍是穷尽 `match`，新节点须决定归属
-- [x] 嵌套深度覆盖函数与箭头函数：每个函数边界（声明、表达式、方法、访问器、箭头函数的 `{ … }` 体）在 `Parser::function_context` 计一层，嵌套函数声明不再耗尽线程栈（块、语句、数组、对象、绑定模式、类与模板替换已计入；类型与 JSX 随后续阶段计入）
+- [x] 嵌套深度覆盖函数与箭头函数：每个函数边界（声明、表达式、方法、访问器、箭头函数的 `{ … }` 体）在 `Parser::function_context` 计一层，嵌套函数声明不再耗尽线程栈（块、语句、数组、对象、绑定模式、类与模板替换已计入，JSX 元素与 Fragment 也各计一层；类型随后续阶段计入）
 - [x] 惰性诊断位置换算：非热路径按需将 UTF-8 字节偏移换算为行列号与 UTF-16 偏移（`position` 模块：单次换算用 `ParseError::location`，多次换算用 `LineIndex`；`Location` 的行号从 1 起，列号从 0 起，列号与偏移按 UTF-16 码元计）
 - [x] API：`ParseOptions` 字段公开且未标 `#[non_exhaustive]`，增加选项会破坏 crate 外的结构体字面量；与 `semantic::AnalyzeOptions` 一样改为 `Default` 加 `with_*`（阶段三的提案开关依赖它）。另外，从 `parse_with_options` 取得 `Ast` 的调用方无法建立模型，提供返回 `syntax::Parsed` 的一遍检查入口
 
@@ -63,7 +63,7 @@
 
 ## 阶段四：TypeScript
 
-- [x] TS 官方用例运行器（`ts_cases` 示例，与 `test262` 共用 `examples/conformance/`）：按 `@filename` 拆成源文件、按扩展名选模式，与 `.errors.txt` 中的语法类诊断比较；诊断码的分类直接扫描检出中的 tsc 源码，不维护对照表。基线（以源文件计）：TypeScript 13521/13604（`main` `b7dbe4cb`，99.39%；正例 11988/12008，反例 1533/1596），箭头函数参数的修饰符之前为 13517/13604，子句中的声明之前为 13513/13604（同一提交；`fa381208` 上为 13515/13606），`export default` 的 TS 形式之前为 13498/13606，语句列表中的接口之前为 13489/13606，尖括号断言与泛型箭头之前为 13119/13606，表达式中的类型实参之前为 12757/13606，`as`/`satisfies` 之前为 12352/13606（同一提交；`b7dbe4cb` 上为 12350/13604），Script 顶层的 `await x` 与 `for await` 之前为 12344/13604，class 扩展之前为 10347/13604，复合类型之前为 9040/13604（同一提交；`fa381208` 上为 9041/13606），`[~Await]` 的 `await using` 之前为 9036/13606，接口成员与对象类型之前为 7755/13606，TS 模块语法之前为 7060/13606，类型参数之前为 6824/13604（`b7dbe4cb`），TS 声明之前为 5545/13604，JavaScript 1348/1366，JSX/TSX 0/489（没有语言选项），声明文件 1109/1138（语言选项加入之前为 0/1138）；类型注解之前为 4247/13631；无 panic、无超时。运行命令：`cargo run --release --locked -p unos --example ts_cases -- [--filter <目录>] [--list-failures] [--staged]`
+- [x] TS 官方用例运行器（`ts_cases` 示例，与 `test262` 共用 `examples/conformance/`）：按 `@filename` 拆成源文件、按扩展名选模式，与 `.errors.txt` 中的语法类诊断比较；诊断码的分类直接扫描检出中的 tsc 源码，不维护对照表。基线（以源文件计）：TypeScript 13521/13604（`main` `b7dbe4cb`，99.39%；正例 11988/12008，反例 1533/1596），箭头函数参数的修饰符之前为 13517/13604，子句中的声明之前为 13513/13604（同一提交；`fa381208` 上为 13515/13606），`export default` 的 TS 形式之前为 13498/13606，语句列表中的接口之前为 13489/13606，尖括号断言与泛型箭头之前为 13119/13606，表达式中的类型实参之前为 12757/13606，`as`/`satisfies` 之前为 12352/13606（同一提交；`b7dbe4cb` 上为 12350/13604），Script 顶层的 `await x` 与 `for await` 之前为 12344/13604，class 扩展之前为 10347/13604，复合类型之前为 9040/13604（同一提交；`fa381208` 上为 9041/13606），`[~Await]` 的 `await using` 之前为 9036/13606，接口成员与对象类型之前为 7755/13606，TS 模块语法之前为 7060/13606，类型参数之前为 6824/13604（`b7dbe4cb`），TS 声明之前为 5545/13604，JavaScript 1351/1366（`.js` 按 tsc 的 JSX 变体解析之前为 1348/1366），JSX/TSX 489/489（`fa381208`；语言选项加入之前为 0/489），声明文件 1109/1138（语言选项加入之前为 0/1138）；类型注解之前为 4247/13631；无 panic、无超时。运行命令：`cargo run --release --locked -p unos --example ts_cases -- [--filter <目录>] [--list-failures] [--staged]`
 - [x] 运行器发现的 P0（合法 TypeScript 报成语法错误，最初 44 个源文件）：带返回类型的箭头函数、`let x!: T` 与 `asyncArrowFunction11_es5.ts` 已支持，`interface` 中的泛型签名与 `readonly [key: string]: T` 改报 `Unsupported`。剩 `functionWithUseStrictAndSimpleParameterList.ts` 取决于 `target`（tsc 从 ES2016 起才报 TS1347），解析器没有这个选项，不处理
 - [ ] 运行器发现的误收，逐个核对后处理：async generator 中名为 `await` 的函数表达式（TS1359）、class 表达式的装饰器（TS1206，取决于 `experimentalDecorators`）、给私有方法赋值（TS2803，如 `privateNameStaticMethodAssignment.ts`）、动态 `import(x,)` 的尾逗号（TS1009，取决于 `module`）、按类型求值的重复计算属性名（TS1117）、`catch (e: Error)`（TS1196，取决于类型信息）、`experimentalDecorators` 下私有成员的装饰器（TS1206，`privateNamesAndDecorators.ts`）与同名 get/set 都带装饰器（TS1207，`decoratorOnClassAccessor7.ts`）、参数装饰器（TS1206，取决于 `experimentalDecorators`）、没有开启它时 `abstract`/`declare` 字段的装饰器（TS1206）、模块增强（`declare global`、模块中的 `declare module "m"`）体中的 import 与 export（checker.go `checkModuleAugmentationElement` 的 TS2667、TS2666，取决于文件是否为模块）。setter 参数的初始值（TS1052）与 `await using [a] = null`（TS1005，`await` 表达式作赋值左侧）已处理
 - [x] 类型注解（`parser/annotations.rs`，用例见 `tests/annotations.rs`）：变量（含 `using`）、函数与方法的参数（含 `?`、`this`）和返回类型、类字段（含 `?`、`!`）、catch 参数。带标注的绑定包成 `AnnotatedBinding`，没有时 AST 不变；返回类型在 extras 中参数列表之前
@@ -95,10 +95,11 @@
 ## 阶段五：JSX/TSX 与声明文件
 
 - [x] 语言选项：声明文件（`Language::TypeScriptDeclaration`，`.d.ts` / `.d.mts` / `.d.cts` / `.d.*.ts`，由调用方按扩展名选择；用例见 `tests/declaration_files.rs`）
-- [ ] 语言选项：JSX、TSX
-- [ ] JSX 词法模式：`JsxText`、含连字符的 JSX 标识符、允许换行且不解析 `\` 转义的 JSX 属性字符串、HTML/XML 实体；parser 驱动的 JSX 文本与属性重扫描
-- [ ] JSX 元素与 Fragment：自闭合/配对元素、开闭标签名匹配校验、`<>...</>`、属性、spread 属性与子节点、命名空间名 `ns:tag`、成员名 `A.B`、表达式容器与空注释 `{/* ... */}`、`JsxText` 与实体；嵌套深度计入 JSX
-- [ ] TSX 歧义消解：带类型实参的 JSX 元素 `<Comp<T> />`、禁用 `<T>x` 尖括号断言、泛型箭头 `<T,>(x) => x` / `<T extends U>(x) => x` 与 JSX 的区分
+- [x] 语言选项：`Language::Jsx`（JavaScript 加 JSX）、`Language::Tsx`（TypeScript 加 JSX）；`ts_cases` 按 `.jsx`、`.tsx` 选择，`.js` 也按 JSX 解析（tsc `getLanguageVariant`）
+- [x] JSX 词法模式：`JsxText`、含连字符的 JSX 标识符、允许换行且不解析 `\` 转义的 JSX 属性字符串；parser 驱动的 JSX 文本与属性重扫描（`Lexer::scan_jsx_child`、`extend_jsx_identifier`、`scan_jsx_attribute_string`），文本中的 `>`、`}` 报错（TS1382、TS1381）
+- [ ] JSX 中的 HTML/XML 实体：文本与属性字符串目前按原文保存，`&amp;`、`&#123;` 之类不解码；需要决定 AST 中给出原文还是解码值（tsc 在 emitter 中解码）
+- [x] JSX 元素与 Fragment：自闭合/配对元素、开闭标签名匹配校验、`<>...</>`、属性、spread 属性与子节点、命名空间名 `ns:tag`、成员名 `A.B`、表达式容器与空注释 `{/* ... */}`、`JsxText`；嵌套深度计入 JSX；语法检查 TS17000、TS17001、TS18007，并列元素 TS2657
+- [x] TSX 歧义消解：带类型实参的 JSX 元素 `<Comp<T> />`、禁用 `<T>x` 尖括号断言、泛型箭头 `<T,>(x) => x` / `<T extends U>(x) => x` 与 JSX 的区分
 - [x] 声明文件的 ambient 上下文与顶层规则：整个文件置 `Context::AMBIENT`，顶层逐条按 ambient 模块的体检查，另有 TS1046（`MissingDeclareModifier`）；`export as namespace N;` 为 NamespaceExportDeclaration(132)；`await` 总可以作名称。是否为模块只看语法，`SourceType` 不起作用
 - [ ] 声明文件的剩余用例（`ts_cases` 中 5 个）：`declare` 与 `abstract` 顺序颠倒（TS1029，现报 `Unsupported(TopLevelStatement)`）、取决于类型的枚举成员引用与索引签名键类型各 1 个。另有 2 个（`duplicatePackage.ts`、`duplicatePackage_withErrors.ts`）的内容是 `content not parsed`，tsc 按包去重后不解析它，不是解析器的缺陷，待运行器排除
 

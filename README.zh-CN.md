@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/davevincent008/unos/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/davevincent008/unos/actions/workflows/ci.yml)
 
-用 Rust 实现面向 JavaScript 与 TypeScript 的高性能词法分析器、语法解析器项目。长期目标是实现完整 JavaScript 与 TypeScript parser，包括 JSX/TSX 和 TypeScript 声明文件，性能对标 [Yuku](https://yuku.fyi/parser/ast/)。JavaScript 模式已覆盖 ES2026 的全部词法、语法与早期错误（含 Annex B），在固定的 Test262 提交上通过全部适用用例；TypeScript 目前只支持下述少量专有语法（如顶层接口、对象类型、非空断言 `a!`、`as`/`satisfies` 断言），声明文件（`.d.ts`）用 `Language::TypeScriptDeclaration` 解析，其余 TypeScript 语法与 JSX/TSX 尚未实现。性能对比以两边共同支持的语法子集为准。
+用 Rust 实现面向 JavaScript 与 TypeScript 的高性能词法分析器、语法解析器项目。长期目标是实现完整 JavaScript 与 TypeScript parser，包括 JSX/TSX 和 TypeScript 声明文件，性能对标 [Yuku](https://yuku.fyi/parser/ast/)。JavaScript 模式已覆盖 ES2026 的全部词法、语法与早期错误（含 Annex B），在固定的 Test262 提交上通过全部适用用例；TypeScript 目前只支持下述少量专有语法（如顶层接口、对象类型、非空断言 `a!`、`as`/`satisfies` 断言），声明文件（`.d.ts`）用 `Language::TypeScriptDeclaration` 解析，JSX 元素与 Fragment 用 `Language::Jsx`、`Language::Tsx` 解析，其余 TypeScript 语法尚未实现。性能对比以两边共同支持的语法子集为准。
 
 ## Workspace 和解析库
 
@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 源码和 arena 必须在 AST 使用期间保持有效。`Ast::node_count()` 返回节点总数；即使源码为空，解析结果也包含一个 `Program` 根节点。目前两个包都禁止发布到 crates.io。
 
-`parse` 和 `ParseOptions::default()` 默认选择 TypeScript 模式和 Script 目标符号。`ParseOptions` 以后会增加字段，请从 `Default` 开始用 `with_*` 方法设置：向 `parse_with_options` 传入 `ParseOptions::default().with_language(Language::JavaScript)` 使用 JavaScript 模式，再加 `.with_source_type(SourceType::Module)` 按 Module 代码解析。`.with_proposals(Proposals::DECORATORS)`（或 `EXPLICIT_RESOURCE_MANAGEMENT`、`DECORATORS`、`SOURCE_PHASE_IMPORTS`、`IMPORT_DEFER` 的任意并集，或 `Proposals::ALL`）在 JavaScript 模式开启 ES2026 之后的提案；TypeScript 模式不看开关，因为 tsc 总是解析这些语法。
+`parse` 和 `ParseOptions::default()` 默认选择 TypeScript 模式和 Script 目标符号。`ParseOptions` 以后会增加字段，请从 `Default` 开始用 `with_*` 方法设置：向 `parse_with_options` 传入 `ParseOptions::default().with_language(Language::JavaScript)` 使用 JavaScript 模式（`Language::Jsx`、`Language::Tsx` 在 JavaScript、TypeScript 之上解析 JSX），再加 `.with_source_type(SourceType::Module)` 按 Module 代码解析。`.with_proposals(Proposals::DECORATORS)`（或 `EXPLICIT_RESOURCE_MANAGEMENT`、`DECORATORS`、`SOURCE_PHASE_IMPORTS`、`IMPORT_DEFER` 的任意并集，或 `Proposals::ALL`）在 JavaScript 模式开启 ES2026 之后的提案；TypeScript 模式不看开关，因为 tsc 总是解析这些语法。
 
 ### 解析与语义分析
 
@@ -109,6 +109,7 @@ GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发�
 | 一元表达式 | 前缀 `+`、`-`、`!`、`~`、`typeof`、`void` 和 `delete`。async 函数、async 箭头函数、async 方法内以及 Module 顶层的 `await expression`；与其他一元运算一样，未加括号的 `await a` 不能作 `**` 的左操作数。TypeScript 与 tsc 一致，在这些位置之外，`await` 后接同一行的标识符、关键字、私有名称或数字、字符串字面量时也按 `await` 表达式解析（`await (x)`、`await [x]` 中的 `await` 仍是标识符）：非 async 函数（含普通箭头函数的参数）、枚举成员与命名空间、模块声明的体中报 `AwaitExpressionOutsideAsyncFunction`（tsc 的 TS1308），Script 顶层只在文件是模块时接受，否则报 `AwaitExpressionAtScriptTopLevel`（TS1375）。文件是模块而顶层又有作名称的 `await` 时，tsc 会在 await 上下文中重新解析那些语句，报告尚未支持（`TopLevelAwaitReparse`），按 Module 解析即可。TypeScript 另有后缀非空断言 `a!`（见下文）。 |
 | 更新表达式 | 前置 `++a`、`--a` 和后置 `a++`、`a--` |
 | 赋值、条件与逗号 | `=`，复合赋值 `+=` `-=` `*=` `/=` `%=` `**=` `<<=` `>>=` `>>>=` `&=` `\|=` `^=`，逻辑赋值 `&&=` `\|\|=` `??=`，`a ? b : c`，逗号表达式 `a, b`，以及解构赋值 `[a, b] = c` 与 `({ a, b } = c)`。 |
+| JSX 与 TSX | `Language::Jsx`（`.jsx`；tsc 也这样解析 `.js` 文件）与 `Language::Tsx`（`.tsx`）按 tsc 的 `parseJsxElementOrSelfClosingElementOrFragment` 解析 JSX：元素 `<a …>children</a>` 与 `<a … />`、Fragment `<>…</>`；标签名可以是固有元素名（小写字母开头或含 `-`，`JsxIdentifier`）、引用（`Identifier`）、`this`、成员名 `A.B.C` 与命名空间名 `ns:tag`；属性有 `name`、`name="…"`（按原文，不解析 `\` 转义，可以跨行）、`name={expression}`、`name=<element />` 与展开属性 `{...x}`，TSX 中标签还可以带类型实参 `<C<T> />`；子节点是文本（按原文保留，含空白）、`{expression}`、空的 `{}` 或 `{/* 注释 */}`、`{...x}` 与嵌套元素。元素是一元运算的操作数，之后不接成员访问、调用或后缀运算，之后的 `<` 报 `AdjacentJsxElements`（TS2657）。结束标签须重复开始标签的名称（`JsxClosingTagMismatch`，TS17002、TS17008；源码结束时报 `UnclosedJsxElement`、`UnclosedJsxFragment`，TS17008、TS17014）；文本中不能有 `>` 与 `}`（`UnexpectedJsxTextCharacter`，TS1382、TS1381）；名称不能含转义（`EscapeInJsxName`，TS17021）；语法检查报同名属性（`DuplicateJsxAttribute`，TS17001）、空的属性表达式（`EmptyJsxAttributeExpression`，TS17000）与容器中的逗号表达式（`CommaInJsxExpression`，TS18007）。TSX 没有尖括号类型断言：与 tsc 一致，`<T,>(x) => x`、`<T = U>(x) => x` 与 `<T extends U>(x) => x`（可以带 `const`）是泛型箭头函数，其余表达式开头的 `<` 开始 JSX。两种 JSX 模式都不识别 Annex B 的 HTML 风格注释。`&amp;` 之类的 HTML 实体在文本与属性字符串中保持原样。语义模型中作引用的标签名按读取访问，结束标签名不再访问。 |
 | 空白与注释 | ECMAScript 空白和行终止符、`//` 行注释、`/*…*/` 块注释，以及源码起点的 hashbang；JavaScript Script 中还有 Annex B 的 HTML 风格注释（任意位置的 `<!--`，行首或源码起点的 `-->`）；token 保留前方换行信息 |
 
 例如，当前 parser 可以解析：
@@ -140,9 +141,9 @@ TypeScript 模式下，与操作数同一行的 `as`、`satisfies` 生成 `AsExp
 
 Lexer 会将相邻的 `++`、`--` 识别为完整 token。加上空格后，`+ +2` 和 `- -2` 都使用两个一元运算符。Lexer 同样按最长匹配识别其他运算符。`?.` 只在后面不是十进制数字时才是可选链 token，`a?.5:1` 是条件表达式。出现在表达式操作数之后的 `=>` 报告为未支持的运算符。Lexer 与 tsc 的 scanner 一样，总是把 `>` 扫描成单个 token；在运算符位置，parser 把它与紧随其后的 `>`、`=` 重新扫描成 `>=`、`>>`、`>>>`、`>>=` 或 `>>>=`，因此 `a > = b` 是语法错误。表达式开头的 `/` 和 `/=` 由 parser 重新扫描成正则字面量（如 `/=/`），模板替换之后的 `}` 重新扫描成模板续段；前瞻从不重新扫描，遇到这些 token 时保守地停下。
 
-表达式和嵌套语句默认最多嵌套 `DEFAULT_MAX_NESTING_DEPTH`（256）层。最外层表达式算一层，每个括号分组、前置一元或更新运算符的操作数、`**` 的右操作数、计算成员的索引、每个调用实参、每个 `new` 的 callee 和每个模板替换再各加一层；每个块语句、`if`、`while`、`do` 语句以及每个标签也加一层，每个函数（声明、表达式、方法、访问器）与箭头函数的 `{ … }` 体同样加一层，其中的表达式和语句在这一层上继续累计；箭头函数的表达式体按表达式计层。后置更新表达式和成员访问、调用链沿用操作数所在的层数。更深的输入返回 `NestingTooDeep`，不会耗尽调用栈；用 `ParseOptions::with_max_nesting_depth` 设置后传给 `parse_with_options` 可调整上限。左结合运算的长链（如 `1 + 2 + 3 + …`）不累计层数，所以 AST 深度不受这个上限约束：长链会形成同样深的左子树，因此调试打印另设 `DEFAULT_TREE_DEPTH`（256）层上限，更深的子树打印为 `…`；Rust 端用 `ast.tree().max_depth(n)`、JavaScript 端用 `node js/read.mjs --max-depth N` 调整层数。调高任何一项上限都需要相应更大的调用栈。
+表达式和嵌套语句默认最多嵌套 `DEFAULT_MAX_NESTING_DEPTH`（256）层。最外层表达式算一层，每个括号分组、前置一元或更新运算符的操作数、`**` 的右操作数、计算成员的索引、每个调用实参、每个 `new` 的 callee 和每个模板替换再各加一层；每个 JSX 元素或 Fragment、每个块语句、`if`、`while`、`do` 语句以及每个标签也加一层，每个函数（声明、表达式、方法、访问器）与箭头函数的 `{ … }` 体同样加一层，其中的表达式和语句在这一层上继续累计；箭头函数的表达式体按表达式计层。后置更新表达式和成员访问、调用链沿用操作数所在的层数。更深的输入返回 `NestingTooDeep`，不会耗尽调用栈；用 `ParseOptions::with_max_nesting_depth` 设置后传给 `parse_with_options` 可调整上限。左结合运算的长链（如 `1 + 2 + 3 + …`）不累计层数，所以 AST 深度不受这个上限约束：长链会形成同样深的左子树，因此调试打印另设 `DEFAULT_TREE_DEPTH`（256）层上限，更深的子树打印为 `…`；Rust 端用 `ast.tree().max_depth(n)`、JavaScript 端用 `node js/read.mjs --max-depth N` 调整层数。调高任何一项上限都需要相应更大的调用栈。
 
-空白与注释保留原始源码的字节位置。LF、CR、LS、PS 均作为行终止符；CRLF 一次消费，但源码范围仍占两个字节。块注释中的换行会计入下一枚 token 的换行标志，包括 EOF。块注释不嵌套。Hashbang 只允许出现在字节位置 0，前方不能有 BOM 或空白。JavaScript Script 中，`<!--` 在任意位置开始单行注释；`-->` 与前方换行或源码起点之间只隔着空白和不含换行的块注释时也开始单行注释（ES2026 Annex B.1.1），其他位置的 `-->` 是 `--` 后接 `>`。Module 代码与 TypeScript（同 tsc）都不识别这两种形式。
+空白与注释保留原始源码的字节位置。LF、CR、LS、PS 均作为行终止符；CRLF 一次消费，但源码范围仍占两个字节。块注释中的换行会计入下一枚 token 的换行标志，包括 EOF。块注释不嵌套。Hashbang 只允许出现在字节位置 0，前方不能有 BOM 或空白。JavaScript Script 中，`<!--` 在任意位置开始单行注释；`-->` 与前方换行或源码起点之间只隔着空白和不含换行的块注释时也开始单行注释（ES2026 Annex B.1.1），其他位置的 `-->` 是 `--` 后接 `>`。Module 代码、TypeScript 与 JSX（同 tsc）都不识别这两种形式。
 
 `var`、`return`、`throw`、`debugger`、`break`、`continue` 和表达式语句末尾的分号可按 ES2026 §12.10 自动插入：下一个 token 位于换行之后、是 `}` 或源码末尾时，语句在最后一个 token 处结束，节点范围不含插入的分号。换行之后的 `(`、`[`、`.` 作为调用或成员访问延续上一行的表达式，后置更新表达式之后除外，它不能再被延续。换行之后已支持的二元、赋值、条件运算符和 `,` 照常接上一行。TypeScript 模式与 tsc 的 `parseRightSideOfDot` 一致：`.` 之后换行、且下一行的属性名后面在同一行紧跟另一个名称时（如 `a.\nb in c`）报错。`return` 与返回值之间不能换行，注释里的换行也算：`return` 后换行时语句不带返回值，下一行开始新的语句。`break`、`continue` 之后的标签位置同样如此。`throw` 之后换行报告 `LineBreakAfterThrow`，因为表达式不能省略。`do … while (…)` 之后的分号总可省略，同一行也是如此，所以 `do ; while (0) x` 是两条语句。TypeScript 模式与 tsc 一致，换行之后的 `as`、`satisfies` 不作为类型断言。插入分号之后，顶层多出的 `}` 报告语法错误。
 
@@ -320,6 +321,17 @@ extras_count 个 u32 子节点 ID
 | 130 | `SatisfiesExpression` | `[expression_id, type_id]`；TypeScript 的 `expression satisfies T` |
 | 131 | `TypeAssertion` | `[type_id, expression_id]`；TypeScript 的尖括号类型断言 `<T>expression` |
 | 132 | `NamespaceExportDeclaration` | `[name_id]`；TypeScript 声明文件的 `export as namespace N;` |
+| 133 | `JsxElement` | `[opening_id, children_start, children_count, closing_id]`；JSX 元素 `<a …>children</a>` 或 `<a … />`（只在 JSX 与 TSX 中）；`opening_id` 是 `JsxOpeningElement`；子节点是 `JsxText`、`JsxExpressionContainer`、`JsxSpreadChild`、`JsxElement` 或 `JsxFragment`；`closing_id` 是 `JsxClosingElement`，自闭合元素为 `0xFFFFFFFF` |
+| 134 | `JsxOpeningElement` | `[name_id, type_arguments_start, type_arguments_count, attributes_start, attributes_count, self_closing]`；开始标签；小写字母开头或含 `-` 的标签名是 `JsxIdentifier`，其余名称是作引用的 `Identifier`，此外还可以是 `ThisExpression`、`JsxNamespacedName` 或表示 `A.B` 的 `StaticMemberExpression`；类型实参只在 TSX 中出现；属性是 `JsxAttribute` 或 `JsxSpreadAttribute` |
+| 135 | `JsxClosingElement` | `[name_id]`；结束标签 `</name>`，名称的形式同开始标签 |
+| 136 | `JsxFragment` | `[children_start, children_count]`；`<>children</>`，子节点同 `JsxElement` |
+| 137 | `JsxAttribute` | `[name_id, value_id]`；`name`、`name="…"`、`name={…}` 或 `name=<element />`；`name_id` 是 `JsxIdentifier` 或 `JsxNamespacedName`；`value_id` 是 `StringLiteral`（按原文，不解析 `\` 转义，可以跨行，HTML 实体保持原样）、`JsxExpressionContainer`、`JsxElement` 或 `JsxFragment`，没有值时为 `0xFFFFFFFF` |
+| 138 | `JsxSpreadAttribute` | `[argument_id]`；属性中的 `{...argument}` |
+| 139 | `JsxExpressionContainer` | `[expression_id]`；子节点或属性值 `{expression}`；空的子节点 `{}`、`{/* 注释 */}` 的 `expression_id` 为 `0xFFFFFFFF` |
+| 140 | `JsxSpreadChild` | `[expression_id]`；子节点中的 `{...expression}` |
+| 141 | `JsxText` | `[origin, start, byte_length]`；标签之间的原文，含空白与换行，HTML 实体保持原样 |
+| 142 | `JsxIdentifier` | `[origin, start, byte_length]`；JSX 中不作引用的名称：属性名、命名空间名的两部分，以及小写字母开头或含 `-` 的标签名；可以含 `-` |
+| 143 | `JsxNamespacedName` | `[namespace_id, name_id]`；`namespace:name`，两部分都是 `JsxIdentifier` |
 
 tag 编号和 payload 布局以 `crates/unos-parser/src/nodes.rs` 中的节点清单为唯一来源。测试会核对本表每行开头的 payload 字名与清单生成的一致，以及 `js/read.mjs` 中的布局表和编码表与清单一致；设置 `UNOS_BLESS=1` 运行测试可重新生成读取器的表。JavaScript 读取器按这些表通过 `DataView` 遍历记录，遇到未知节点 tag 或枚举编码会报错。
 
@@ -327,7 +339,7 @@ tag 编号和 payload 布局以 `crates/unos-parser/src/nodes.rs` 中的节点�
 
 JavaScript 的首个固定规范基准是 [ECMA-262 第 17 版（ES2026）](https://tc39.es/ecma262/2026/)，标识符的 Unicode 数据基准独立固定为 Unicode 18.0.0。JavaScript 长期范围包括 parser 职责内的全部适用词法规则、Script 和 Module 语法及早期错误。严格与非严格模式分别验证，Annex B 的浏览器兼容规则单独跟踪。JavaScript 模式支持 Script 代码（非严格，或经严格模式指令成为严格）和严格 Module 代码，包括 import/export 声明与全部早期错误。ES2026 之后的提案（如 `using`、decorators、phase import）不在当前基准内：JavaScript 模式默认按语法错误拒绝，开启 `ParseOptions::proposals` 中对应的开关后接受。
 
-TypeScript parser 跟随 [microsoft/TypeScript `main`](https://github.com/microsoft/TypeScript/tree/main/tsc) 上的 Go 实现（TypeScript 7 起），语法预期参考[官方手册](https://www.typescriptlang.org/docs/handbook/2/everyday-types.html#interfaces)、`tsc/internal` 源码以及 `tsc/testdata` 中的编译器测试和基线。后续范围包括更多 TypeScript 语法与 JSX/TSX，以及声明文件的剩余部分。类型检查、类型推断、模块解析和代码生成超出 parser 的验收范围。
+TypeScript parser 跟随 [microsoft/TypeScript `main`](https://github.com/microsoft/TypeScript/tree/main/tsc) 上的 Go 实现（TypeScript 7 起），语法预期参考[官方手册](https://www.typescriptlang.org/docs/handbook/2/everyday-types.html#interfaces)、`tsc/internal` 源码以及 `tsc/testdata` 中的编译器测试和基线。后续范围包括更多 TypeScript 语法、JSX 中 HTML 实体的解码，以及声明文件的剩余部分。类型检查、类型推断、模块解析和代码生成超出 parser 的验收范围。
 
 每实现一条规则，补充最小正例、边界和适用反例。修复解析问题时保留最小复现；合法而项目尚未实现的语法记为待支持。Lexer、parser 和早期错误测试分开组织，每层再按语法功能划分。正例检查相关的 token、AST 节点、字面量值或源码范围，反例检查诊断是否命中目标规则。区分语法错误和纯类型错误，不能仅因类型不匹配而判定解析失败。新增 AST 节点时，同步检查并适配 wire 格式、读取端及相关测试。
 

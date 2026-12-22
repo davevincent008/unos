@@ -261,6 +261,38 @@ pub enum ParseErrorKind {
   /// `import type { … }` 或 `export type { … }` 中的说明符又带 `type` 修饰符（tsc grammarchecks.go
   /// `checkGrammarTypeOnlyNamedImportsOrExports`，TS2206、TS2207）；位置是该说明符的 `type`。
   TypeModifierInTypeOnlyList,
+  /// JSX 文本中的 `>` 或 `}`（tsc scanner.go `ScanJsxTokenEx` 的 TS1382、TS1381），应写成
+  /// `{'>'}`、`&gt;` 或 `{'}'}`、`&rbrace;`；位置是该字符。
+  UnexpectedJsxTextCharacter { character: char },
+  /// JSX 元素在源码末尾仍没有结束标签（tsc parser.go `parseJsxChild` 的 TS17008）；位置是开始标签的
+  /// 名称。
+  UnclosedJsxElement,
+  /// JSX Fragment 在源码末尾仍没有 `</>`（同上 TS17014）；位置是 `<>`。
+  UnclosedJsxFragment,
+  /// JSX 结束标签的名称与开始标签不同，例如 `<a></b>`（tsc parser.go
+  /// `parseJsxElementOrSelfClosingElementOrFragment` 的 TS17002、TS17008）；位置是结束标签的名称。
+  JsxClosingTagMismatch,
+  /// JSX Fragment 的结束标签带有名称，例如 `<></a>`（tsc parser.go `parseJsxClosingFragment` 的
+  /// TS17015）；位置是名称。
+  JsxFragmentClosingTagName,
+  /// JSX 标签名或属性名中的 Unicode 转义（tsc parser.go `parseIdentifierNameErrorOnUnicodeEscapeSequence`
+  /// 的 TS17021）；位置是名称。
+  EscapeInJsxName,
+  /// 表达式中并列的 JSX 元素，例如 `<a /><b />`、`<a /> < b`（tsc parser.go
+  /// `parseJsxElementOrSelfClosingElementOrFragment` 的 TS2657）：JSX 元素之后的 `<` 总是开始另一个
+  /// 元素，元素不能作 `<` 的左操作数；位置是第二个 `<`。
+  AdjacentJsxElements,
+  /// JSX 属性 `=` 之后不是字符串、`{` 或 JSX 元素（tsc parser.go `parseJsxAttributeValue` 的
+  /// TS1145）；位置是该 token。
+  ExpectedJsxAttributeValue,
+  /// 同一个 JSX 元素的两个属性同名（tsc grammarchecks.go `checkGrammarJsxElement` 的 TS17001）；位置是
+  /// 第二个属性名。展开属性不参与比较。
+  DuplicateJsxAttribute,
+  /// JSX 属性值是空的表达式容器 `{}`（同上 TS17000）；位置是 `{`。
+  EmptyJsxAttributeExpression,
+  /// JSX 表达式容器中的逗号表达式，例如 `{a, b}`（tsc grammarchecks.go `checkGrammarJsxExpression` 的
+  /// TS18007）；位置是表达式。
+  CommaInJsxExpression,
   /// `import type a = N.b`：import 别名不能是 type-only（tsc checker.go `checkImportEqualsDeclaration`
   /// 的 `grammarErrorOnNode`，TS1392）；位置是 `import`。`require(…)` 不受限制。
   TypeOnlyImportAlias,
@@ -895,6 +927,25 @@ impl fmt::Display for ParseErrorKind {
       Self::AmbientExportExpression => f.write_str(
         "the expression of an export assignment must be an identifier or qualified name in an ambient context",
       ),
+      Self::UnexpectedJsxTextCharacter { character } => {
+        write!(f, "`{character}` cannot appear in JSX text; use an expression container or an HTML entity")
+      }
+      Self::UnclosedJsxElement => f.write_str("JSX element has no corresponding closing tag"),
+      Self::UnclosedJsxFragment => f.write_str("JSX fragment has no corresponding closing tag"),
+      Self::JsxClosingTagMismatch => f.write_str("expected corresponding JSX closing tag"),
+      Self::JsxFragmentClosingTagName => {
+        f.write_str("expected corresponding closing tag for JSX fragment")
+      }
+      Self::EscapeInJsxName => f.write_str("Unicode escape sequence cannot appear in a JSX name"),
+      Self::AdjacentJsxElements => f.write_str("JSX expressions must have one parent element"),
+      Self::ExpectedJsxAttributeValue => f.write_str("expected `{` or JSX element"),
+      Self::DuplicateJsxAttribute => {
+        f.write_str("JSX elements cannot have multiple attributes with the same name")
+      }
+      Self::EmptyJsxAttributeExpression => {
+        f.write_str("JSX attributes must only be assigned a non-empty expression")
+      }
+      Self::CommaInJsxExpression => f.write_str("JSX expressions may not use the comma operator"),
       Self::TypeOnlyImportWithDefaultAndNamed => f.write_str(
         "a type-only import can specify a default import or named bindings, but not both",
       ),

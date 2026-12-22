@@ -140,14 +140,6 @@ impl Line {
       Self::JavaScript => "JavaScript",
     }
   }
-
-  /// 解析器还没有语言选项的线，返回记入报告的原因。
-  fn missing(self) -> Option<&'static str> {
-    match self {
-      Self::TypeScript | Self::Declaration | Self::JavaScript => None,
-      Self::Jsx => Some("语言选项：JSX/TSX"),
-    }
-  }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -338,11 +330,6 @@ impl Run {
       let negative = matches!(expected, Expected::Reject(_));
       let options = options_for(line, &source, &case);
       let outcome = self.pipeline.judge(&unit.text, negative, options, arena);
-      let outcome = match (line.missing(), outcome) {
-        (_, panic @ Outcome::Panic(_)) => panic,
-        (Some(missing), _) => Outcome::Unsupported(missing.to_owned()),
-        (None, outcome) => outcome,
-      };
       Some(Record {
         name: unit.name.clone(),
         line,
@@ -362,9 +349,12 @@ fn options_for(line: Line, source: &Source, case: &Case) -> ParseOptions {
     || case::looks_like_module(&source.masked);
   ParseOptions::default()
     .with_language(match line {
-      Line::JavaScript => Language::JavaScript,
+      // tsc 按 JSX 变体解析 `.js` 文件（parser/utilities.go `getLanguageVariant`）。
+      Line::JavaScript => Language::Jsx,
       Line::Declaration => Language::TypeScriptDeclaration,
-      Line::TypeScript | Line::Jsx => Language::TypeScript,
+      Line::TypeScript => Language::TypeScript,
+      Line::Jsx if name.to_ascii_lowercase().ends_with(".jsx") => Language::Jsx,
+      Line::Jsx => Language::Tsx,
     })
     .with_source_type(if module {
       SourceType::Module
@@ -600,9 +590,7 @@ impl Report {
       );
     }
     for (line, report) in &self.lines {
-      if line.missing().is_none() {
-        report.render(&mut out, line.label());
-      }
+      report.render(&mut out, line.label());
     }
     out
   }
@@ -658,7 +646,7 @@ fn render_failures(cases: &[String], records: &[Vec<Record>]) -> String {
           format!("应拒绝 {}", codes.join(" "))
         }
       };
-      if record.outcome != Outcome::Pass && record.line.missing().is_none() {
+      if record.outcome != Outcome::Pass {
         let _ = writeln!(
           out,
           "- `{rel}` [{}] {expected}：{} {}",

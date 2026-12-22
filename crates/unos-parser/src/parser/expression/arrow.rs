@@ -401,7 +401,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       if next.kind == TokenKind::Less && self.is_ts() {
         let after = lexer.next().map_err(|error| self.fail(error))?;
-        if self.may_start_generic_arrow(after) {
+        if self.may_start_generic_arrow(after)
+          && (!self.is_jsx() || self.tsx_generic_arrow_ahead(lexer.clone(), after))
+        {
           return Ok(match self.generic_arrow(FunctionFlags::ASYNC, flags)? {
             Some(arrow) => Operand::Complete(arrow),
             None => Operand::NotCover,
@@ -422,11 +424,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// TypeScript：赋值层的 `<`。之后是名称或 `const` 时可能是泛型箭头函数（parser.go
   /// `nextIsParenthesizedArrowFunctionExpression` 返回 Unknown），试探之；否则返回
-  /// [`Operand::NotCover`]，由 [`Self::prefix`] 按尖括号类型断言解析。
+  /// [`Operand::NotCover`]，由 [`Self::prefix`] 按尖括号类型断言解析。TSX 中只试探
+  /// [`Self::tsx_generic_arrow_ahead`] 认定的形式，其余由 [`Self::prefix`] 按 JSX 解析。
   #[inline(never)]
   fn generic_arrow_operand(&mut self, flags: ExpressionFlags) -> Result<Operand, Failed> {
-    let next = self.peek_token()?;
-    if !self.may_start_generic_arrow(next) {
+    let mut lexer = self.lexer.clone();
+    let next = lexer.next().map_err(|error| self.fail(error))?;
+    if !self.may_start_generic_arrow(next)
+      || (self.is_jsx() && !self.tsx_generic_arrow_ahead(lexer, next))
+    {
       return Ok(Operand::NotCover);
     }
     Ok(match self.generic_arrow(FunctionFlags::NONE, flags)? {

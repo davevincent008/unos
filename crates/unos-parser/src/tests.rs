@@ -24,6 +24,7 @@ mod generators;
 mod identifiers;
 mod import_expression;
 mod js_wire;
+mod jsx;
 mod labels;
 mod legacy_octal;
 mod lexical_declarations;
