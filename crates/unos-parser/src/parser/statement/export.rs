@@ -12,8 +12,8 @@ use crate::ast::source_offset;
 use crate::ast::{FunctionFlags, ModuleKeyword, NodeData, NodeId, NodeRange, VariableKind};
 use crate::parser::identifier::{Contextual, validate_name};
 use crate::parser::{
-  Context, ContextualKeyword, Failed, Language, NameRole, ParseError, ParseErrorKind, Parser,
-  SourceType, TokenKind, UnsupportedSyntax,
+  Context, ContextualKeyword, Failed, NameRole, ParseError, ParseErrorKind, Parser, SourceType,
+  TokenKind, UnsupportedSyntax,
 };
 
 /// TypeScript 中 `export` 之后开始 TS 专有声明的上下文关键字（parser.go 的
@@ -46,9 +46,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       Some(decorators) => self.ast.span(decorators).start,
       None => self.state.current_token.span.start,
     };
-    if self.options.language == Language::JavaScript
-      && self.options.source_type == SourceType::Script
-    {
+    if !self.is_ts() && self.options.source_type == SourceType::Script {
       return Err(self.error(ParseErrorKind::ModuleDeclarationOutsideModule));
     }
     self.advance()?;

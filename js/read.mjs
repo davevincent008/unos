@@ -349,6 +349,17 @@ const LAYOUT = Object.freeze({
     130: ["SatisfiesExpression", ["expression", "node"], ["ty", "node"]],
     131: ["TypeAssertion", ["ty", "node"], ["expression", "node"]],
     132: ["NamespaceExportDeclaration", ["name", "node"]],
+    133: ["JsxElement", ["opening", "node"], ["children", "list"], ["closing", "node?"]],
+    134: ["JsxOpeningElement", ["name", "node"], ["type_arguments", "list"], ["attributes", "list"], ["self_closing", "bool"]],
+    135: ["JsxClosingElement", ["name", "node"]],
+    136: ["JsxFragment", ["children", "list"]],
+    137: ["JsxAttribute", ["name", "node"], ["value", "node?"]],
+    138: ["JsxSpreadAttribute", ["argument", "node"]],
+    139: ["JsxExpressionContainer", ["expression", "node?"]],
+    140: ["JsxSpreadChild", ["expression", "node"]],
+    141: ["JsxText", ["text", "text"]],
+    142: ["JsxIdentifier", ["text", "text"]],
+    143: ["JsxNamespacedName", ["namespace", "node"], ["name", "node"]],
 });
 // END GENERATED
 const NO_NODE = 0xffff_ffff;

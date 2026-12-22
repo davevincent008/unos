@@ -10,6 +10,7 @@ mod expression;
 mod failure;
 mod function;
 mod identifier;
+mod jsx;
 mod lexer;
 mod module_attributes;
 pub(crate) mod names;
@@ -49,6 +50,12 @@ pub use token_kind::TokenKind;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Language {
   JavaScript,
+  /// 带 JSX 的 JavaScript（`.jsx`；tsc 也这样解析 `.js` 文件）：在 [`Self::JavaScript`] 之上解析 JSX
+  /// 元素与 Fragment（<https://facebook.github.io/jsx/>，tsc 的 `LanguageVariantJSX`）。表达式开头的 `<`
+  /// 总是开始 JSX，也不识别 Annex B 的 HTML 风格注释。
+  ///
+  /// 排在 [`Self::JavaScript`] 之后，[`Self::is_typescript`] 只需一次比较。
+  Jsx,
   #[default]
   TypeScript,
   /// TypeScript 声明文件（`.d.ts`、`.d.mts`、`.d.cts` 与 `.d.*.ts`）：整个文件是 ambient 上下文，顶层
@@ -59,14 +66,25 @@ pub enum Language {
   /// tsc 的 `moduleDetection: force` 与 `.d.mts` 扩展名都不使声明文件成为模块（ast/parseoptions.go
   /// `GetExternalModuleIndicatorOptions`）。
   TypeScriptDeclaration,
+  /// 带 JSX 的 TypeScript（`.tsx`）：在 [`Self::TypeScript`] 之上解析 JSX。没有尖括号类型断言
+  /// `<T>x`；`<T,>(x) => x`、`<T extends U>(x) => x` 等形式才是泛型箭头函数（tsc parser.go
+  /// `isParenthesizedArrowFunctionExpressionWorker` 的 JSX 分支），其余表达式开头的 `<` 开始 JSX。
+  Tsx,
 }
 
 impl Language {
-  /// 是否为 TypeScript，包括声明文件。
+  /// 是否为 TypeScript，包括声明文件与 TSX。
   #[inline]
   #[must_use]
   pub const fn is_typescript(self) -> bool {
-    !matches!(self, Self::JavaScript)
+    !matches!(self, Self::JavaScript | Self::Jsx)
+  }
+
+  /// 是否解析 JSX：[`Self::Jsx`] 与 [`Self::Tsx`]。
+  #[inline]
+  #[must_use]
+  pub const fn is_jsx(self) -> bool {
+    matches!(self, Self::Jsx | Self::Tsx)
   }
 }
 
@@ -417,7 +435,7 @@ impl Context {
     }
     if module {
       context = context.with(Self::AWAIT);
-      if options.language == Language::JavaScript {
+      if !options.language.is_typescript() {
         context = context.with(Self::MODULE);
       }
     }
@@ -672,6 +690,12 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   #[inline]
   fn is_ts(&self) -> bool {
     self.options.language.is_typescript()
+  }
+
+  /// 是否解析 JSX（[`Language::Jsx`]、[`Language::Tsx`]）。只在遇到 `<` 之后判断。
+  #[inline]
+  fn is_jsx(&self) -> bool {
+    self.options.language.is_jsx()
   }
 
   /// 是否为 TypeScript 声明文件。

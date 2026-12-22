@@ -31,10 +31,10 @@ fn options(language: Language, source_type: SourceType) -> ParseOptions {
     .with_language(language)
     .with_source_type(source_type);
   match language {
-    Language::JavaScript => {
+    Language::JavaScript | Language::Jsx => {
       options.with_proposals(Proposals::SOURCE_PHASE_IMPORTS.union(Proposals::IMPORT_DEFER))
     }
-    Language::TypeScript | Language::TypeScriptDeclaration => options,
+    Language::TypeScript | Language::TypeScriptDeclaration | Language::Tsx => options,
   }
 }
 

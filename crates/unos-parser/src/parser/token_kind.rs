@@ -121,6 +121,11 @@ pub enum TokenKind {
   GreaterGreaterGreaterEqual,
   PlusPlus,
   MinusMinus,
+  /// JSX 子节点中的文本（tsc 的 `KindJsxText`）。lexer 不在常规扫描中产生，由 parser 在 JSX 子节点
+  /// 位置调用 `Lexer::scan_jsx_child` 得到。
+  JsxText,
+  /// JSX 子节点位置紧连的 `</`（tsc 的 `KindLessThanSlashToken`），来源同 [`Self::JsxText`]。
+  LessSlash,
   Eof,
 }
 
@@ -232,6 +237,8 @@ impl fmt::Display for TokenKind {
       Self::GreaterGreaterGreaterEqual => "`>>>=`",
       Self::PlusPlus => "`++`",
       Self::MinusMinus => "`--`",
+      Self::JsxText => "JSX text",
+      Self::LessSlash => "`</`",
       Self::Eof => "end of input",
     })
   }

@@ -24,8 +24,8 @@ fn options(language: Language, source_type: SourceType) -> ParseOptions {
     .with_language(language)
     .with_source_type(source_type);
   match language {
-    Language::JavaScript => options.with_proposals(Proposals::DECORATORS),
-    Language::TypeScript | Language::TypeScriptDeclaration => options,
+    Language::JavaScript | Language::Jsx => options.with_proposals(Proposals::DECORATORS),
+    Language::TypeScript | Language::TypeScriptDeclaration | Language::Tsx => options,
   }
 }
 

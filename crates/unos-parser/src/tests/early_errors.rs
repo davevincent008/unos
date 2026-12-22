@@ -446,14 +446,14 @@ mod module_code {
       .unwrap_or_else(|error| panic!("{language:?}: {error}"));
       let error = parse_error("var x = await y;", options(language, SourceType::Script));
       let expected = match language {
-        Language::JavaScript => (
+        Language::JavaScript | Language::Jsx => (
           14,
           ParseErrorKind::UnexpectedToken {
             expected: TokenKind::Semi,
             found: TokenKind::Ident,
           },
         ),
-        Language::TypeScript | Language::TypeScriptDeclaration => {
+        Language::TypeScript | Language::TypeScriptDeclaration | Language::Tsx => {
           (8, ParseErrorKind::AwaitExpressionAtScriptTopLevel)
         }
       };

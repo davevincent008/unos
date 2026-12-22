@@ -487,12 +487,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[cold]
   fn async_function_in_statement_position(&mut self) -> Result<NodeId, Failed> {
     match self.options.language {
-      Language::TypeScript | Language::TypeScriptDeclaration => {
+      Language::TypeScript | Language::TypeScriptDeclaration | Language::Tsx => {
         let start = self.state.current_token.span.start;
         self.advance()?;
         self.clause_function(start, FunctionFlags::ASYNC)
       }
-      Language::JavaScript => Err(self.error(ParseErrorKind::DeclarationInStatementPosition)),
+      Language::JavaScript | Language::Jsx => {
+        Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
+      }
     }
   }
 
@@ -510,8 +512,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Ok(false);
     }
     match self.options.language {
-      Language::TypeScript | Language::TypeScriptDeclaration => self.at_let_declaration(),
-      Language::JavaScript => Ok(self.peek_token()?.kind == TokenKind::LBracket),
+      Language::TypeScript | Language::TypeScriptDeclaration | Language::Tsx => {
+        self.at_let_declaration()
+      }
+      Language::JavaScript | Language::Jsx => Ok(self.peek_token()?.kind == TokenKind::LBracket),
     }
   }
 

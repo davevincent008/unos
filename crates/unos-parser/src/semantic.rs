@@ -3,7 +3,7 @@
 mod model;
 mod walk;
 
-use crate::{Language, ParseError, syntax::Parsed};
+use crate::{ParseError, syntax::Parsed};
 pub use model::{
   Access, BindingResolution, Name, NameSpace, Scope, ScopeId, ScopeKind, Semantic, Symbol,
   SymbolId, SymbolIndex, SymbolKind,
@@ -19,7 +19,7 @@ fn needs_scope_check(parsed: &Parsed<'_, '_>) -> bool {
     scan_scope_rules(parsed),
     "parser 记录的 scope_rules 与逐节点扫描不一致：新增的声明类语法须在 parser 中置位"
   );
-  parsed.options.language == Language::JavaScript && parsed.scope_rules
+  !parsed.options.language.is_typescript() && parsed.scope_rules
 }
 
 /// 逐节点扫描得出的 `scope_rules`，只在 debug 构建中核对 parser 的记录。

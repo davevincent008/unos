@@ -87,6 +87,67 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
       shape(ast, expression),
       super::types::describe(ast, ty)
     ),
+    // JSX：`(jsx <a 'x'="1" {...b}> "t" {c})`，结束标签不写出；JsxIdentifier 写作 `'a'`，作引用的标签名
+    // 照常写作名称；类型实参写作 `<a<(ref T)>>`。
+    NodeData::JsxElement {
+      opening, children, ..
+    } => {
+      let children = ast.children(children);
+      if children.is_empty() {
+        format!("(jsx {})", shape(ast, opening))
+      } else {
+        format!(
+          "(jsx {} {})",
+          shape(ast, opening),
+          shape_list(ast, children)
+        )
+      }
+    }
+    NodeData::JsxOpeningElement {
+      name,
+      type_arguments,
+      attributes,
+      self_closing,
+    } => {
+      let mut text = format!("<{}", shape(ast, name));
+      let type_arguments = ast.children(type_arguments);
+      if !type_arguments.is_empty() {
+        let types: Vec<String> = type_arguments
+          .iter()
+          .map(|&ty| super::types::describe(ast, ty))
+          .collect();
+        text += &format!("<{}>", types.join(" "));
+      }
+      for &attribute in ast.children(attributes) {
+        text += " ";
+        text += &shape(ast, attribute);
+      }
+      text += if self_closing { " />" } else { ">" };
+      text
+    }
+    NodeData::JsxFragment { children } => {
+      let children = ast.children(children);
+      if children.is_empty() {
+        "(frag)".to_owned()
+      } else {
+        format!("(frag {})", shape_list(ast, children))
+      }
+    }
+    NodeData::JsxAttribute { name, value } => match value {
+      Some(value) => format!("{}={}", shape(ast, name), shape(ast, value)),
+      None => shape(ast, name),
+    },
+    NodeData::JsxSpreadAttribute { argument } => format!("{{...{}}}", shape(ast, argument)),
+    NodeData::JsxExpressionContainer { expression } => match expression {
+      Some(expression) => format!("{{{}}}", shape(ast, expression)),
+      None => "{}".to_owned(),
+    },
+    NodeData::JsxSpreadChild { expression } => format!("{{...{}}}", shape(ast, expression)),
+    NodeData::JsxText { text } => format!("{:?}", ast.text(text)),
+    NodeData::JsxIdentifier { text } => format!("'{}'", ast.text(text)),
+    NodeData::JsxNamespacedName { namespace, name } => {
+      format!("{}:{}", shape(ast, namespace), shape(ast, name))
+    }
     // `(cast (ref T) a)`：尖括号类型断言 `<T>a`。
     NodeData::TypeAssertion { ty, expression } => format!(
       "(cast {} {})",

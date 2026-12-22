@@ -868,6 +868,17 @@ fn javascript_reads_every_wire_tag() {
     .to_wire_bytes()
     .unwrap();
 
+  // JSX 节点只在 JSX 与 TSX 中出现。
+  let jsx_source = "<C.D x y=\"1\" n:s={a} {...b}>t{c}{...d}{}<p-q /><></></C.D>;";
+  let jsx_bytes = parse_with_options(
+    jsx_source,
+    &arena,
+    ParseOptions::default().with_language(Language::Tsx),
+  )
+  .unwrap()
+  .to_wire_bytes()
+  .unwrap();
+
   let tags_of = |bytes: &[u8]| {
     let nodes = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     (0..nodes)
@@ -880,6 +891,7 @@ fn javascript_reads_every_wire_tag() {
   let mut tags = tags_of(&bytes);
   tags.extend(tags_of(&sloppy_bytes));
   tags.extend(tags_of(&declaration_bytes));
+  tags.extend(tags_of(&jsx_bytes));
   let all: std::collections::BTreeSet<u32> = WireTag::ALL.iter().map(|&tag| tag as u32).collect();
   assert_eq!(tags, all, "the fixtures must contain every wire tag");
 
@@ -897,6 +909,59 @@ fn javascript_reads_every_wire_tag() {
       "    specifiers:\n",
       "  NamespaceExportDeclaration\n",
       "    Identifier(\"Lib\")\n",
+    )
+  );
+
+  let output = TempDir::new().run_reader_with_source(&jsx_bytes, jsx_source);
+  assert!(
+    output.status.success(),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    concat!(
+      "Program\n",
+      "  ExpressionStatement\n",
+      "    JsxElement\n",
+      "      JsxOpeningElement(false)\n",
+      "        StaticMemberExpression(false)\n",
+      "          Identifier(\"C\")\n",
+      "          Identifier(\"D\")\n",
+      "        type_arguments:\n",
+      "        attributes:\n",
+      "          JsxAttribute\n",
+      "            JsxIdentifier(\"x\")\n",
+      "          JsxAttribute\n",
+      "            JsxIdentifier(\"y\")\n",
+      "            StringLiteral(\"1\")\n",
+      "          JsxAttribute\n",
+      "            JsxNamespacedName\n",
+      "              JsxIdentifier(\"n\")\n",
+      "              JsxIdentifier(\"s\")\n",
+      "            JsxExpressionContainer\n",
+      "              Identifier(\"a\")\n",
+      "          JsxSpreadAttribute\n",
+      "            Identifier(\"b\")\n",
+      "      children:\n",
+      "        JsxText(\"t\")\n",
+      "        JsxExpressionContainer\n",
+      "          Identifier(\"c\")\n",
+      "        JsxSpreadChild\n",
+      "          Identifier(\"d\")\n",
+      "        JsxExpressionContainer\n",
+      "        JsxElement\n",
+      "          JsxOpeningElement(true)\n",
+      "            JsxIdentifier(\"p-q\")\n",
+      "            type_arguments:\n",
+      "            attributes:\n",
+      "          children:\n",
+      "        JsxFragment\n",
+      "      closing:\n",
+      "        JsxClosingElement\n",
+      "          StaticMemberExpression(false)\n",
+      "            Identifier(\"C\")\n",
+      "            Identifier(\"D\")\n",
     )
   );
 
