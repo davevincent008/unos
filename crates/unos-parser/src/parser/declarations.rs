@@ -44,20 +44,29 @@ enum DeclareTarget {
 }
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
-  /// 语句列表中以标识符开始的 TypeScript 声明（接口除外，见 `identifier_statement`）。不是
+  /// 以标识符开始的 TypeScript 声明（接口除外，见 `identifier_statement`）。不是
   /// 声明时返回 `None`，由调用方按表达式语句解析。
   ///
   /// 对应 parser.go `parseStatement` 中先由 `isStartOfDeclaration` 判断、再交给
-  /// `parseDeclaration` 的分支。子句位置（`body_kind` 为 `None`）的声明尚未支持，按表达式语句
-  /// 解析后由 `expression_statement_error` 报告。
+  /// `parseDeclaration` 的分支。`body_kind` 为 `None` 表示子句位置：`declare` 与模块声明同块中
+  /// 一样拒绝（TS1184、TS1234、TS1235），类型别名与 `abstract class` 由 checker.go
+  /// `checkTypeAliasDeclaration`、`checkClassDeclaration` 报 TS1156。
   #[inline(never)]
-  pub(super) fn ts_declaration(&mut self, body_kind: BodyKind) -> Result<Option<NodeId>, Failed> {
+  pub(super) fn ts_declaration(
+    &mut self,
+    body_kind: Option<BodyKind>,
+  ) -> Result<Option<NodeId>, Failed> {
+    let clause = body_kind.is_none();
+    let body_kind = body_kind.unwrap_or(BodyKind::Block);
     let token = self.state.current_token;
     if token.contains_escape {
       return Ok(None);
     }
     let start = token.span.start;
     match self.ast.source_text(token.span) {
+      "type" if clause && self.identifier_follows_on_same_line()? => {
+        Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
+      }
       "type" if self.identifier_follows_on_same_line()? => {
         self.type_alias_declaration(start, false).map(Some)
       }
@@ -65,11 +74,29 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         self.module_declaration(start, false, body_kind).map(Some)
       }
       "declare" => self.declare_declaration(start, body_kind, None),
+      "abstract" if clause && self.at_abstract_class()? => {
+        Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
+      }
       "abstract" if self.at_abstract_class()? => self
         .abstract_class_declaration(start, None, false)
         .map(Some),
       _ => Ok(None),
     }
+  }
+
+  /// 当前 token 是否开始 [`Self::ts_declaration`] 处理的声明，只前瞻。`declare` 之后尚未支持的组合
+  /// 不算，仍由 [`Self::declare_declaration`] 报告。
+  pub(super) fn at_ts_declaration(&self) -> Result<bool, Failed> {
+    Ok(
+      self.at_type_alias_declaration()?
+        || self.at_module_declaration()?
+        || self.at_abstract_class()?
+        || (self.at_unescaped_word("declare")
+          && !matches!(
+            self.declare_target()?,
+            None | Some(DeclareTarget::Unsupported)
+          )),
+    )
   }
 
   /// 当前 token 是否为 `abstract class` 的 `abstract`，两者须在同一行（parser.go

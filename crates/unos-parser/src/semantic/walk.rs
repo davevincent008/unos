@@ -374,9 +374,12 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
     }
   }
   /// `if` 的子句。Annex B.3.3 的函数声明如同独占一个块语句（与 parser 的
-  /// `if_clause_function` 一致），为它建立以函数节点为 owner 的块作用域。
+  /// `if_clause_function` 一致），为它建立以函数节点为 owner 的块作用域。它只适用于非严格代码；
+  /// TypeScript 的函数名属于外层作用域（binder.go `bindBlockScopedDeclaration` 用
+  /// `blockScopeContainer`，`if` 不是容器），与循环体中的函数相同。
   fn if_clause(&mut self, clause: NodeId) {
-    if matches!(self.ast.data(clause), NodeData::FunctionDeclaration { .. }) {
+    if !self.always_strict && matches!(self.ast.data(clause), NodeData::FunctionDeclaration { .. })
+    {
       self.todo.push(Event::Exit);
       self.node(clause);
       self.todo.push(Event::Enter(clause, ScopeKind::Block));

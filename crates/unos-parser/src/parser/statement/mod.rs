@@ -263,6 +263,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 子句不能是声明（[`ParseErrorKind::DeclarationInStatementPosition`]）。`position` 为
   /// [`StatementPosition::IfClause`] 时，Annex B.3.3 在非严格代码中允许那里出现函数声明。
+  /// TypeScript 的子句可以是函数与枚举声明：tsc 的 `parseStatement` 不区分语句与声明，checker
+  /// 只对 `class`、`interface`、`type` 与块级变量报 TS1156。
   ///
   /// 嵌套的语句（块、`if`、循环）各加一层嵌套深度，深层嵌套不会耗尽线程栈。
   fn statement(&mut self, position: StatementPosition) -> Result<NodeId, Failed> {
@@ -301,15 +303,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
       }
       TokenKind::Const => self.const_in_statement_position(),
-      // 尚未支持的语句和声明关键字。必须先于表达式语句：表达式会把关键字当成保留字名称，
-      // 报告确定的语法错误。JavaScript 中 `enum` 总是保留字，按表达式解析时报保留字错误。
       TokenKind::For => self.for_statement(),
       // `import(…)`、`import.meta` 开始的表达式语句（ES2026 §14.5 的前瞻限制不含 `import`）；
       // 其余是顶层之外的 import 声明。
       TokenKind::Import if self.at_import_expression()? => self.expression_statement(position),
       TokenKind::Import => Err(self.module_declaration_not_at_top_level()),
       TokenKind::Export => Err(self.module_declaration_not_at_top_level()),
-      TokenKind::Enum if self.is_ts() => Err(self.unsupported_statement()),
+      // JavaScript 中 `enum` 总是保留字，按表达式解析时报保留字错误。
+      TokenKind::Enum if self.is_ts() => self.enum_in_statement_position(),
       _ => self.expression_statement(position),
     }
   }
@@ -322,16 +323,24 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///   async），见 [`Self::if_clause_function`]。
   /// - TypeScript：`tsc/internal/parser/parser.go` 的 `parseStatement` 在任何语句位置都解析
   ///   函数声明，binder 中针对块内函数的 `getStrictModeBlockScopeFunctionDeclarationMessage`
-  ///   没有调用方，没有语法诊断；语句位置的函数尚未支持，报尚未支持。
+  ///   没有调用方，没有语法诊断。名称属于外层作用域，见 [`Self::clause_function`]。
   #[cold]
   fn function_in_statement_position(&mut self, if_clause: bool) -> Result<NodeId, Failed> {
     if self.is_ts() {
-      return Err(self.unsupported_statement());
+      let start = self.state.current_token.span.start;
+      return self.clause_function(start, FunctionFlags::NONE);
     }
     if if_clause && !self.strict() && self.peek_token()?.kind != TokenKind::Star {
       return self.if_clause_function();
     }
     Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
+  }
+
+  /// TypeScript 子句位置的函数声明，当前 token 是 `function`。binder 的 `bindFunctionDeclaration`
+  /// 把名称声明在外层的 `blockScopeContainer` 中，`if` 与循环体本身不是作用域。TypeScript 不检查
+  /// 重复声明，这里的 [`BodyKind::Block`] 只表示不在顶层。
+  fn clause_function(&mut self, start: u32, flags: FunctionFlags) -> Result<NodeId, Failed> {
+    self.function_declaration(start, flags, BodyKind::Block, false)
   }
 
   /// Annex B.3.3：`if` 子句中的函数声明如同独占一个块语句的唯一语句项。它有自己的块作用域，
@@ -346,15 +355,24 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     Ok(function)
   }
 
-  /// 子句位置的 `const`，总是返回错误：JavaScript 中 `const` 是保留字，不能开始表达式语句；
-  /// TypeScript 中 checker 的 `checkGrammarForDisallowedBlockScopedVariableStatement` 报 TS1156。
-  /// TypeScript 的 `const enum` 不经过这条检查，按尚未支持处理。
+  /// 子句位置的 `const`：JavaScript 中 `const` 是保留字，不能开始表达式语句；TypeScript 中
+  /// checker 的 `checkGrammarForDisallowedBlockScopedVariableStatement` 报 TS1156。TypeScript 的
+  /// `const enum` 不经过这条检查，照常解析。
   #[cold]
-  fn const_in_statement_position(&self) -> Result<NodeId, Failed> {
+  fn const_in_statement_position(&mut self) -> Result<NodeId, Failed> {
     if self.is_ts() && self.peek_token()?.kind == TokenKind::Enum {
-      return Err(self.unsupported_statement());
+      let start = self.state.current_token.span.start;
+      self.advance()?;
+      return self.enum_declaration(start, true, false);
     }
     Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
+  }
+
+  /// TypeScript 子句位置的 `enum`，tsc 没有语法诊断。
+  #[cold]
+  fn enum_in_statement_position(&mut self) -> Result<NodeId, Failed> {
+    let start = self.state.current_token.span.start;
+    self.enum_declaration(start, false, false)
   }
 
   /// 按所在位置报告尚未支持的语句。
@@ -369,7 +387,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 以标识符开头的语句：TypeScript 的声明（见 [`Self::ts_declaration`]）、`let` 声明，或表达式语句。
   ///
-  /// `body_kind` 为 `None` 表示 Statement 位置（[`Self::statement`]：子句或标签语句的体），那里不能有声明。
+  /// `body_kind` 为 `None` 表示 Statement 位置（[`Self::statement`]：子句或标签语句的体），那里只能有
+  /// TypeScript 的一部分声明。
   fn identifier_statement(
     &mut self,
     body_kind: Option<BodyKind>,
@@ -377,22 +396,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ) -> Result<NodeId, Failed> {
     if self.at_interface_declaration()? {
       // 接口声明可以出现在任何语句列表中：顶层、函数体、块、`case` 子句、`static {}` 块与命名空间体
-      // （parser.go `parseStatement` 经 `isStartOfDeclaration` 进入 `parseDeclaration`，没有按所在
-      // 位置报告的语法诊断，与类型别名相同）。子句或标签语句的体（Statement 位置）待支持。
-      return match body_kind {
-        Some(_) => {
-          let start = self.state.current_token.span.start;
-          self.interface_declaration(start, false)
-        }
-        None => Err(self.unsupported_statement()),
-      };
+      // （parser.go `parseStatement` 经 `isStartOfDeclaration` 进入 `parseDeclaration`）。子句中的
+      // 由 checker.go `checkInterfaceDeclaration` 报 TS1156，与类型别名、class 相同。
+      if body_kind.is_none() {
+        return Err(self.error(ParseErrorKind::DeclarationInStatementPosition));
+      }
+      let start = self.state.current_token.span.start;
+      return self.interface_declaration(start, false);
     }
     // 其他 TypeScript 声明以 `type`、`namespace`、`module`、`global`、`declare`、`abstract` 开始，
     // 先按长度（4、6、7、8、9）粗筛，见 [`Self::ts_declaration`]。
     let span = self.state.current_token.span;
     if self.is_ts()
       && matches!(span.end - span.start, 4 | 6 | 7 | 8 | 9)
-      && let Some(body_kind) = body_kind
       && let Some(declaration) = self.ts_declaration(body_kind)?
     {
       return Ok(declaration);
@@ -414,7 +430,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     } else if self.at_let_in_statement_position()? {
       return Err(self.error(ParseErrorKind::DeclarationInStatementPosition));
     } else if self.at_async_function()? {
-      return Err(self.async_function_in_statement_position());
+      return self.async_function_in_statement_position();
     }
     // class 初始值与 static 块中，`arguments:` 是标签而不是 IdentifierReference，不受
     // ContainsArguments 限制；表达式会把它按引用拒绝，所以先按标签解析。
@@ -467,12 +483,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - JavaScript：ExpressionStatement 的前瞻限制排除 `async [no LineTerminator here] function`
   ///   （ES2026 §14.5），Statement 也不含 async 函数声明，是语法错误。
   /// - TypeScript：`parseStatement` 照常解析 async 函数声明，与 `function` 相同（见
-  ///   [`Self::function_in_statement_position`]），嵌套函数尚未支持，报尚未支持。
+  ///   [`Self::function_in_statement_position`]）。
   #[cold]
-  fn async_function_in_statement_position(&self) -> Failed {
+  fn async_function_in_statement_position(&mut self) -> Result<NodeId, Failed> {
     match self.options.language {
-      Language::TypeScript => self.unsupported_statement(),
-      Language::JavaScript => self.error(ParseErrorKind::DeclarationInStatementPosition),
+      Language::TypeScript => {
+        let start = self.state.current_token.span.start;
+        self.advance()?;
+        self.clause_function(start, FunctionFlags::ASYNC)
+      }
+      Language::JavaScript => Err(self.error(ParseErrorKind::DeclarationInStatementPosition)),
     }
   }
 

@@ -123,8 +123,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// TypeScript main `tsc/internal/binder/binder.go` 的 `checkStrictModeLabeledStatement` 对
   /// `ast.IsDeclarationStatement` 或 `ast.IsVariableStatement` 的体报 TS1344（TS 7 始终严格，
   /// 不再判断严格性），指向直接标记它的标签。JavaScript 接受 `a: var x;`（ES2026 §14.13 的
-  /// LabelledItem 包含 VariableStatement）。这里只覆盖已能识别的声明开头；`type`、`namespace`、
-  /// `import` 等其余声明仍由 [`Self::statement`] 报尚未支持。
+  /// LabelledItem 包含 VariableStatement）。`import`、`export` 不在这里判断，由
+  /// [`Self::statement`] 按不在顶层的模块声明拒绝。
   fn at_labelled_declaration(&self) -> Result<bool, Failed> {
     Ok(match self.state.current_token.kind {
       TokenKind::Var
@@ -138,6 +138,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           || self.at_using_declaration(false)?
           || self.at_async_function()?
           || self.at_interface_declaration()?
+          || self.at_ts_declaration()?
       }
       TokenKind::Await => self.at_await_using_declaration()?,
       _ => false,

@@ -442,7 +442,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   fn exported_ts_declaration(&mut self) -> Result<Option<NodeId>, Failed> {
     let start = self.state.current_token.span.start;
     if self.at_module_declaration()? || self.at_abstract_class()? {
-      return self.ts_declaration(BodyKind::Program);
+      return self.ts_declaration(Some(BodyKind::Program));
     }
     if self.at_unescaped_word("declare") {
       return self.declare_declaration(start, BodyKind::Program, None);

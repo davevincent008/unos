@@ -427,6 +427,36 @@ fn annex_b_if_clause_functions_bind_in_their_own_block() {
   assert_eq!(binding(&model, f[3]), Binding::Declaration(f[0].node));
 }
 
+#[test]
+fn typescript_clause_functions_bind_in_the_enclosing_scope() {
+  // TypeScript main（`b7dbe4cb`）binder.go `bindBlockScopedDeclaration` 把函数名声明在
+  // `blockScopeContainer` 中，`if` 与循环体都不是容器，所以之后的 `f` 解析到这个声明。
+  let options = ParseOptions::default().with_language(Language::TypeScript);
+  for src in [
+    "if (a) function f() {} f;",
+    "if (a) ; else function f() {} f;",
+    "while (a) function f() {} f;",
+    "{ if (a) function f() {} f; }",
+  ] {
+    let arena = Bump::new();
+    let tree = syntax::parse(src, &arena, options).unwrap();
+    let model = semantic::analyze(&tree, AnalyzeOptions { check: true }).unwrap();
+    let mut f: Vec<_> = model
+      .names()
+      .iter()
+      .filter(|n| tree.ast().identifier_name(n.node) == "f")
+      .collect();
+    f.sort_by_key(|n| tree.ast().span(n.node).start);
+    assert_eq!(f.len(), 2, "{src:?}");
+    assert_eq!(f[0].scope, f[1].scope, "{src:?}");
+    assert_eq!(
+      binding(&model, f[1]),
+      Binding::Declaration(f[0].node),
+      "{src:?}"
+    );
+  }
+}
+
 /// ES2026 §10.2.11 FunctionDeclarationInstantiation：没有形参表达式时，`parameterBindings` 已含
 /// 隐式的 `arguments`，同名的 var 不新建绑定；形参、函数声明或词法声明同名时不建 arguments 对象。
 /// 有形参表达式时，函数体的 var 在单独的环境中另建绑定，只有初值取自 arguments 对象。
