@@ -277,3 +277,60 @@ fn staged_entry_points_agree() {
       .all(|name| ast.identifier_name(name.node) != "Lib")
   );
 }
+
+#[test]
+fn accepted_files_pass_every_entry_point() {
+  // 完整的声明文件经一遍检查、纯语法加语义检查与建模都接受。
+  for source in [
+    "declare function f(): void;\ndeclare function f(a: string): void;",
+    "declare var a: number;\ndeclare let b: string, c;\ndeclare const d = 1;",
+    "declare class C { m(): void; get x(): number; }\ndeclare abstract class D {}",
+    "declare enum E { A }\ndeclare const enum F { B }",
+    "declare namespace N { function f(): void; var a; class C {} }\ndeclare global {}",
+    "declare module 'm' { export default io; }\ndeclare module 'n';",
+    "interface I { a: string }\ntype T = I | 1;",
+    "export declare function f(): void;\nexport interface I {}\nexport {};",
+    "import a = require('a');\nexport = a;",
+    "export default interface I {}\nexport default class C {}",
+    "export as namespace Lib;\nexport declare const v: number;",
+    "export declare const v: number;\nexport as namespace Lib;",
+    "declare var await: any;",
+  ] {
+    let arena = Bump::new();
+    parse_with_options(source, &arena, declaration_file())
+      .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+    let parsed = syntax::parse(source, &arena, declaration_file())
+      .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+    semantic::analyze(&parsed, AnalyzeOptions { check: true })
+      .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+  }
+}
+
+#[test]
+fn upstream_declaration_file_errors() {
+  use ParseErrorKind::{
+    AmbientExportExpression, GlobalModuleExportOutsideDeclarationFile,
+    ImplementationInAmbientContext, StatementInAmbientContext,
+  };
+  assert_early_errors_with(
+    declaration_file(),
+    &[
+      ("f();", "f()", StatementInAmbientContext),
+      (
+        "declare function f() {}",
+        "{",
+        ImplementationInAmbientContext,
+      ),
+      // compiler/ambientExportDefaultErrors.ts 的 foo.d.ts、foo2.d.ts（TS2714）
+      ("export default 2 + 2;", "2 + 2", AmbientExportExpression),
+      ("export = 2 + 2;", "2 + 2", AmbientExportExpression),
+      // conformance/externalModules/umd-errors.ts 的 err2.d.ts（TS1316），文件不是模块
+      (
+        "declare module 'Foo' { export as namespace Bar; }",
+        "export",
+        GlobalModuleExportOutsideDeclarationFile,
+      ),
+    ],
+    &[],
+  );
+}

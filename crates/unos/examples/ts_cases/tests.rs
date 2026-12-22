@@ -227,6 +227,7 @@ fn module_detection() {
     "namespace N {\n  export let a;\n}",
     "a.export",
     "'unterminated\\",
+    "export as namespace Foo;",
   ] {
     assert!(!detect(text), "{text:?}");
   }
