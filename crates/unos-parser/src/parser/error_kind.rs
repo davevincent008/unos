@@ -226,6 +226,24 @@ pub enum ParseErrorKind {
   NamespaceNotAtTopLevel,
   /// ambient 上下文之外以字符串命名的模块 `module "m" {}`（tsc `checkModuleDeclaration`，TS1035）。
   QuotedModuleName,
+  /// `module "m" with { … }` 的名称不含 `*`，又不是模块增强（tsc binder.go
+  /// `bindModuleDeclaration`，TS1550）；位置是名称。
+  ModuleAttributesWithoutPattern,
+  /// 模块声明的 import attributes 类型中属性签名以外的成员（tsc grammarchecks.go
+  /// `checkGrammarImportAttributesType`，TS1552）。
+  ModuleAttributesMember,
+  /// 模块声明的 import attribute 带 `readonly` 修饰符（同上，TS1558）。
+  ReadonlyModuleAttribute,
+  /// 模块声明的 import attribute 没有类型注解（同上，TS1553）；位置是整个成员。
+  MissingModuleAttributeType,
+  /// 模块声明的 import attribute 是可选的（同上，TS1556）；位置是整个成员。
+  OptionalModuleAttribute,
+  /// 模块声明的 import attribute 的名称不是标识符或字符串（同上，TS1554）。
+  InvalidModuleAttributeName,
+  /// 模块声明的 import attribute 以 `resolution-mode` 为键（同上，TS1557）。
+  ResolutionModeModuleAttribute,
+  /// 模块声明的 import attribute 的类型不是字符串字面量（同上，TS1555）；位置是类型。
+  ModuleAttributeTypeNotString,
   /// `export` 修饰以字符串命名的模块或 `global`（tsc grammarchecks.go `checkGrammarModifiers`，
   /// TS2668）。
   ExportOnAmbientModule,
@@ -844,6 +862,30 @@ impl fmt::Display for ParseErrorKind {
         "a namespace or module declaration is only allowed at the top level of a file, namespace, or module",
       ),
       Self::QuotedModuleName => f.write_str("only ambient modules can use quoted names"),
+      Self::ModuleAttributesWithoutPattern => f.write_str(
+        "an ambient module declaration with import attributes must use a pattern name with an '*' character",
+      ),
+      Self::ModuleAttributesMember => {
+        f.write_str("an import attributes type may only contain property signatures")
+      }
+      Self::ReadonlyModuleAttribute => {
+        f.write_str("an import attributes property cannot have a 'readonly' modifier")
+      }
+      Self::MissingModuleAttributeType => {
+        f.write_str("an import attributes property must have a type annotation")
+      }
+      Self::OptionalModuleAttribute => {
+        f.write_str("an import attributes property cannot be optional")
+      }
+      Self::InvalidModuleAttributeName => f.write_str(
+        "an import attributes property must have a string literal or identifier name",
+      ),
+      Self::ResolutionModeModuleAttribute => {
+        f.write_str("'resolution-mode' is not a valid key for an import attributes type")
+      }
+      Self::ModuleAttributeTypeNotString => f.write_str(
+        "an import attributes property must have a string literal type annotation",
+      ),
       Self::ExportOnAmbientModule => f.write_str(
         "'export' modifier cannot be applied to ambient modules and module augmentations",
       ),

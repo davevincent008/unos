@@ -327,6 +327,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///   内层声明嵌套在外层的 `body` 中。
   /// - `module "m"` 与 `global`：体可以省略，以分号结束。ambient 上下文之外的字符串名称由
   ///   `checkModuleDeclaration` 报 TS1035；`global` 不带 `declare` 时的 TS2669、TS2670 是普通诊断。
+  /// - `module "m" with { … }`：见 [`Self::module_attributes`]。
   ///
   /// 最外层的命名空间声明是一条顶层语句。体中（函数之外）有 AwaitExpression、`for await` 或
   /// `await using` 时（见 [`Self::script_await`]），若这条语句中任意位置还有作名称的 `await`
@@ -373,7 +374,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     };
     if keyword == ModuleKeyword::Global {
       let name = self.identifier(NameRole::IdentifierName)?;
-      return self.ambient_module_rest(start, name, keyword, declare);
+      return self.ambient_module_rest(start, name, None, keyword, declare);
     }
     self.advance()?;
     if self.state.current_token.kind == TokenKind::String {
@@ -388,11 +389,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if !self.state.context.contains(Context::AMBIENT) {
         return Err(self.error_at(name, ParseErrorKind::QuotedModuleName));
       }
-      if self.state.current_token.kind == TokenKind::With {
-        // `declare module "m" with { … }` 的 import attributes 是对象类型，尚未支持。
-        return Err(self.unsupported(UnsupportedSyntax::Type));
-      }
-      return self.ambient_module_rest(start, name, keyword, declare);
+      let attributes = if self.state.current_token.kind == TokenKind::With {
+        Some(self.module_attributes(name)?)
+      } else {
+        None
+      };
+      return self.ambient_module_rest(start, name, attributes, keyword, declare);
     }
     let top = self.scratch.list.len();
     let name = self.identifier(NameRole::TypeBinding)?;
@@ -413,6 +415,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         self.ast.span(name).start,
         NodeData::ModuleDeclaration {
           name,
+          attributes: None,
           body: Some(body),
           keyword,
           declare: false,
@@ -424,6 +427,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       start,
       NodeData::ModuleDeclaration {
         name,
+        attributes: None,
         body: Some(body),
         keyword,
         declare,
@@ -431,11 +435,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ))
   }
 
-  /// `module "m"` 与 `global` 在名称之后的部分：可以省略的体。
+  /// `module "m"` 与 `global` 在名称与 import attributes 之后的部分：可以省略的体。
   fn ambient_module_rest(
     &mut self,
     start: u32,
     name: NodeId,
+    attributes: Option<NodeId>,
     keyword: ModuleKeyword,
     declare: bool,
   ) -> Result<NodeId, Failed> {
@@ -449,6 +454,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       start,
       NodeData::ModuleDeclaration {
         name,
+        attributes,
         body,
         keyword,
         declare,

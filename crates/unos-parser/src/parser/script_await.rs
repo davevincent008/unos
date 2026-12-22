@@ -112,6 +112,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
+  /// 文件结束时判断 TypeScript 文件是否为模块：[`crate::SourceType::Module`]（声明文件除外），或
+  /// 顶层语句（`scratch.list[top..]`）中有 [`top_level_module_indicator`]。
+  pub(super) fn file_is_module(&self, top: usize) -> bool {
+    (self.options.source_type == SourceType::Module && !self.is_declaration_file())
+      || top_level_module_indicator(&self.ast, &self.scratch.list[top..])
+  }
+
   /// 文件结束时判定 TypeScript 函数之外的 `await`。`top` 是顶层语句在 `scratch.list` 中的起点。
   ///
   /// - 文件不是模块：顶层的 AwaitExpression、`for await` 与 `await using` 报
@@ -133,9 +140,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[inline(never)]
   pub(super) fn check_script_top_level_await(&self, top: usize) -> Result<(), Failed> {
     let state = &self.state;
-    let module = (self.options.source_type == SourceType::Module && !self.is_declaration_file())
-      || top_level_module_indicator(&self.ast, &self.scratch.list[top..]);
-    if !module {
+    if !self.file_is_module(top) {
       let earliest = match (state.top_level_await, state.namespace_await) {
         (Some(a), Some(b)) => Some(if a.offset <= b.offset { a } else { b }),
         (a, b) => a.or(b),

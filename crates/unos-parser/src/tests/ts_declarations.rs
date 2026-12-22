@@ -75,14 +75,19 @@ fn outline(ast: &Ast<'_, '_>, id: NodeId) -> String {
     } => format!("(export {})", outline(ast, declaration)),
     NodeData::ModuleDeclaration {
       name,
+      attributes,
       body,
       keyword,
       declare,
     } => format!(
-      "({}{} {}{})",
+      "({}{} {}{}{})",
       if declare { "declare " } else { "" },
       keyword.symbol(),
       ast.source_text(ast.span(name)),
+      attributes.map_or(String::new(), |ty| format!(
+        " with {}",
+        ast.source_text(ast.span(ty))
+      )),
       body.map_or(String::new(), |body| format!(" {}", outline(ast, body)))
     ),
     NodeData::ModuleBlock { body } => format!("{{{} }}", list(body)),
@@ -1058,4 +1063,347 @@ fn pending_declarations() {
       )
     );
   }
+}
+
+/// parser.go `parseAmbientExternalModuleDeclaration`：`module "m"` 之后可以有 `with` 与对象类型。
+#[test]
+fn module_attributes() {
+  for (source, expected) in [
+    // compiler/importAttributeType1.ts
+    (
+      "declare module '*.css' with { type: 'css' } { var a; }",
+      "(declare module '*.css' with { type: 'css' } { var a; })",
+    ),
+    // 体可以省略，`with` 之前可以换行，键可以是字符串，分隔符同类型成员
+    (
+      "declare module '*.css' with { type: 'css' };",
+      "(declare module '*.css' with { type: 'css' })",
+    ),
+    (
+      "declare module '*.a'\nwith { 'x-y': 'z', if: \"w\"; b: 'c' }\nx",
+      "(declare module '*.a' with { 'x-y': 'z', if: \"w\"; b: 'c' }) x",
+    ),
+    // 空列表
+    (
+      "declare module '*.a' with {} {}",
+      "(declare module '*.a' with {} { })",
+    ),
+    // 含转义的名称按字符串值查找 `*`；多个 `*`（TS5061）是普通诊断
+    (
+      r"declare module '\x2a.a' with {};",
+      r"(declare module '\x2a.a' with {})",
+    ),
+    (
+      "declare module '*.*' with {};",
+      "(declare module '*.*' with {})",
+    ),
+  ] {
+    assert_ts(source, expected);
+    assert_js_rejects(source);
+  }
+
+  let source = "declare module '*.a' with { type: 'a' } {}";
+  let arena = Bump::new();
+  let ast = parse_with_options(source, &arena, options(Language::TypeScript)).unwrap();
+  let NodeData::Program { statements } = ast.data(ast.root()) else {
+    unreachable!()
+  };
+  let declaration = ast.children(statements)[0];
+  let NodeData::ModuleDeclaration {
+    attributes: Some(attributes),
+    ..
+  } = ast.data(declaration)
+  else {
+    panic!("expected a module declaration with attributes")
+  };
+  assert_eq!(ast.source_text(ast.span(declaration)), source);
+  assert_eq!(ast.source_text(ast.span(attributes)), "{ type: 'a' }");
+  let NodeData::TypeLiteral { members } = ast.data(attributes) else {
+    panic!("expected a type literal")
+  };
+  assert!(matches!(
+    ast.data(ast.children(members)[0]),
+    NodeData::PropertySignature { ty: Some(_), .. }
+  ));
+}
+
+/// grammarchecks.go `checkGrammarImportAttributesType` 与成员自身的语法检查。
+#[test]
+fn module_attribute_errors() {
+  use ParseErrorKind::*;
+  for (attributes, needle, kind) in [
+    // TS1552
+    ("{ type(): 'a' }", "type", ModuleAttributesMember),
+    ("{ get type(): 'a' }", "get", ModuleAttributesMember),
+    ("{ (): 'a' }", "(", ModuleAttributesMember),
+    ("{ new (): 'a' }", "new", ModuleAttributesMember),
+    ("{ [k: string]: 'a' }", "[", ModuleAttributesMember),
+    // TS1558，先于其余各条；compiler/importAttributeTypeReadonly.ts
+    ("{ readonly type?: b }", "readonly", ReadonlyModuleAttribute),
+    (
+      "{ a: 'a', readonly type: 'b' }",
+      "readonly",
+      ReadonlyModuleAttribute,
+    ),
+    ("{ public type: 'b' }", "public", InvalidTypeMemberModifier),
+    // TS1553 先于 TS1556
+    ("{ type }", "type", MissingModuleAttributeType),
+    ("{ type? }", "type", MissingModuleAttributeType),
+    // TS1556
+    ("{ type?: 'a' }", "type", OptionalModuleAttribute),
+    // TS1554
+    ("{ 1: 'a' }", "1", InvalidModuleAttributeName),
+    ("{ ['type']: 'a' }", "['type']", InvalidModuleAttributeName),
+    // TS1557；compiler/importAttributeTypeOnlyImports.ts
+    (
+      "{ type: 'a', 'resolution-mode': 'b' }",
+      "'resolution-mode'",
+      ResolutionModeModuleAttribute,
+    ),
+    (
+      r"{ 'resolution\x2dmode': 'b' }",
+      "'resolution",
+      ResolutionModeModuleAttribute,
+    ),
+    // TS1555；compiler/importAttributeType1.ts、importAttributeTypeScope.ts
+    ("{ type: number }", "number", ModuleAttributeTypeNotString),
+    ("{ type: 1 }", "1", ModuleAttributeTypeNotString),
+    ("{ type: 'a' | 'b' }", "'a'", ModuleAttributeTypeNotString),
+    ("{ type: ('a') }", "('a')", ModuleAttributeTypeNotString),
+    ("{ type: `a` }", "`a`", ModuleAttributeTypeNotString),
+    ("{ type: { a: 'a' } }", "{ a:", ModuleAttributeTypeNotString),
+    ("{ type: Value }", "Value", ModuleAttributeTypeNotString),
+    // `parseTypeLiteral` 不解析映射类型；TS7061 的范围是整个首个成员，排在 TS1554 之后
+    ("{ [K in T]: 'a' }", "[", InvalidModuleAttributeName),
+    // `with` 之后必须是 `{`
+    (
+      "T",
+      "T",
+      UnexpectedToken {
+        expected: TokenKind::LBrace,
+        found: TokenKind::Ident,
+      },
+    ),
+  ] {
+    let prefix = "declare module '*' with ";
+    let source = format!("{prefix}{attributes} {{}}");
+    let arena = Bump::new();
+    let error = parse_with_options(&source, &arena, options(Language::TypeScript)).unwrap_err();
+    let offset = prefix.len() + attributes.find(needle).unwrap();
+    assert_eq!(
+      (error.offset as usize, error.kind),
+      (offset, kind),
+      "{source:?}"
+    );
+    assert!(error.kind.is_syntax_error(), "{source:?}");
+  }
+  // 标识符名称的模块不能带 attributes；`global` 之后是 `with` 时不开始声明（`scanStartOfDeclaration`）
+  assert_ts_error(
+    "declare module M with {} {}",
+    "with",
+    UnexpectedToken {
+      expected: TokenKind::LBrace,
+      found: TokenKind::With,
+    },
+  );
+  let arena = Bump::new();
+  parse_with_options(
+    "declare global with {} {}",
+    &arena,
+    options(Language::TypeScript),
+  )
+  .unwrap_err();
+  // 非 ambient 的先报 TS1035
+  assert_ts_error("module '*' with {} {}", "'*'", QuotedModuleName);
+}
+
+/// 有多处错误时报 tsc 输出的第一个（ast/diagnostic.go `CompareDiagnostics`）：首个 attribute 错误与
+/// 各成员的语法错误按位置、结尾、错误码排序，解析错误优先于两者（grammarchecks.go 的
+/// `hasParseDiagnostics`）。
+#[test]
+fn module_attribute_error_order() {
+  use ParseErrorKind::*;
+  for (attributes, needle, kind) in [
+    // 不同成员：先出现的在前
+    (
+      "{ readonly a: 'x'; public b: 'y' }",
+      "readonly",
+      ReadonlyModuleAttribute,
+    ),
+    (
+      "{ public b: 'y'; readonly a: 'x' }",
+      "public",
+      InvalidTypeMemberModifier,
+    ),
+    ("{ a: b; c: 'd' = 1 }", "b", ModuleAttributeTypeNotString),
+    (
+      "{ a: b; m(c?: d = 1): e }",
+      "b",
+      ModuleAttributeTypeNotString,
+    ),
+    // 首个 attribute 错误之后的不再报告
+    ("{ a: b; c?: 'd' }", "b", ModuleAttributeTypeNotString),
+    // 同一成员的修饰符
+    (
+      "{ readonly public a: 'x' }",
+      "readonly",
+      ReadonlyModuleAttribute,
+    ),
+    (
+      "{ readonly readonly a: 'x' }",
+      "readonly",
+      ReadonlyModuleAttribute,
+    ),
+    (
+      "{ public readonly a: 'x' }",
+      "public",
+      InvalidTypeMemberModifier,
+    ),
+    ("{ public a?: b }", "public", InvalidTypeMemberModifier),
+    (
+      "{ public a: { public b: c } }",
+      "public",
+      InvalidTypeMemberModifier,
+    ),
+    // 方法签名上的 `readonly`（TS1024）范围比整个成员（TS1552）短
+    (
+      "{ readonly m(): { public a: b } }",
+      "readonly",
+      InvalidTypeMemberModifier,
+    ),
+    // 类型内部的错误在类型的起点之后
+    (
+      "{ a: { public b: c } }",
+      "{ public",
+      ModuleAttributeTypeNotString,
+    ),
+    ("{ a?: { public b: c } }", "a?", OptionalModuleAttribute),
+    (
+      "{ a: 'x' | { public b: c } }",
+      "'x'",
+      ModuleAttributeTypeNotString,
+    ),
+    (
+      "{ 'resolution-mode': { public b: c } }",
+      "'resolution-mode'",
+      ResolutionModeModuleAttribute,
+    ),
+    // 初始值（TS1247）
+    ("{ a: 'x' = 1 }", "1", PropertySignatureInitializer),
+    ("{ a: b = 1 }", "b", ModuleAttributeTypeNotString),
+    ("{ a = 1 }", "a", MissingModuleAttributeType),
+    // 其他成员
+    ("{ get a(b): 'x' }", "get", ModuleAttributesMember),
+    ("{ (a?: b = 1): c }", "(", ModuleAttributesMember),
+    ("{ new (a?: b = 1): c }", "new", ModuleAttributesMember),
+    ("{ m(a?: b = 1): c }", "m", ModuleAttributesMember),
+    ("{ [...a]: 'x' }", "[", ModuleAttributesMember),
+    ("{ [a: T]: 'x' }", "[", ModuleAttributesMember),
+    // 计算属性名：TS1170 与 TS1554 范围相同，错误码较小
+    ("{ [a()]: 'x' }", "[", DynamicTypeMemberName),
+    ("{ [a()]?: 'x' }", "[", DynamicTypeMemberName),
+    (
+      "{ readonly [a()]: 'x' }",
+      "readonly",
+      ReadonlyModuleAttribute,
+    ),
+    // TS7061 在首个成员处
+    ("{ a: 'x'; [K in T]: 'y' }", "a", MappedTypeMember),
+    ("{ a: b; [K in T]: 'y' }", "a", MappedTypeMember),
+    ("{ a?: 'x'; [K in T]: 'y' }", "a", OptionalModuleAttribute),
+    ("{ [K in T]?: 'y' }", "[", OptionalModuleAttribute),
+    // 解析错误优先
+    ("{ a: b c: 'd' }", "c", ExpectedMemberSeparator),
+    ("{ readonly a: 'x'; b: }", "}", ExpectedType),
+    // 尚未支持的写法不掩盖确定的错误
+    ("{ a: b; export c: 'd' }", "b", ModuleAttributeTypeNotString),
+  ] {
+    let prefix = "declare module '*' with ";
+    let source = format!("{prefix}{attributes} {{}}");
+    let arena = Bump::new();
+    let error = parse_with_options(&source, &arena, options(Language::TypeScript)).unwrap_err();
+    let offset = prefix.len() + attributes.find(needle).unwrap();
+    assert_eq!(
+      (error.offset as usize, error.kind),
+      (offset, kind),
+      "{source:?}"
+    );
+  }
+}
+
+/// binder.go `bindModuleDeclaration` 的 TS1550：名称不含 `*` 时只有模块增强
+/// （ast/utilities.go `IsModuleAugmentationExternal`）可以带 attributes。
+#[test]
+fn module_attributes_without_pattern() {
+  let declaration_file = options(Language::TypeScriptDeclaration);
+  let script = options(Language::TypeScript);
+  let module = script.with_source_type(SourceType::Module);
+  let error = Some(ParseErrorKind::ModuleAttributesWithoutPattern);
+  for (source, options, expected) in [
+    // compiler/importAttributePlainStringAmbientModule.ts
+    ("declare module 'm' with {} {}", script, error),
+    ("declare module 'm' with {} {}", declaration_file, error),
+    ("declare module 'm' with {} {}", module, None),
+    // 声明文件是否为模块只看语法，`SourceType` 不起作用
+    (
+      "declare module 'm' with {} {}",
+      declaration_file.with_source_type(SourceType::Module),
+      error,
+    ),
+    // compiler/importAttributeType1.ts 的 /augmentation.ts：TS1551 是普通诊断
+    ("export {}; declare module 'm' with {} {}", script, None),
+    // 之后才出现 import 或 export
+    ("declare module 'm' with {}; export {};", script, None),
+    (
+      "declare module 'm' with {}; import 'a';",
+      declaration_file,
+      None,
+    ),
+    // 非模块文件中，顶层 ambient 模块的体里是模块增强
+    ("declare module 'a' { module 'm' with {} {} }", script, None),
+    ("declare global { module 'm' with {} {} }", script, None),
+    (
+      "declare module 'a' { module 'm' with {} {} }",
+      module,
+      error,
+    ),
+    // 命名空间中的与更深一层的都不是
+    (
+      "declare namespace N { module 'm' with {} {} }",
+      script,
+      error,
+    ),
+    (
+      "export declare namespace A.B { module 'm' with {} {} }",
+      script,
+      error,
+    ),
+    (
+      "declare module 'a' { module 'b' { module 'm' with {} {} } }",
+      script,
+      error,
+    ),
+  ] {
+    let arena = Bump::new();
+    let result = parse_with_options(source, &arena, options);
+    match (result, expected) {
+      (Ok(_), None) => {}
+      (Err(error), Some(kind)) => assert_eq!(
+        (error.offset as usize, error.kind),
+        (source.find("'m'").unwrap(), kind),
+        "{source:?}"
+      ),
+      (result, _) => panic!(
+        "{source:?} ({options:?}): expected {expected:?}, got {:?}",
+        result.map(|_| ())
+      ),
+    }
+  }
+  // 点分名称的层数不受嵌套上限约束，检查时不递归
+  let source = format!(
+    "declare module 'm' with {{}}; declare namespace A{} {{}}; export {{}};",
+    ".B".repeat(50_000)
+  );
+  let arena = Bump::new();
+  parse_with_options(&source, &arena, script).unwrap();
 }

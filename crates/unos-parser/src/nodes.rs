@@ -638,9 +638,12 @@ macro_rules! for_each_node {
       /// - `body` 是 ModuleBlock；点分的 `namespace A.B {}` 中外层的 `body` 是内层的
       ///   ModuleDeclaration（名称为 `B`，按 IdentifierName 解析，Span 从 `B` 开始）；没有体的
       ///   `declare module "m";` 与 `declare global;` 中省略。
+      /// - `attributes` 是 `module "m" with { type: "css" }` 中 `with` 之后的 TypeLiteral，成员都是
+      ///   类型为字符串字面量的 PropertySignature；只在 `name` 是 StringLiteral 时出现。
       /// - `declare` 表示带 `declare` 修饰符，内层的点分声明总是 `false`。
       ModuleDeclaration = 103 {
         name: NodeId,
+        attributes: Option<NodeId>,
         body: Option<NodeId>,
         keyword: ModuleKeyword,
         declare: bool,
