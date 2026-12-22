@@ -18,6 +18,7 @@ use crate::ast::{
   source_offset,
 };
 use crate::parser::identifier::Contextual;
+use crate::parser::script_await::top_level_module_indicator;
 use crate::parser::statement::BodyKind;
 
 /// `declare` 之后的声明，由 [`Parser::declare_target`] 按 parser.go `scanStartOfDeclaration`
@@ -516,7 +517,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       | NodeData::ModuleDeclaration { .. }
       | NodeData::ImportDeclaration { .. }
       | NodeData::ImportEqualsDeclaration { .. }
-      | NodeData::ExportAllDeclaration { .. } => Ok(()),
+      | NodeData::ExportAllDeclaration { .. }
+      | NodeData::NamespaceExportDeclaration { .. } => Ok(()),
       NodeData::ExportAssignment {
         expression: declaration,
       }
@@ -527,6 +529,48 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         Ok(())
       }
       _ => Err(self.error_at(statement, ParseErrorKind::StatementInAmbientContext)),
+    }
+  }
+
+  /// 声明文件的顶层语句，从 `scratch.list[top]` 开始。整个文件是 ambient 上下文，每条语句按 ambient 模块的
+  /// 体检查（[`Self::check_ambient_statement`]），另有：
+  /// - 变量、函数、class、枚举与模块声明须有 `declare` 或 `export` 修饰符（grammarchecks.go
+  ///   `checkGrammarTopLevelElementForRequiredDeclareModifier`，TS1046）；
+  /// - `export as namespace N` 只能出现在模块中（binder.go `bindNamespaceExportDeclaration`，TS1314），
+  ///   它自己不使文件成为模块。
+  #[cold]
+  #[inline(never)]
+  pub(super) fn check_declaration_file(&self, top: usize) -> Result<(), Failed> {
+    let statements = &self.scratch.list[top..];
+    let mut namespace_export = None;
+    for &statement in statements {
+      let declared = match self.ast.data(statement) {
+        NodeData::VariableDeclaration { kind, declare, .. } => {
+          // `using` 由 `check_ambient_statement` 报告。
+          declare || matches!(kind, VariableKind::Using | VariableKind::AwaitUsing)
+        }
+        NodeData::FunctionDeclaration { flags, .. } => flags.contains(FunctionFlags::DECLARE),
+        NodeData::ClassDeclaration { flags, .. } => flags.contains(ClassFlags::DECLARE),
+        NodeData::EnumDeclaration { declare, .. } | NodeData::ModuleDeclaration { declare, .. } => {
+          declare
+        }
+        NodeData::NamespaceExportDeclaration { .. } => {
+          namespace_export = namespace_export.or(Some(statement));
+          true
+        }
+        _ => true,
+      };
+      if !declared {
+        return Err(self.error_at(statement, ParseErrorKind::MissingDeclareModifier));
+      }
+      self.check_ambient_statement(statement, true)?;
+    }
+    match namespace_export {
+      Some(statement) if !top_level_module_indicator(&self.ast, statements) => Err(self.error_at(
+        statement,
+        ParseErrorKind::GlobalModuleExportOutsideDeclarationFile,
+      )),
+      _ => Ok(()),
     }
   }
 
@@ -562,7 +606,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 修饰符的位置（checker.go `checkGrammarModifiers` 与 `findFirstIllegalModifier`）：
   /// - 只能用于顶层与模块声明的体中的声明，其他语句列表中报 TS1184；模块声明报 TS1234、TS1235，
   ///   见 [`Self::module_declaration`]。
-  /// - ambient 模块声明的体已经是 ambient 上下文，其中的 `declare` 报 TS1038。
+  /// - ambient 模块声明的体已经是 ambient 上下文，其中的 `declare` 报 TS1038。声明文件的
+  ///   顶层也是 ambient 上下文，但 `declare` 合法。
   ///
   /// `decorators` 是 `declare` 之前的装饰器，只能用于 class。
   pub(super) fn declare_declaration(
@@ -581,7 +626,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if !top_level && target != DeclareTarget::Module {
       return Err(self.error(ParseErrorKind::ModifierNotAllowedHere));
     }
-    if top_level && self.state.context.contains(Context::AMBIENT) {
+    if top_level
+      && self
+        .state
+        .context
+        .only(Context::AMBIENT.with(Context::NAMESPACE))
+        == Context::AMBIENT.with(Context::NAMESPACE)
+    {
       return Err(self.error(ParseErrorKind::DeclareInAmbientContext));
     }
     if target == DeclareTarget::Using {

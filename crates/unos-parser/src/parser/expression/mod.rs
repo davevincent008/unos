@@ -921,7 +921,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let argument = match self.options.language {
       Language::JavaScript => self.expression_bp(PREFIX_BINDING_POWER, ExpressionFlags::NONE)?,
       // TypeScript main `parser.go` 的 `parseUpdateExpression` 在这里只解析 LeftHandSideExpression。
-      Language::TypeScript => self.with_nesting_depth(Self::left_hand_side)?,
+      Language::TypeScript | Language::TypeScriptDeclaration => {
+        self.with_nesting_depth(Self::left_hand_side)?
+      }
     };
     self.update_expression(operator, operator_span, argument)
   }

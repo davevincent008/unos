@@ -93,14 +93,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `[~Await]` 中函数之外的：文件是模块时，tsc 在 await 上下文中重新解析它所在的顶层语句，结果可能
   /// 不同。[`crate::SourceType::Module`] 的顶层在 `[+Await]` 中，只有命名空间的体会记下；接口成员
   /// 之类也不在 `[Await]` 中，重新解析后结果不变，不记。命名空间中的另见
-  /// `Parser::module_declaration`。
+  /// `Parser::module_declaration`。声明文件不重新解析（parser.go `parseSourceFileWorker`），不记。
   #[inline]
   pub(super) fn record_await_name(&mut self, offset: u32) {
     let is_ts = self.is_ts();
+    let declaration_file = self.is_declaration_file();
     let script = self.options.source_type == SourceType::Script;
     let state = &mut self.state;
     state.namespace_await_name = state.namespace_await_name.min(offset);
     if is_ts
+      && !declaration_file
       && !state
         .context
         .contains(Context::AWAIT.with(Context::FUNCTION))
@@ -131,7 +133,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[inline(never)]
   pub(super) fn check_script_top_level_await(&self, top: usize) -> Result<(), Failed> {
     let state = &self.state;
-    let module = self.options.source_type == SourceType::Module
+    let module = (self.options.source_type == SourceType::Module && !self.is_declaration_file())
       || top_level_module_indicator(&self.ast, &self.scratch.list[top..]);
     if !module {
       let earliest = match (state.top_level_await, state.namespace_await) {
@@ -159,7 +161,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 /// tsc `tsc/internal/ast/parseoptions.go` 的 `isFileProbablyExternalModule`：顶层语句 `statements` 中有
 /// import 声明、`import x = require(…)`、export 声明（含带 `export` 修饰的声明与 `export import`）或
 /// `export =`，或任意位置有 `import.meta`。
-fn top_level_module_indicator(ast: &Ast<'_, '_>, statements: &[NodeId]) -> bool {
+pub(super) fn top_level_module_indicator(ast: &Ast<'_, '_>, statements: &[NodeId]) -> bool {
   statements
     .iter()
     .any(|&statement| match ast.data(statement) {

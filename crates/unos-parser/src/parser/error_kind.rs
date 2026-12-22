@@ -8,6 +8,8 @@ pub enum ContextualKeyword {
   From,
   /// `as`
   As,
+  /// `namespace`
+  Namespace,
 }
 
 impl ContextualKeyword {
@@ -17,6 +19,7 @@ impl ContextualKeyword {
     match self {
       Self::From => "from",
       Self::As => "as",
+      Self::Namespace => "namespace",
     }
   }
 }
@@ -244,7 +247,7 @@ pub enum ParseErrorKind {
   /// 的 `grammarErrorOnNode`，TS1392）；位置是 `import`。`require(…)` 不受限制。
   TypeOnlyImportAlias,
   /// `export as namespace N;` 只能出现在作为模块的声明文件的顶层（tsc binder.go
-  /// `bindNamespaceExportDeclaration` 的 TS1314、TS1315、TS1316，`.ts` 中总有其中之一）；位置是
+  /// `bindNamespaceExportDeclaration` 的 TS1314、TS1315、TS1316，不区分是哪一条）；位置是
   /// `export`。
   GlobalModuleExportOutsideDeclarationFile,
   /// import 声明带 `export` 修饰符，例如 `export import a from "m"`（tsc checker.go
@@ -255,6 +258,10 @@ pub enum ParseErrorKind {
   ModifierNotAllowedHere,
   /// ambient 模块声明的体中的 `declare`（tsc `checkGrammarModifiers`，TS1038）。
   DeclareInAmbientContext,
+  /// 声明文件顶层的变量、函数、class、枚举或模块声明没有 `declare` 或 `export` 修饰符（tsc
+  /// grammarchecks.go `checkGrammarTopLevelElementForRequiredDeclareModifier`，TS1046）；位置是声明
+  /// 的开头。
+  MissingDeclareModifier,
   /// ambient 上下文中的非声明语句（tsc `checkGrammarStatementInAmbientContext`，TS1036）。
   StatementInAmbientContext,
   /// ambient 上下文中的函数体（tsc `checkGrammarStatementInAmbientContext`，TS1183）。
@@ -863,6 +870,9 @@ impl fmt::Display for ParseErrorKind {
       Self::DeclareInAmbientContext => {
         f.write_str("a 'declare' modifier cannot be used in an already ambient context")
       }
+      Self::MissingDeclareModifier => f.write_str(
+        "top-level declarations in declaration files must start with either a 'declare' or 'export' modifier",
+      ),
       Self::StatementInAmbientContext => {
         f.write_str("statements are not allowed in ambient contexts")
       }

@@ -487,7 +487,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[cold]
   fn async_function_in_statement_position(&mut self) -> Result<NodeId, Failed> {
     match self.options.language {
-      Language::TypeScript => {
+      Language::TypeScript | Language::TypeScriptDeclaration => {
         let start = self.state.current_token.span.start;
         self.advance()?;
         self.clause_function(start, FunctionFlags::ASYNC)
@@ -510,7 +510,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Ok(false);
     }
     match self.options.language {
-      Language::TypeScript => self.at_let_declaration(),
+      Language::TypeScript | Language::TypeScriptDeclaration => self.at_let_declaration(),
       Language::JavaScript => Ok(self.peek_token()?.kind == TokenKind::LBracket),
     }
   }

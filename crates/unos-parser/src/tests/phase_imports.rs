@@ -34,7 +34,7 @@ fn options(language: Language, source_type: SourceType) -> ParseOptions {
     Language::JavaScript => {
       options.with_proposals(Proposals::SOURCE_PHASE_IMPORTS.union(Proposals::IMPORT_DEFER))
     }
-    Language::TypeScript => options,
+    Language::TypeScript | Language::TypeScriptDeclaration => options,
   }
 }
 

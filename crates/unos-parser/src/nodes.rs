@@ -831,6 +831,11 @@ macro_rules! for_each_node {
         ty: NodeId,
         expression: NodeId,
       },
+      /// TypeScript 声明文件的 `export as namespace name;`（同上 `parseNamespaceExportDeclaration`）：
+      /// 模块的导出另以全局名称 `name`（Identifier）可见。
+      NamespaceExportDeclaration = 132 {
+        name: NodeId,
+      },
     }
   };
 }

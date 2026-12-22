@@ -652,6 +652,22 @@ pub fn build_workloads() -> Vec<Workload> {
       source: exports,
       options: typescript_module,
     },
+    Workload {
+      // 声明文件：顶层逐条检查修饰符与 ambient 规则。
+      name: "declaration-file-dts",
+      source: format!(
+        "export as namespace Lib;\n{}",
+        concat!(
+          "export declare function f<T>(a: T, b?: string): T;\n",
+          "export interface I { a: string; m(x: number): void }\n",
+          "export declare class C { private x; constructor(a: number); m(): void; readonly k = 1 }\n",
+          "declare const v = 1, w: I;\n",
+          "declare namespace N { var a: number; function g(): void }\n",
+        )
+        .repeat(4_000)
+      ),
+      options: ParseOptions::default().with_language(Language::TypeScriptDeclaration),
+    },
     // 真实代码：长标识符、缩进与注释的比例与合成场景不同，后者多是单字母名称。原样取自 three.js
     // `157f0885b8428b5ffe8f6f7309b2d6f59faa1497` 的 `src/renderers/WebGLRenderer.js`（MIT，许可见
     // 同目录 `LICENSE`）。Yuku 在 CodSpeed 上跟踪同一提交的同一文件（`native parse

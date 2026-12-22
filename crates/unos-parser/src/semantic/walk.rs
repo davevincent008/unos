@@ -4,7 +4,7 @@ use crate::ast::{
 };
 use crate::ast_children::ChildSink;
 use crate::parser::scope::{Declarations, ScopeMark};
-use crate::{Language, ParseError, SourceType, syntax::Parsed};
+use crate::{ParseError, SourceType, syntax::Parsed};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Role {
@@ -127,7 +127,7 @@ pub(super) fn run<const CHECK: bool, const MODEL: bool>(
     ast,
     module: parsed.options.source_type == SourceType::Module,
     always_strict: parsed.options.source_type == SourceType::Module
-      || parsed.options.language == Language::TypeScript,
+      || parsed.options.language.is_typescript(),
     todo: vec![Event::Node(ast.root(), Role::READ)],
     scopes: Vec::new(),
     declarations: Declarations::default(),
@@ -637,6 +637,8 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           self.name(name, Role::LEXICAL);
         }
         ExportAssignment { expression } => self.node(expression),
+        // `export as namespace N` 的名称属于全局作用域，不是文件中的绑定或引用。
+        NamespaceExportDeclaration { .. } => {}
         // 导出名不是引用；没有 `from` 时 ExportSpecifier 的本地名引用模块中的绑定。
         ExportNamedDeclaration {
           declaration,

@@ -11,6 +11,7 @@ mod comments;
 mod composite_types;
 mod control_flow;
 mod debug_tree;
+mod declaration_files;
 mod decorators;
 mod destructuring;
 mod diagnostics;

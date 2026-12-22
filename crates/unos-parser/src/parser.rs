@@ -50,6 +50,23 @@ pub enum Language {
   JavaScript,
   #[default]
   TypeScript,
+  /// TypeScript 声明文件（`.d.ts`、`.d.mts`、`.d.cts` 与 `.d.*.ts`）：整个文件是 ambient 上下文，顶层
+  /// 只能有声明（tsc parser.go `parseSourceFileWorker` 按扩展名置 `NodeFlagsAmbient`）。解析器不看
+  /// 文件名，由调用方选择。
+  ///
+  /// 文件是否为模块只看其中有没有 import、export 声明或 `import.meta`，不受 [`SourceType`] 影响：
+  /// tsc 的 `moduleDetection: force` 与 `.d.mts` 扩展名都不使声明文件成为模块（ast/parseoptions.go
+  /// `GetExternalModuleIndicatorOptions`）。
+  TypeScriptDeclaration,
+}
+
+impl Language {
+  /// 是否为 TypeScript，包括声明文件。
+  #[inline]
+  #[must_use]
+  pub const fn is_typescript(self) -> bool {
+    !matches!(self, Self::JavaScript)
+  }
 }
 
 /// 整份源码要按普通脚本（Script）还是 ES 模块（Module）来解析
@@ -287,8 +304,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
           options.language == Language::JavaScript && options.source_type == SourceType::Script,
         )
         .with_decorators(
-          options.language == Language::TypeScript
-            || options.proposals.contains(Proposals::DECORATORS),
+          options.language.is_typescript() || options.proposals.contains(Proposals::DECORATORS),
         ),
       state: State::initial(options),
       ast: Ast::new(source, arena),
@@ -359,8 +375,8 @@ impl Context {
   const STATIC_BLOCK: Self = Self(1 << 13);
   /// TypeScript 的 ambient 上下文（tsc 的 `NodeFlagsAmbient`）：`declare` 修饰的声明与 ambient
   /// 模块声明的体中，跨越函数边界保留。函数可以没有函数体、不能有函数体，初始值受限，严格模式的
-  /// 保留词可以作名称（binder.go 的 `checkContextualIdentifier` 跳过 ambient 节点）。以后的
-  /// `.d.ts` 也用这一位。
+  /// 保留词可以作名称（binder.go 的 `checkContextualIdentifier` 跳过 ambient 节点）。声明文件
+  /// （[`Language::TypeScriptDeclaration`]）从顶层开始就置位。
   const AMBIENT: Self = Self(1 << 14);
   /// TypeScript：类型之后的 `extends` 不开始条件类型（tsc 的
   /// `NodeFlagsDisallowConditionalTypesContext`）：位于条件类型的 `extends` 类型或 `infer` 的约束中，
@@ -390,8 +406,13 @@ impl Context {
   fn initial(options: ParseOptions) -> Self {
     let module = options.source_type == SourceType::Module;
     let mut context = Self::default();
-    if options.language == Language::TypeScript || module {
+    if options.language.is_typescript() || module {
       context = context.with(Self::STRICT);
+    }
+    if options.language == Language::TypeScriptDeclaration {
+      // 声明文件的顶层不进入 `[Await]`：tsc 不对它执行 `reparseTopLevelAwait`，binder 也不检查
+      // ambient 中的名称，`await` 总可以作名称。
+      return context.with(Self::AMBIENT);
     }
     if module {
       context = context.with(Self::AWAIT);
@@ -641,10 +662,16 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     self.state.context.contains(Context::STRICT)
   }
 
-  /// 是否为 TypeScript 模式。TS 专有分支先判断它，再做额外扫描或前瞻，不给 JavaScript 热路径加税。
+  /// 是否为 TypeScript 模式（含声明文件）。TS 专有分支先判断它，再做额外扫描或前瞻，不给 JavaScript 热路径加税。
   #[inline]
   fn is_ts(&self) -> bool {
-    self.options.language == Language::TypeScript
+    self.options.language.is_typescript()
+  }
+
+  /// 是否为 TypeScript 声明文件。
+  #[inline]
+  fn is_declaration_file(&self) -> bool {
+    self.options.language == Language::TypeScriptDeclaration
   }
 
   /// 是否解析提案 `proposal` 的语法：TypeScript 总是解析，JavaScript 看 [`ParseOptions::proposals`]。
@@ -715,6 +742,9 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     let scope = self.enter_scope();
     self.statement_list(BodyKind::Program)?;
     self.exit_module_scope(scope, top)?;
+    if self.is_declaration_file() {
+      self.check_declaration_file(top)?;
+    }
     if self.state.top_level_await.is_some()
       || self.state.namespace_await.is_some()
       || self.state.await_name_offset != u32::MAX

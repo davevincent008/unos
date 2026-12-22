@@ -71,8 +71,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Default => self.export_default(start, decorators),
       TokenKind::Equal if self.is_ts() => self.export_assignment(start),
       // parser.go `parseDeclarationWorker` 把 `export as` 交给 `parseNamespaceExportDeclaration`；
-      // binder.go 的 `bindNamespaceExportDeclaration` 只允许它出现在作为模块的声明文件的顶层。
+      // binder.go 的 `bindNamespaceExportDeclaration` 只允许它出现在作为模块的声明文件的顶层；是否为
+      // 模块要到文件结束才知道，见 `Parser::check_declaration_file`。
       TokenKind::Ident if self.is_ts() && self.at_unescaped_word("as") => {
+        if self.is_declaration_file() && !self.state.context.contains(Context::NAMESPACE) {
+          return self.namespace_export(start);
+        }
         Err(self.fail(ParseError {
           offset: start,
           kind: ParseErrorKind::GlobalModuleExportOutsideDeclarationFile,
@@ -115,6 +119,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let expression = self.assignment_expression()?;
     self.statement_semicolon()?;
     Ok(self.finish(start, NodeData::ExportAssignment { expression }))
+  }
+
+  /// 声明文件顶层的 `export as namespace name;`（parser.go `parseNamespaceExportDeclaration`），当前
+  /// token 是 `as`。
+  #[cold]
+  fn namespace_export(&mut self, start: u32) -> Result<NodeId, Failed> {
+    self.advance()?;
+    self.expect_keyword(ContextualKeyword::Namespace)?;
+    let name = self.identifier(NameRole::Binding)?;
+    self.statement_semicolon()?;
+    Ok(self.finish(start, NodeData::NamespaceExportDeclaration { name }))
   }
 
   /// `export * from source` 与 `export * as name from source`，当前 token 是 `*`。`type_only` 表示

@@ -859,6 +859,14 @@ fn javascript_reads_every_wire_tag() {
     .to_wire_bytes()
     .unwrap();
 
+  // `export as namespace` is only valid in a declaration file.
+  let declaration_source = "export {}; export as namespace Lib;";
+  let declaration_file = ParseOptions::default().with_language(Language::TypeScriptDeclaration);
+  let declaration_bytes = parse_with_options(declaration_source, &arena, declaration_file)
+    .unwrap()
+    .to_wire_bytes()
+    .unwrap();
+
   let tags_of = |bytes: &[u8]| {
     let nodes = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     (0..nodes)
@@ -870,8 +878,26 @@ fn javascript_reads_every_wire_tag() {
   };
   let mut tags = tags_of(&bytes);
   tags.extend(tags_of(&sloppy_bytes));
+  tags.extend(tags_of(&declaration_bytes));
   let all: std::collections::BTreeSet<u32> = WireTag::ALL.iter().map(|&tag| tag as u32).collect();
   assert_eq!(tags, all, "the fixtures must contain every wire tag");
+
+  let output = TempDir::new().run_reader_with_source(&declaration_bytes, declaration_source);
+  assert!(
+    output.status.success(),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    concat!(
+      "Program\n",
+      "  ExportNamedDeclaration(false)\n",
+      "    specifiers:\n",
+      "  NamespaceExportDeclaration\n",
+      "    Identifier(\"Lib\")\n",
+    )
+  );
 
   let output = TempDir::new().run_reader_with_source(&sloppy_bytes, sloppy_source);
   assert!(

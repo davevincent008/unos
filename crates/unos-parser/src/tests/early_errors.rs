@@ -453,7 +453,9 @@ mod module_code {
             found: TokenKind::Ident,
           },
         ),
-        Language::TypeScript => (8, ParseErrorKind::AwaitExpressionAtScriptTopLevel),
+        Language::TypeScript | Language::TypeScriptDeclaration => {
+          (8, ParseErrorKind::AwaitExpressionAtScriptTopLevel)
+        }
       };
       assert_eq!(
         (error.offset as usize, error.kind),

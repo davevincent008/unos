@@ -495,7 +495,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 当前 token 是不含转义的上下文关键字 `keyword` 时消费它，否则报
   /// [`ParseErrorKind::ExpectedKeyword`]。
   pub(super) fn expect_keyword(&mut self, keyword: ContextualKeyword) -> Result<(), Failed> {
-    if !self.at_unescaped_word(keyword.as_str()) {
+    // 逐个与常量比较，编译成定长比较；写成 `at_unescaped_word(keyword.as_str())` 时长度在运行时才
+    // 知道，要调用 `memcmp`（Callgrind 实测 imports-ts 的解析 Ir +2%）。
+    let found = match keyword {
+      ContextualKeyword::From => self.at_unescaped_word("from"),
+      ContextualKeyword::As => self.at_unescaped_word("as"),
+      ContextualKeyword::Namespace => self.at_unescaped_word("namespace"),
+    };
+    if !found {
       return Err(self.error(ParseErrorKind::ExpectedKeyword {
         keyword,
         found: self.state.current_token.kind,
