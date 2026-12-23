@@ -16,16 +16,14 @@
 //! 失败路径不做堆分配：[`Failed`] 是 16 字节的 `Copy` 值，丢弃它没有开销。
 //!
 //! 目前的调用方是 TypeScript 中 `a ? (b): T => c : d` 的返回类型，见 `Parser::ambiguous_arrow`。
+//!
+//! 试探可以嵌套。每个调用方都要记下失败的位置、重新解析时不再试探（如 `FailedArrows`），使每个位置
+//! 至多失败一次：总量不超过源码长度乘以嵌套层数，不会指数级回溯。
 
 use super::private_names::PrivateScope;
 use super::scope::DeclarationsMark;
 use super::{Failed, Parser, State};
 use crate::ast::AstMark;
-
-/// 嵌套试探的层数上限。达到上限后 [`Parser::try_parse`] 不再试探、直接返回 `None`，由调用方
-/// 走不试探的分支，从结构上排除嵌套试探带来的指数级回溯。以后 TypeScript 确需更深的嵌套时，
-/// 再对照 tsc 的做法评估是否放宽，并补相应的反退化测试。
-const MAX_SPECULATION_DEPTH: u8 = 1;
 
 /// 解析位置的完整快照，全部是标量，大小固定，取得与写回都是 O(1)。
 #[derive(Clone, Copy, Debug)]
@@ -88,37 +86,20 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 试探解析：`parse` 成功时保留结果与其后的解析位置；失败时丢弃错误、回到试探前的位置并返回
-  /// `None`。已处于 [`MAX_SPECULATION_DEPTH`] 层试探中时不再试探，直接返回 `None`。
+  /// `None`。
   ///
-  /// 试探范围由调用方限定，越短越好（例如只到泛型箭头的 `=>`）。唯一包住函数体的是
-  /// `Parser::ambiguous_arrow`：tsc 的规则要看函数体之后的 token，没有更短的判据。
+  /// 试探范围由调用方限定，越短越好（例如只到泛型箭头的 `=>`）。包住函数体的只有 `?` 分支中的
+  /// 箭头函数：tsc 的规则要看函数体之后的 token，没有更短的判据。
   pub(super) fn try_parse<T>(
     &mut self,
     parse: impl FnOnce(&mut Self) -> Result<T, Failed>,
   ) -> Option<T> {
-    if self.state.speculation_depth >= MAX_SPECULATION_DEPTH {
-      #[cfg(test)]
-      {
-        self.hooks.refused += 1;
-      }
-      return None;
-    }
-    #[cfg(test)]
-    {
-      self.hooks.attempts += 1;
-    }
     let checkpoint = self.checkpoint();
-    self.state.speculation_depth += 1;
-    match parse(self) {
-      Ok(value) => {
-        self.state.speculation_depth -= 1;
-        Some(value)
-      }
-      Err(_) => {
-        self.rewind(checkpoint);
-        None
-      }
+    if let Ok(value) = parse(self) {
+      return Some(value);
     }
+    self.rewind(checkpoint);
+    None
   }
 }
 
@@ -131,7 +112,7 @@ pub(super) enum Speculation {
   Off,
   /// 试探解析整条语句后人为失败并回退，再正常解析。
   Discard,
-  /// 试探解析整条语句并保留结果；试探失败（或被层数上限拒绝）时再正常解析。
+  /// 试探解析整条语句并保留结果；试探失败（或已在钩子的试探中）时再正常解析。
   Keep,
 }
 
@@ -140,9 +121,11 @@ pub(super) enum Speculation {
 #[derive(Debug, Default)]
 pub(super) struct Hooks {
   pub(super) speculation: Speculation,
-  /// 实际执行的试探次数。
+  /// 正在钩子的试探中。钩子不记失败的位置，嵌套会使试探次数随层数指数增长，所以只试探一层。
+  active: bool,
+  /// 钩子实际执行的试探次数。
   pub(super) attempts: usize,
-  /// 因层数上限被拒绝的试探次数。
+  /// 因已在钩子的试探中而跳过的次数。
   pub(super) refused: usize,
 }
 
@@ -153,22 +136,28 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     &mut self,
     body_kind: super::statement::BodyKind,
   ) -> Result<crate::ast::NodeId, Failed> {
-    match self.hooks.speculation {
-      Speculation::Off => {}
-      Speculation::Discard => {
-        let discarded: Option<()> = self.try_parse(|parser| {
-          parser.statement_list_item(body_kind)?;
-          Err(parser.error(super::ParseErrorKind::ExpectedExpression))
-        });
-        debug_assert!(discarded.is_none());
-      }
-      Speculation::Keep => {
-        if let Some(statement) = self.try_parse(|parser| parser.statement_list_item(body_kind)) {
-          return Ok(statement);
-        }
-      }
+    let mode = self.hooks.speculation;
+    if mode == Speculation::Off {
+      return self.statement_list_item(body_kind);
     }
-    self.statement_list_item(body_kind)
+    if self.hooks.active {
+      self.hooks.refused += 1;
+      return self.statement_list_item(body_kind);
+    }
+    self.hooks.attempts += 1;
+    self.hooks.active = true;
+    let kept = self.try_parse(|parser| {
+      let statement = parser.statement_list_item(body_kind)?;
+      if mode == Speculation::Discard {
+        return Err(parser.error(super::ParseErrorKind::ExpectedExpression));
+      }
+      Ok(statement)
+    });
+    self.hooks.active = false;
+    match kept {
+      Some(statement) => Ok(statement),
+      None => self.statement_list_item(body_kind),
+    }
   }
 }
 

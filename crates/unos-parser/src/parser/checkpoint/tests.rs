@@ -5,9 +5,7 @@
 //! 两个字符串池与根节点）和相同的首个错误；回退发生在每一层语句列表中，`Scratch` 各栈此时都
 //! 处在非零的中间状态。
 
-use super::super::{
-  Failed, Language, ParseError, ParseErrorKind, ParseOptions, Parser, SourceType,
-};
+use super::super::{Language, ParseError, ParseErrorKind, ParseOptions, Parser, SourceType};
 use super::Speculation;
 use bumpalo::Bump;
 
@@ -105,6 +103,10 @@ const VALID: &[Case] = &[
     "interface I { a: string; b: number } let x = a!.b; function f(a) {}",
     typescript,
   ),
+  (
+    "x = a ? (b, [c]): T => d ? (e = `f${g}`): U => { let h; } : i : j; y = a ? (b) : c => d ? <T>(e): U => f : g;",
+    typescript,
+  ),
   ("", script),
 ];
 
@@ -189,7 +191,6 @@ fn failed_speculation_restores_every_length() {
       after.state.current_token.span, before.state.current_token.span,
       "{source:?}"
     );
-    assert_eq!(after.state.speculation_depth, 0);
     // 回退后从头正常解析，得到与全新解析相同的错误
     let failed = parser.program().unwrap_err();
     assert_eq!(
@@ -207,32 +208,41 @@ fn successful_speculation_keeps_the_result() {
   let mut parser = Parser::<true>::new(source, &arena, script());
   parser.advance().unwrap();
   let expression = parser.try_parse(|parser| parser.expression()).unwrap();
-  assert_eq!(parser.state.speculation_depth, 0);
   assert_eq!(parser.ast.span(expression).end, 5);
   assert_eq!(parser.state.current_token.span.start, 5);
 }
 
 #[test]
-fn nested_speculation_is_refused() {
+fn nested_speculation_rewinds_to_its_own_checkpoint() {
   let arena = Bump::new();
-  let mut parser = Parser::<true>::new("a", &arena, script());
+  let mut parser = Parser::<true>::new("a; b; c;", &arena, script());
   parser.advance().unwrap();
-  let outer = parser.try_parse(|parser| {
-    // 层数上限为 1：内层直接返回 `None`，不执行闭包
-    let inner = parser
-      .try_parse(|_| -> Result<(), Failed> { unreachable!("nested speculation must not run") });
+  let before = parser.checkpoint();
+  let outer: Option<()> = parser.try_parse(|parser| {
+    parser.expression()?;
+    parser.advance()?;
+    let middle = parser.checkpoint();
+    let inner: Option<()> = parser.try_parse(|parser| {
+      parser.expression()?;
+      Err(parser.error(ParseErrorKind::ExpectedExpression))
+    });
+    // 内层失败只回到内层的起点，外层已解析的部分保留
     assert!(inner.is_none());
-    Ok(())
+    assert_eq!(parser.checkpoint().cursor, middle.cursor);
+    assert_eq!(parser.checkpoint().ast, middle.ast);
+    let kept = parser.try_parse(|parser| parser.expression()).unwrap();
+    assert_eq!(parser.ast.span(kept).start, 3);
+    Err(parser.error(ParseErrorKind::ExpectedExpression))
   });
-  assert_eq!(outer, Some(()));
-  assert_eq!((parser.hooks.attempts, parser.hooks.refused), (1, 1));
-  assert_eq!(parser.state.speculation_depth, 0);
+  assert!(outer.is_none());
+  assert_eq!(parser.checkpoint().cursor, before.cursor);
+  assert_eq!(parser.checkpoint().ast, before.ast);
 }
 
 #[test]
 fn deep_nesting_does_not_multiply_speculation() {
-  // 反退化：每层语句列表都试探时，若允许嵌套试探，第 k 层会在外面每一层的试探里重跑一遍，
-  // 共 2^depth 次。层数上限使实际试探次数与嵌套层数成正比，被拒绝的嵌套试探不执行。
+  // 每层语句列表都试探时，若钩子允许嵌套，第 k 层会在外面每一层的试探里重跑一遍，共 2^depth 次。
+  // 钩子只试探一层，实际次数与嵌套层数成正比。
   // `if (a) {` 每层计两级嵌套，100 层仍在默认上限 256 之内
   let depth = 100;
   for (open, close) in [("{", "}"), ("if (a) {", "}"), ("function f() {", "}")] {

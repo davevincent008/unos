@@ -23,7 +23,7 @@
 
 ### 2.2 解析核心（也是 TypeScript 的前置）
 
-- [x] 回溯检查点：`parser/checkpoint.rs` 的 `Checkpoint`（lexer 游标、`State` 整份复制、`Ast` 各数组与 `Scratch` 各栈的长度及栈外标量）与 `Parser::try_parse`，O(1) 回滚，失败路径不分配，嵌套试探限一层。测试钩子在每个语句列表项前试探并回退或保留，与不试探的解析逐字节一致（含 Test262 `language`、`annexB` 的 50402 次解析，`--ignored speculation_over_test262`）；深层嵌套下试探次数与层数成正比。第一个调用方是阶段四的泛型箭头
+- [x] 回溯检查点：`parser/checkpoint.rs` 的 `Checkpoint`（lexer 游标、`State` 整份复制、`Ast` 各数组与 `Scratch` 各栈的长度及栈外标量）与 `Parser::try_parse`，O(1) 回滚，失败路径不分配；试探可以嵌套，由调用方记下失败的位置。测试钩子在每个语句列表项前试探并回退或保留，与不试探的解析逐字节一致（含 Test262 `language`、`annexB` 的 50402 次解析，`--ignored speculation_over_test262`）；深层嵌套下试探次数与层数成正比。第一个调用方是阶段四的泛型箭头
 - [x] `ParseError` 体积：由 40 字节降到 16 字节且为 `Copy`（`offset` 改为 `u32`，13 种带名称的诊断不再保存 `String`，名称由 `ParseError::name(source)` 按偏移重新扫描惰性取回），`Result<NodeId, ParseError>` 也是 16 字节；失败路径不再堆分配，解析 Ir −0.39%
 - [x] AST 布局：`FunctionDeclaration`/`FunctionExpression` 的载荷已用满 24 字节，TypeScript 类型参数与返回类型不另占字段：`FunctionFlags` 的 `TYPE_PARAMETERS`（4）、`RETURN_TYPE`（8）置位时，节点 ID 依次存放在 extras 中紧挨参数列表之前（`Ast::add_function_parameters` 写入，`Ast::function_signature` 读取，三种函数节点相同）；JavaScript 不多占节点、字或 extras，wire 只多两个位名。调试树与 `js/read.mjs` 在布局字段之后打印签名节点。判断“普通函数”改用 `FunctionFlags::is_plain`，不再与 `NONE` 比较。TS 的布尔修饰符随各自语法追加到 `FunctionFlags`/`ClassElementFlags`，放不下的可选部分照此放在 extras 前缀或子节点；保持 `size_of::<NodeData>() <= 24` 与 wire 6 个 payload 字限制
 - [x] 由 `nodes!` 节点清单生成子节点遍历：`ast_children.rs` 生成 `NodeData::children_rev`（按字段声明顺序的逆序交给 `ChildSink`，字段类型经 `ChildField` 分派），`semantic/walk.rs` 只为作用域与名称角色手写分支，其余 23 种节点与数组/对象（含模式）走生成遍历；debug 构建断言字段顺序即源码顺序。`visit` 仍是穷尽 `match`，新节点须决定归属
@@ -71,7 +71,7 @@
 - [x] 类型注解（`parser/annotations.rs`，用例见 `tests/annotations.rs`）：变量（含 `using`）、函数与方法的参数（含 `?`、`this`）和返回类型、类字段（含 `?`、`!`）、catch 参数。带标注的绑定包成 `AnnotatedBinding`，没有时 AST 不变；返回类型在 extras 中参数列表之前
 - [x] 箭头函数的参数注解、可选参数与返回类型：带标注的项在 cover 中直接解析为参数；`a ? (b): T => c : d` 与 `case (a): …` 先读类型看是否有 `=>`，`?` 分支中再用 `try_parse` 试探函数体。试探不嵌套，无法确定时报 `Unsupported`
 - [x] 语句开头的修饰符组合：按 parser.go `scanStartOfDeclaration` 重新扫描，tsc 按声明解析时报 `checkGrammarModifiers` 的诊断（`declare declare`、`abstract declare class`、`export` 在 `declare` 之后、`abstract interface`、`declare import`、语句上的可访问性修饰符等报 `InvalidModifier`，export 声明带修饰符报 `ExportWithModifiers`），按表达式语句解析时照 `parseErrorForMissingSemicolonAfter` 报错（`module {}`、`type void = I` 报 `InvalidDeclarationName`），单独的 `declare` 不报错、语句就此结束（`declare foo;`）；`ts_cases` 中报 `Unsupported(TopLevelStatement)` 的 15 个文件因此全部通过
-- [ ] 嵌套的 `a ? (b): T => c ? (d): U => e : f : g`：记住已判定为否的位置（tsc 的 `notParenthesizedArrow`）后再评估能否放宽试探层数
+- [x] 嵌套的 `a ? (b): T => c ? (d): U => e : f : g`，以及 `?` 分支中带返回类型的泛型箭头 `a ? <T>(b): T => c : d`（用例见 `tests/annotations.rs`、`tests/angle_brackets.rs`）：两类箭头共用 `Scratch::failed_arrows` 记住已判定为否的位置（tsc 的 `notParenthesizedArrow`），取消一层的试探上限，嵌套试探保持多项式
 - [x] 声明的类型参数（`parser/type_parameters.rs`，用例见 `tests/type_parameters.rs`）：函数声明与表达式、对象与 class 的方法、接口、类型别名；`const`、`in`、`out` 修饰符、`extends` 约束与 `=` 默认值，允许尾逗号。新节点 TypeParameterList(105)、TypeParameter(106)，函数的列表在 `Ast::function_signature` 中，接口与类型别名增加 `type_parameters` 字段。按 tsc 报 TS1098（空列表）、TS1273/TS1274/TS1277/TS1030/TS1029（修饰符）、TS1092/TS1094（constructor 与访问器）
 - [x] class 的类型参数：ClassDeclaration/ClassExpression 增加 `ClassFlags`（`abstract`、`declare` 与签名是否存在），类型参数和 `implements` 子句放在 extras 中类体之前（`Ast::class_signature`），同函数签名
 - [x] 参数属性修饰符、可选方法 `m?()`、函数/方法/构造重载签名
@@ -84,8 +84,8 @@
 - [ ] 取决于类型信息的索引签名键类型（`Unsupported(IndexSignatureParameterType)`）
 - [x] `as` / `as const` / `satisfies`（用例见 `tests/type_assertions.rs`）：新节点 AsExpression(129)、SatisfiesExpression(130)，在二元运算链中按关系运算符的优先级接上，之前换行时 ASI；按 parser.go `parseBinaryExpressionRest` 实现断言之后的提前结束（microsoft/TypeScript#63527）与一元运算经断言作 `**` 左操作数的报错。断言不是 LeftHandSideExpression，加括号后可作各类赋值目标
 - [x] 表达式中的类型实参（用例见 `tests/relational_and_shift.rs` 等）：有界前瞻过滤后从检查点试探解析，按 `canFollowTypeArgumentsInExpression` 决定是否保留；调用、`new`、带标签模板、可选链 `a?.<T>()`、装饰器与 `extends f<T>()` 的类型实参挂在被调用者的 ExpressionWithTypeArguments(127) 上，单独出现时是实例化表达式。TS1477（实例化表达式后接属性访问）、TS2754（`super<T>`）。试探因缺少 token 失败时，类型中仍未闭合的类型实参列表记为必然失败，长链上的试探保持线性
-- [x] 尖括号断言与泛型箭头（用例见 `tests/angle_brackets.rs`）：新节点 TypeAssertion(131)，操作数按一元表达式解析，TS17007；赋值层的 `<名称`、`<const`、`async <` 按 `parseParenthesizedArrowFunctionExpression(allowAmbiguity=false)` 试探到 `=>`，失败位置记入 `Scratch::failed_generic_arrows`（tsc 的 `notParenthesizedArrow`），嵌套试探保持多项式
-- [ ] 泛型与表达式的剩余部分：类型实参内计算属性名中再出现的类型实参（现报 `Unsupported(TypeArguments)`）；`?` 分支中带返回类型的泛型箭头（现报 `Unsupported(ArrowFunction)`）
+- [x] 尖括号断言与泛型箭头（用例见 `tests/angle_brackets.rs`）：新节点 TypeAssertion(131)，操作数按一元表达式解析，TS17007；赋值层的 `<名称`、`<const`、`async <` 按 `parseParenthesizedArrowFunctionExpression(allowAmbiguity=false)` 试探到 `=>`，失败位置记入 `Scratch::failed_arrows`（tsc 的 `notParenthesizedArrow`），嵌套试探保持多项式
+- [ ] 泛型与表达式的剩余部分：类型实参内计算属性名中再出现的类型实参（现报 `Unsupported(TypeArguments)`）
 - [x] TS 声明（`parser/declarations.rs`，用例见 `tests/ts_declarations.rs`）：`type`、`enum`（含 `const enum`）、`namespace`/`module`（含点分命名、字符串名称与简写模块 `declare module "m";`）、`global`、`declare`（var/let/const/function/enum/type/interface/模块）；`Context::AMBIENT` 跨函数边界保留，按 tsc 的 `checkGrammarStatementInAmbientContext`、`checkAmbientInitializer`、`checkGrammarModifiers`、`checkGrammarModuleElementContext` 报 TS1036/TS1183/TS1040/TS1221/TS1038/TS1039/TS1254/TS1255/TS1184/TS1234/TS1235/TS1035/TS2668，ambient 中跳过严格模式保留词的名称检查。语义模型新增 `ScopeKind::Namespace`（var 作用域）
 - [x] 模块声明的 import attributes `declare module "*.css" with { type: "css" }`（ModuleDeclaration 的 `attributes`，用例见 `tests/ts_declarations.rs`）：按对象类型解析后以 `checkGrammarImportAttributesType` 逐成员检查（TS1552–TS1558）；名称不含 `*` 的 TS1550 取决于是否为模块增强，在文件结束时判定
 - [ ] TS 声明的剩余部分：ambient `const` 初始值中的枚举成员引用（`isInitializerSimpleLiteralEnumReference` 需要类型）、`.ts` 的 ambient 中作名称的 `await`（取决于 `reparseTopLevelAwait`）、`export * from <表达式>`（checker 报错）

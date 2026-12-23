@@ -519,7 +519,7 @@ struct State {
   /// 当前函数的第一个标签在 [`Scratch::labels`] 中的下标：标签的查找不跨越函数边界。
   label_base: usize,
   /// TypeScript：条件表达式 `?` 分支中，可作箭头参数的 `( … )` 后紧跟的 `:` 的位置，只在没能确定
-  /// 它是否开始返回类型时写入（如处于试探中不能再试探）；没有时为 `u32::MAX`。
+  /// 它是否开始返回类型时写入（类型或函数体含尚未支持的语法）；没有时为 `u32::MAX`。
   /// 由条件表达式在解析完 `:` 分支后检查，见 `Parser::ambiguous_arrow`。
   ambiguous_return_colon: u32,
   /// 字面量中只在它没有成为解构模式时才成立的早期错误，见 [`pattern`] 模块。
@@ -568,8 +568,6 @@ struct State {
   /// 正在解析的函数体所属函数的名称与参数，供函数体中的严格模式指令追溯校验
   /// （见 `statement` 模块的 `directive`）。由 `function_body` 写入，只在函数体的序言指令中读取。
   function_head: FunctionHead,
-  /// 外层正在进行的试探层数，见 [`checkpoint`]。
-  speculation_depth: u8,
   /// TypeScript：正在试探表达式中的类型实参（见 `Parser::type_arguments_in_expression`）。其中
   /// 计算属性名里的 `<` 不再试探，保证回退的总量是线性的。
   in_type_arguments: bool,
@@ -601,7 +599,6 @@ impl State {
         name: None,
         parameters: NodeRange { start: 0, len: 0 },
       },
-      speculation_depth: 0,
       in_type_arguments: false,
     }
   }
@@ -637,11 +634,32 @@ struct Scratch {
   /// 已知在表达式中试探类型实参必然失败的 `<` 位置，升序。不随试探回溯截断：它记录的是源码
   /// 位置上的事实。
   failed_type_arguments: Vec<u32>,
-  /// 泛型箭头函数试探失败的 `<`（或 `async`）位置，升序，见 [`Parser::generic_arrow`]。不随试探
-  /// 回溯截断。
-  failed_generic_arrows: Vec<u32>,
+  /// 已判定不开始箭头函数的位置，见 [`FailedArrows`]。不随试探回溯截断。
+  failed_arrows: FailedArrows,
   /// 正则 pattern 校验的分组、字符类栈与名称表，见 [`regexp`]。
   regexp: regexp::RegExpScratch,
+}
+
+/// 试探后已判定不开始箭头函数的位置（`(`、`<` 或 `async`），升序，对应 parser.go 的
+/// `notParenthesizedArrow`。外层试探失败、重新解析同一段源码时不再试探，所以每个位置至多失败一次。
+///
+/// 每项另记这个判定是否不确定：试探因尚未支持的语法或实现上限而停下，见 `Parser::ambiguous_arrow`。
+#[derive(Default)]
+struct FailedArrows(Vec<(u32, bool)>);
+
+impl FailedArrows {
+  /// `start` 处的判定是否不确定；没有试探失败过时返回 `None`。
+  fn get(&self, start: u32) -> Option<bool> {
+    let index = self.0.binary_search_by_key(&start, |entry| entry.0).ok()?;
+    Some(self.0[index].1)
+  }
+
+  /// 记下 `start` 处试探失败。内层先于外层失败，所以新位置不一定在末尾。
+  fn insert(&mut self, start: u32, uncertain: bool) {
+    if let Err(index) = self.0.binary_search_by_key(&start, |entry| entry.0) {
+      self.0.insert(index, (start, uncertain));
+    }
+  }
 }
 
 struct Parser<'src, 'arena, const CHECK: bool> {

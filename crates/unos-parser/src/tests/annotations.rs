@@ -729,9 +729,47 @@ fn arrow_return_types_in_case_clauses() {
 }
 
 #[test]
-fn nested_return_type_speculation_is_bounded() {
-  // 试探中的函数体不再试探（`checkpoint::MAX_SPECULATION_DEPTH`）。按表达式解析仍成立的照常接受，
-  // 无法确定的报尚未支持，不误报语法错误。
+fn nested_return_types_in_conditionals() {
+  // parser.go `parseConditionalExpressionRest`、`parsePossibleParenthesizedArrowFunctionExpression`：
+  // 试探中的函数体可以再试探，失败的位置记入 `notParenthesizedArrow`。
+  assert_arrow(
+    "a ? (b): T => c ? (d): U => e : f : g;",
+    "(? a (b=>(ref T) (? c (d=>(ref U) e) f)) g)",
+  );
+  assert_arrow(
+    "a ? (b): T => c ? (d): U[] => e : f : g;",
+    "(? a (b=>(ref T) (? c (d=>(array (ref U)) e) f)) g)",
+  );
+  assert_arrow(
+    "a ? (b): T => { return c ? (d): U | V => e : f; } : g;",
+    "(? a (b=>(ref T) { return c ? (d): U | V => e : f; }) g)",
+  );
+  assert_arrow(
+    "a ? async (b): T => c ? async (d): U => e : f : g;",
+    "(? a (async b=>(ref T) (? c (async d=>(ref U) e) f)) g)",
+  );
+  // 函数体之后的 `:` 归内层：外层的 `(b)` 之后没有第二个 `:`，回退为括号表达式。
+  assert_arrow(
+    "a ? (b) : T => c ? (d) : U => e;",
+    "(? a (b) (T=> (? c (d) (U=> e))))",
+  );
+  assert_arrow(
+    "a ? (b) : T => c ? (d): U[] => e : f;",
+    "(? a (b) (T=> (? c (d=>(array (ref U)) e) f)))",
+  );
+  // 内层的函数体之后没有 `:`，外层有。
+  assert_arrow(
+    "a ? (b): T => (c) : d => e;",
+    "(? a (b=>(ref T) (c)) (d=> e))",
+  );
+  // 两种解析都不成立：缺少条件表达式的 `:`。
+  for source in [
+    "a ? (b): T => c ? (d): U[] => e;",
+    "a ? (b): T[] => c ? (d): U => e : f;",
+  ] {
+    let error = shape_of(source, Language::TypeScript).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+  }
   assert_arrow(
     "a ? (b): T => { return c ? (d) : e; } : f;",
     "(? a (b=>(ref T) { return c ? (d) : e; }) f)",
@@ -761,12 +799,10 @@ fn nested_return_type_speculation_is_bounded() {
     "a ? (b): T[] => <T>b : c;",
     "(? a (b=>(array (ref T)) <T>b) c)",
   );
+  // 函数体含尚未支持的语法：不能确定，不误报语法错误
   for source in [
-    "a ? (b): T => c ? (d): U => e : f : g;",
-    "a ? (b): T => c ? (d): U[] => e : f : g;",
-    "a ? (b): T => { return c ? (d): U | V => e : f; } : g;",
-    // 函数体含尚未支持的语法：`?` 分支中带返回类型的泛型箭头函数
-    "a ? (b): T => c ? <U>(d): U => d : e : f;",
+    "a ? (b): T => import.defer?.(c) : d;",
+    "a ? (b): T => c ? (d): U => import.defer?.(d) : e : f;",
   ] {
     let error = shape_of(source, Language::TypeScript).unwrap_err();
     assert!(!error.kind.is_syntax_error(), "{source:?}: {error}");
@@ -775,7 +811,7 @@ fn nested_return_type_speculation_is_bounded() {
 
 #[test]
 fn long_chains_of_ambiguous_arrows_stay_fast() {
-  // 每层的函数体最多试探一遍再解析一遍；不限制嵌套试探时这些输入需要 2^n 步。
+  // 每个位置至多试探失败一次；不记下失败的位置时这些输入需要 2^n 步。
   for depth in [30, 60] {
     let chain = format!("{}x;", "a ? (b) : c => ".repeat(depth));
     let error = shape_of(&format!("{chain}:"), Language::TypeScript).unwrap_err();
@@ -787,8 +823,27 @@ fn long_chains_of_ambiguous_arrows_stay_fast() {
       "a ? (b): T => ".repeat(depth),
       " : c".repeat(depth)
     );
-    let error = shape_of(&nested, Language::TypeScript).unwrap_err();
+    let shape = shape_of(&nested, Language::TypeScript).unwrap();
+    assert_eq!(shape.matches("(b=>(ref T) ").count(), depth);
+    // 少一个 `:`：最外层回退为括号表达式，其余仍是箭头函数
+    let missing = nested.replacen(" : c", "", 1);
+    let shape = shape_of(&missing, Language::TypeScript).unwrap();
+    assert!(shape.starts_with("(? a (b) (T=> "), "{shape}");
+    assert_eq!(shape.matches("(b=>(ref T) ").count(), depth - 1);
+    // 不确定的判定同样只试探一次
+    let unsupported = nested.replacen("x :", "import.defer?.(x) :", 1);
+    let error = shape_of(&unsupported, Language::TypeScript).unwrap_err();
     assert!(!error.kind.is_syntax_error(), "{error}");
+  }
+  // 深度达到上限时返回结构化错误，不耗尽栈
+  for (open, close) in [
+    ("a ? (b): T => ", " : c"),
+    ("a ? <T>(b): T => ", " : c"),
+    ("a ? (b): T => { return ", " } : c"),
+  ] {
+    let source = format!("{}x{};", open.repeat(2_000), close.repeat(2_000));
+    let error = shape_of(&source, Language::TypeScript).unwrap_err();
+    assert!(!error.kind.is_syntax_error(), "{open}: {error}");
   }
   // 默认值中的嵌套歧义
   let source = format!("{}1{};", "a ? (b = ".repeat(30), ") : c => d".repeat(30));
