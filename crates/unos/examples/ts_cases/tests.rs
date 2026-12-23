@@ -311,14 +311,16 @@ fn unchecked_codes_do_not_count() {
   let found = codes(&[
     (
       "diagnostics/diagnostics_generated.go",
-      "var A = &Message{code: 1, category: CategoryError}\nvar I = &Message{code: 2667, category: CategoryError}\n",
+      "var A = &Message{code: 1, category: CategoryError}\nvar I = &Message{code: 2667, category: CategoryError}\nvar J = &Message{code: 7059, category: CategoryError}\nvar K = &Message{code: 7060, category: CategoryError}\n",
     ),
     (
       "checker/checker.go",
-      "func f() {\n\tc.grammarErrorOnFirstToken(node, diagnostics.I)\n\tc.grammarErrorOnNode(node, diagnostics.A)\n}\n",
+      "func f() {\n\tc.grammarErrorOnFirstToken(node, diagnostics.I)\n\tc.grammarErrorOnNode(node, diagnostics.A)\n\tc.grammarErrorOnNode(node, diagnostics.J)\n\tc.grammarErrorOnNode(node, diagnostics.K)\n}\n",
     ),
   ]);
-  assert_eq!(found.class(2667), Some(Class::Unchecked));
+  for code in [2667, 7059, 7060] {
+    assert_eq!(found.class(code), Some(Class::Unchecked), "TS{code}");
+  }
   let unit = Unit {
     name: "a.ts".to_owned(),
     text: "x".to_owned(),
@@ -338,6 +340,11 @@ fn unchecked_codes_do_not_count() {
     Expected::Skip(Skip::Unchecked, vec![2667])
   );
   assert_eq!(expect(&[1, 2667]), Expected::Reject(vec![1]));
+  assert_eq!(
+    expect(&[7059, 7060]),
+    Expected::Skip(Skip::Unchecked, vec![7059, 7060])
+  );
+  assert_eq!(expect(&[1, 7059, 7060]), Expected::Reject(vec![1]));
 }
 
 #[test]

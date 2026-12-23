@@ -49,7 +49,10 @@ const OPTION_DEPENDENT: &[u32] = &[
 /// - 模块增强体中的 export 与 import（2666、2667，checker.go `checkModuleAugmentationElement`）：
 ///   `declare module "m"` 是否检查取决于 `m` 能否解析，单文件解析器无法判定；`declare global` 可以判定，
 ///   为与前者一致同样不检查。
-const UNCHECKED: &[u32] = &[2666, 2667];
+/// - `.mts`、`.cts` 中的尖括号断言 `<T>x`（7059，checker.go `checkAssertion`）与只有一个类型参数、没有
+///   约束和尾逗号的泛型箭头（7060，grammarchecks.go `checkGrammarArrowFunction`）：写法能正常解析，tsc
+///   只因扩展名而禁止；`.mts`、`.cts` 按 `.ts` 解析，不为此增加语言选项。
+const UNCHECKED: &[u32] = &[2666, 2667, 7059, 7060];
 
 /// 有语法类产生位置、但几乎都由普通诊断报告的诊断码，按普通诊断处理。
 ///
