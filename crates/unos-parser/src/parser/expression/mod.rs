@@ -783,12 +783,21 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// TypeScript `[~Await]` 中的 AwaitExpression：函数中报 TS1308，顶层的由 [`Self::script_await`]
-  /// 记下、在文件结束时按是否为模块判定（TS1375）。字段初始值中的同 [`Self::await_expression`]，
-  /// 报尚未支持。
+  /// 记下、在文件结束时按是否为模块判定（TS1375）。
+  ///
+  /// 字段初始值总在 `[~Await]` 中（见 `Parser::class_field_initializer`）。grammarchecks.go
+  /// `checkGrammarAwaitOrAwaitUsing` 的容器若是外层 static 块，报 TS18037；否则
+  /// `ast.IsInTopLevelContext` 的 `getThisContainer` 停在字段声明，不是顶层，报 TS1308，与文件是否为
+  /// 模块无关。
   #[cold]
   fn ts_await_expression(&mut self) -> Result<NodeId, Failed> {
-    if self.state.context.contains(Context::CLASS_FIELD) {
-      return Err(self.unsupported(UnsupportedSyntax::AwaitOrYieldInClassField));
+    let context = self.state.context;
+    if context.contains(Context::CLASS_FIELD) {
+      return Err(self.error(if context.contains(Context::STATIC_BLOCK) {
+        ParseErrorKind::AwaitInStaticBlock
+      } else {
+        ParseErrorKind::AwaitExpressionOutsideAsyncFunction
+      }));
     }
     self.script_await(
       ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
