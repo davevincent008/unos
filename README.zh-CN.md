@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/davevincent008/unos/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/davevincent008/unos/actions/workflows/ci.yml)
 
-用 Rust 实现面向 JavaScript 与 TypeScript 的高性能词法分析器、语法解析器项目。长期目标是实现完整 JavaScript 与 TypeScript parser，包括 JSX/TSX 和 TypeScript 声明文件，性能对标 [Yuku](https://yuku.fyi/parser/ast/)。JavaScript 模式已覆盖 ES2026 的全部词法、语法与早期错误（含 Annex B），在固定的 Test262 提交上通过全部适用用例；TypeScript 目前只支持下述少量专有语法（如顶层接口、对象类型、非空断言 `a!`、`as`/`satisfies` 断言），声明文件（`.d.ts`）用 `Language::TypeScriptDeclaration` 解析，JSX 元素与 Fragment 用 `Language::Jsx`、`Language::Tsx` 解析，其余 TypeScript 语法尚未实现。性能对比以两边共同支持的语法子集为准。
+用 Rust 实现面向 JavaScript 与 TypeScript 的高性能词法分析器、语法解析器项目。长期目标是实现完整 JavaScript 与 TypeScript parser，包括 JSX/TSX 和 TypeScript 声明文件，性能对标 [Yuku](https://yuku.fyi/parser/ast/)。JavaScript 模式已覆盖 ES2026 的全部词法、语法与早期错误（含 Annex B），在固定的 Test262 提交上通过全部适用用例；TypeScript 支持仍是实验性的：TypeScript 模式解析下述语法，在 TypeScript 编译器官方用例中按 tsc 的语法类诊断判定接受或拒绝，通过 99.69% 的源文件（TypeScript `main` `fa381208` 上 13551/13593）；诊断取决于类型信息的写法报告 `Unsupported`，AST 在小版本中仍可能调整。声明文件（`.d.ts`）用 `Language::TypeScriptDeclaration` 解析（1134/1138），JSX 元素与 Fragment 用 `Language::Jsx`、`Language::Tsx` 解析（489/489）。性能对比以两边共同支持的语法子集为准。
 
 ## Workspace 和解析库
 
@@ -334,6 +334,10 @@ extras_count 个 u32 子节点 ID
 | 143 | `JsxNamespacedName` | `[namespace_id, name_id]`；`namespace:name`，两部分都是 `JsxIdentifier` |
 
 tag 编号和 payload 布局以 `crates/unos-parser/src/nodes.rs` 中的节点清单为唯一来源。测试会核对本表每行开头的 payload 字名与清单生成的一致，以及 `js/read.mjs` 中的布局表和编码表与清单一致；设置 `UNOS_BLESS=1` 运行测试可重新生成读取器的表。JavaScript 读取器按这些表通过 `DataView` 遍历记录，遇到未知节点 tag 或枚举编码会报错。
+
+## 许可证
+
+以 [MIT 许可证](LICENSE) 发布。
 
 ## 规范验证和待支持项
 
