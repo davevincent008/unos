@@ -22,7 +22,8 @@
 //!   全部计为未通过；仍会按 TypeScript 解析一遍，只用来发现 panic。
 //! - 注释里的诊断（JSDoc 类型、三斜线指令）不计。
 //! - 没有基线（上游跳过）、没有参与编译、诊断可能被 `@ts-ignore` 等抑制、只有产生位置不明或取决于
-//!   编译选项的诊断、以及各选项组合结论不同的文件不计入，单独列出数量。
+//!   编译选项的诊断、只有解析器有意不检查的诊断（见 `ts_cases/codes.rs` 的 `UNCHECKED`），以及各选项
+//!   组合结论不同的文件不计入，单独列出数量。
 //!
 //! 解析 panic 或超时使进程以非零状态退出；通过率不设门槛。
 
@@ -154,6 +155,8 @@ enum Skip {
   Suppressed,
   /// 只有取决于编译选项的语法类诊断，或各选项组合的结论不同。
   Options,
+  /// 语法类诊断都是解析器有意不检查的。
+  Unchecked,
 }
 
 impl Skip {
@@ -164,6 +167,7 @@ impl Skip {
       Self::Ambiguous => "诊断的产生位置不明",
       Self::Suppressed => "诊断可能被抑制（@ts-ignore 等）",
       Self::Options => "结论取决于编译选项",
+      Self::Unchecked => "有意不检查的诊断",
     }
   }
 }
@@ -255,6 +259,10 @@ impl Baseline {
     let options = of(Class::Options);
     if !options.is_empty() {
       return Expected::Skip(Skip::Options, options);
+    }
+    let unchecked = of(Class::Unchecked);
+    if !unchecked.is_empty() {
+      return Expected::Skip(Skip::Unchecked, unchecked);
     }
     if source.suppressed {
       return Expected::Skip(Skip::Suppressed, Vec::new());
@@ -549,10 +557,11 @@ impl Report {
     let scope = if filter.is_empty() { "全部" } else { filter };
     let _ = writeln!(
       out,
-      "# TypeScript 官方用例（main {commit}，范围：{scope}）\n\n以源文件计数。诊断码分类：语法类 {}，产生位置不明 {}，取决于编译选项 {}。\n",
+      "# TypeScript 官方用例（main {commit}，范围：{scope}）\n\n以源文件计数。诊断码分类：语法类 {}，产生位置不明 {}，取决于编译选项 {}，有意不检查 {}。\n",
       codes.count(Class::Syntax),
       codes.count(Class::Mixed),
       codes.count(Class::Options),
+      codes.count(Class::Unchecked),
     );
     let _ = writeln!(
       out,
