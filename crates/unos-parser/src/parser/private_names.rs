@@ -9,8 +9,11 @@
 //! 声明与引用各用一个暂存栈，整次解析复用；类体结束时用 `names` 模块的散列排序查重与查找，
 //! `O(n log n)`，不另外分配。
 //!
-//! TypeScript 不记录：tsc 的重复私有名（binder 的 TS2300）与未声明的私有名（checker 的
-//! TS2339、TS18013 等）都不是语法诊断。两种模式都拒绝 class 之外的 `#x in o`（grammarchecks.go
+//! TypeScript 不查重也不查未声明：tsc 的重复私有名（binder 的 TS2300）与未声明的私有名（checker 的
+//! TS2339、TS18013 等）都不是语法诊断。它只记录声明与作赋值目标的引用：checker.go
+//! `checkPropertyAccessExpressionOrQualifiedName` 用 `lookupSymbolForPrivateIdentifierDeclaration`
+//! 按词法作用域找声明（与类型无关），声明是方法而引用是赋值目标时报语法类诊断 TS2803（见
+//! [`Parser::record_private_write`]）。两种模式都拒绝 class 之外的 `#x in o`（grammarchecks.go
 //! 的 `checkGrammarPrivateIdentifierExpression`）与 `#constructor`（binder 的
 //! `checkPrivateIdentifier`，TS18012）。
 
@@ -44,7 +47,7 @@ impl Named for PrivateDeclaration {
   }
 }
 
-/// 私有名称表的两个暂存栈，见模块文档。
+/// 私有名称表的两个暂存栈，见模块文档。TypeScript 的 `references` 只放作赋值目标的引用。
 #[derive(Default)]
 pub(super) struct PrivateNames {
   declarations: Vec<PrivateDeclaration>,
@@ -118,7 +121,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  /// 是否记录私有名称表：只有 JavaScript 检查重复与未声明的私有名，见模块文档。
+  /// 是否记录全部引用并检查重复与未声明的私有名：只有 JavaScript，见模块文档。声明在两种模式下
+  /// 都记录。
   #[inline]
   fn records_private_names(&self) -> bool {
     !self.is_ts()
@@ -144,11 +148,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if self.private_name(name) == "constructor" {
       return Err(self.error_at(name, ParseErrorKind::PrivateConstructorName));
     }
-    if self.records_private_names() {
-      let key = NameKey {
-        hash: name_hash(self.private_name(name)),
-        id: name,
+    {
+      // 散列只用于 JavaScript 的排序查重与查找；TypeScript 只在 `check_private_writes` 中逐个比较名称，
+      // 不计算，省下每个私有成员一次散列。
+      let hash = if self.records_private_names() {
+        name_hash(self.private_name(name))
+      } else {
+        0
       };
+      let key = NameKey { hash, id: name };
       self
         .scratch
         .private_names
@@ -190,11 +198,58 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     Ok(())
   }
 
+  /// TypeScript：赋值目标 `target` 是 `object.#name` 时记下 `#name`，类体结束时由
+  /// [`Self::check_private_writes`] 判定。目标外的括号与 `!` 不影响（ast/utilities.go
+  /// `GetAssignmentTarget` 越过 ParenthesizedExpression 与 NonNullExpression），`as`、`satisfies`
+  /// 与尖括号断言之内的则不是赋值目标。class 之外的 `object.#name` 已报尚未支持，不会到这里。
+  #[inline]
+  pub(super) fn record_private_write(&mut self, target: NodeId) {
+    debug_assert!(self.is_ts());
+    if self.state.class_depth != 0 {
+      self.record_private_write_in_class(target);
+    }
+  }
+
+  /// [`Self::record_private_write`] 在类体中的部分。不内联：赋值与更新是热路径，私有名称作目标很少。
+  #[cold]
+  #[inline(never)]
+  fn record_private_write_in_class(&mut self, target: NodeId) {
+    let mut target = target;
+    loop {
+      match self.ast.data(target) {
+        NodeData::ParenthesizedExpression { expression }
+        | NodeData::NonNullExpression { expression } => target = expression,
+        NodeData::StaticMemberExpression { property, .. }
+          if matches!(self.ast.data(property), NodeData::PrivateIdentifier { .. }) =>
+        {
+          // TypeScript 不查重，散列只在 JavaScript 中用到，见 `declare_private`。
+          let key = NameKey {
+            hash: 0,
+            id: property,
+          };
+          self.scratch.private_names.references.push(key);
+          return;
+        }
+        _ => return,
+      }
+    }
+  }
+
   /// 结束类体：检查本层的重复声明，解析本层的引用；未解析的引用留给外层 class，最外层仍有
   /// 未解析的引用时报错。出错时不截断：解析在第一个错误处结束。
   pub(super) fn exit_private_scope(&mut self, scope: PrivateScope) -> Result<(), Failed> {
     self.state.class_depth -= 1;
     if !self.records_private_names() {
+      self.check_private_writes(scope)?;
+      self
+        .scratch
+        .private_names
+        .declarations
+        .truncate(scope.declarations);
+      if self.state.class_depth == 0 {
+        // 外层 class 都没有声明的引用由 checker 报普通诊断。
+        self.scratch.private_names.references.clear();
+      }
       return Ok(());
     }
     self.check_duplicate_private_names(scope.declarations)?;
@@ -286,5 +341,50 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     references.truncate(write);
     keys.truncate(top);
     Ok(())
+  }
+  /// TypeScript：本层作赋值目标的引用中，本层有同名声明的移出栈，其余按源码顺序压回
+  /// `scope.references` 处交给外层。`lookupSymbolForPrivateIdentifierDeclaration` 取到的符号的
+  /// `ValueDeclaration` 是第一个同名声明，它是方法时报 TS2803，报源码中最早的一处。作赋值目标的
+  /// 引用很少，逐个线性查找。
+  fn check_private_writes(&mut self, scope: PrivateScope) -> Result<(), Failed> {
+    let PrivateNames {
+      declarations,
+      references,
+    } = &mut self.scratch.private_names;
+    if references.len() == scope.references {
+      return Ok(());
+    }
+    let ast = &self.ast;
+    let name = |id: NodeId| match ast.data(id) {
+      NodeData::PrivateIdentifier { text } => ast.text(text),
+      _ => unreachable!("private names are private identifiers"),
+    };
+    let local = &declarations[scope.declarations..];
+    let mut write = scope.references;
+    let mut error: Option<NodeId> = None;
+    for read in scope.references..references.len() {
+      let reference = references[read];
+      let declaration = local
+        .iter()
+        .find(|declaration| name(declaration.key.id) == name(reference.id));
+      match declaration {
+        Some(declaration) => {
+          if declaration.kind == PrivateKind::Method
+            && error.is_none_or(|first| reference.id.index() < first.index())
+          {
+            error = Some(reference.id);
+          }
+        }
+        None => {
+          references[write] = reference;
+          write += 1;
+        }
+      }
+    }
+    references.truncate(write);
+    match error {
+      Some(id) => Err(self.error_at(id, ParseErrorKind::PrivateMethodAssignment)),
+      None => Ok(()),
+    }
   }
 }

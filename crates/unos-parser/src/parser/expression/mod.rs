@@ -965,13 +965,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     )
   }
 
-  fn validate_update_target(&self, argument: NodeId, offset: usize) -> Result<(), Failed> {
+  fn validate_update_target(&mut self, argument: NodeId, offset: usize) -> Result<(), Failed> {
     if self.is_ts() {
       // binder.go 的 checkStrictModeEvalOrArguments 只检查直接作操作数的标识符；
-      // 调用、字面量等操作数的 TS2357 由 checker 的类型检查报告，不是语法诊断。
+      // 调用、字面量等操作数的 TS2357 由 checker 的类型检查报告，不是语法诊断。作目标的
+      // `object.#name` 记下，见 `Parser::record_private_write`。
       return if self.is_restricted_identifier(argument) {
         Err(self.restricted_target(argument, ParseErrorKind::RestrictedUpdateIdentifier))
       } else {
+        self.record_private_write(argument);
         Ok(())
       };
     }
@@ -1005,9 +1007,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - TypeScript：binder.go 的 `checkStrictModeBinaryExpression` 只对直接作左侧的 `eval`、
   ///   `arguments` 报 TS1100；`1 = 2`、`f() = 1`、`(a + b) = 1` 的 TS2364 由 checker 的
   ///   `checkReferenceExpression` 报告，不是语法诊断。
+  /// - TypeScript：目标是 `object.#name` 时记下，见 `Parser::record_private_write`。只在 TypeScript
+  ///   分支里调用，JavaScript 的赋值不多付指令。
   #[inline]
   pub(super) fn validate_assignment_target(
-    &self,
+    &mut self,
     operator: AssignmentOp,
     left: NodeId,
   ) -> Result<(), Failed> {
@@ -1036,6 +1040,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return if self.is_restricted_identifier(left) {
         Err(self.restricted_target(left, ParseErrorKind::RestrictedAssignmentIdentifier))
       } else {
+        self.record_private_write(left);
         Ok(())
       };
     }
