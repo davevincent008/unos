@@ -305,6 +305,41 @@ fn expectation_uses_syntax_codes_first() {
   );
 }
 
+/// 只有有意不检查的诊断时不计入；另有其他语法类诊断时仍须拒绝。
+#[test]
+fn unchecked_codes_do_not_count() {
+  let found = codes(&[
+    (
+      "diagnostics/diagnostics_generated.go",
+      "var A = &Message{code: 1, category: CategoryError}\nvar I = &Message{code: 2667, category: CategoryError}\n",
+    ),
+    (
+      "checker/checker.go",
+      "func f() {\n\tc.grammarErrorOnFirstToken(node, diagnostics.I)\n\tc.grammarErrorOnNode(node, diagnostics.A)\n}\n",
+    ),
+  ]);
+  assert_eq!(found.class(2667), Some(Class::Unchecked));
+  let unit = Unit {
+    name: "a.ts".to_owned(),
+    text: "x".to_owned(),
+  };
+  let expect = |errors: &[u32]| {
+    let baseline = Baseline {
+      errors: errors
+        .iter()
+        .map(|code| diagnostic("a.ts", 1, 1, *code))
+        .collect(),
+      compiled: None,
+    };
+    baseline.expect(&Source::new(&unit, &Case::default()), &found)
+  };
+  assert_eq!(
+    expect(&[2307, 2667]),
+    Expected::Skip(Skip::Unchecked, vec![2667])
+  );
+  assert_eq!(expect(&[1, 2667]), Expected::Reject(vec![1]));
+}
+
 #[test]
 fn configurations_must_agree() {
   let not_compiled = || Expected::Skip(Skip::NotCompiled, Vec::new());

@@ -17,6 +17,8 @@ pub enum Class {
   Mixed,
   /// 语法类，但是否报告取决于编译选项（见 [`OPTION_DEPENDENT`]），解析器没有对应的输入。
   Options,
+  /// 语法类，但解析器有意不检查（见 [`UNCHECKED`]）。
+  Unchecked,
 }
 
 /// binder 合并符号时的诊断，属于符号表，不是语法类诊断（`binder.go` 的 `declareSymbolEx`、
@@ -41,6 +43,13 @@ const OPTION_DEPENDENT: &[u32] = &[
   1202, 1203, 1216, 1218, 1250, 1251, 1252, 1287, 1309, 1323, 1324, 1378, 1432, 1501, 1503, 2639,
   2737, 2823, 2854, 2856, 18057, 18060, 18062, 18063, 18113, 18115,
 ];
+
+/// 语法类产生位置中，解析器有意不检查的诊断码；加入新的诊断码须同时在 `TODO.md` 写明原因。
+///
+/// - 模块增强体中的 export 与 import（2666、2667，checker.go `checkModuleAugmentationElement`）：
+///   `declare module "m"` 是否检查取决于 `m` 能否解析，单文件解析器无法判定；`declare global` 可以判定，
+///   为与前者一致同样不检查。
+const UNCHECKED: &[u32] = &[2666, 2667];
 
 /// 有语法类产生位置、但几乎都由普通诊断报告的诊断码，按普通诊断处理。
 ///
@@ -122,6 +131,7 @@ impl Codes {
           return None;
         }
         let class = match site {
+          (true, ..) if UNCHECKED.contains(&code) => Class::Unchecked,
           (_, _, true) => Class::Options,
           (true, false, _) => Class::Syntax,
           (true, true, _) => Class::Mixed,
