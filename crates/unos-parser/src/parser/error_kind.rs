@@ -252,13 +252,6 @@ pub enum ParseErrorKind {
   /// （tsc grammarchecks.go `checkGrammarModifiers`，TS1319）；位置是 `default`。以字符串命名的模块与
   /// `global` 的体中允许。
   DefaultExportInNamespace,
-  /// 全局增强 `declare global` 体中的 import 声明或 `import x = require(…)`（tsc checker.go
-  /// `checkModuleAugmentationElement`，TS2667）；位置是语句开头。`declare module "m"` 是否检查取决于
-  /// 模块解析，总是接受。
-  ImportInModuleAugmentation,
-  /// 全局增强体中的 `export { … }`、`export *`、`export =` 或 `export default 表达式`（同上，TS2666）；
-  /// 位置是语句开头。
-  ExportInModuleAugmentation,
   /// ambient 模块中 `export =` 或 `export default` 的表达式不是标识符或限定名，例如
   /// `declare module "m" { export default 1; }`（tsc checker.go `checkExportAssignment` 的
   /// `grammarErrorOnNode`，TS2714）；位置是表达式。
@@ -941,12 +934,6 @@ impl fmt::Display for ParseErrorKind {
       ),
       Self::DefaultExportInNamespace => {
         f.write_str("a default export can only be used in an ECMAScript-style module")
-      }
-      Self::ImportInModuleAugmentation => {
-        f.write_str("imports are not permitted in module augmentations")
-      }
-      Self::ExportInModuleAugmentation => {
-        f.write_str("exports and export assignments are not permitted in module augmentations")
       }
       Self::AmbientExportExpression => f.write_str(
         "the expression of an export assignment must be an identifier or qualified name in an ambient context",

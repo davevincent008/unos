@@ -1408,69 +1408,33 @@ fn module_attributes_without_pattern() {
   parse_with_options(&source, &arena, script).unwrap();
 }
 
-/// checker.go `checkModuleAugmentationElement` 的 TS2667、TS2666：全局增强（ast/utilities.go
-/// `IsModuleAugmentationExternal`）的体中不能有 import 与 export，位置是语句的首个 token。
+/// 模块增强的体中的 import 与 export 一律接受。checker.go `checkModuleAugmentationElement` 对它们报
+/// TS2667、TS2666，这里有意不检查：`declare module "m"` 是否检查取决于 `m` 能否解析
+/// （compiler/importDeclRefereingExternalModuleWithNoResolve.ts 只报 TS2664），`declare global`
+/// （compiler/importAliasInModuleAugmentation.ts）与它一致，同 Yuku。
 #[test]
-fn global_augmentation_elements() {
-  use ParseErrorKind::{ExportInModuleAugmentation, ImportInModuleAugmentation};
-  let script = options(Language::TypeScript);
-  let declaration_file = options(Language::TypeScriptDeclaration);
-  let check = |source: &str, options: ParseOptions, expected: Option<(&str, ParseErrorKind)>| {
-    let arena = Bump::new();
-    let error = parse_with_options(source, &arena, options)
-      .err()
-      .map(|error| (error.offset as usize, error.kind));
-    let expected = expected.map(|(needle, kind)| (source.find(needle).unwrap(), kind));
-    assert_eq!(error, expected, "{source:?} ({options:?})");
-  };
-  for (element, kind) in [
-    ("import 'a';", ImportInModuleAugmentation),
-    ("import { a } from 'a';", ImportInModuleAugmentation),
-    ("import type { a } from 'a';", ImportInModuleAugmentation),
-    // compiler/importAliasInModuleAugmentation.ts
-    ("import f = require('fs');", ImportInModuleAugmentation),
-    (
-      "export import f = require('fs');",
-      ImportInModuleAugmentation,
-    ),
-    ("export {};", ExportInModuleAugmentation),
-    ("export { a } from 'a';", ExportInModuleAugmentation),
-    ("export * from 'a';", ExportInModuleAugmentation),
-    ("export = a;", ExportInModuleAugmentation),
-    ("export default a;", ExportInModuleAugmentation),
-  ] {
-    let expected = Some((element, kind));
-    let global = format!("declare global {{ var x; {element} }}");
-    for options in [script, options(Language::Tsx), declaration_file] {
-      // 之后才出现 export 的文件同样是模块
-      check(&format!("{global} export {{ }}"), options, expected);
-      // 非模块文件中，顶层 ambient 模块的体里是模块增强
-      let nested = format!("declare module 'm' {{ global {{ {element} }} }}");
-      check(&nested, options, expected);
-      // 不是模块增强：TS2669 是普通诊断
-      check(&global, options, None);
-      // `declare module "m"` 是否检查取决于 `m` 能否解析，接受
-      // （compiler/importDeclRefereingExternalModuleWithNoResolve.ts 只报 TS2664）
-      let quoted = format!("export {{ }}\ndeclare module 'm' {{ {element} }}");
-      check(&quoted, options, None);
-    }
-    check(
-      &global,
-      script.with_source_type(SourceType::Module),
-      expected,
-    );
-  }
+fn module_augmentations_accept_imports_and_exports() {
   for element in [
+    "import 'a';",
+    "import { a } from 'a';",
+    "import f = require('fs');",
     "import x = A.y;",
-    "export import x = A.y;",
+    "export {};",
+    "export { a } from 'a';",
+    "export * from 'a';",
+    "export = a;",
+    "export default a;",
     "export var a;",
-    "export interface I {}",
-    "export default function f(): void;",
-    "export default class C {}",
-    "export default interface I {}",
   ] {
-    let source = format!("export {{}}; declare global {{ {element} }}");
-    check(&source, script, None);
+    for head in ["global", "module 'm'"] {
+      let source = format!("export {{}}\ndeclare {head} {{ {element} }}");
+      for language in [Language::TypeScript, Language::TypeScriptDeclaration] {
+        let arena = Bump::new();
+        if let Err(error) = parse_with_options(&source, &arena, options(language)) {
+          panic!("{source:?} ({language:?}): {error}");
+        }
+      }
+    }
   }
 }
 
