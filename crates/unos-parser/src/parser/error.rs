@@ -24,8 +24,6 @@ pub enum UnsupportedSyntax {
 
   /// 尚未实现的运算符。
   Operator(TokenKind),
-  /// 箭头函数，包括 async 箭头函数。
-  ArrowFunction,
 
   /// TypeScript 的类型注解。
   TypeAnnotation,
@@ -214,7 +212,6 @@ impl fmt::Display for UnsupportedSyntax {
         "'await' as a top-level name in a file detected as a module is not supported yet; parse it as a module",
       ),
       Self::Operator(operator) => write!(f, "operator {operator} is not supported yet"),
-      Self::ArrowFunction => f.write_str("arrow functions are not supported yet"),
       Self::TypeAnnotation => f.write_str("type annotations are not supported yet"),
       Self::IndexSignatureParameterType => f.write_str(
         "index signature parameter types that depend on type information are not supported yet",

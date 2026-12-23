@@ -21,8 +21,7 @@ use crate::parser::function::FunctionHead;
 use crate::parser::identifier::Contextual;
 use crate::parser::type_parameters::TypeParameterOwner;
 use crate::parser::{
-  Context, Failed, NameRole, ParseErrorKind, Parser, Token, TokenKind, UnsupportedSyntax,
-  is_name_token, validate_name,
+  Context, Failed, NameRole, ParseErrorKind, Parser, Token, TokenKind, is_name_token, validate_name,
 };
 
 /// [`Parser::cover_operand`] 的结果。
@@ -460,12 +459,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 检查点并返回 `None`，由调用方按类型断言（或以 `async` 为名称的表达式）解析。参数直接按函数参数
   /// 解析，不经 cover。
   ///
-  /// 失败的位置记入 `Scratch::failed_generic_arrows`（tsc 的 `notParenthesizedArrow`）：参数默认值中
-  /// 嵌套的泛型箭头试探失败后，外层回退重解析时不再试探，避免指数级回溯；嵌套 d 层时总量是 O(d²)，
+  /// 失败的位置记入 `Scratch::failed_arrows`（tsc 的 `notParenthesizedArrow`）：参数默认值或函数体中
+  /// 嵌套的箭头函数试探失败后，外层回退重解析时不再试探，避免指数级回溯；嵌套 d 层时总量是 O(d²)，
   /// d 受深度上限约束。尚未支持的语法与实现上限照常报告。
   ///
-  /// 在 `?` 分支中（[`ExpressionFlags::ARROW_NEEDS_COLON`]）带返回类型时，tsc 还要看函数体之后是否
-  /// 紧跟 `:`，报尚未支持。
+  /// 在 `?` 分支中（[`ExpressionFlags::ARROW_NEEDS_COLON`]）带返回类型时，函数体之后还须紧跟 `:`，
+  /// 否则同样回退。TSX 中 `nextIsParenthesizedArrowFunctionExpression` 对能到这里的形式返回 True，
+  /// 没有这个限制，函数体也不受限。
   #[cold]
   #[inline(never)]
   fn generic_arrow(
@@ -474,16 +474,20 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     flags: ExpressionFlags,
   ) -> Result<Option<NodeId>, Failed> {
     let start = self.state.current_token.span.start;
-    let memo = &self.scratch.failed_generic_arrows;
-    let Err(index) = memo.binary_search(&start) else {
+    if self.scratch.failed_arrows.get(start).is_some() {
       return Ok(None);
+    }
+    let flags = if self.is_jsx() {
+      flags.without(ExpressionFlags::ARROW_NEEDS_COLON)
+    } else {
+      flags
     };
     let checkpoint = self.checkpoint();
     let arrow =
       self.with_parameter_segment(|parser| parser.generic_arrow_segment(function_flags, flags))?;
     if arrow.is_none() {
       self.rewind(checkpoint);
-      self.scratch.failed_generic_arrows.insert(index, start);
+      self.scratch.failed_arrows.insert(start, false);
     }
     Ok(arrow)
   }
@@ -500,9 +504,34 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       Err(_) => return Ok(None),
     };
     if flags.contains(ExpressionFlags::ARROW_NEEDS_COLON) && head.return_type.is_some() {
-      return Err(self.unsupported(UnsupportedSyntax::ArrowFunction));
+      return self.generic_arrow_before_colon(head, flags);
     }
+    self.check_generic_arrow_parameters(&head)?;
     self.generic_arrow_rest(head, flags).map(Some)
+  }
+
+  /// `?` 分支中带返回类型的泛型箭头函数：函数体之后不是 `:`，或函数体有语法错误时返回 `None`。
+  ///
+  /// 参数的检查结果在确定是箭头函数之后才报告：`a ? <T>(b = await c) : d => e` 中的括号是类型断言
+  /// 的操作数，可以含 `await`。
+  fn generic_arrow_before_colon(
+    &mut self,
+    head: GenericArrowHead,
+    flags: ExpressionFlags,
+  ) -> Result<Option<NodeId>, Failed> {
+    let parameters = self
+      .check_generic_arrow_parameters(&head)
+      .map_err(|failed| self.failure.take(failed));
+    let arrow = match self.generic_arrow_rest(head, flags) {
+      Ok(arrow) => arrow,
+      Err(failed) if !self.failure.is_syntax_error(&failed) => return Err(failed),
+      Err(_) => return Ok(None),
+    };
+    if self.state.current_token.kind != TokenKind::Colon {
+      return Ok(None);
+    }
+    parameters.map_err(|error| self.fail(error))?;
+    Ok(Some(arrow))
   }
 
   /// [`Self::generic_arrow`] 的试探部分：到 `=>` 为止，参数留在 `scratch.list[top..]`。
@@ -554,19 +583,22 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     })
   }
 
-  /// 泛型箭头函数确定之后：参数的语法类检查（可选参数之后的必选参数、参数中的 `await`、`yield`），
-  /// 以及函数体。
-  fn generic_arrow_rest(
-    &mut self,
-    head: GenericArrowHead,
-    flags: ExpressionFlags,
-  ) -> Result<NodeId, Failed> {
+  /// 泛型箭头函数参数的语法类检查：可选参数之后的必选参数，参数中的 `await`、`yield`。
+  fn check_generic_arrow_parameters(&mut self, head: &GenericArrowHead) -> Result<(), Failed> {
     self.check_optional_parameters(head.top)?;
     self.check_parameter_marks(
       head.function_flags.is_async() || head.context.contains(Context::AWAIT),
       head.context.contains(Context::YIELD),
     )?;
-    self.check_script_await_in_arrow_parameters(head.start)?;
+    self.check_script_await_in_arrow_parameters(head.start)
+  }
+
+  /// [`Self::generic_arrow_head`] 之后的 `=>` 与函数体。
+  fn generic_arrow_rest(
+    &mut self,
+    head: GenericArrowHead,
+    flags: ExpressionFlags,
+  ) -> Result<NodeId, Failed> {
     let (parameters, signature) =
       self.flush_parameters(head.top, Some(head.type_parameters), head.return_type);
     let body = self.arrow_body(head.function_flags, parameters, flags)?;
@@ -723,8 +755,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `?` 分支中（[`ExpressionFlags::ARROW_NEEDS_COLON`]），箭头函数之后还须紧跟 `:`。
   ///
   /// - 类型中没有需要试探的写法，读取类型后回退最多使它多扫描一遍。
-  /// - 函数体用 [`Self::try_parse`] 试探。已处于试探中时不再试探，按不是返回类型继续；这时，以及
-  ///   类型或函数体含尚未支持的语法时，把 `:` 记入 `ambiguous_return_colon`，由
+  /// - 函数体用 [`Self::try_parse`] 试探，其中可以再有这样的箭头函数。失败的位置记入
+  ///   `Scratch::failed_arrows`，外层回退重解析时不再试探，避免指数级回溯。
+  /// - 类型或函数体含尚未支持的语法时不能确定，把 `:` 记入 `ambiguous_return_colon`，由
   ///   [`Self::check_uncertain_return_type`] 检查。
   #[cold]
   #[inline(never)]
@@ -734,6 +767,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     flags: ExpressionFlags,
   ) -> Result<Option<NodeId>, Failed> {
     let colon = self.state.current_token.span.start;
+    if let Some(uncertain) = self.scratch.failed_arrows.get(head.start) {
+      if uncertain {
+        self.state.ambiguous_return_colon = colon;
+      }
+      return Ok(None);
+    }
     let checkpoint = self.checkpoint();
     let uncertain = match self.return_type() {
       Ok(return_type) if self.state.current_token.kind == TokenKind::Arrow => {
@@ -744,7 +783,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         if !flags.contains(ExpressionFlags::ARROW_NEEDS_COLON) {
           return self.arrow_function(head, flags).map(Some);
         }
-        let mut uncertain = true;
+        let mut uncertain = false;
         let parsed = self.try_parse(|parser| {
           let result = parser.arrow_before_colon(&head, flags);
           uncertain = result
@@ -770,6 +809,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       Err(failed) => !self.failure.is_syntax_error(&failed),
     };
     self.rewind(checkpoint);
+    self.scratch.failed_arrows.insert(head.start, uncertain);
     if uncertain {
       self.state.ambiguous_return_colon = colon;
     }

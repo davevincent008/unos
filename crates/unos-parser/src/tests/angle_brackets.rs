@@ -193,12 +193,6 @@ fn generic_arrow_errors() {
       ParseErrorKind::AwaitInParameters
     )
   );
-  // `?` 分支中带返回类型时，tsc 还要看函数体之后是否紧跟 `:`，尚未支持。
-  let error = parse_with_options("x = a ? <T>(b): T => b : c;", &arena, ts()).unwrap_err();
-  assert_eq!(
-    error.kind,
-    ParseErrorKind::Unsupported(UnsupportedSyntax::ArrowFunction)
-  );
   // 类型参数列表不能为空（TS1098），`<>` 不是泛型箭头的开头，按类型断言解析时缺少类型。
   let error = parse_with_options("x = <>(a) => a;", &arena, ts()).unwrap_err();
   assert_eq!(error.kind, ParseErrorKind::ExpectedType);
@@ -206,6 +200,117 @@ fn generic_arrow_errors() {
   assert_eq!(
     (error.offset, error.kind),
     (4, ParseErrorKind::ExpectedExpression)
+  );
+}
+
+#[test]
+fn generic_arrow_return_types_in_conditionals() {
+  // parser.go `parseParenthesizedArrowFunctionExpression`：`?` 分支中（`allowReturnTypeInArrowFunction =
+  // false`）带返回类型的箭头函数之后须紧跟 `:`，否则回退为类型断言，`:` 结束 `?` 分支。
+  let shape = |source: &str, options| {
+    let arena = Bump::new();
+    let ast = parse_with_options(source, &arena, options)
+      .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+    let NodeData::Program { statements } = ast.data(ast.root()) else {
+      panic!("{source:?}");
+    };
+    let NodeData::ExpressionStatement { expression } = ast.data(ast.children(statements)[0]) else {
+      panic!("{source:?}");
+    };
+    let NodeData::ConditionalExpression {
+      consequent,
+      alternate,
+      ..
+    } = ast.data(expression)
+    else {
+      panic!("{source:?}");
+    };
+    let text = |id| {
+      let span = ast.span(id);
+      let kind = match ast.data(id) {
+        NodeData::ArrowFunctionExpression { .. } => "arrow",
+        NodeData::TypeAssertion { .. } => "cast",
+        NodeData::CallExpression { .. } => "call",
+        _ => "other",
+      };
+      format!("{kind} {}", &source[span.start as usize..span.end as usize])
+    };
+    format!("{} | {}", text(consequent), text(alternate))
+  };
+  for (source, expected) in [
+    ("a ? <T>(b): T => b : c;", "arrow <T>(b): T => b | other c"),
+    (
+      "a ? <T>(b): T => { return b; } : c;",
+      "arrow <T>(b): T => { return b; } | other c",
+    ),
+    (
+      "a ? async <T>(b): T => await b : c;",
+      "arrow async <T>(b): T => await b | other c",
+    ),
+    ("a ? <T>(b) => b : c;", "arrow <T>(b) => b | other c"),
+    // 之后没有第二个 `:`
+    ("a ? <T>(b) : c => d;", "cast <T>(b) | arrow c => d"),
+    (
+      "a ? <T>(b) : c => { d; };",
+      "cast <T>(b) | arrow c => { d; }",
+    ),
+    (
+      "a ? async <T>(b) : c => d;",
+      "call async <T>(b) | arrow c => d",
+    ),
+    // 与普通箭头函数互相嵌套
+    (
+      "a ? <T>(b): T => c ? (d): U => e : f : g;",
+      "arrow <T>(b): T => c ? (d): U => e : f | other g",
+    ),
+    (
+      "a ? (b): T => c ? <U>(d): U => e : f : g;",
+      "arrow (b): T => c ? <U>(d): U => e : f | other g",
+    ),
+    (
+      "a ? <T>(b) : T => c ? <U>(d): U => e : g;",
+      "cast <T>(b) | arrow T => c ? <U>(d): U => e : g",
+    ),
+  ] {
+    assert_eq!(shape(source, ts()), expected, "{source:?}");
+  }
+  // TSX 中 `nextIsParenthesizedArrowFunctionExpression` 返回 True，总是箭头函数，函数体也不受限制。
+  let tsx = ParseOptions::default().with_language(Language::Tsx);
+  assert_eq!(
+    shape("a ? <T,>(b): T => b : c;", tsx),
+    "arrow <T,>(b): T => b | other c"
+  );
+  assert_eq!(
+    shape("a ? <T,>(b): T => (c): U => d : e;", tsx),
+    "arrow <T,>(b): T => (c): U => d | other e"
+  );
+  let arena = Bump::new();
+  let error = parse_with_options("a ? <T,>(b): T => b;", &arena, tsx).unwrap_err();
+  assert_eq!(error.offset, 19);
+  assert!(error.kind.is_syntax_error());
+  // 箭头函数确定之后才检查参数：类型断言的操作数可以含 `await`。
+  let source = "async function f() { a ? <T>(b = await c) : d => e; }";
+  parse_with_options(source, &arena, ts()).unwrap();
+  let source = "async function f() { a ? <T>(b = await c): d => e : g; }";
+  let error = parse_with_options(source, &arena, ts()).unwrap_err();
+  assert_eq!(
+    (error.offset as usize, error.kind),
+    (
+      source.find("await").unwrap(),
+      ParseErrorKind::AwaitInParameters
+    )
+  );
+  assert_ts_error(
+    "a ? <T>(b?, c): T => b : d;",
+    "c)",
+    ParseErrorKind::RequiredElementAfterOptional,
+  );
+  // 函数体含尚未支持的语法时照常报告。
+  let error =
+    parse_with_options("a ? <T>(b): T => import.defer?.(b) : c;", &arena, ts()).unwrap_err();
+  assert_eq!(
+    error.kind,
+    ParseErrorKind::Unsupported(UnsupportedSyntax::OptionalImportDefer)
   );
 }
 
@@ -223,5 +328,14 @@ fn generic_arrow_speculation_stays_polynomial() {
       ") => a".repeat(depth)
     );
     parse_with_options(&arrows.repeat(20), &arena, ts()).unwrap();
+    // `?` 分支中函数体之后的 `:`：全部成立，或缺少 `:` 而全部回退为类型断言
+    let conditional = format!(
+      "x = {}b{};\n",
+      "a ? <T>(b): T => ".repeat(depth),
+      " : c".repeat(depth)
+    );
+    parse_with_options(&conditional.repeat(20), &arena, ts()).unwrap();
+    let assertions = format!("x = {}b;\n", "a ? <T>(b) : c => ".repeat(depth));
+    parse_with_options(&assertions.repeat(20), &arena, ts()).unwrap();
   }
 }
