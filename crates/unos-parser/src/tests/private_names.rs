@@ -291,6 +291,63 @@ fn private_name_early_errors() {
 }
 
 #[test]
+fn typescript_assignments_to_private_methods() {
+  // checker.go `checkPropertyAccessExpressionOrQualifiedName`：赋值目标是 `object.#name`、按词法作用域
+  // 找到的声明是方法时报 TS2803（`grammarErrorOnNode`），与 `object` 的类型无关；目标的判定见
+  // ast/utilities.go `GetAssignmentTarget`。报错位置是引用处的 `#m`（下列源码中最后一个 `#m`）。
+  let ts = script(Language::TypeScript);
+  for source in [
+    "class A { #m() {} f(a: A) { a.#m = () => {}; } }",
+    "class A { static #m() {} f() { A.#m++; } }",
+    "class A { static #m() {} f() { --A.#m; } }",
+    "class A { #m() {} f() { this.#m += 1; } }",
+    "class A { #m() {} f() { this.#m ??= 1; } }",
+    "class A { #m() {} f() { (this.#m)! = 1; } }",
+    "class A { #m() {} f() { ({ x: this.#m } = { x: 1 }); } }",
+    "class A { #m() {} f() { [this.#m = 1] = []; } }",
+    "class A { #m() {} f() { [...this.#m] = []; } }",
+    "class A { #m() {} f() { ({ ...this.#m } = {}); } }",
+    "class A { #m() {} f() { for (this.#m of []); } }",
+    "class A { #m() {} f() { for (this.#m in {}); } }",
+    "const C = class { #m() {} f() { this.#m = console.log; } };",
+    // 内层 class 没有声明 `#m`，引用属于外层的方法。
+    "class A { #m() {} f() { class B { g() { this.#m = 2; } } } }",
+    // 第一个同名声明（`ValueDeclaration`）是方法。
+    "class A { #m() {} #n = 1; f() { this.#m = 2; } }",
+  ] {
+    assert_rejects(source, "#m", ParseErrorKind::PrivateMethodAssignment, ts);
+  }
+  // 引用可以先于声明，类体结束时判定；同一类体中报最早的一处。
+  assert_rejects(
+    "class A { f() { this.#m = 1; this.#m = 2; } #m() {} }",
+    "#m = 1",
+    ParseErrorKind::PrivateMethodAssignment,
+    ts,
+  );
+  // 读取与调用、字段与访问器、`as` 断言之内的目标、内层同名声明遮蔽外层的方法：都接受（访问器的
+  // 只读性由 checker 报普通诊断）。
+  for source in [
+    "class A { #m() {} f() { let x = this.#m; this.#m(); } }",
+    "class A { #x = 1; f() { this.#x = 2; this.#x++; } }",
+    "class A { get #g() { return 1; } f() { this.#g = 1; } }",
+    "class A { #m() {} f() { (this.#m as any) = 1; } }",
+    "class A { #m() {} f() { class B { #m = 1; g() { this.#m = 2; } } } }",
+  ] {
+    assert_accepts(source, ts);
+  }
+  // JavaScript：运行时抛 TypeError，不是早期错误。
+  assert_accepts(
+    "class A { #m() {} f() { this.#m = 1; } }",
+    script(Language::JavaScript),
+  );
+  let source = "class A { #method() {} f() { this.#method = 1; } }";
+  let arena = Bump::new();
+  let error = parse_with_options(source, &arena, ts).expect_err("TS2803");
+  assert_eq!(error.name(source).as_deref(), Some("method"));
+  assert!(error.display_with(source).to_string().contains("'#method'"));
+}
+
+#[test]
 fn private_names_are_not_bindings() {
   // 私有名称不参加文件内的名称绑定（semantic 模型只记录标识符）。
   let arena = Bump::new();

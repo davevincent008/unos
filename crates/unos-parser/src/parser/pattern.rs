@@ -471,9 +471,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 不是字面量的 DestructuringAssignmentTarget：JavaScript 中 AssignmentTargetType 必须是
-  /// simple（ES2026 §13.15.5.1）。TypeScript 不检查，见 [`Self::rewrite_assignment_pattern`]。
-  fn rewrite_simple_assignment_target(&self, target: NodeId) -> Result<(), Failed> {
+  /// simple（ES2026 §13.15.5.1）。TypeScript 不检查，见 [`Self::rewrite_assignment_pattern`]，只记下
+  /// 作目标的 `object.#name`（见 `Parser::record_private_write`）。
+  fn rewrite_simple_assignment_target(&mut self, target: NodeId) -> Result<(), Failed> {
     if self.is_ts() {
+      self.record_private_write(target);
       return Ok(());
     }
     match self.assignment_target_type(target) {
