@@ -4,4 +4,4 @@ interface:
   default_prompt: "使用 $rust-tutor，先弄清我的功能目标并审视设计，再一次性给出我能按顺序亲手完成的完整教程；不要直接修改项目代码。"
 
 policy:
-  allow_implicit_invocation: true
+  allow_implicit_invocation: false
