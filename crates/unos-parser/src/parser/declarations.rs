@@ -445,7 +445,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     declare: bool,
   ) -> Result<NodeId, Failed> {
     let body = if self.state.current_token.kind == TokenKind::LBrace {
-      Some(self.module_block(true)?)
+      let body = self.module_block(true)?;
+      if keyword == ModuleKeyword::Global {
+        self.note_global_augmentation(body);
+      }
+      Some(body)
     } else {
       self.statement_semicolon()?;
       None

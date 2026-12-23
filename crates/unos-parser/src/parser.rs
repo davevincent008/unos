@@ -13,6 +13,7 @@ mod identifier;
 mod jsx;
 mod lexer;
 mod module_attributes;
+mod module_augmentation;
 pub(crate) mod names;
 mod numeric_literal;
 mod pattern;
@@ -563,6 +564,9 @@ struct State {
   /// 增强才合法，取决于文件是否为模块，由 [`Parser::program`] 在结尾判定，见
   /// `Parser::check_module_attributes`。
   plain_module_attributes: bool,
+  /// TypeScript：是否有 `global` 的体含模块增强中不允许的 import 或 export。是否为模块增强取决于文件
+  /// 是否为模块，由 [`Parser::program`] 在结尾判定，见 `Parser::check_global_augmentations`。
+  global_augmentation_elements: bool,
   /// 外层类体的层数（不含 `extends` 子句），为 0 时私有名称不可能有声明，见 [`private_names`]。
   class_depth: u32,
   /// 正在解析的函数体所属函数的名称与参数，供函数体中的严格模式指令追溯校验
@@ -596,6 +600,7 @@ impl State {
       pending_extends: None,
       facts: SemanticFacts::default(),
       plain_module_attributes: false,
+      global_augmentation_elements: false,
       class_depth: 0,
       function_head: FunctionHead {
         name: None,
@@ -794,6 +799,9 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     }
     if self.state.plain_module_attributes {
       self.check_module_attributes(top)?;
+    }
+    if self.state.global_augmentation_elements {
+      self.check_global_augmentations(top)?;
     }
     if self.state.unique_symbol_offset != u32::MAX {
       return Err(self.fail(ParseError {
