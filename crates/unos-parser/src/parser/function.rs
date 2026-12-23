@@ -239,7 +239,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 名称只在函数自身的作用域中绑定，不声明到外层；它按函数内的上下文校验：普通函数表达式的
   /// 名称是 `BindingIdentifier[~Yield, ~Await]`，async 函数表达式的是 `[~Yield, +Await]`，
   /// generator 表达式的是 `[+Yield, ~Await]`，所以 `(function await() {})` 在 Script 中合法，
-  /// `(async function await() {})`、`(function* yield() {})` 不合法。
+  /// `(async function await() {})`、`(function* yield() {})` 不合法。TypeScript 的 `await` 另见
+  /// [`Self::ts_await_function_name`]。
   pub(super) fn function_expression(
     &mut self,
     start: u32,
@@ -247,6 +248,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ) -> Result<NodeId, Failed> {
     self.expect(TokenKind::Function)?;
     let flags = self.generator_star(flags)?;
+    let token = self.state.current_token;
+    if (token.kind == TokenKind::Await || token.contains_escape) && self.is_ts() {
+      self.ts_await_function_name(flags)?;
+    }
     let (name, parameters, body, signature) = self.in_function(flags, |parser| {
       let name = if is_name_token(parser.state.current_token.kind) {
         Some(parser.identifier(NameRole::Binding)?)
@@ -265,6 +270,24 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         flags: flags.with(signature),
       },
     ))
+  }
+
+  /// TypeScript：当前 token 是函数表达式的名称，拼写可能是 `await`；不消费。
+  ///
+  /// 与 ES2026 §15.2 FunctionExpression 的 `BindingIdentifier[~Yield, ~Await]` 不同，parser.go
+  /// `parseFunctionExpression` 只为 async、generator 加上相应的上下文，不清除外层的，所以 async
+  /// 函数、static 块与模块顶层中的 `(function await() {})` 由 binder.go `checkContextualIdentifier`
+  /// 报 TS1359。这里在外层上下文中校验并记录，async 箭头函数的参数与 `reparseTopLevelAwait` 也据此判定。
+  #[cold]
+  #[inline(never)]
+  fn ts_await_function_name(&mut self, flags: FunctionFlags) -> Result<(), Failed> {
+    let mut context = self.state.context;
+    if flags.is_async() {
+      context = context.with(Context::AWAIT);
+    }
+    self
+      .with_context(context, |parser| parser.unusual_name(NameRole::Binding))
+      .map(|_| ())
   }
 
   /// `function` 之后可选的 `*`：有时消费它，并在 `flags` 中加上 generator。

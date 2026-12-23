@@ -736,3 +736,72 @@ fn typescript_await_names_in_detected_modules() {
     assert_accepts(source, script);
   }
 }
+
+/// 函数表达式的名称 `await`。ES2026 §15.2 FunctionExpression 的名称是
+/// `BindingIdentifier[~Yield, ~Await]`，JavaScript Script 中合法；tsc parser.go
+/// `parseFunctionExpression` 沿用外层的 await 上下文，binder.go `checkContextualIdentifier` 报 TS1359
+/// （parser.asyncGenerators.*.es2018.ts 的 nestedFunctionExpressionNamedAwaitIsError.ts、
+/// classStaticBlock22.ts）。
+#[test]
+fn function_expressions_named_await() {
+  use ParseErrorKind::{AwaitInParameters, ReservedWordAsIdentifier, Unsupported};
+  let ts = script(Language::TypeScript);
+  for (source, kind) in [
+    (
+      "async function f() { (function await() {}); }",
+      ReservedWordAsIdentifier,
+    ),
+    (
+      "async function* f() { (function await() {}); }",
+      ReservedWordAsIdentifier,
+    ),
+    (
+      "async function f() { (function* await() {}); }",
+      ReservedWordAsIdentifier,
+    ),
+    ("async () => function await() {};", ReservedWordAsIdentifier),
+    (
+      "async function f(a = function await() {}) {}",
+      ReservedWordAsIdentifier,
+    ),
+    (
+      "class C { static { (function await() {}); } }",
+      ReservedWordAsIdentifier,
+    ),
+    // async 箭头函数的参数先按 cover grammar 解析，看到 `=>` 才确定
+    ("async(a = function await() {}) => {};", AwaitInParameters),
+  ] {
+    assert_rejects(source, "await", kind, ts);
+    assert_rejects(source, "await", kind, script(Language::Tsx));
+    assert_accepts(source, script(Language::JavaScript));
+  }
+  assert_rejects(
+    "async function f() { (function aw\\u0061it() {}); }",
+    "aw\\u",
+    ReservedWordAsIdentifier,
+    ts,
+  );
+  for source in [
+    "(function await() {});",
+    "async(a = function await() {});",
+    "async function f() { function g() { (function await() {}); } }",
+    "async function f() { () => function await() {}; }",
+  ] {
+    assert_accepts(source, ts);
+  }
+  // 模块顶层：tsc 在 await 上下文中重新解析（`reparseTopLevelAwait`）；由语法判定为模块时尚未支持。
+  let top_level = "(function await() {});";
+  assert_rejects(
+    top_level,
+    "await",
+    ReservedWordAsIdentifier,
+    module(Language::TypeScript),
+  );
+  assert_rejects(
+    "(function await() {}); export {};",
+    "await",
+    Unsupported(crate::UnsupportedSyntax::TopLevelAwaitReparse),
+    ts,
+  );
+  assert_accepts("function g() { (function await() {}); } export {};", ts);
+}

@@ -84,7 +84,6 @@ fn static_blocks() {
       "class C { static { this.x = new.target; } }",
       "class C extends B { static { super.x(); } }",
       "class C { static { (() => { class await {} }); } }",
-      "class C { static { var f = function await() {}; } }",
       "class C { static { async () => await 1; } }",
       "class C { static { x: while (a) { break x; } } }",
       "class C { static { var a; } static { var a; } }",

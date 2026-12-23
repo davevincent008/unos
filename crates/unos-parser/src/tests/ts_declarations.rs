@@ -1408,6 +1408,36 @@ fn module_attributes_without_pattern() {
   parse_with_options(&source, &arena, script).unwrap();
 }
 
+/// 模块增强的体中的 import 与 export 一律接受。checker.go `checkModuleAugmentationElement` 对它们报
+/// TS2667、TS2666，这里有意不检查：`declare module "m"` 是否检查取决于 `m` 能否解析
+/// （compiler/importDeclRefereingExternalModuleWithNoResolve.ts 只报 TS2664），`declare global`
+/// （compiler/importAliasInModuleAugmentation.ts）与它一致，同 Yuku。
+#[test]
+fn module_augmentations_accept_imports_and_exports() {
+  for element in [
+    "import 'a';",
+    "import { a } from 'a';",
+    "import f = require('fs');",
+    "import x = A.y;",
+    "export {};",
+    "export { a } from 'a';",
+    "export * from 'a';",
+    "export = a;",
+    "export default a;",
+    "export var a;",
+  ] {
+    for head in ["global", "module 'm'"] {
+      let source = format!("export {{}}\ndeclare {head} {{ {element} }}");
+      for language in [Language::TypeScript, Language::TypeScriptDeclaration] {
+        let arena = Bump::new();
+        if let Err(error) = parse_with_options(&source, &arena, options(language)) {
+          panic!("{source:?} ({language:?}): {error}");
+        }
+      }
+    }
+  }
+}
+
 /// 语句开头的修饰符组合（parser.go `scanStartOfDeclaration`，grammarchecks.go `checkGrammarModifiers`）。
 /// 用例出自 compiler/declareAbstractModifierOrder.ts、declareAlreadySeen.ts、declareModifierOnImport1.ts、
 /// exportAssignmentWithDeclare*.ts、importDeclWithDeclareModifier*.ts 与
