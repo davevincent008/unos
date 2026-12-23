@@ -710,7 +710,8 @@ fn field_initializer_context() {
     );
   }
   // 初始值是 `Initializer[+In, ?Yield, ?Await]`，§15.7.1 没有对应的早期错误，tsc 却在
-  // `[~Yield, ~Await]` 中解析（parser.go 的 `parsePropertyDeclaration`）。意图待核对，尚未支持。
+  // `[~Yield, ~Await]` 中解析（parser.go 的 `parsePropertyDeclaration`）。JavaScript 中意图待核对，
+  // 尚未支持；TypeScript 见 `typescript_field_initializers_are_not_in_await_or_yield`。
   for (source, needle, options) in [
     (
       "async function f() { class C { x = await 1 } }",
@@ -727,11 +728,6 @@ fn field_initializer_context() {
       "yield }",
       script(Language::JavaScript),
     ),
-    (
-      "async function f() { class C { static x = await 1 } }",
-      "await",
-      script(Language::TypeScript),
-    ),
   ] {
     assert_rejects(
       source,
@@ -746,6 +742,68 @@ fn field_initializer_context() {
     "function* g() { class C { x = function* () { yield; }; [yield] = 1 } }",
   ] {
     assert_accepts(source, script(Language::JavaScript));
+  }
+}
+
+#[test]
+fn typescript_field_initializers_are_not_in_await_or_yield() {
+  // tsc 的 `parsePropertyDeclaration` 在 `[~Yield, ~Await, +In]` 中解析初始值，与外层无关。
+  let ts = script(Language::TypeScript);
+  // AwaitExpression 由 `isAwaitExpression` 的前瞻识别，`checkGrammarAwaitOrAwaitUsing` 报 TS1308：
+  // `getThisContainer` 停在字段声明，不是顶层，模块中也一样。
+  for (source, options) in [
+    ("async function f() { class C { x = await g() } }", ts),
+    ("async function f() { class C { static x = await 1 } }", ts),
+    ("class C { x = await 1 }", ts),
+    ("class C { x = await 1 }", module(Language::TypeScript)),
+    (
+      "let c = class { x = await 1 }",
+      module(Language::TypeScript),
+    ),
+  ] {
+    assert_rejects(
+      source,
+      "await",
+      ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+      options,
+    );
+  }
+  // 容器是外层 static 块时报 TS18037（`getContainingFunctionOrClassStaticBlock` 不停在 class）。
+  assert_rejects(
+    "class A { static { class B { x = await 1 } } }",
+    "await 1",
+    ParseErrorKind::AwaitInStaticBlock,
+    ts,
+  );
+  // 不开始 AwaitExpression 的 `await` 是名称，不在 await 上下文中，binder 不报错。
+  for source in [
+    "async function f() { class C { x = await; y = await (1) } }",
+    "class A { static { class B { x = await } } }",
+  ] {
+    assert_accepts(source, ts);
+  }
+  // `yield` 只能是名称（class 代码严格，TS1213），或由 `isYieldExpression` 的前瞻解析成
+  // YieldExpression（`checkGrammarYieldExpression` 的 TS1163），都是语法错误。
+  for source in [
+    "function* g() { class C { x = yield } }",
+    "function* g() { class C { x = yield 0 } }",
+    "function* g() { class C { static x = yield; } }",
+  ] {
+    assert_rejects(
+      source,
+      "yield",
+      ParseErrorKind::ReservedWordAsIdentifier,
+      ts,
+    );
+  }
+  // 函数边界照常：箭头函数与函数表达式有自己的上下文；计算属性名沿用外层的上下文。
+  for source in [
+    "async function f() { class C { x = async () => await 1 } }",
+    "function* g() { class C { x = function* () { yield 1; } } }",
+    "async function f() { class C { [await a]() {} } }",
+    "function* g() { class C { [yield]() {} } }",
+  ] {
+    assert_accepts(source, ts);
   }
 }
 

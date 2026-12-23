@@ -849,19 +849,35 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 初始值按方法求值（ES2026 §15.7.10 ClassFieldDefinitionEvaluation），`new.target` 与 `super.x`
   /// 可以出现，`super(…)` 不能（§15.7.1 Contains SuperCall）；JavaScript 中不能引用 `arguments`
   /// （§15.7.1 ContainsArguments，见 [`Context::NO_ARGUMENTS`]）；
-  /// 其中的 AwaitExpression 与 YieldExpression 尚未支持（见 [`Context::CLASS_FIELD`]）。Contains
-  /// 不进入类体，初始值与外层箭头函数的参数无关，参数记录在此清空、结束后恢复。
+  /// JavaScript 中其中的 AwaitExpression 与 YieldExpression 尚未支持（见 [`Context::CLASS_FIELD`]）。
+  /// Contains 不进入类体，初始值与外层箭头函数的参数无关，参数记录在此清空、结束后恢复。
+  ///
+  /// TypeScript：parser.go 的 `parsePropertyDeclaration` 用 `doInContext(YieldContext | AwaitContext
+  /// | DisallowInContext, false, parseInitializer)` 解析初始值，即 `[~Yield, ~Await, +In]`，与外层
+  /// 无关。`yield` 因此只能按名称解析（class 代码严格，binder.go `checkContextualIdentifier` 报
+  /// TS1213），或按 `isYieldExpression` 的前瞻解析成 YieldExpression 再由 grammarchecks.go
+  /// `checkGrammarYieldExpression` 报 TS1163，两者都是语法错误，这里统一按保留字报告；`await` 走
+  /// [`Context::AWAIT`] 之外的前瞻，见 `Parser::ts_await_expression`。外层 static 块的
+  /// [`Context::STATIC_BLOCK`] 保留：grammarchecks.go `checkGrammarAwaitOrAwaitUsing` 按
+  /// `getContainingFunctionOrClassStaticBlock` 找容器，它不停在 class，报 TS18037。
   fn class_field_initializer(&mut self) -> Result<NodeId, Failed> {
-    let mut context = self
-      .state
-      .context
-      .without(Context::SUPER_CALL.with(Context::STATIC_BLOCK))
+    let base = if self.is_ts() {
+      self.state.context.without(
+        Context::SUPER_CALL
+          .with(Context::YIELD)
+          .with(Context::AWAIT),
+      )
+    } else {
+      self
+        .state
+        .context
+        .without(Context::SUPER_CALL.with(Context::STATIC_BLOCK))
+        .with(Context::NO_ARGUMENTS)
+    };
+    let context = base
       .with(Context::CLASS_FIELD)
       .with(Context::NEW_TARGET)
       .with(Context::SUPER_PROPERTY);
-    if !self.is_ts() {
-      context = context.with(Context::NO_ARGUMENTS);
-    }
     let marks = self.take_parameter_marks();
     let result = self.with_context(context, Self::assignment_expression);
     self.restore_parameter_marks(marks);
