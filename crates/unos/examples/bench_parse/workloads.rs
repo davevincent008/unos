@@ -697,5 +697,30 @@ pub fn build_workloads() -> Vec<Workload> {
       source: include_str!("corpus/d3/d3.min.js").to_owned(),
       options: javascript,
     },
+    // 以下三个是真实的 TypeScript 与 TSX，原样取自上游仓库，许可见各自目录。提交与 Yuku 的
+    // `test/projects/manifest.ts` 相同，可以与它在 CodSpeed 上的同名场景直接对比。
+    // TypeScript `050880ce59e30b356b686bd3144efe24f875ebc8` 的 `src/compiler/checker.ts`（Apache-2.0）：
+    // 3.2 MB，一个函数中嵌套两千多个带类型注解的函数。
+    Workload {
+      name: "typescript-checker-ts",
+      source: include_str!("corpus/typescript/checker.ts").to_owned(),
+      options: typescript_module,
+    },
+    // zod `004d800c9e3cd4c79930f55aa4ad080225b22efd` 的 `packages/zod/src/v4/core/schemas.ts`（MIT）：
+    // 176 KB，接口、泛型与类型实参密集。
+    Workload {
+      name: "zod-schemas-ts",
+      source: include_str!("corpus/zod/schemas.ts").to_owned(),
+      options: typescript_module,
+    },
+    // excalidraw `1919728724a1b71af73cb7e6d2d1a418a1415b1c` 的
+    // `packages/excalidraw/components/App.tsx`（MIT）：423 KB，一个大型 class 组件，类型注解与 JSX 混用。
+    Workload {
+      name: "excalidraw-app-tsx",
+      source: include_str!("corpus/excalidraw/App.tsx").to_owned(),
+      options: ParseOptions::default()
+        .with_language(Language::Tsx)
+        .with_source_type(SourceType::Module),
+    },
   ]
 }
