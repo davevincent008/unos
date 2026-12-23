@@ -105,7 +105,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         ) {
           self.rewrite_assignment_pattern(left)?;
           self.resolve_cover_errors(self.ast.span(left).start);
-        } else if !self.is_ts() {
+        } else if self.is_ts() {
+          self.record_private_write(left);
+        } else {
           self.validate_assignment_target(AssignmentOp::Assign, left)?;
         }
       }

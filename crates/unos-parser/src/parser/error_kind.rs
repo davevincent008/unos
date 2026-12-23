@@ -645,6 +645,11 @@ pub enum ParseErrorKind {
   /// JavaScript：严格代码中 `delete` 的操作数是 `object.#name`（ES2026 §13.5.1.1）。tsc 的 TS18011
   /// 来自 checker，TypeScript 模式接受。
   DeletePrivateName,
+  /// TypeScript：给私有方法赋值，即赋值、复合赋值、`++`/`--`、解构与 `for-in`/`for-of` 的目标是
+  /// `object.#name`，而按词法作用域找到的 `#name` 声明是方法（tsc checker.go
+  /// `checkPropertyAccessExpressionOrQualifiedName` 的 `grammarErrorOnNode`，TS2803）。JavaScript 中
+  /// 这在运行时抛 TypeError，不是早期错误。
+  PrivateMethodAssignment,
   /// 私有名称只能出现在 `.` 之后、成员名位置，或直接作关系运算 `#x in o` 的左项（ES2026
   /// §13.10）；例如 `#x;`、`(#x) in o`、`1 + #x in o`。
   UnexpectedPrivateName,
@@ -694,6 +699,7 @@ impl ParseErrorKind {
         | Self::UndeclaredExport
         | Self::UndeclaredPrivateName
         | Self::DuplicatePrivateName
+        | Self::PrivateMethodAssignment
     )
   }
 
@@ -721,6 +727,7 @@ impl ParseErrorKind {
         Self::UndeclaredExport => "export is not defined in module",
         Self::UndeclaredPrivateName => "private name must be declared in an enclosing class",
         Self::DuplicatePrivateName => "private name has already been declared",
+        Self::PrivateMethodAssignment => "cannot assign to a private method",
         other => return fmt::Display::fmt(&other, f),
       });
     };
@@ -754,6 +761,9 @@ impl ParseErrorKind {
         )
       }
       Self::DuplicatePrivateName => write!(f, "private name '#{name}' has already been declared"),
+      Self::PrivateMethodAssignment => {
+        write!(f, "cannot assign to private method '#{name}'")
+      }
       other => fmt::Display::fmt(&other, f),
     }
   }
@@ -1018,7 +1028,8 @@ impl fmt::Display for ParseErrorKind {
       | Self::DuplicateExport
       | Self::UndeclaredExport
       | Self::UndeclaredPrivateName
-      | Self::DuplicatePrivateName => self.fmt_name(f, None),
+      | Self::DuplicatePrivateName
+      | Self::PrivateMethodAssignment => self.fmt_name(f, None),
       Self::BreakOutsideIteration => f.write_str("'break' is only valid inside a loop"),
       Self::ContinueOutsideIteration => f.write_str("'continue' is only valid inside a loop"),
       Self::UndefinedBreakTarget => f.write_str("'break' must target an enclosing label"),
