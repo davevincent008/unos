@@ -574,6 +574,34 @@ fn encodes_lone_surrogates_as_wtf8_after_the_utf8_pool() {
 }
 
 #[test]
+fn encodes_decoded_jsx_text() {
+  // 字符引用解码后 origin 为 1（UTF-8 池）或 3（WTF-8 池，`start` 同样从池段起点算起）；没有合法
+  // 引用时 origin 为 0。
+  let source = "x = <a b='&lt;'>&no;{c}&#xD800;</a>;";
+  let arena = Bump::new();
+  let options = ParseOptions::default().with_language(Language::Tsx);
+  let ast = parse_with_options(source, &arena, options).unwrap();
+  let bytes = ast.to_wire_bytes().unwrap();
+  let string = |data: &NodeData| matches!(data, NodeData::StringLiteral { .. });
+  let text = |data: &NodeData| matches!(data, NodeData::JsxText { .. });
+
+  assert_eq!(
+    record_of(&bytes, &ast, 0, string),
+    [4, 9, 15, 1, 0, 1, 0, 0, 0]
+  );
+  assert_eq!(
+    record_of(&bytes, &ast, 0, text),
+    [141, 16, 20, 0, 16, 4, 0, 0, 0]
+  );
+  assert_eq!(
+    record_of(&bytes, &ast, 1, text),
+    [141, 23, 31, 3, 1, 3, 0, 0, 0]
+  );
+  assert_eq!(read_u32(&bytes, 16), 4, "pool bytes");
+  assert_eq!(bytes[bytes.len() - 4..], *b"<\xED\xA0\x80");
+}
+
+#[test]
 fn encodes_regular_expression_pattern_and_flag_bits() {
   let source = "var x = /a[/]b/dgimsy, y = /c/v;";
   let arena = Bump::new();

@@ -8,8 +8,9 @@
 //! （tsc 的 `scanJsxText`）；最外层元素（以及作属性值的元素）结束之后照常扫描。
 
 use super::identifier::is_name_token;
-use super::{Failed, ParseError, ParseErrorKind, Parser, TokenKind};
-use crate::ast::{NodeData, NodeId, NodeRange, TextRef};
+use super::jsx_entities::{decode_entities_into, next_entity};
+use super::{Failed, LoneSurrogate, ParseError, ParseErrorKind, Parser, TokenKind, Wtf8Sink};
+use crate::ast::{NodeData, NodeId, NodeRange, Span, StringRef, TextRef};
 
 /// JSX 名称在 tsc 中是否为固有元素名（scanner/utilities.go `IsIntrinsicJsxName`）：小写 ASCII 字母开头
 /// 或含 `-`。这样的标签名不是引用。
@@ -199,12 +200,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let child = match token.kind {
       TokenKind::LessSlash => return Ok(false),
       TokenKind::JsxText => {
-        let text = self.ast.add_node(
-          NodeData::JsxText {
-            text: TextRef::Source(token.span),
-          },
-          token.span,
-        );
+        let text = self.jsx_string_value(token.span, token.contains_escape);
+        let text = self.ast.add_node(NodeData::JsxText { text }, token.span);
         self.advance_jsx_child()?;
         text
       }
@@ -214,6 +211,32 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     };
     self.scratch.list.push(child);
     Ok(true)
+  }
+
+  /// JSX 文本或属性字符串 `content` 的 SV（JSX 草案 §1.5.3.1）：解码字符引用，没有时引用源码原文。
+  /// `may_have_entity` 表示其中有 `&`。
+  fn jsx_string_value(&mut self, content: Span, may_have_entity: bool) -> StringRef {
+    if !may_have_entity {
+      return StringRef::Source(content);
+    }
+    let raw = self.ast.source_text(content);
+    let Some(first) = next_entity(raw, 0) else {
+      return StringRef::Source(content);
+    };
+    match self
+      .ast
+      .try_intern_with(|pool| decode_entities_into(raw, first, pool))
+    {
+      Ok(text) => StringRef::from(text),
+      Err(LoneSurrogate) => self
+        .ast
+        .intern_wtf8_with(|pool| {
+          let mut sink = Wtf8Sink::new(pool);
+          decode_entities_into(raw, first, &mut sink)?;
+          Ok::<_, LoneSurrogate>(sink.has_lone_surrogates())
+        })
+        .expect("the WTF-8 pool holds lone surrogates"),
+    }
   }
 
   /// 子节点中的 `{expression}`、`{...expression}` 或空的 `{}`（tsc `parseJsxExpression(false)`），当前
@@ -382,7 +405,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if let Some(string) = string {
       self.state.prev_token_end = self.state.current_token.span.end;
       self.state.current_token = string;
-      return self.string_literal();
+      let content = Span {
+        start: string.span.start + 1,
+        end: string.span.end - 1,
+      };
+      let text = self.jsx_string_value(content, string.contains_escape);
+      self.advance()?;
+      return Ok(
+        self
+          .ast
+          .add_node(NodeData::StringLiteral { text }, string.span),
+      );
     }
     self.advance()?;
     match self.state.current_token.kind {

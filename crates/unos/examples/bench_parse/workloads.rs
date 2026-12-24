@@ -668,6 +668,18 @@ pub fn build_workloads() -> Vec<Workload> {
       ),
       options: ParseOptions::default().with_language(Language::TypeScriptDeclaration),
     },
+    Workload {
+      // JSX 的文本与属性字符串，少数含 HTML 字符引用；真实 TSX 场景中文本很少。
+      name: "jsx-text-tsx",
+      source: concat!(
+        "a = <p class=\"note wide\" title='Terms &amp; conditions'>\n",
+        "  The quick brown fox jumps over the lazy dog.\n",
+        "  <b>Total:</b>&nbsp;{total} items &#123;x&#x7D; &hellip;\n",
+        "</p>;\n",
+      )
+      .repeat(10_000),
+      options: ParseOptions::default().with_language(Language::Tsx),
+    },
     // 真实代码：长标识符、缩进与注释的比例与合成场景不同，后者多是单字母名称。原样取自 three.js
     // `157f0885b8428b5ffe8f6f7309b2d6f59faa1497` 的 `src/renderers/WebGLRenderer.js`（MIT，许可见
     // 同目录 `LICENSE`）。Yuku 在 CodSpeed 上跟踪同一提交的同一文件（`native parse

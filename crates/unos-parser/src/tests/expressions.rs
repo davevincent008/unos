@@ -143,7 +143,7 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
       None => "{}".to_owned(),
     },
     NodeData::JsxSpreadChild { expression } => format!("{{...{}}}", shape(ast, expression)),
-    NodeData::JsxText { text } => format!("{:?}", ast.text(text)),
+    NodeData::JsxText { text } => format!("{:?}", ast.string_value(text)),
     NodeData::JsxIdentifier { text } => format!("'{}'", ast.text(text)),
     NodeData::JsxNamespacedName { namespace, name } => {
       format!("{}:{}", shape(ast, namespace), shape(ast, name))
