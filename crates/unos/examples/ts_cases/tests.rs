@@ -299,6 +299,11 @@ fn expectation_uses_syntax_codes_first() {
     expect("x", Vec::new(), &["b.ts"]),
     Expected::Skip(Skip::NotCompiled, Vec::new())
   );
+  // 上游的占位文件没有被解析，即使 `.types` 基线列出它。
+  assert_eq!(
+    expect("content not parsed\n", Vec::new(), &["a.ts"]),
+    Expected::Skip(Skip::NotCompiled, Vec::new())
+  );
   assert_eq!(
     expect("// @ts-ignore\nx", Vec::new(), &["a.ts"]),
     Expected::Skip(Skip::Suppressed, Vec::new())

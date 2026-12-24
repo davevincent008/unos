@@ -44,19 +44,12 @@ pub enum UnsupportedSyntax {
   /// 诊断，对 `import.defer?.(…)` 没有（grammarchecks.go 的 `checkGrammarImportCallExpression`），
   /// 意图待核对。
   OptionalImportDefer,
-  /// TypeScript 专有的模块语法：`import type`、内联 `type` 修饰符、`import x = …`，
-  /// 以及 `export type`、`export =`、`export as namespace`、
-  /// `export import`、`export declare` 等（tsc parser.go 的
-  /// `parseImportDeclarationOrImportEqualsDeclaration`、`parseImportOrExportSpecifier`）。
-  TypeScriptModuleSyntax,
   /// TypeScript ambient 上下文中 `const` 的初始值 `a.b` 或 `a['b']`：是否为字面量枚举成员的引用
   /// 取决于类型（checker.go `isInitializerSimpleLiteralEnumReference`）。
   AmbientEnumReference,
   /// TypeScript ambient 上下文中作名称的 `await`，见 [`AmbientEnumReference`](Self::AmbientEnumReference)
   /// 所在的 ambient 规则；模块顶层是否保留取决于 tsc 对顶层 await 的重新解析。
   AmbientAwait,
-  /// TypeScript 枚举成员的其他名称形式：私有名称 `#a`（tsc 由 checker 报普通诊断 TS18024）。
-  EnumMember(TokenKind),
 }
 
 /// 解析诊断：种类加字节偏移。
@@ -226,16 +219,12 @@ impl fmt::Display for UnsupportedSyntax {
       Self::OptionalImportDefer => {
         f.write_str("optional 'import.defer' calls are not supported yet")
       }
-      Self::TypeScriptModuleSyntax => {
-        f.write_str("TypeScript-specific import and export syntax is not supported yet")
-      }
       Self::AmbientAwait => {
         f.write_str("'await' as a name in ambient contexts is not supported yet")
       }
       Self::AmbientEnumReference => {
         f.write_str("enum member references as ambient initializers are not supported yet")
       }
-      Self::EnumMember(found) => write!(f, "enum members named by {found} are not supported yet"),
     }
   }
 }

@@ -265,13 +265,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ))
   }
 
-  /// 枚举成员（parser.go `parseEnumMember`）：`parsePropertyName` 与可选的初始值。
+  /// 枚举成员（parser.go `parseEnumMember`）：`parsePropertyName` 与可选的初始值。私有名称由 checker.go
+  /// `checkEnumMember` 报普通诊断 TS18024，这里接受；它不是类成员，不参与私有名称的解析。
   fn enum_member(&mut self) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
-    if self.state.current_token.kind == TokenKind::PrivateName {
-      return Err(self.unsupported(UnsupportedSyntax::EnumMember(TokenKind::PrivateName)));
-    }
-    let (name, computed) = self.property_key()?;
+    let (name, computed) = if self.state.current_token.kind == TokenKind::PrivateName {
+      let name = self.private_identifier()?;
+      self.check_private_constructor(name)?;
+      (name, false)
+    } else {
+      self.property_key()?
+    };
     let initializer = if self.state.current_token.kind == TokenKind::Equal {
       self.advance()?;
       Some(self.assignment_expression()?)

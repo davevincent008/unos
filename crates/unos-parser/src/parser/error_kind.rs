@@ -670,8 +670,8 @@ impl ParseErrorKind {
   /// use unos_parser::parse;
   ///
   /// let arena = Bump::new();
-  /// // 合法但尚未支持的语法
-  /// assert!(!parse("enum E { #a }", &arena).unwrap_err().kind.is_syntax_error());
+  /// // 尚未支持，是否合法取决于类型
+  /// assert!(!parse("declare const a = E.A;", &arena).unwrap_err().kind.is_syntax_error());
   /// // 确定非法的输入
   /// assert!(parse("var a = ;", &arena).unwrap_err().kind.is_syntax_error());
   /// ```

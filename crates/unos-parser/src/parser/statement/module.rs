@@ -12,7 +12,7 @@ use crate::parser::names::first_duplicate_name;
 use crate::parser::types::EntityName;
 use crate::parser::{
   Context, ContextualKeyword, Failed, NameRole, ParseError, ParseErrorKind, Parser, Proposals,
-  SourceType, TokenKind, UnsupportedSyntax, is_name_token,
+  SourceType, TokenKind, is_name_token,
 };
 
 /// [`Parser::import_clause`] 的结果。
@@ -224,16 +224,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ))
   }
 
-  /// `require(source)`（parser.go `parseExternalModuleReference`），当前 token 是 `require`。tsc 的
-  /// `parseModuleSpecifier` 接受任意表达式、由 checker 报普通诊断，非字符串的形式尚未支持。
+  /// `require(source)`（parser.go `parseExternalModuleReference`），当前 token 是 `require`。
   fn external_module_reference(&mut self) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
     self.advance()?;
     self.expect(TokenKind::LParen)?;
-    if self.state.current_token.kind != TokenKind::String {
-      return Err(self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax));
-    }
-    let source = self.string_literal()?;
+    let source = self.module_specifier()?;
     self.expect(TokenKind::RParen)?;
     Ok(self.finish(start, NodeData::ExternalModuleReference { source }))
   }
@@ -405,15 +401,32 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  /// ModuleSpecifier：StringLiteral（ES2026 §16.2.2）。
+  /// ModuleSpecifier：StringLiteral（ES2026 §16.2.2）。TypeScript 中不以字符串开头时可以是任意
+  /// Expression（parser.go `parseModuleSpecifier`），checker.go `checkExternalImportOrExportDeclaration`
+  /// 报的 TS1141 是普通诊断。
   pub(super) fn module_specifier(&mut self) -> Result<NodeId, Failed> {
     match self.state.current_token.kind {
       TokenKind::String => self.string_literal(),
-      found => Err(self.error(ParseErrorKind::UnexpectedToken {
-        expected: TokenKind::String,
-        found,
-      })),
+      _ if self.is_ts() => self.expression(),
+      _ => Err(self.expected_string()),
     }
+  }
+
+  /// AttributeKey 之后的值：StringLiteral（ES2026 §16.2.2）。tsc 解析任意表达式，但非字符串由
+  /// `checkGrammarImportAttributeValues` 报语法类诊断 TS2858。
+  fn attribute_value(&mut self) -> Result<NodeId, Failed> {
+    match self.state.current_token.kind {
+      TokenKind::String => self.string_literal(),
+      _ => Err(self.expected_string()),
+    }
+  }
+
+  #[cold]
+  fn expected_string(&self) -> Failed {
+    self.error(ParseErrorKind::UnexpectedToken {
+      expected: TokenKind::String,
+      found: self.state.current_token.kind,
+    })
   }
 
   /// 可选的 `with { WithEntries? ,? }`（ES2026 §16.2.2 WithClause），返回 WithClause 节点。
@@ -493,7 +506,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let start = self.state.current_token.span.start;
       let key = self.name_or_string()?;
       self.expect(TokenKind::Colon)?;
-      let value = self.module_specifier()?;
+      let value = self.attribute_value()?;
       let attribute = self.finish(start, NodeData::ImportAttribute { key, value });
       self.scratch.list.push(attribute);
       if self.state.current_token.kind != TokenKind::Comma {

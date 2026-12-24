@@ -52,6 +52,10 @@ use case::{Case, Diagnostic, Unit};
 use codes::{Class, Codes};
 use conformance::{Outcome, Pipeline, Tally, checkout_commit, dir_key, run_all, sorted_desc};
 
+/// 上游在期望 tsc 不去解析的文件中写的占位内容（例如 compiler/duplicatePackage.ts 中按包去重的
+/// `node_modules` 副本）；`.types` 基线仍列出它，须另行识别。
+const UNPARSED_CONTENT: &str = "content not parsed";
+
 /// 计入统计的 `tests/cases/` 子目录，与 `baselines/reference/` 下的目录同名。
 const SUITES: &[&str] = &["compiler", "conformance"];
 
@@ -225,6 +229,9 @@ impl Baseline {
 
   fn expect(&self, source: &Source, codes: &Codes) -> Expected {
     let unit = &source.unit.name;
+    if source.unit.text.trim() == UNPARSED_CONTENT {
+      return Expected::Skip(Skip::NotCompiled, Vec::new());
+    }
     let mut reported = false;
     let mut found = Vec::new();
     for diagnostic in &self.errors {
