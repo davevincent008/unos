@@ -459,12 +459,15 @@ impl<'src, 'arena> Ast<'src, 'arena> {
     let records = &mut out[HEADER_SIZE..HEADER_SIZE + self.node_count() * RECORD_SIZE];
     let (words, _) = records.as_chunks_mut::<4>();
     let (records, _) = words.as_chunks_mut::<RECORD_WORDS>();
-    // StringLiteral 的 text 占 payload 第 0–2 字；TemplateElement 的 cooked 跟在 raw 之后。
+    // StringLiteral 与 JsxText 的 text 占 payload 第 0–2 字；TemplateElement 的 cooked 跟在 raw 之后。
     const STRING_START: usize = 3 + 1;
     const COOKED_START: usize = 3 + TextRef::WORDS + 1;
     for (data, record) in self.node_data().iter().zip(records) {
       let at = match *data {
         NodeData::StringLiteral {
+          text: StringRef::Wtf8 { .. },
+        }
+        | NodeData::JsxText {
           text: StringRef::Wtf8 { .. },
         } => STRING_START,
         NodeData::TemplateElement { cooked, .. }

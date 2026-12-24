@@ -308,14 +308,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 计算属性名 `key` 必须是字面量或 `a.b` 形式的名称（grammarchecks.go
   /// `checkGrammarForInvalidDynamicName`，TS1169、TS1170），规则与 class 字段相同。
-  fn check_type_member_name(&self, key: NodeId, bracket: u32) -> Result<(), Failed> {
+  fn check_type_member_name(&mut self, key: NodeId, bracket: u32) -> Result<(), Failed> {
     if self.is_static_field_name(key) {
       return Ok(());
     }
-    Err(self.fail(ParseError {
-      offset: bracket,
-      kind: ParseErrorKind::DynamicTypeMemberName,
-    }))
+    self.defer_type_error(bracket, ParseErrorKind::DynamicTypeMemberName)
   }
 
   /// 当前的 `[` 是否开始索引签名（parser.go `isIndexSignature` 与
@@ -543,7 +540,7 @@ fn is_literal_property_name(kind: TokenKind) -> bool {
 
 /// parser.go `isIdentifier` 的近似：标识符与上下文关键字，以及 `yield`、`await`（是否能作名称由
 /// 随后的名称校验决定）。
-fn is_identifier(kind: TokenKind) -> bool {
+pub(super) fn is_identifier(kind: TokenKind) -> bool {
   matches!(kind, TokenKind::Ident | TokenKind::Yield | TokenKind::Await)
 }
 

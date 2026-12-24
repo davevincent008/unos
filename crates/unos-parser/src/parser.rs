@@ -11,6 +11,7 @@ mod failure;
 mod function;
 mod identifier;
 mod jsx;
+mod jsx_entities;
 mod lexer;
 mod module_attributes;
 pub(crate) mod names;
@@ -569,8 +570,10 @@ struct State {
   /// 正在解析的函数体所属函数的名称与参数，供函数体中的严格模式指令追溯校验
   /// （见 `statement` 模块的 `directive`）。由 `function_body` 写入，只在函数体的序言指令中读取。
   function_head: FunctionHead,
-  /// TypeScript：正在试探表达式中的类型实参（见 `Parser::type_arguments_in_expression`）。其中
-  /// 计算属性名里的 `<` 不再试探，保证回退的总量是线性的。
+  /// TypeScript：试探表达式中的类型实参时，类型中第一处可以推迟的错误，见
+  /// `Parser::defer_type_error`。最外层的类型实参成立后才报告，不成立时随回退丢弃。
+  deferred_type_error: Option<ParseError>,
+  /// TypeScript：正在试探表达式中的类型实参，可以嵌套（见 `Parser::type_arguments_in_expression`）。
   in_type_arguments: bool,
 }
 
@@ -600,6 +603,7 @@ impl State {
         name: None,
         parameters: NodeRange { start: 0, len: 0 },
       },
+      deferred_type_error: None,
       in_type_arguments: false,
     }
   }
@@ -633,7 +637,7 @@ struct Scratch {
   /// [`Parser::type_arguments_in_expression`]。
   open_type_arguments: Vec<u32>,
   /// 已知在表达式中试探类型实参必然失败的 `<` 位置，升序。不随试探回溯截断：它记录的是源码
-  /// 位置上的事实。
+  /// 位置上的事实，外层试探回退后据此不再重复内层的试探。
   failed_type_arguments: Vec<u32>,
   /// 已判定不开始箭头函数的位置，见 [`FailedArrows`]。不随试探回溯截断。
   failed_arrows: FailedArrows,

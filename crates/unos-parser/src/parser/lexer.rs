@@ -30,7 +30,8 @@ pub(super) struct Token {
   /// “a/*\n*/b” 比如这里注释中的换行，这个换行符会记录在 b的Identifier的结构中
   pub(super) line_break_before: bool,
   /// 用于 IdentifierName 和字符串，表示原文中含有已验证的转义。对数字表示原文含数字分隔符 `_`。
-  /// 对模板 token 表示含 `\` 或 CR，cooked、raw 需要另行计算（转义尚未校验）。
+  /// 对模板 token 表示含 `\` 或 CR，cooked、raw 需要另行计算（转义尚未校验）。对 JSX 文本与 JSX
+  /// 属性字符串表示含 `&`，可能有字符引用。
   pub(super) contains_escape: bool,
   /// 不含转义的标识符是哪个上下文关键字；其余 token 为 [`Contextual::None`]。
   pub(super) contextual: Contextual,
@@ -1228,6 +1229,7 @@ impl<'src> Lexer<'src> {
   pub(super) fn scan_jsx_child(&mut self) -> Result<Token, ParseError> {
     let start = self.cursor;
     let bytes = self.source.as_bytes();
+    let mut has_ampersand = false;
     let (kind, end) = match bytes.get(start) {
       None => (TokenKind::Eof, start),
       Some(b'<') if bytes.get(start + 1) == Some(&b'/') => (TokenKind::LessSlash, start + 2),
@@ -1244,6 +1246,11 @@ impl<'src> Lexer<'src> {
                 character: char::from(byte),
               }));
             }
+            // 在循环内记下，比扫描完再查一遍整段少 3% 的解析 Ir（`jsx-text-tsx`）。
+            b'&' => {
+              has_ampersand = true;
+              at += 1;
+            }
             // `>`、`}`、`{`、`<` 都是 ASCII，UTF-8 的多字节字符不会被误认。
             _ => at += 1,
           }
@@ -1256,7 +1263,7 @@ impl<'src> Lexer<'src> {
       kind,
       span: Span::from_source_offsets(start, end),
       line_break_before: false,
-      contains_escape: false,
+      contains_escape: has_ampersand,
       contextual: Contextual::None,
     })
   }
@@ -1297,8 +1304,8 @@ impl<'src> Lexer<'src> {
 
   /// JSX 属性 `=` 之后的字符串（tsc scanner.go `ScanJsxAttributeValue` 与 `scanString` 的
   /// `jsxAttributeString`）：游标在 `=` 之后，先跳过空白与换行，若是引号就扫描到同一种引号为止，
-  /// 不解析 `\` 转义，可以跨行，返回 [`TokenKind::String`]（`contains_escape` 为假，值即引号之间的
-  /// 原文）。其余情形不移动游标、返回 `None`，由 parser 照常扫描下一个 token（tsc 同样回到常规扫描，
+  /// 不解析 `\` 转义，可以跨行，返回 [`TokenKind::String`]（`contains_escape` 表示含 `&`，字符引用
+  /// 由 parser 解码）。其余情形不移动游标、返回 `None`，由 parser 照常扫描下一个 token（tsc 同样回到常规扫描，
   /// `=` 与引号之间有注释时得到的是普通字符串）。
   pub(super) fn scan_jsx_attribute_string(&mut self) -> Result<Option<Token>, ParseError> {
     let bytes = self.source.as_bytes();
@@ -1339,7 +1346,7 @@ impl<'src> Lexer<'src> {
       kind: TokenKind::String,
       span: Span::from_source_offsets(at, end),
       line_break_before,
-      contains_escape: false,
+      contains_escape: bytes[at + 1..end - 1].contains(&b'&'),
       contextual: Contextual::None,
     }))
   }

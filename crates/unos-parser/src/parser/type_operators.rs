@@ -4,11 +4,9 @@
 //! 语法检查。类型的骨架在 [`types`](super::types)。
 
 use super::identifier::Contextual;
-use super::type_members::{can_follow_modifier, is_modifier_kind};
+use super::type_members::{can_follow_modifier, is_identifier, is_modifier_kind};
 use super::types::EntityName;
-use super::{
-  Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, is_name_token,
-};
+use super::{Context, Failed, NameRole, ParseErrorKind, Parser, TokenKind, is_name_token};
 use crate::ast::{
   KeywordTypeKind, MappedTypeModifier, NodeData, NodeId, TypeOperatorKind, TypeParameterFlags,
 };
@@ -132,11 +130,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[inline(never)]
   pub(super) fn infer_type(&mut self) -> Result<NodeId, Failed> {
     let outer = self.state.context;
-    if !outer.contains(Context::CONDITIONAL_EXTENDS) {
-      return Err(self.error(ParseErrorKind::InferOutsideConditionalExtends));
-    }
     let start = self.state.current_token.span.start;
+    let misplaced = !outer.contains(Context::CONDITIONAL_EXTENDS);
+    if misplaced {
+      self.defer_type_error(start, ParseErrorKind::InferOutsideConditionalExtends)?;
+    }
     self.advance()?;
+    if misplaced && !is_identifier(self.state.current_token.kind) {
+      // `a < infer * 2`：tsc 在这里得到缺失的名称，不消费 token。
+      return Ok(self.placeholder_type());
+    }
     let name = self.identifier(NameRole::TypeBinding)?;
     let token = self.state.current_token;
     let mut constraint = None;
@@ -196,9 +199,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
             kind: KeywordTypeKind::Symbol
           }
         ) {
-          return Err(self.error_at(ty, ParseErrorKind::UniqueWithoutSymbol));
-        }
-        if self.state.unique_symbol_offset == u32::MAX {
+          self.defer_type_error(self.ast.span(ty).start, ParseErrorKind::UniqueWithoutSymbol)?;
+        } else if self.state.unique_symbol_offset == u32::MAX {
           self.state.unique_symbol_offset = start;
         }
       }
@@ -207,10 +209,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           self.ast.data(ty),
           NodeData::ArrayType { .. } | NodeData::TupleType { .. }
         ) {
-          return Err(self.fail(ParseError {
-            offset: start,
-            kind: ParseErrorKind::InvalidReadonlyType,
-          }));
+          self.defer_type_error(start, ParseErrorKind::InvalidReadonlyType)?;
         }
       }
     }
