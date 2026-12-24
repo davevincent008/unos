@@ -338,6 +338,73 @@ fn contextual_words_as_names() {
   );
 }
 
+/// `resolution-mode` 属性（tsc main `89f33179`：checker.go `checkImportAttributes`、ast.go
+/// `GetResolutionModeOverride`）。JavaScript 中它是普通的键。
+#[test]
+fn resolution_mode_attribute() {
+  let typescript = module(Language::TypeScript);
+  let error = |source: &str| {
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, typescript)
+      .err()
+      .unwrap_or_else(|| panic!("expected an error for {source:?}"));
+    (error.offset as usize, error.kind)
+  };
+  // 不是 type-only 的声明：`module` 选项只决定错误码是 TS1454、TS2823 还是 TS2856。说明符自己的 `type`
+  // 不算，见 conformance/node/nodeModulesImportAttributesModeDeclarationEmit2.ts。
+  for source in [
+    "import 'm' with { 'resolution-mode': 'import' };",
+    "import { a } from 'm' with { 'resolution-mode': 'require' };",
+    "import { type a } from 'm' with { 'resolution-mode': 'require' };",
+    "import defer * as a from 'm' with { type: 'b', \"resolution-mode\": 'import' };",
+    "export { type a } from 'm' with { 'resolution-mode': 'import' };",
+    "export * from 'm' with { 'resolution-mode': 'import' };",
+    // 键与值之间没有空白的最短写法，以及含转义的键。
+    "import 'm' with {'resolution-mode':'import'};",
+    r"import 'm' with { 'resolution\x2dmode': 'import' };",
+  ] {
+    assert_eq!(
+      error(source),
+      (
+        source.find("with").unwrap(),
+        ParseErrorKind::ResolutionModeOnValueImport
+      ),
+      "{source:?}"
+    );
+    let arena = Bump::new();
+    let options = module(Language::JavaScript);
+    if !source.contains("type a") && !source.contains("defer") {
+      parse_with_options(source, &arena, options).unwrap_or_else(|e| panic!("{source:?}: {e}"));
+    }
+  }
+  // type-only 声明的值只能是 `"import"` 或 `"require"`（TS1453）。
+  for source in [
+    "import type { a } from 'm' with { 'resolution-mode': 'x' };",
+    "export type { a } from 'm' with { 'resolution-mode': 'x' };",
+    "export type * from 'm' with { 'resolution-mode': 'x' };",
+  ] {
+    assert_eq!(
+      error(source),
+      (
+        source.find("'x'").unwrap(),
+        ParseErrorKind::InvalidResolutionMode
+      ),
+      "{source:?}"
+    );
+  }
+  // compiler/importAttributeTypeOnlyImports.ts；无效的值不影响其他声明，只看首个同名的键。
+  for source in [
+    "import type { a } from 'm' with { type: 'css', 'resolution-mode': 'require' };",
+    "export type { a } from 'm' with { 'resolution-mode': 'import' };",
+    "import { a } from 'm' with { 'resolution-mode': 'x' };",
+    "import { a } from 'm' with { 'resolution-mode': 'x', 'resolution-mode': 'import' };",
+    "import { a } from 'm' with { resolution: 'import' };",
+  ] {
+    let arena = Bump::new();
+    parse_with_options(source, &arena, typescript).unwrap_or_else(|e| panic!("{source:?}: {e}"));
+  }
+}
+
 #[test]
 fn import_attributes() {
   // ES2026 §16.2.2 WithClause：§16.2.2 WithEntries 中的 §16.2.2 AttributeKey 是 IdentifierName 或

@@ -147,7 +147,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Err(self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax));
     }
     let source = self.module_specifier()?;
-    let attributes = self.with_clause(true)?;
+    let attributes = self.with_clause(true, type_only)?;
     self.statement_semicolon()?;
     Ok(self.finish(
       start,
@@ -181,7 +181,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let (source, attributes) = if self.at_unescaped_word(ContextualKeyword::From.as_str()) {
       self.advance()?;
       let source = self.module_specifier()?;
-      (Some(source), self.with_clause(true)?)
+      (Some(source), self.with_clause(true, type_only)?)
     } else {
       self.check_local_exports(specifiers)?;
       (None, None)
