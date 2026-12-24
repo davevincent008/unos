@@ -570,9 +570,9 @@ struct State {
   /// 正在解析的函数体所属函数的名称与参数，供函数体中的严格模式指令追溯校验
   /// （见 `statement` 模块的 `directive`）。由 `function_body` 写入，只在函数体的序言指令中读取。
   function_head: FunctionHead,
-  /// TypeScript：试探表达式中的类型实参时，第一处不是名称的类型成员计算属性名的 `[`（TS1169、
-  /// TS1170）；没有时为 `u32::MAX`。最外层的类型实参成立后才报告，不成立时随回退丢弃。
-  dynamic_member_name: u32,
+  /// TypeScript：试探表达式中的类型实参时，类型中第一处可以推迟的错误，见
+  /// `Parser::defer_type_error`。最外层的类型实参成立后才报告，不成立时随回退丢弃。
+  deferred_type_error: Option<ParseError>,
   /// TypeScript：正在试探表达式中的类型实参，可以嵌套（见 `Parser::type_arguments_in_expression`）。
   in_type_arguments: bool,
 }
@@ -603,7 +603,7 @@ impl State {
         name: None,
         parameters: NodeRange { start: 0, len: 0 },
       },
-      dynamic_member_name: u32::MAX,
+      deferred_type_error: None,
       in_type_arguments: false,
     }
   }

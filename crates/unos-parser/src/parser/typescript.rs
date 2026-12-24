@@ -282,11 +282,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// tsc 的列表解析带错误恢复，只看最后有没有 `>`。这里类型解析出错时：
   /// - 缺少 token（[`ParseErrorKind::UnexpectedToken`]、[`ParseErrorKind::ExpectedType`]）对应 tsc
-  ///   的列表提前结束、找不到 `>`，回到检查点；
+  ///   的列表提前结束、找不到 `>`，回到检查点；词法错误同样回到检查点，见 [`is_token_error`]；
   /// - 结构完整但违反语法规则的类型（如元组元素的顺序）在 tsc 中照样得到类型实参，随后报语法类
   ///   诊断。前瞻已确认括号配对后有可接续的 `>`（[`Lookahead::Closes`]）时报这个错误，否则报尚未支持；
-  /// - 类型成员的计算属性名不是名称时，推迟到最外层列表成立才报（`State::dynamic_member_name`）：
-  ///   `a < { [f<T>(x)]: 1 }` 是与对象字面量的比较，不是类型；
+  /// - 回退后可能是合法表达式的错误推迟到最外层列表成立才报（[`Self::defer_type_error`]）：
+  ///   `a < { [f<T>(x)]: 1 }` 是与对象字面量的比较，`a < unique * 2` 中的 `unique` 是变量；
   /// - 尚未支持的语法照常报告；类型嵌套超出深度上限时报尚未支持。
   ///
   /// 试探可以嵌套：类型成员的计算属性名是表达式，其中可以再有类型实参。失败的位置都记入
@@ -313,10 +313,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let result = self.type_argument_list_in_expression();
     self.state.in_type_arguments = nested;
     match result {
-      Ok(Some(_)) if !nested && self.state.dynamic_member_name != u32::MAX => {
-        Err(self.dynamic_member_name_error())
-      }
-      Ok(Some(list)) => Ok(Some(list)),
+      Ok(Some(list)) => match self.state.deferred_type_error {
+        Some(error) if !nested => Err(self.fail(error)),
+        _ => Ok(Some(list)),
+      },
       Ok(None) => {
         // 列表已完整，没有未闭合的内层列表。
         self.remember_failed_type_arguments(start, checkpoint.open_type_arguments());
@@ -335,13 +335,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           self.rewind(checkpoint);
           Ok(None)
         }
-        _ if lookahead == Lookahead::Closes => {
-          Err(if !nested && self.state.dynamic_member_name != u32::MAX {
-            self.dynamic_member_name_error()
-          } else {
-            failed
-          })
+        kind if is_token_error(kind) => {
+          self.remember_failed_type_arguments(start, checkpoint.open_type_arguments());
+          self.rewind(checkpoint);
+          Ok(None)
         }
+        _ if lookahead == Lookahead::Closes => match self.state.deferred_type_error {
+          Some(error) if !nested => Err(self.fail(error)),
+          _ => Err(failed),
+        },
         _ => Err(self.fail(ParseError {
           offset: start,
           kind: ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments),
@@ -350,13 +352,23 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  /// 推迟到类型实参成立后才报的 [`ParseErrorKind::DynamicTypeMemberName`]。
+  /// 类型中 `offset` 处的错误 `kind`：tsc 报告它之后仍继续解析，或在解析之后才检查。
+  ///
+  /// 试探表达式中的类型实参时还不知道这是不是类型，只记下第一处并继续，见
+  /// [`Self::type_arguments_in_expression`]；其他位置立即报告。继续解析得到的节点不会留在 AST 中：
+  /// 类型实参成立时报告这个错误，不成立时回退。
   #[cold]
-  fn dynamic_member_name_error(&self) -> Failed {
-    self.fail(ParseError {
-      offset: self.state.dynamic_member_name,
-      kind: ParseErrorKind::DynamicTypeMemberName,
-    })
+  pub(super) fn defer_type_error(
+    &mut self,
+    offset: u32,
+    kind: ParseErrorKind,
+  ) -> Result<(), Failed> {
+    let error = ParseError { offset, kind };
+    if !self.state.in_type_arguments {
+      return Err(self.fail(error));
+    }
+    self.state.deferred_type_error.get_or_insert(error);
+    Ok(())
   }
 
   /// 记下从 `start` 开始的试探失败，外层试探回退后不再重复。
@@ -797,4 +809,42 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       ) || next.contextual == Contextual::Implements,
     )
   }
+}
+
+/// `kind` 是否为 lexer 扫描 token 时的错误。
+///
+/// 试探类型实参时遇到这样的错误就回退：按表达式重新解析会在同一处再报一次，除非它在 TSX 的 JSX
+/// 文本中，如 `a < <p>#</p>`，这时源码合法。tsc 的 scanner 报告后继续，类型列表同样到此为止
+/// （`scanInvalidCharacter` 得到 `KindUnknown`），或者得到类型实参而保留这个诊断。
+fn is_token_error(kind: ParseErrorKind) -> bool {
+  use ParseErrorKind::{
+    ExpectedDigit, ExpectedUnicodeEscape, IdentifierStartAfterNumericLiteral,
+    InvalidBracedUnicodeEscape, InvalidCharacter, InvalidFourDigitUnicodeEscape, InvalidHexEscape,
+    InvalidIdentifierCodePoint, InvalidIdentifierPart, InvalidIdentifierStart,
+    InvalidNumericSeparator, InvalidUnicodeEscape, NewlineInStringLiteral, ShortUnicodeEscape,
+    UnicodeEscapeOutOfRange, UnterminatedBlockComment, UnterminatedEscape, UnterminatedString,
+    UnterminatedTemplate,
+  };
+  matches!(
+    kind,
+    ExpectedDigit
+      | ExpectedUnicodeEscape
+      | IdentifierStartAfterNumericLiteral
+      | InvalidBracedUnicodeEscape
+      | InvalidCharacter { .. }
+      | InvalidFourDigitUnicodeEscape
+      | InvalidHexEscape
+      | InvalidIdentifierCodePoint
+      | InvalidIdentifierPart { .. }
+      | InvalidIdentifierStart { .. }
+      | InvalidNumericSeparator
+      | InvalidUnicodeEscape
+      | NewlineInStringLiteral
+      | ShortUnicodeEscape
+      | UnicodeEscapeOutOfRange
+      | UnterminatedBlockComment
+      | UnterminatedEscape
+      | UnterminatedString
+      | UnterminatedTemplate
+  )
 }

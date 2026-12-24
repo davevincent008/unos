@@ -348,6 +348,8 @@ fn nested_type_arguments_in_failed_type_arguments() {
     "i < j",
     "g()",
     "a < { [f<T>(x)]: 1 }",
+    // 内层的错误同样只在类型实参成立时才报
+    "i < unique * 2",
   ] {
     assert_eq!(parse(format!("x = a < {{ {long}[{key}]: 1 }};")), Ok(()));
     // 属性在前，之后的 token 超出前瞻上限
@@ -374,8 +376,21 @@ fn nested_type_argument_speculation_stays_polynomial() {
   let long = long_properties();
   let arena = Bump::new();
   let parse = |source: &str| parse_with_options(source, &arena, options(TS)).map(|_| ());
-  for depth in [10, 20, 40] {
-    let open = format!("a < {{ {long}[");
+  for (depth, kind, open) in [10, 20, 40].into_iter().flat_map(|depth| {
+    // 属性值 `!i` 在类型里是 JSDoc 类型，同样要推迟报告（见 `Parser::defer_type_error`）
+    [
+      (
+        depth,
+        ParseErrorKind::DynamicTypeMemberName,
+        format!("a < {{ {long}["),
+      ),
+      (
+        depth,
+        ParseErrorKind::JsDocType,
+        format!("a < {{ {long}q: !i, ["),
+      ),
+    ]
+  }) {
     // 每层都缺少 `>`
     let missing = format!("x = {}b{};\n", open.repeat(depth), "]: 1 }".repeat(depth));
     assert_eq!(parse(&missing.repeat(5)), Ok(()), "{depth}");
@@ -386,17 +401,13 @@ fn nested_type_argument_speculation_stays_polynomial() {
       "]: 1 } > c".repeat(depth)
     );
     assert_eq!(parse(&unfollowed.repeat(5)), Ok(()), "{depth}");
-    // 内层都成立、只有最外层缺少 `>`：外层回退后，次外层成立并报 TS1170
+    // 内层都成立、只有最外层缺少 `>`：外层回退后，次外层成立并报错
     let closed = format!(
       "x = {}b{}]: 1 }};",
       open.repeat(depth),
       "]: 1 }>(c)".repeat(depth - 1)
     );
-    assert_eq!(
-      parse(&closed).unwrap_err().kind,
-      ParseErrorKind::DynamicTypeMemberName,
-      "{depth}"
-    );
+    assert_eq!(parse(&closed).unwrap_err().kind, kind, "{depth}");
     // 与泛型箭头的试探交错：参数默认值不成立，回退为类型断言
     let arrows = format!(
       "x = {}b{};\n",
@@ -404,5 +415,97 @@ fn nested_type_argument_speculation_stays_polynomial() {
       "]: 1 })".repeat(depth / 2)
     );
     assert_eq!(parse(&arrows.repeat(5)), Ok(()), "{depth}");
+  }
+}
+
+#[test]
+fn deferred_errors_in_successful_type_arguments() {
+  // TypeScript main `89f33179f4362995cc4a9d523e49493f52127b31`：`tryParseTypeArgumentsInExpression` 只看
+  // 有没有单个 `>` 与之后能否接续，类型中的错误不会让它回退。
+  for (tail, offset, kind) in [
+    // 缺少类型：parser.go `parseTypeReference` 报 TS1110，得到缺失的名称，不消费 token。前两个取自
+    // `compiler/expressionWithJSDocTypeArguments.ts`。
+    ("foo<?>;", 5, ParseErrorKind::ExpectedType),
+    ("Bar<?>;", 5, ParseErrorKind::ExpectedType),
+    ("f<keyof >(x);", 8, ParseErrorKind::ExpectedType),
+    ("f<T | >(x);", 6, ParseErrorKind::ExpectedType),
+    ("f<{ a: }>(x);", 7, ParseErrorKind::ExpectedType),
+    // grammarchecks.go `checkGrammarTypeArguments` 的 TS1099 与 TS1009，也在 `>` 处报缺少类型
+    ("f<>(x);", 2, ParseErrorKind::ExpectedType),
+    ("f<T,>(x);", 4, ParseErrorKind::ExpectedType),
+    // JSDoc 类型：checker.go `checkJSDocTypeIsInJsFile` 的 TS8020、TS17019、TS17020
+    ("foo<?T>;", 4, ParseErrorKind::JsDocType),
+    ("foo<??T>;", 4, ParseErrorKind::JsDocType),
+    ("foo<*>(x);", 4, ParseErrorKind::JsDocType),
+    ("foo<!T[]>(x);", 4, ParseErrorKind::JsDocType),
+    ("f<T!>(x);", 2, ParseErrorKind::JsDocType),
+    ("f<U, T![]!>(x);", 5, ParseErrorKind::JsDocType),
+    ("f<[T!, U?]>(x);", 3, ParseErrorKind::JsDocType),
+    // grammarchecks.go `checkGrammarTypeOperatorNode`；`infer` 见 checker.go
+    // `checkInferType` 的 TS1338
+    ("f<unique T>(x);", 9, ParseErrorKind::UniqueWithoutSymbol),
+    ("f<readonly T>(x);", 2, ParseErrorKind::InvalidReadonlyType),
+    (
+      "f<infer T>(x);",
+      2,
+      ParseErrorKind::InferOutsideConditionalExtends,
+    ),
+    (
+      "f<infer>(x);",
+      2,
+      ParseErrorKind::InferOutsideConditionalExtends,
+    ),
+  ] {
+    assert_error_in(TS, tail, offset, kind);
+  }
+}
+
+#[test]
+fn deferred_errors_in_failed_type_arguments() {
+  // 同上，没有 `>` 时回退为比较。`unique`、`readonly`、`infer`、`keyof` 不是保留字
+  // （ES2026 §12.7.2），这里是变量；`tryParseTypeArgumentsInExpression` 先把它们读作类型运算符。
+  assert_shapes_in_both_languages(&[
+    ("i < unique * 2", "(< i (* unique 2))"),
+    ("a < readonly * 2", "(< a (* readonly 2))"),
+    ("a < infer * 2", "(< a (* infer 2))"),
+    ("a < infer - 2", "(< a (- infer 2))"),
+    ("a < keyof ? x : y", "(? (< a keyof) x y)"),
+    ("a < unique ? x : y", "(? (< a unique) x y)"),
+    ("a < unique ?? b", "(?? (< a unique) b)"),
+    ("a < !b", "(< a (! b))"),
+    // `-` 之后不是数字，不能开始类型（`isStartOfType`），列表到此为止
+    ("a < -b", "(< a (- b))"),
+    ("f<-a>(x)", "(> (< f (- a)) (group x))"),
+  ]);
+  // `*=` 的 `=` 不能延续类型（parser.go `ReScanAsteriskEqualsToken`），回退后左侧不能赋值。
+  assert_error_in(
+    TS,
+    "a < unique *= 2;",
+    0,
+    ParseErrorKind::InvalidAssignmentTarget,
+  );
+}
+
+#[test]
+fn token_errors_in_type_arguments() {
+  // `conformance/parser/ecmascript5/ErrorRecovery/TypeArgumentLists/TypeArgumentList1.ts`：scanner.go
+  // `scanInvalidCharacter` 报 TS1127，得到的 `KindUnknown` 不能开始类型，列表到此为止。回退后按表达式
+  // 解析，在同一处报告；`\` 之后应是 `u`（ES2026 §12.7），诊断位置在它之后。
+  assert_error_in(
+    TS,
+    "Foo<A,B,\\ C>(4, 5, 6);",
+    9,
+    ParseErrorKind::ExpectedUnicodeEscape,
+  );
+  assert_error_in(
+    TS,
+    "Foo<A,B,# C>(4, 5, 6);",
+    8,
+    ParseErrorKind::InvalidCharacter { character: '#' },
+  );
+  // TSX 中 `<p>` 先被读作泛型函数类型的类型参数，之后的 JSX 文本不是 token（ScanJsxTokenEx）。
+  for text in ["#", "\\", "'t", "0x", "text"] {
+    let source = format!("x = a < <p>{text}</p>;");
+    assert_eq!(parses_in(Language::Tsx, &source), Ok(()), "{text}");
   }
 }
