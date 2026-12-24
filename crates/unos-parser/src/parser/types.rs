@@ -76,8 +76,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 条件类型之外的类型，或条件类型中 `extends` 之前的部分。
   ///
-  /// 多数类型只是一个关键字或名称：先解析开头的基本类型，后面没有 `[`、`&`、`|` 时直接返回，有则
-  /// 交给 [`Self::union_type`] 接着解析，不经过联合、交叉与后缀各层。
+  /// 多数类型只是一个关键字或名称：先解析开头的基本类型，后面没有 `[`、`!`、`&`、`|` 时直接返回，
+  /// 有则交给 [`Self::union_type`] 接着解析，不经过联合、交叉与后缀各层。
   #[cfg_attr(not(debug_assertions), inline(always))]
   pub(super) fn non_conditional_type(&mut self) -> Result<NodeId, Failed> {
     let token = self.state.current_token;
@@ -101,7 +101,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       (Some(ty), kind)
         if !matches!(
           kind,
-          TokenKind::LBracket | TokenKind::Ampersand | TokenKind::Pipe
+          TokenKind::LBracket | TokenKind::Bang | TokenKind::Ampersand | TokenKind::Pipe
         ) =>
       {
         Ok(ty)
@@ -208,6 +208,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// JSDoc 后缀 `T?`、`T!` 在 `.ts` 中总是语法类错误（checker.go `checkJSDocTypeIsInJsFile`），这里
   /// 停在 `?`、`!`，由调用方报多余的 token；元组的可选元素 `T?` 由 [`Self::tuple_element`] 处理。
+  /// 试探表达式中的类型实参时读完 `T!` 再报：回退后 `f<T!>(x)` 会成为合法的比较，tsc 则报 TS17019。
   pub(super) fn postfix_type(&mut self, first: Option<NodeId>) -> Result<NodeId, Failed> {
     let start = self.type_start(first);
     let mut ty = match first {
@@ -215,17 +216,28 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       None => self.operand_type()?,
     };
     // 后缀属于运算符的操作数，`infer X` 则不能有后缀。
-    if self.state.current_token.kind == TokenKind::LBracket
-      && matches!(
-        self.ast.data(ty),
-        NodeData::TypeOperator { .. } | NodeData::InferType { .. }
-      )
-    {
+    if matches!(
+      self.state.current_token.kind,
+      TokenKind::LBracket | TokenKind::Bang
+    ) && matches!(
+      self.ast.data(ty),
+      NodeData::TypeOperator { .. } | NodeData::InferType { .. }
+    ) {
       return Ok(ty);
     }
-    while self.state.current_token.kind == TokenKind::LBracket
-      && !self.state.current_token.line_break_before
+    while matches!(
+      self.state.current_token.kind,
+      TokenKind::LBracket | TokenKind::Bang
+    ) && !self.state.current_token.line_break_before
     {
+      if self.state.current_token.kind == TokenKind::Bang {
+        if !self.state.in_type_arguments {
+          break;
+        }
+        self.advance()?;
+        self.defer_type_error(start, ParseErrorKind::JsDocType)?;
+        continue;
+      }
       self.advance()?;
       if self.state.current_token.kind != TokenKind::RBracket && self.can_start_type()? {
         let context = self.state.context.without(Context::NO_CONDITIONAL_TYPE);
@@ -291,12 +303,57 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       | TokenKind::StarEqual
       | TokenKind::Question
       | TokenKind::QuestionQuestion
-      | TokenKind::Bang => Err(self.error(ParseErrorKind::JsDocType)),
+      | TokenKind::Bang => self.jsdoc_type(token),
       // 需要加括号的位置上的构造类型，如 `keyof new () => A`。
       TokenKind::New => Err(self.error(ParseErrorKind::ExpectedType)),
       kind if is_name_token(kind) => self.type_reference(),
-      _ => Err(self.error(ParseErrorKind::ExpectedType)),
+      _ => self.missing_type(),
     }
+  }
+
+  /// JSDoc 类型 `*`、`?T`、`!T`（parser.go `parseJSDocAllType`、`parseJSDocNullableType`、
+  /// `parseJSDocNonNullableType`），当前 token `token` 是它的开头。只在试探表达式中的类型实参时
+  /// 读完它，见 [`Self::defer_type_error`]。
+  #[cold]
+  #[inline(never)]
+  fn jsdoc_type(&mut self, token: Token) -> Result<NodeId, Failed> {
+    if self.state.in_type_arguments {
+      match token.kind {
+        // `*=` 拆成 `*` 与 `=`，后者不能延续类型：不消费它，列表在此结束。
+        TokenKind::StarEqual => {}
+        TokenKind::Star => self.advance()?,
+        // `??` 是两个 `?` 前缀。
+        _ => {
+          self.advance()?;
+          self.with_nesting_depth(|parser| parser.postfix_type(None))?;
+        }
+      }
+    }
+    self.defer_type_error(token.span.start, ParseErrorKind::JsDocType)?;
+    Ok(self.placeholder_type())
+  }
+
+  /// 当前 token 不能开始类型。tsc 的 `parseTypeReference` 此时报 TS1110，得到缺失的名称而不消费
+  /// token。
+  #[cold]
+  fn missing_type(&mut self) -> Result<NodeId, Failed> {
+    self.defer_type_error(
+      self.state.current_token.span.start,
+      ParseErrorKind::ExpectedType,
+    )?;
+    Ok(self.placeholder_type())
+  }
+
+  /// 推迟的错误所在的类型，不会留在 AST 中，见 [`Self::defer_type_error`]。
+  #[cold]
+  pub(super) fn placeholder_type(&mut self) -> NodeId {
+    let end = self.state.prev_token_end;
+    self.finish(
+      end,
+      NodeData::KeywordType {
+        kind: KeywordTypeKind::Any,
+      },
+    )
   }
 
   /// 当前的 `{` 是否开始映射类型（parser.go `isStartOfMappedType`）：`{` 之后是 `+`/`-` 加
@@ -485,7 +542,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           self.peek_token()?.kind,
           TokenKind::Number | TokenKind::BigInt
         ) {
-          return Err(self.error(ParseErrorKind::ExpectedType));
+          return self.missing_type();
         }
         self.advance()?;
         let argument = self.numeric_literal_type()?;

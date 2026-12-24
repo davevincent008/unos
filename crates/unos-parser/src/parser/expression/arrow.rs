@@ -754,7 +754,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 规则同 parser.go 的 `parseParenthesizedArrowFunctionExpression`：`:` 之后须是类型与 `=>`；在
   /// `?` 分支中（[`ExpressionFlags::ARROW_NEEDS_COLON`]），箭头函数之后还须紧跟 `:`。
   ///
-  /// - 类型中没有需要试探的写法，读取类型后回退最多使它多扫描一遍。
+  /// - 类型中只有计算属性名里的表达式需要试探，失败的位置同样会记下；读取类型后回退最多使它多扫描
+  ///   一遍。
   /// - 函数体用 [`Self::try_parse`] 试探，其中可以再有这样的箭头函数。失败的位置记入
   ///   `Scratch::failed_arrows`，外层回退重解析时不再试探，避免指数级回溯。
   /// - 类型或函数体含尚未支持的语法时不能确定，把 `:` 记入 `ambiguous_return_colon`，由
