@@ -15,10 +15,12 @@
 //!
 //! 失败路径不做堆分配：[`Failed`] 是 16 字节的 `Copy` 值，丢弃它没有开销。
 //!
-//! 目前的调用方是 TypeScript 中 `a ? (b): T => c : d` 的返回类型，见 `Parser::ambiguous_arrow`。
+//! 主要的调用方都在 TypeScript 中：箭头函数（`Parser::generic_arrow`、`Parser::ambiguous_arrow`）与表达式中的
+//! 类型实参（`Parser::type_arguments_in_expression`，直接使用快照）。
 //!
-//! 试探可以嵌套。每个调用方都要记下失败的位置、重新解析时不再试探（如 `FailedArrows`），使每个位置
-//! 至多失败一次：总量不超过源码长度乘以嵌套层数，不会指数级回溯。
+//! 试探可以嵌套。每个调用方都要记下失败的位置、重新解析时不再试探（`FailedArrows` 与
+//! `Scratch::failed_type_arguments`），使每个位置至多失败一次：总量不超过源码长度乘以
+//! 嵌套层数，不会指数级回溯。
 
 use super::private_names::PrivateScope;
 use super::scope::DeclarationsMark;

@@ -283,3 +283,126 @@ fn type_argument_lookahead_stays_bounded_on_long_chains() {
   assert!(parses_in(TS, &commas).is_ok());
   assert!(parses_in(JS, &commas).is_ok());
 }
+
+/// 超出前瞻上限的属性，使对象字面量前的 `<` 必须真正试探。
+fn long_properties() -> String {
+  (0..12).map(|index| format!("p{index}: 1, ")).collect()
+}
+
+#[test]
+fn nested_type_arguments_in_successful_type_arguments() {
+  // TypeScript main `89f33179f4362995cc4a9d523e49493f52127b31`：parser.go 的
+  // `tryParseTypeArgumentsInExpression` 可以嵌套，类型成员的计算属性名（`parseComputedPropertyName`）
+  // 是任意表达式。外层类型实参成立后，grammarchecks.go 的 `checkGrammarForInvalidDynamicName` 在 `[`
+  // 处报 TS1170，因为属性名不是 `a.b` 形式的名称。
+  let kind = ParseErrorKind::DynamicTypeMemberName;
+  for tail in [
+    // 内层是调用、实例化表达式、可选链调用、`new` 与带标签模板
+    "f<{ [g<T>(x)]: U }>(y);",
+    "f<{ [g<T>]: U }>(y);",
+    "f<{ [g?.<T>(x)]: U }>(y);",
+    "f<{ [new G<T>(x)]: U }>(y);",
+    "f<{ [g<T>`x`]: U }>(y);",
+    // 外层是实例化表达式、带标签模板；成员是方法
+    "f<{ [g<T>(x)]: U }>;",
+    "f<{ [g<T>(x)]: U }>`y`;",
+    "f<{ [g<T>(x)](): U }>(y);",
+    // 属性名中的箭头函数与函数体
+    "f<{ [() => g<T>(x)]: U }>(y);",
+    "f<{ [function () { return g<T>(x); }]: U }>(y);",
+    // 内层试探失败，是普通比较
+    "f<{ [i < j ? a : b]: U }>(y);",
+    "f<{ [i < j]: U }>(y);",
+    // 没有内层类型实参的属性名同样推迟，报第一处
+    "f<{ [h()]: U; [g<T>(x)]: V }>(y);",
+  ] {
+    assert_error_in(TS, tail, 4, kind);
+  }
+  // 三层：内层的成员先读完，先记下
+  assert_error_in(TS, "f<{ [g<{ [h<T>(x)]: U }>(y)]: V }>(z);", 9, kind);
+  // 可选链的 `<` 之前多两个字符
+  assert_error_in(TS, "f?.<{ [g<T>(x)]: U }>(y);", 6, kind);
+  // 前瞻看不到列表结尾时同样成立并报错
+  let types = format!("f<{{ {}[g<T>(x)]: U }}>(y);", long_properties());
+  let offset = types.find('[').unwrap();
+  assert_error_in(TS, &types, offset, kind);
+  // 之后又有其他语法类错误时，先报位置靠前的属性名（元组元素顺序 TS1257）
+  assert_error_in(TS, "f<{ [g<T>(x)]: U; b: [c?, d] }>(y);", 4, kind);
+  // 名称形式的属性名不受影响
+  assert!(parses_in(TS, "f<{ [a.b]: U; ['c']: V }>(y);").is_ok());
+}
+
+#[test]
+fn nested_type_arguments_in_failed_type_arguments() {
+  // 外层没有 `>`，回退为与对象字面量的比较；其中的计算属性名是普通表达式，不报 TS1170，内层的
+  // 类型实参仍然成立（parser.go `tryParseTypeArgumentsInExpression` 回退后重新解析）。
+  let long = long_properties();
+  let parse = |source: String| parses_in(TS, &source).map_err(|error| (source, error));
+  for key in [
+    "f<T>(x)",
+    "f<T>",
+    "f?.<T>(x)",
+    "() => f<T>(x)",
+    "function () { return f<T>(x); }",
+    "i < j ? a : b",
+    "i < j",
+    "g()",
+    "a < { [f<T>(x)]: 1 }",
+  ] {
+    assert_eq!(parse(format!("x = a < {{ {long}[{key}]: 1 }};")), Ok(()));
+    // 属性在前，之后的 token 超出前瞻上限
+    assert_eq!(parse(format!("x = a < {{ [{key}]: 1, {long} }};")), Ok(()));
+    // `>` 之后不能接续（`canFollowTypeArgumentsInExpression`）
+    assert_eq!(
+      parse(format!("x = a < {{ {long}[{key}]: 1 }} > c;")),
+      Ok(())
+    );
+  }
+  let tail = format!("a < {{ {long}[f<T>(x)]: 1 }}");
+  let properties: String = (0..12).map(|index| format!("(init p{index} 1) ")).collect();
+  let expected = format!("(< a {{{properties}(init [(call (<> f (ref T)) x)] 1)}})");
+  assert_shapes_in(TS, &[(&tail, &expected)]);
+  // JavaScript 中 `<`、`>` 总是比较（ES2026 §13.10），不试探。
+  let expected = format!("(< a {{{properties}(init [(> (< f T) (group x))] 1)}})");
+  assert_shapes_in(JS, &[(&tail, &expected)]);
+}
+
+#[test]
+fn nested_type_argument_speculation_stays_polynomial() {
+  // 逐层嵌套在计算属性名中的 `a < { …, [ … ]: 1 }`：每个位置至多失败一次，外层回退后不再试探内层
+  // （见 `Scratch::failed_type_arguments`）。没有记录时试探次数随层数指数增长。
+  let long = long_properties();
+  let arena = Bump::new();
+  let parse = |source: &str| parse_with_options(source, &arena, options(TS)).map(|_| ());
+  for depth in [10, 20, 40] {
+    let open = format!("a < {{ {long}[");
+    // 每层都缺少 `>`
+    let missing = format!("x = {}b{};\n", open.repeat(depth), "]: 1 }".repeat(depth));
+    assert_eq!(parse(&missing.repeat(5)), Ok(()), "{depth}");
+    // 每层都有 `>`，但之后不能接续
+    let unfollowed = format!(
+      "x = {}b{};\n",
+      open.repeat(depth),
+      "]: 1 } > c".repeat(depth)
+    );
+    assert_eq!(parse(&unfollowed.repeat(5)), Ok(()), "{depth}");
+    // 内层都成立、只有最外层缺少 `>`：外层回退后，次外层成立并报 TS1170
+    let closed = format!(
+      "x = {}b{}]: 1 }};",
+      open.repeat(depth),
+      "]: 1 }>(c)".repeat(depth - 1)
+    );
+    assert_eq!(
+      parse(&closed).unwrap_err().kind,
+      ParseErrorKind::DynamicTypeMemberName,
+      "{depth}"
+    );
+    // 与泛型箭头的试探交错：参数默认值不成立，回退为类型断言
+    let arrows = format!(
+      "x = {}b{};\n",
+      format!("<T>(y = {open}").repeat(depth / 2),
+      "]: 1 })".repeat(depth / 2)
+    );
+    assert_eq!(parse(&arrows.repeat(5)), Ok(()), "{depth}");
+  }
+}

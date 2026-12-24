@@ -308,8 +308,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 计算属性名 `key` 必须是字面量或 `a.b` 形式的名称（grammarchecks.go
   /// `checkGrammarForInvalidDynamicName`，TS1169、TS1170），规则与 class 字段相同。
-  fn check_type_member_name(&self, key: NodeId, bracket: u32) -> Result<(), Failed> {
+  ///
+  /// tsc 在解析之后才检查：试探表达式中的类型实参时还不知道这是不是类型，只记下第一处，见
+  /// `Parser::type_arguments_in_expression`。
+  fn check_type_member_name(&mut self, key: NodeId, bracket: u32) -> Result<(), Failed> {
     if self.is_static_field_name(key) {
+      return Ok(());
+    }
+    if self.state.in_type_arguments {
+      if self.state.dynamic_member_name == u32::MAX {
+        self.state.dynamic_member_name = bracket;
+      }
       return Ok(());
     }
     Err(self.fail(ParseError {

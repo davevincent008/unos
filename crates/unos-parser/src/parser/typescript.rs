@@ -285,10 +285,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///   的列表提前结束、找不到 `>`，回到检查点；
   /// - 结构完整但违反语法规则的类型（如元组元素的顺序）在 tsc 中照样得到类型实参，随后报语法类
   ///   诊断。前瞻已确认括号配对后有可接续的 `>`（[`Lookahead::Closes`]）时报这个错误，否则报尚未支持；
+  /// - 类型成员的计算属性名不是名称时，推迟到最外层列表成立才报（`State::dynamic_member_name`）：
+  ///   `a < { [f<T>(x)]: 1 }` 是与对象字面量的比较，不是类型；
   /// - 尚未支持的语法照常报告；类型嵌套超出深度上限时报尚未支持。
   ///
-  /// 试探中只解析类型，回退的总量与类型的嵌套层数成正比（嵌套受深度上限约束）；类型实参内的计算
-  /// 属性名中再遇到可能的类型实参时报尚未支持，不嵌套试探。
+  /// 试探可以嵌套：类型成员的计算属性名是表达式，其中可以再有类型实参。失败的位置都记入
+  /// `Scratch::failed_type_arguments`，外层回退后重新解析时不再试探，所以每个位置至多失败一次，
+  /// 每个 token 重读的次数不超过嵌套层数（受深度上限约束）。
   #[inline(never)]
   pub(super) fn type_arguments_in_expression(&mut self) -> Result<Option<NodeRange>, Failed> {
     let start = self.state.current_token.span.start;
@@ -304,16 +307,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if lookahead == Lookahead::No {
       return Ok(None);
     }
-    if self.state.in_type_arguments {
-      return Err(self.unsupported(UnsupportedSyntax::TypeArguments));
-    }
+    let nested = self.state.in_type_arguments;
     let checkpoint = self.checkpoint();
     self.state.in_type_arguments = true;
     let result = self.type_argument_list_in_expression();
-    self.state.in_type_arguments = false;
+    self.state.in_type_arguments = nested;
     match result {
+      Ok(Some(_)) if !nested && self.state.dynamic_member_name != u32::MAX => {
+        Err(self.dynamic_member_name_error())
+      }
       Ok(Some(list)) => Ok(Some(list)),
       Ok(None) => {
+        // 列表已完整，没有未闭合的内层列表。
+        self.remember_failed_type_arguments(start, checkpoint.open_type_arguments());
         self.rewind(checkpoint);
         Ok(None)
       }
@@ -325,11 +331,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         })),
         kind if !kind.is_syntax_error() => Err(failed),
         ParseErrorKind::UnexpectedToken { .. } | ParseErrorKind::ExpectedType => {
-          self.remember_failed_type_arguments(checkpoint.open_type_arguments());
+          self.remember_failed_type_arguments(start, checkpoint.open_type_arguments());
           self.rewind(checkpoint);
           Ok(None)
         }
-        _ if lookahead == Lookahead::Closes => Err(failed),
+        _ if lookahead == Lookahead::Closes => {
+          Err(if !nested && self.state.dynamic_member_name != u32::MAX {
+            self.dynamic_member_name_error()
+          } else {
+            failed
+          })
+        }
         _ => Err(self.fail(ParseError {
           offset: start,
           kind: ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments),
@@ -338,22 +350,33 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
+  /// 推迟到类型实参成立后才报的 [`ParseErrorKind::DynamicTypeMemberName`]。
+  #[cold]
+  fn dynamic_member_name_error(&self) -> Failed {
+    self.fail(ParseError {
+      offset: self.state.dynamic_member_name,
+      kind: ParseErrorKind::DynamicTypeMemberName,
+    })
+  }
+
+  /// 记下从 `start` 开始的试探失败，外层试探回退后不再重复。
+  ///
   /// 试探因缺少 token 失败时，类型中仍未闭合的类型实参列表（`open_type_arguments` 在 `top` 之上的
   /// 部分）都包含出错位置。从这些 `<` 开始的表达式试探解析同样的 token、在同一处出错（表达式中还
-  /// 要求 `>` 之后能接续，只会更严格），所以记下它们，之后直接回退。
+  /// 要求 `>` 之后能接续，只会更严格），所以一并记下。没有这个记录时，`a < [b, …], a < [b, …], …`
+  /// 中每个 `<` 的试探都要解析到末尾，总量是源码长度乘以嵌套层数。
   ///
-  /// 没有这个记录时，`a < [b, …], a < [b, …], …` 中每个 `<` 的试探都要解析到末尾，总量是源码长度
-  /// 乘以嵌套层数。记录只在末尾追加更大的位置，保持升序；不追加的位置照常试探，只影响耗时。
+  /// 内层先于外层失败，所以新位置不一定在末尾；插入时只移动位于它之内的记录。
   #[cold]
-  fn remember_failed_type_arguments(&mut self, top: usize) {
+  fn remember_failed_type_arguments(&mut self, start: u32, top: usize) {
     let Scratch {
       open_type_arguments,
       failed_type_arguments,
       ..
     } = &mut self.scratch;
-    for &less in &open_type_arguments[top..] {
-      if failed_type_arguments.last().is_none_or(|&last| last < less) {
-        failed_type_arguments.push(less);
+    for &less in std::iter::once(&start).chain(&open_type_arguments[top..]) {
+      if let Err(index) = failed_type_arguments.binary_search(&less) {
+        failed_type_arguments.insert(index, less);
       }
     }
   }
