@@ -873,8 +873,8 @@ macro_rules! for_each_node {
       },
       /// JSX 属性 `name="value"`、`name={expression}`、`name=<element />` 或只有名称的 `name`（同上
       /// `parseJsxAttribute`）。`name` 是 JsxIdentifier 或 JsxNamespacedName；`value` 是 StringLiteral
-      /// （按原文，不解析 `\` 转义，可以跨行，HTML 实体保持原样）、JsxExpressionContainer、JsxElement
-      /// 或 JsxFragment。
+      /// （不解析 `\` 转义，可以跨行，字符引用的解码同 JsxText）、JsxExpressionContainer、JsxElement 或
+      /// JsxFragment。
       JsxAttribute = 137 {
         name: NodeId,
         value: Option<NodeId>,
@@ -892,10 +892,11 @@ macro_rules! for_each_node {
       JsxSpreadChild = 140 {
         expression: NodeId,
       },
-      /// JSX 子节点中的文本（tsc scanner.go `ScanJsxTokenEx` 的 `JsxText`），按原文，含首尾空白与换行，
-      /// HTML 实体保持原样。
+      /// JSX 子节点中的文本（tsc scanner.go `ScanJsxTokenEx` 的 `JsxText`），含首尾空白与换行。
+      /// `text` 是 SV（JSX 草案 §1.5.3.1）：`&amp;`、`&#123;`、`&#x7D;` 之类的 HTML 字符引用已解码，
+      /// 不合法的引用保持原样；原文是节点的 Span。
       JsxText = 141 {
-        text: TextRef,
+        text: StringRef,
       },
       /// JSX 中不作引用的名称：属性名、命名空间名的两部分，以及小写字母开头或含 `-` 的标签名（同上
       /// `ScanJsxIdentifier`，名称可以含 `-`，不能含转义）。

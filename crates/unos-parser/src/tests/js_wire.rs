@@ -869,8 +869,8 @@ fn javascript_reads_every_wire_tag() {
     .to_wire_bytes()
     .unwrap();
 
-  // JSX 节点只在 JSX 与 TSX 中出现。
-  let jsx_source = "<C.D x y=\"1\" n:s={a} {...b}>t{c}{...d}{}<p-q /><></></C.D>;";
+  // JSX 节点只在 JSX 与 TSX 中出现。文本与属性字符串中的字符引用解码后在池中，`&#xD800;` 是孤立代理项。
+  let jsx_source = "<C.D x y=\"1&lt;\" n:s={a} {...b}>t&#xD800;{c}{...d}{}<p-q /><></></C.D>;";
   let jsx_bytes = parse_with_options(
     jsx_source,
     &arena,
@@ -935,7 +935,7 @@ fn javascript_reads_every_wire_tag() {
       "            JsxIdentifier(\"x\")\n",
       "          JsxAttribute\n",
       "            JsxIdentifier(\"y\")\n",
-      "            StringLiteral(\"1\")\n",
+      "            StringLiteral(\"1<\")\n",
       "          JsxAttribute\n",
       "            JsxNamespacedName\n",
       "              JsxIdentifier(\"n\")\n",
@@ -945,7 +945,7 @@ fn javascript_reads_every_wire_tag() {
       "          JsxSpreadAttribute\n",
       "            Identifier(\"b\")\n",
       "      children:\n",
-      "        JsxText(\"t\")\n",
+      "        JsxText(\"t\\ud800\")\n",
       "        JsxExpressionContainer\n",
       "          Identifier(\"c\")\n",
       "        JsxSpreadChild\n",

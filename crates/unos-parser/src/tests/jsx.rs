@@ -14,7 +14,7 @@
 //! - `tsc/internal/parser/utilities.go` `getLanguageVariant`：`.tsx`、`.jsx` 与 `.js` 都按 JSX 解析。
 
 use super::expressions::{PREFIX, assert_error_with_options, assert_shapes_with_options};
-use crate::ast::NodeData;
+use crate::ast::{NodeData, StringRef};
 use crate::{
   Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, parse_with_options,
   semantic::{self, AnalyzeOptions},
@@ -156,18 +156,20 @@ fn attributes() {
 }
 
 #[test]
-fn attribute_strings_are_raw() {
-  // tsc `scanString(jsxAttributeString)`：不解析转义，可以跨行；HTML 实体也保持原样。
+fn attribute_strings_have_no_backslash_escapes() {
+  // tsc `scanString(jsxAttributeString)`：不解析转义，可以跨行。
   assert_shapes_with_options(
     &[
       (r#"<a b="\" />"#, r#"(jsx <'a' 'b'="\\" />)"#),
       (r#"<a b="\n" />"#, r#"(jsx <'a' 'b'="\\n" />)"#),
       ("<a b=\"x\ny\" />", r#"(jsx <'a' 'b'="x\ny" />)"#),
-      (r#"<a b="&amp;" />"#, r#"(jsx <'a' 'b'="&amp;" />)"#),
       (r#"<a b='"' />"#, r#"(jsx <'a' 'b'="\"" />)"#),
       ("<a b=\n'x' />", r#"(jsx <'a' 'b'="x" />)"#),
       // `=` 与引号之间有注释时，tsc 回到常规扫描，得到普通字符串。
-      (r#"<a b=/**/"\x41" />"#, r#"(jsx <'a' 'b'="A" />)"#),
+      (
+        r#"<a b=/**/"\x41&amp;" />"#,
+        r#"(jsx <'a' 'b'="A&amp;" />)"#,
+      ),
     ],
     tsx(),
   );
@@ -188,7 +190,6 @@ fn children() {
       ("<a>\n  x\n</a>", r#"(jsx <'a'> "\n  x\n")"#),
       ("<a>// x</a>", r#"(jsx <'a'> "// x")"#),
       ("<a>/* x */</a>", r#"(jsx <'a'> "/* x */")"#),
-      ("<a>&lt;&#123;</a>", r#"(jsx <'a'> "&lt;&#123;")"#),
       ("<a>it's \"q\"</a>", r#"(jsx <'a'> "it's \"q\"")"#),
       ("<a>{}</a>", "(jsx <'a'> {})"),
       ("<a>{/* c */}</a>", "(jsx <'a'> {})"),
@@ -208,6 +209,177 @@ fn children() {
     ],
     tsx(),
   );
+}
+
+/// `text` 作 JSX 文本与属性字符串时的值，两处相同，JSX 与 TSX 也相同。
+#[track_caller]
+fn assert_decodes(text: &str, expected: &str) {
+  for options in [jsx(), tsx()] {
+    assert_shapes_with_options(
+      &[
+        (
+          format!("<a>{text}</a>").as_str(),
+          format!("(jsx <'a'> \"{expected}\")").as_str(),
+        ),
+        (
+          format!("<a b='{text}' />").as_str(),
+          format!("(jsx <'a' 'b'=\"{expected}\" />)").as_str(),
+        ),
+      ],
+      options,
+    );
+  }
+}
+
+// JSX 草案 `d614ce76` §1.5.2 HTML Character References、§1.5.3.1 SV
+// （<https://github.com/react/jsx/tree/d614ce76e6ea996ea6dfa122f2a7be71ed96e6eb>）；TypeScript main
+// `89f33179` 的 `tsc/internal/transformers/jsxtransforms/jsx.go` `decodeEntities`、`decodeEntity`。
+#[test]
+fn character_references_are_decoded() {
+  for (text, expected) in [
+    // HTMLNamedCharacterReference：区分大小写。
+    ("&amp;", "&"),
+    ("x&lt;y&gt;z", "x<y>z"),
+    ("&quot;", "\\\""),
+    ("&pi;&Pi;", "πΠ"),
+    ("&dagger;&Dagger;", "†‡"),
+    ("&prime;&Prime;", "′″"),
+    ("&frac14;&there4;", "¼∴"),
+    ("&thetasym;", "ϑ"),
+    ("&diams;", "♦"),
+    // 不在 HTML4 的 252 个名称中，但 tsc 的 `entities` 有它。
+    ("&apos;", "'"),
+    // HTMLDecimalCharacterReference、HTMLHexCharacterReference，前导零不限。
+    ("&#123;&#0125;", "{}"),
+    ("&#x7b;&#x7D;&#x0000000007d;", "{}}"),
+    ("&#x1F408;&#128007;", "🐈🐇"),
+    ("&#x10FFFF;", "\\u{10ffff}"),
+    // 解码的结果不再参与解码。
+    ("&amp;lt;", "&lt;"),
+    // 非 ASCII 的原文与引用交替。
+    ("猫&amp;狗&hellip;", "猫&狗…"),
+    // 相邻的高低代理项在 SV 中是一个码点，孤立代理项保留。
+    ("&#xD83D;&#xDC08;", "🐈"),
+    ("&#xD83D;&amp;&#56328;", "\\u{d83d}&\\u{dc08}"),
+  ] {
+    assert_decodes(text, expected);
+  }
+}
+
+#[test]
+fn invalid_character_references_stay_as_written() {
+  for text in [
+    "&",
+    "a & b",
+    "&;",
+    "&amp",
+    "&amp ;",
+    "&notAnEntity;",
+    // HTML5 增加的名称有意不支持（草案 §1.5.2 Note 2）；名称区分大小写。
+    "&half;",
+    "&AMP;",
+    "&thetasymb;",
+    "&#;",
+    "&#x;",
+    "&#12a;",
+    "&#x7g;",
+    // 只有小写 `x` 表示十六进制。
+    "&#X7D;",
+    "&#+1;",
+    // §1.5.2：but only if MV ≤ 0x10FFFF。tsc 对不超过 `int32` 的值输出 U+FFFD，这里按草案保持原文。
+    "&#x110000;",
+    "&#99999999999999999999;",
+  ] {
+    assert_decodes(text, text);
+  }
+  // tsc 跳过 `;` 之前多余的 `&`，从最后一个开始识别。
+  assert_decodes("&&amp;", "&&");
+  assert_decodes("&a&lt;", "&a<");
+}
+
+#[test]
+fn entities_match_the_typescript_baseline() {
+  // TypeScript main 的 `tests/cases/conformance/jsx/tsxReactEmitEntities.tsx`，预期取自
+  // `baselines/reference/conformance/tsxReactEmitEntities.js`。
+  assert_shapes_with_options(
+    &[
+      (
+        "<div>Dot goes here: &middot; &notAnEntity; </div>",
+        r#"(jsx <'div'> "Dot goes here: · &notAnEntity; ")"#,
+      ),
+      (
+        "<div>Be careful of &quot;-ed strings!</div>",
+        r#"(jsx <'div'> "Be careful of \"-ed strings!")"#,
+      ),
+      (
+        "<div>&#0123;&#123;braces&#x7d;&#x7D;</div>",
+        r#"(jsx <'div'> "{{braces}}")"#,
+      ),
+      (r"<div>\n</div>", r#"(jsx <'div'> "\\n")"#),
+      (
+        r#"<div attr="&#0123;&hellip;&#x7D;\"></div>"#,
+        r#"(jsx <'div' 'attr'="{…}\\">)"#,
+      ),
+      // 表达式容器中是普通字符串：不解码引用，`\` 转义有效。
+      (
+        r#"<div attr={"&#0123;&hellip;&#x7D;\""}></div>"#,
+        r#"(jsx <'div' 'attr'={"&#0123;&hellip;&#x7D;\""}>)"#,
+      ),
+      (
+        "<div>&#x1F408;&#x1F415;&#128007;&#128017;</div>",
+        r#"(jsx <'div'> "🐈🐕🐇🐑")"#,
+      ),
+    ],
+    tsx(),
+  );
+}
+
+#[test]
+fn text_without_entities_borrows_the_source() {
+  // 没有合法引用时零拷贝；有引用时值在字符串池中，原文仍是节点的 Span。
+  let arena = Bump::new();
+  let source = "<a b='x' c='&no;' d='&lt;'>t & u{e}&gt;</a>;";
+  let ast = parse_with_options(source, &arena, tsx()).unwrap();
+  let mut found = Vec::new();
+  for id in 0..ast.node_count() {
+    let id = crate::ast::NodeId::new(u32::try_from(id).unwrap());
+    if let NodeData::StringLiteral { text } | NodeData::JsxText { text } = ast.data(id) {
+      let span = ast.span(id);
+      found.push((
+        &source[span.start as usize..span.end as usize],
+        matches!(text, StringRef::Source(_)),
+      ));
+    }
+  }
+  assert_eq!(
+    found,
+    [
+      ("'x'", true),
+      ("'&no;'", true),
+      ("'&lt;'", false),
+      ("t & u", true),
+      ("&gt;", false),
+    ]
+  );
+  assert_eq!(ast.pool(), b"<>");
+
+  // 试探回退时一并丢弃已解码的文本：先把 `c` 读作返回类型，之后没有 `:` 而回退。
+  let source = "a ? (b) : c => <d>&amp;</d>;";
+  let ast = parse_with_options(source, &arena, tsx()).unwrap();
+  assert_eq!(ast.pool(), b"&");
+}
+
+#[test]
+fn character_reference_scan_is_linear() {
+  // 不成引用的 `&` 只看有限个字节，长数字只扫描一次。
+  for text in [
+    "&".repeat(1 << 20),
+    "&a".repeat(1 << 19),
+    "&#".repeat(1 << 19),
+    format!("&#{}", "0".repeat(1 << 20)),
+  ] {
+    assert_accepts(&format!("<a b='{text}'>{text};</a>;"), tsx());
+  }
 }
 
 #[test]

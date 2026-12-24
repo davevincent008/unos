@@ -101,7 +101,7 @@
 - [x] 语言选项：声明文件（`Language::TypeScriptDeclaration`，`.d.ts` / `.d.mts` / `.d.cts` / `.d.*.ts`，由调用方按扩展名选择；用例见 `tests/declaration_files.rs`）
 - [x] 语言选项：`Language::Jsx`（JavaScript 加 JSX）、`Language::Tsx`（TypeScript 加 JSX）；`ts_cases` 按 `.jsx`、`.tsx` 选择，`.js` 也按 JSX 解析（tsc `getLanguageVariant`）
 - [x] JSX 词法模式：`JsxText`、含连字符的 JSX 标识符、允许换行且不解析 `\` 转义的 JSX 属性字符串；parser 驱动的 JSX 文本与属性重扫描（`Lexer::scan_jsx_child`、`extend_jsx_identifier`、`scan_jsx_attribute_string`），文本中的 `>`、`}` 报错（TS1382、TS1381）
-- [ ] JSX 中的 HTML/XML 实体：文本与属性字符串目前按原文保存，`&amp;`、`&#123;` 之类不解码；需要决定 AST 中给出原文还是解码值（tsc 在 emitter 中解码）
+- [x] JSX 中的 HTML 字符引用（`parser/jsx_entities.rs`，用例见 `tests/jsx.rs`）：AST 给出解码值（JSX 草案 §1.5.3.1 的 SV），原文由 Span 取得，与 StringLiteral 一致；没有合法引用时仍零拷贝引用源码。名称表与 tsc 的 `entities` 相同，不合法的引用保持原样。首尾空白与换行的裁剪属于转换阶段（tsc `fixupWhitespaceAndDecodeEntities`），不做
 - [x] JSX 元素与 Fragment：自闭合/配对元素、开闭标签名匹配校验、`<>...</>`、属性、spread 属性与子节点、命名空间名 `ns:tag`、成员名 `A.B`、表达式容器与空注释 `{/* ... */}`、`JsxText`；嵌套深度计入 JSX；语法检查 TS17000、TS17001、TS18007，并列元素 TS2657
 - [x] TSX 歧义消解：带类型实参的 JSX 元素 `<Comp<T> />`、禁用 `<T>x` 尖括号断言、泛型箭头 `<T,>(x) => x` / `<T extends U>(x) => x` 与 JSX 的区分
 - [x] 声明文件的 ambient 上下文与顶层规则：整个文件置 `Context::AMBIENT`，顶层逐条按 ambient 模块的体检查，另有 TS1046（`MissingDeclareModifier`）；`export as namespace N;` 为 NamespaceExportDeclaration(132)；`await` 总可以作名称。是否为模块只看语法，`SourceType` 不起作用

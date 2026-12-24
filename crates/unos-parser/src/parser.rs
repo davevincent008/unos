@@ -11,6 +11,7 @@ mod failure;
 mod function;
 mod identifier;
 mod jsx;
+mod jsx_entities;
 mod lexer;
 mod module_attributes;
 pub(crate) mod names;
