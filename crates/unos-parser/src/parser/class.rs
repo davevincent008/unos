@@ -844,13 +844,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  /// 字段的初始值 `AssignmentExpression[+In, ?Yield, ?Await]`。
+  /// 字段的初始值，两种模式都按 `AssignmentExpression[+In, ~Yield, ~Await]` 解析。
   ///
   /// 初始值按方法求值（ES2026 §15.7.10 ClassFieldDefinitionEvaluation），`new.target` 与 `super.x`
   /// 可以出现，`super(…)` 不能（§15.7.1 Contains SuperCall）；JavaScript 中不能引用 `arguments`
   /// （§15.7.1 ContainsArguments，见 [`Context::NO_ARGUMENTS`]）；
-  /// JavaScript 中其中的 AwaitExpression 与 YieldExpression 尚未支持（见 [`Context::CLASS_FIELD`]）。
   /// Contains 不进入类体，初始值与外层箭头函数的参数无关，参数记录在此清空、结束后恢复。
+  ///
+  /// ES2026 §15.7 的产生式写作 `Initializer[+In, ?Yield, ?Await]`，这里有意不照字面沿用外层的参数：
+  /// §15.7.10 用 OrdinaryFunctionCreate 把初始值包成普通函数，其中的 AwaitExpression 与
+  /// YieldExpression 无法求值。TC39 把它记为规范缺陷（<https://github.com/tc39/ecma262/issues/2437>、
+  /// <https://github.com/tc39/ecma262/issues/3333>，尚未修正）；这里按 #2437 建议的 `[~Yield, ~Await]`
+  /// 解析，与 V8、SpiderMonkey 一致。
+  /// `await` 因此与普通函数中一样：Script 中是名称，Module 中是保留字；`yield` 是严格模式保留字。
   ///
   /// TypeScript：parser.go 的 `parsePropertyDeclaration` 用 `doInContext(YieldContext | AwaitContext
   /// | DisallowInContext, false, parseInitializer)` 解析初始值，即 `[~Yield, ~Await, +In]`，与外层
@@ -861,17 +867,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// [`Context::STATIC_BLOCK`] 保留：grammarchecks.go `checkGrammarAwaitOrAwaitUsing` 按
   /// `getContainingFunctionOrClassStaticBlock` 找容器，它不停在 class，报 TS18037。
   fn class_field_initializer(&mut self) -> Result<NodeId, Failed> {
+    let outer = self.state.context.without(
+      Context::SUPER_CALL
+        .with(Context::YIELD)
+        .with(Context::AWAIT),
+    );
     let base = if self.is_ts() {
-      self.state.context.without(
-        Context::SUPER_CALL
-          .with(Context::YIELD)
-          .with(Context::AWAIT),
-      )
+      outer
     } else {
-      self
-        .state
-        .context
-        .without(Context::SUPER_CALL.with(Context::STATIC_BLOCK))
+      outer
+        .without(Context::STATIC_BLOCK)
         .with(Context::NO_ARGUMENTS)
     };
     let context = base

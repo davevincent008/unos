@@ -373,10 +373,9 @@ impl Context {
   /// `new.target` 可以出现（ES2026 §16.1.1、§16.2.1 的早期错误不进入普通函数）：位于普通函数
   /// 或方法的参数与函数体内。箭头函数沿用外层的值（§15.3 箭头函数没有自己的 `new.target`）。
   const NEW_TARGET: Self = Self(1 << 8);
-  /// 位于 class 字段的初始值中（ES2026 §15.7 FieldDefinition 的 Initializer），中间没有函数边界：
-  /// JavaScript 中 AwaitExpression 与 YieldExpression 尚未支持
-  /// （[`UnsupportedSyntax::AwaitOrYieldInClassField`]）；TypeScript 按 tsc 报语法错误，见
-  /// `Parser::class_field_initializer`。普通函数与箭头函数的边界都清除它。
+  /// 位于 class 字段的初始值中（ES2026 §15.7 FieldDefinition 的 Initializer），中间没有函数边界。
+  /// 只有 TypeScript 读取它，用来选择 AwaitExpression 的诊断，见 `Parser::ts_await_expression`。
+  /// 普通函数与箭头函数的边界都清除它。
   const CLASS_FIELD: Self = Self(1 << 9);
   /// JavaScript：`arguments` 不能作 IdentifierReference（ES2026 §15.7.1 的 ContainsArguments，由
   /// `validate_name` 的严格规则检查；class 代码总是严格）：

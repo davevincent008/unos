@@ -30,10 +30,6 @@ pub enum UnsupportedSyntax {
   /// TypeScript 表达式中的类型实参，如 `f<T>(x)`、`a<T>`；包括有界前瞻无法排除类型实参的 `<`。
   TypeArguments,
 
-  /// class 字段初始值中的 AwaitExpression 或 YieldExpression。ES2026 §15.7 的
-  /// `Initializer[+In, ?Yield, ?Await]` 沿用外层的文法参数，§15.7.1 也没有相应的早期错误；
-  /// tsc 的 `parsePropertyDeclaration` 则在 `[~Yield, ~Await]` 中解析初始值。规范意图待核对。
-  AwaitOrYieldInClassField,
   /// TypeScript 的 `import.defer?.(…)`。提案文法不允许可选调用；tsc 对 `import.source?.(…)` 报语法类
   /// 诊断，对 `import.defer?.(…)` 没有（grammarchecks.go 的 `checkGrammarImportCallExpression`），
   /// 意图待核对。
@@ -197,9 +193,6 @@ impl fmt::Display for UnsupportedSyntax {
       Self::Operator(operator) => write!(f, "operator {operator} is not supported yet"),
       Self::TypeAnnotation => f.write_str("type annotations are not supported yet"),
       Self::TypeArguments => f.write_str("type arguments are not supported yet"),
-      Self::AwaitOrYieldInClassField => f.write_str(
-        "'await' and 'yield' expressions in class field initializers are not supported yet",
-      ),
       Self::OptionalImportDefer => {
         f.write_str("optional 'import.defer' calls are not supported yet")
       }
