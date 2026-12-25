@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/davevincent008/unos/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/davevincent008/unos/actions/workflows/ci.yml)
 
-用 Rust 实现面向 JavaScript 与 TypeScript 的高性能词法分析器、语法解析器项目。长期目标是实现完整 JavaScript 与 TypeScript parser，包括 JSX/TSX 和 TypeScript 声明文件，性能对标 [Yuku](https://yuku.fyi/parser/ast/)。JavaScript 模式已覆盖 ES2026 的全部词法、语法与早期错误（含 Annex B），在固定的 Test262 提交上通过全部适用用例；TypeScript 支持仍是实验性的：TypeScript 模式解析下述语法，在 TypeScript 编译器官方用例中按 tsc 的语法类诊断判定接受或拒绝，通过 99.74% 的源文件（TypeScript `main` `fa381208` 上 13557/13593）；诊断取决于类型信息的写法报告 `Unsupported`，AST 在小版本中仍可能调整。声明文件（`.d.ts`）用 `Language::TypeScriptDeclaration` 解析（1134/1138），JSX 元素与 Fragment 用 `Language::Jsx`、`Language::Tsx` 解析（489/489）。性能对比以两边共同支持的语法子集为准。
+用 Rust 实现面向 JavaScript 与 TypeScript 的高性能词法分析器、语法解析器项目。长期目标是实现完整 JavaScript 与 TypeScript parser，包括 JSX/TSX 和 TypeScript 声明文件，性能对标 [Yuku](https://yuku.fyi/parser/ast/)。JavaScript 模式已覆盖 ES2026 的全部词法、语法与早期错误（含 Annex B），在固定的 Test262 提交上通过全部适用用例；TypeScript 支持仍是实验性的：TypeScript 模式解析下述语法，在 TypeScript 编译器官方用例中按 tsc 的语法类诊断判定接受或拒绝，通过 99.76% 的源文件（TypeScript `main` `fa381208` 上 13560/13593）；诊断取决于类型信息的写法报告 `Unsupported`，AST 在小版本中仍可能调整。声明文件（`.d.ts`）用 `Language::TypeScriptDeclaration` 解析（1134/1136），JSX 元素与 Fragment 用 `Language::Jsx`、`Language::Tsx` 解析（489/489）。性能对比以两边共同支持的语法子集为准。
 
 ## Workspace 和解析库
 
