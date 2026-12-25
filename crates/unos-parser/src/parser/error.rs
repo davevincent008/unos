@@ -27,15 +27,9 @@ pub enum UnsupportedSyntax {
 
   /// TypeScript 的类型注解。
   TypeAnnotation,
-  /// 索引签名参数的类型是否合法取决于类型信息，例如类型引用（grammarchecks.go
-  /// `checkGrammarIndexSignatureParameters` 的 TS1337、TS1268）。
-  IndexSignatureParameterType,
   /// TypeScript 表达式中的类型实参，如 `f<T>(x)`、`a<T>`；包括有界前瞻无法排除类型实参的 `<`。
   TypeArguments,
 
-  /// TypeScript：类体之外的 `object.#name`。tsc 只在 `object` 是 any 类型时报语法类诊断
-  /// （checker.go 的 `checkPropertyAccessExpressionOrQualifiedName`），取决于类型。
-  PrivateMemberOutsideClass,
   /// class 字段初始值中的 AwaitExpression 或 YieldExpression。ES2026 §15.7 的
   /// `Initializer[+In, ?Yield, ?Await]` 沿用外层的文法参数，§15.7.1 也没有相应的早期错误；
   /// tsc 的 `parsePropertyDeclaration` 则在 `[~Yield, ~Await]` 中解析初始值。规范意图待核对。
@@ -44,11 +38,7 @@ pub enum UnsupportedSyntax {
   /// 诊断，对 `import.defer?.(…)` 没有（grammarchecks.go 的 `checkGrammarImportCallExpression`），
   /// 意图待核对。
   OptionalImportDefer,
-  /// TypeScript ambient 上下文中 `const` 的初始值 `a.b` 或 `a['b']`：是否为字面量枚举成员的引用
-  /// 取决于类型（checker.go `isInitializerSimpleLiteralEnumReference`）。
-  AmbientEnumReference,
-  /// TypeScript ambient 上下文中作名称的 `await`，见 [`AmbientEnumReference`](Self::AmbientEnumReference)
-  /// 所在的 ambient 规则；模块顶层是否保留取决于 tsc 对顶层 await 的重新解析。
+  /// TypeScript ambient 上下文中作名称的 `await`：模块顶层是否保留取决于 tsc 对顶层 await 的重新解析。
   AmbientAwait,
 }
 
@@ -206,13 +196,7 @@ impl fmt::Display for UnsupportedSyntax {
       ),
       Self::Operator(operator) => write!(f, "operator {operator} is not supported yet"),
       Self::TypeAnnotation => f.write_str("type annotations are not supported yet"),
-      Self::IndexSignatureParameterType => f.write_str(
-        "index signature parameter types that depend on type information are not supported yet",
-      ),
       Self::TypeArguments => f.write_str("type arguments are not supported yet"),
-      Self::PrivateMemberOutsideClass => {
-        f.write_str("private member access outside class bodies is not supported yet")
-      }
       Self::AwaitOrYieldInClassField => f.write_str(
         "'await' and 'yield' expressions in class field initializers are not supported yet",
       ),
@@ -221,9 +205,6 @@ impl fmt::Display for UnsupportedSyntax {
       }
       Self::AmbientAwait => {
         f.write_str("'await' as a name in ambient contexts is not supported yet")
-      }
-      Self::AmbientEnumReference => {
-        f.write_str("enum member references as ambient initializers are not supported yet")
       }
     }
   }

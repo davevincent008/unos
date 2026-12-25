@@ -18,9 +18,7 @@
 //! `checkPrivateIdentifier`，TS18012）。
 
 use super::names::{NameKey, Named, contains_name, name_groups, name_hash, sort_by_name};
-use super::{
-  Failed, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax, decode_identifier_into,
-};
+use super::{Failed, ParseErrorKind, Parser, TokenKind, decode_identifier_into};
 use crate::ast::{NodeData, NodeId, Span, TextRef};
 
 /// 私有成员的种类，决定同名声明能否共存。
@@ -177,22 +175,20 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 记录对私有名称 `name` 的引用。不在任何类体中时：`#x in o` 在两种模式下都是语法错误；
-  /// `o.#x` 在 JavaScript 中是语法错误，在 TypeScript 中取决于 `o` 的类型（checker 的
-  /// `checkPropertyAccessExpressionOrQualifiedName` 只对 any 类型报语法类诊断），尚未支持。
+  /// `o.#x` 在 JavaScript 中是语法错误，在 TypeScript 中取决于 `o` 的类型（checker.go
+  /// `checkPropertyAccessExpressionOrQualifiedName` 只对 any 类型报语法类诊断 TS18016，其余是普通
+  /// 诊断），一律接受。
   pub(super) fn reference_private(
     &mut self,
     name: NodeId,
     usage: PrivateUse,
   ) -> Result<(), Failed> {
     if self.state.class_depth == 0 {
-      return Err(if self.is_ts() && usage == PrivateUse::Member {
-        self.fail(ParseError {
-          offset: self.ast.span(name).start,
-          kind: ParseErrorKind::Unsupported(UnsupportedSyntax::PrivateMemberOutsideClass),
-        })
+      return if self.is_ts() && usage == PrivateUse::Member {
+        Ok(())
       } else {
-        self.error_at(name, ParseErrorKind::PrivateNameOutsideClass)
-      });
+        Err(self.error_at(name, ParseErrorKind::PrivateNameOutsideClass))
+      };
     }
     if self.records_private_names() {
       let key = NameKey {
@@ -207,7 +203,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// TypeScript：赋值目标 `target` 是 `object.#name` 时记下 `#name`，类体结束时由
   /// [`Self::check_private_writes`] 判定。目标外的括号与 `!` 不影响（ast/utilities.go
   /// `GetAssignmentTarget` 越过 ParenthesizedExpression 与 NonNullExpression），`as`、`satisfies`
-  /// 与尖括号断言之内的则不是赋值目标。class 之外的 `object.#name` 已报尚未支持，不会到这里。
+  /// 与尖括号断言之内的则不是赋值目标。class 之外找不到声明，不必记录。
   #[inline]
   pub(super) fn record_private_write(&mut self, target: NodeId) {
     debug_assert!(self.is_ts());

@@ -8,7 +8,7 @@
 use super::class_modifiers::Modifiers;
 use super::function::MethodShape;
 use super::identifier::{Contextual, NameRole, is_name_token};
-use super::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax};
+use super::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind};
 use crate::ast::{
   BinaryOp, BindingFlags, KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange,
   TypeMemberFlags, UnaryOp,
@@ -23,17 +23,6 @@ pub(super) enum TypeMemberOwner {
   Interface,
   /// 类型位置的 `{ … }`。
   TypeLiteral,
-}
-
-/// 索引签名参数的类型能否用作键（grammarchecks.go `checkGrammarIndexSignatureParameters`）。
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum KeyType {
-  /// `string`、`number`、`symbol` 及其联合。
-  Valid,
-  /// 一定报 TS1337 或 TS1268。
-  Invalid,
-  /// 取决于类型信息，例如类型引用。
-  Unknown,
 }
 
 /// 索引签名键类型联合中出现过的项，按位记录。基本类型吸收同类字面量：checker 构造联合时
@@ -397,20 +386,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let Some(ty) = ty else {
       return Err(self.invalid_index_parameter(offset));
     };
-    match self.key_type(ty) {
-      KeyType::Valid => {}
-      KeyType::Invalid => {
-        return Err(self.fail(ParseError {
-          offset: self.ast.span(binding).start,
-          kind: ParseErrorKind::InvalidIndexSignatureParameterType,
-        }));
-      }
-      KeyType::Unknown => {
-        return Err(self.fail(ParseError {
-          offset: self.ast.span(binding).start,
-          kind: ParseErrorKind::Unsupported(UnsupportedSyntax::IndexSignatureParameterType),
-        }));
-      }
+    if !self.may_be_index_key(ty) {
+      return Err(self.fail(ParseError {
+        offset: self.ast.span(binding).start,
+        kind: ParseErrorKind::InvalidIndexSignatureParameterType,
+      }));
     }
     let value = self.type_annotation()?;
     self.type_member_separator()?;
@@ -436,22 +416,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 索引签名参数类型 `ty` 能否用作键。checker.go 的 `isValidIndexKeyType` 接受 `string`、`number`、
   /// `symbol`、模板字面量类型与它们的联合；字面量类型或泛型是 TS1337，其余是 TS1268。联合中的字面量
   /// 可能被同一联合中的 `string`、`number` 吸收（`"a" | string` 就是 `string`），类型引用可能是任何类型，
-  /// 所以只在语法上能确定时判定为合法或不合法。
-  fn key_type(&self, ty: NodeId) -> KeyType {
+  /// 所以只在语法上能确定不合法时返回 `false`；取决于类型的（如 `[k: K]`）一律接受。
+  fn may_be_index_key(&self, ty: NodeId) -> bool {
     use key_union::{NUMBER, NUMBER_LITERAL, STRING, STRING_LITERAL, UNKNOWN};
     let mut union = 0;
     if !self.collect_key_types(ty, &mut union) {
-      return KeyType::Invalid;
+      return false;
     }
     let unabsorbed = |literal, primitive| union & (literal | primitive) == literal;
     let literal = unabsorbed(STRING_LITERAL, STRING) || unabsorbed(NUMBER_LITERAL, NUMBER);
-    if union & UNKNOWN != 0 {
-      KeyType::Unknown
-    } else if literal {
-      KeyType::Invalid
-    } else {
-      KeyType::Valid
-    }
+    union & UNKNOWN != 0 || !literal
   }
 
   /// 把联合 `ty` 的各项记入 `union`；遇到一定不合法、也不会被吸收的项时返回 `false`。括号与联合

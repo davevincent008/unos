@@ -4,7 +4,7 @@
 
 use super::types::{PREFIX, assert_type, assert_type_error, describe, parse_type};
 use crate::ast::NodeData;
-use crate::{Language, ParseErrorKind, ParseOptions, TokenKind, UnsupportedSyntax};
+use crate::{Language, ParseErrorKind, ParseOptions, TokenKind};
 use bumpalo::Bump;
 
 fn unexpected(expected: TokenKind, found: TokenKind) -> ParseErrorKind {
@@ -445,11 +445,8 @@ fn type_queries() {
   // 类型实参须在同一行，否则是下一个成员。
   assert_ok("interface I { a: typeof b\n<T>(): T }");
   assert_ok("class C { #a = 1; m() { let x: typeof this.#a; } }");
-  assert_error(
-    "let x: typeof a.#b;",
-    "#b",
-    ParseErrorKind::Unsupported(UnsupportedSyntax::PrivateMemberOutsideClass),
-  );
+  // 类体之外的私有名称取决于类型，见 `private_names_outside_class_bodies`。
+  assert_ok("let x: typeof a.#b;");
 }
 
 #[test]
@@ -504,11 +501,8 @@ fn template_literal_types() {
   );
   // 作索引签名的键（checker.go `isValidIndexKeyType` 的 `isPatternLiteralType`）。
   assert_ok("interface I { [k: `a${string}`]: A }");
-  assert_error(
-    "interface I { [k: `a${T}`]: A }",
-    "k:",
-    ParseErrorKind::Unsupported(UnsupportedSyntax::IndexSignatureParameterType),
-  );
+  // `T` 可能是字面量类型，也可能是 `string` 的别名，取决于类型，接受。
+  assert_ok("interface I { [k: `a${T}`]: A }");
   assert_error(
     "interface I { [k: () => A]: A }",
     "k:",

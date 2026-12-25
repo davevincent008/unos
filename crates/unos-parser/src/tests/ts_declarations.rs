@@ -1035,6 +1035,15 @@ fn declare_errors() {
     ("declare const a = `${x}`;", "`", AmbientConstInitializer),
     ("declare const a = +1;", "+", AmbientConstInitializer),
     ("declare const a = !0;", "!", AmbientConstInitializer),
+    // 不是枚举成员引用的形状，见 `ambient_enum_references`
+    (
+      "declare const a = f()['A'];",
+      "f()",
+      AmbientConstInitializer,
+    ),
+    ("declare const a = E[x];", "E[", AmbientConstInitializer),
+    ("declare const a = (E.A);", "(", AmbientConstInitializer),
+    ("declare const a = E.A();", "E.A", AmbientConstInitializer),
     // TS1255
     ("declare let a!: number;", "!", InvalidDefiniteAssignment),
     // 变量名仍不能是 `eval`、`arguments`（`bindVariableDeclarationOrBindingElement`）
@@ -1061,15 +1070,29 @@ fn declare_errors() {
   }
 }
 
+/// grammarchecks.go `isInitializerSimpleLiteralEnumReference`：属性访问，或 EntityName 以字面量作下标，
+/// 类型是枚举时合法，否则报 TS1254。类型无法由单文件判定，形状符合就接受；形状不符的见
+/// `ambient_errors` 中的 TS1254。
+#[test]
+fn ambient_enum_references() {
+  let arena = Bump::new();
+  for source in [
+    // compiler/ambientModuleWithTemplateLiterals.ts
+    "declare const a = E.A;",
+    "declare const a = E['A'];",
+    "declare const a = E[`A`];",
+    "declare const a = N.E[0];",
+    "declare const a = N.E[-1];",
+    "declare const a = E?.A;",
+    "declare class C { static readonly a = E.A; }",
+  ] {
+    let result = parse_with_options(source, &arena, options(Language::TypeScript));
+    assert!(result.is_ok(), "{source}: {result:?}");
+  }
+}
+
 #[test]
 fn pending_declarations() {
-  use UnsupportedSyntax::AmbientEnumReference;
-  for (source, needle, syntax) in [
-    ("declare const a = E.A;", "E.A", AmbientEnumReference),
-    ("declare const a = E['A'];", "E[", AmbientEnumReference),
-  ] {
-    assert_ts_error(source, needle, ParseErrorKind::Unsupported(syntax));
-  }
   // conformance/externalModules/topLevelAwait.2.ts：Module 中 ambient 声明里作名称的 `await`。
   // 模块顶层的报 AmbientAwait；命名空间的体首次解析时不在 await 上下文中，名称合法，但 tsc 会在
   // await 上下文中重新解析整条语句（parser.go `reparseTopLevelAwait`），报 TopLevelAwaitReparse。

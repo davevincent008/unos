@@ -3,7 +3,10 @@ use super::case::{
   parse_errors, parse_types, same_file, split,
 };
 use super::codes::{Class, Codes};
-use super::{Baseline, Expected, Line, Outcome, Record, Report, Skip, Source, combine};
+use super::{
+  Baseline, Expected, Line, Outcome, Record, Report, Skip, Source, combine, differences, excuse,
+  stale_differences,
+};
 
 fn codes(sources: &[(&str, &str)]) -> Codes {
   let sources: Vec<(String, String)> = sources
@@ -407,4 +410,51 @@ fn report_counts_lines_separately() {
   assert_eq!(report.skipped[&Skip::Ambiguous][&Line::TypeScript], 1);
   assert_eq!(report.undecided[&2300], 1);
   assert_eq!(report.panics.len(), 1);
+}
+
+#[test]
+fn listed_differences_are_excused_until_they_go_stale() {
+  let (reason, case, unit) = differences::all().next().expect("名单非空");
+  let reject = || Expected::Reject(vec![1254]);
+  let excused = Expected::Skip(Skip::Difference(reason), vec![1254]);
+  assert_eq!(excuse(case, unit, reject(), &Outcome::WrongAccept), excused);
+  // 不在名单中的文件、尚未支持与 panic 不能免除
+  assert_eq!(
+    excuse(case, "other.ts", reject(), &Outcome::WrongAccept),
+    reject()
+  );
+  for outcome in [
+    Outcome::Unsupported(String::new()),
+    Outcome::Panic(String::new()),
+  ] {
+    assert_eq!(excuse(case, unit, reject(), &outcome), reject());
+  }
+
+  let run = |outcome: Outcome| {
+    let expected = excuse(case, unit, reject(), &outcome);
+    let record = Record {
+      name: unit.to_owned(),
+      line: Line::Declaration,
+      expected,
+      outcome,
+    };
+    stale_differences(&[case.to_owned()], &[vec![record]], case)
+  };
+  assert!(run(Outcome::WrongAccept).is_empty());
+  // 结论已与 tsc 一致
+  assert_eq!(run(Outcome::Pass), [format!("{case} [{unit}]")]);
+  // 文件不存在；范围之外的不检查
+  assert_eq!(stale_differences(&[], &[], case).len(), 1);
+  assert!(stale_differences(&[], &[], "conformance/jsx").is_empty());
+}
+
+#[test]
+fn listed_differences_are_unique() {
+  let mut entries: Vec<_> = differences::all()
+    .map(|(_, case, unit)| (case, unit))
+    .collect();
+  let count = entries.len();
+  entries.sort_unstable();
+  entries.dedup();
+  assert_eq!(entries.len(), count);
 }
