@@ -3,8 +3,14 @@ name = "unos-parser"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
-publish.workspace = true
+license.workspace = true
+rust-version.workspace = true
+# 工作区默认不发布，只有这个库发布到 crates.io。
+publish = true
 description = "JavaScript and TypeScript parser with an arena-backed flat AST and binary wire format"
+readme = "../../README.md"
+keywords = ["javascript", "typescript", "parser", "ast", "jsx"]
+categories = ["parser-implementations", "development-tools"]
 
 [dependencies]
 bumpalo.workspace = true

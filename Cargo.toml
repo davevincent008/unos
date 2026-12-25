@@ -6,6 +6,9 @@ resolver = "2"
 version = "0.1.0"
 edition = "2024"
 repository = "https://github.com/davevincent008/unos"
+license = "MIT"
+# let 链（`if a && let Some(b) = c`）自 1.88 起稳定；用 `cargo +1.88.0 check -p unos-parser` 核对。
+rust-version = "1.88"
 publish = false
 
 [workspace.dependencies]
