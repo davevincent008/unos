@@ -8,6 +8,8 @@
 //! 节号后的其他单词只是说明文字。产生式名跟在定义文法的节后面时按产生式标签校验：该节没有定义
 //! 这个产生式就报错；跟在早期错误、静态语义等节后面时只是说明文字。
 
+use super::comments::test_comments;
+
 /// 引用的精确标签。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tag {
@@ -31,32 +33,14 @@ pub struct Citation {
 /// 默认版本：没有 `ESyyyy` 前缀的引用按基准版本计。
 pub const BASE_EDITION: u16 = 2026;
 
-/// 测试文件：路径中有 `tests` 目录，或文件名是 `tests.rs`。
-pub fn is_test_path(rel: &str) -> bool {
-  rel.split('/').any(|c| c == "tests" || c == "tests.rs")
-}
-
-/// 扫描一个源文件。非测试文件只扫描内联测试模块（紧跟 `mod` 的 `#[cfg(test)]`）之后的部分；
-/// 函数体中用 `#[cfg(test)]` 标注的语句不算。
+/// 扫描一个源文件的测试注释中的全部引用。
 pub fn scan_file(rel: &str, text: &str) -> Vec<Citation> {
-  let mut in_tests = is_test_path(rel);
   let mut out = Vec::new();
-  let mut lines = text.lines().enumerate().peekable();
-  while let Some((i, line)) = lines.next() {
-    if !in_tests {
-      in_tests = line.trim() == "#[cfg(test)]"
-        && lines
-          .peek()
-          .is_some_and(|(_, next)| next.trim_start().starts_with("mod "));
-      continue;
-    }
-    let Some(comment) = comment_part(line) else {
-      continue;
-    };
+  for (line, comment) in test_comments(rel, text) {
     for (edition, section, tag) in scan_comment(comment) {
       out.push(Citation {
         file: rel.to_owned(),
-        line: i + 1,
+        line,
         edition,
         section,
         tag,
@@ -64,19 +48,6 @@ pub fn scan_file(rel: &str, text: &str) -> Vec<Citation> {
     }
   }
   out
-}
-
-/// 取出一行中 `//` 开始的注释；`//` 前的双引号是奇数个时视为字符串内，继续向后找。
-pub fn comment_part(line: &str) -> Option<&str> {
-  let mut from = 0;
-  while let Some(at) = line[from..].find("//") {
-    let at = from + at;
-    if line[..at].matches('"').count().is_multiple_of(2) {
-      return Some(&line[at + 2..]);
-    }
-    from = at + 2;
-  }
-  None
 }
 
 /// 扫描一段注释中的全部引用：(版本, 节号, 精确标签)。

@@ -40,6 +40,7 @@ use unos_parser::{Language, ParseOptions, Proposals, SourceType};
 #[path = "ts_cases/case.rs"]
 mod case;
 #[path = "ts_cases/codes.rs"]
+#[allow(dead_code, reason = "与 ts_rule_coverage 共用")]
 mod codes;
 #[path = "conformance/mod.rs"]
 mod conformance;

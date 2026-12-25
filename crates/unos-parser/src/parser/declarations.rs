@@ -394,10 +394,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         return Err(self.error_at(name, ParseErrorKind::QuotedModuleName));
       }
       let attributes = if self.state.current_token.kind == TokenKind::With {
-        Some(self.module_attributes(name)?)
+        Some(self.module_attributes()?)
       } else {
         None
       };
+      // 只有模块增强不受限制，文件结束时才能判定
+      let error = self.module_name_error(name, attributes.is_some());
+      self.state.suspicious_module_name |= error.is_some();
       return self.ambient_module_rest(start, name, attributes, keyword, declare);
     }
     let top = self.scratch.list.len();

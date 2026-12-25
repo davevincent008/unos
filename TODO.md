@@ -87,7 +87,7 @@
 - [x] 尖括号断言与泛型箭头（用例见 `tests/angle_brackets.rs`）：新节点 TypeAssertion(131)，操作数按一元表达式解析，TS17007；赋值层的 `<名称`、`<const`、`async <` 按 `parseParenthesizedArrowFunctionExpression(allowAmbiguity=false)` 试探到 `=>`，失败位置记入 `Scratch::failed_arrows`（tsc 的 `notParenthesizedArrow`），嵌套试探保持多项式
 - [x] 类型实参内计算属性名中再出现的类型实参（用例见 `tests/relational_and_shift.rs`）：试探可以嵌套，失败的位置都记入 `Scratch::failed_type_arguments`，回溯总量保持多项式；属性名的 TS1169/TS1170 推迟到最外层类型实参成立后才报，不成立时按比较解析
 - [x] TS 声明（`parser/declarations.rs`，用例见 `tests/ts_declarations.rs`）：`type`、`enum`（含 `const enum`）、`namespace`/`module`（含点分命名、字符串名称与简写模块 `declare module "m";`）、`global`、`declare`（var/let/const/function/enum/type/interface/模块）；`Context::AMBIENT` 跨函数边界保留，按 tsc 的 `checkGrammarStatementInAmbientContext`、`checkAmbientInitializer`、`checkGrammarModifiers`、`checkGrammarModuleElementContext` 报 TS1036/TS1183/TS1040/TS1221/TS1038/TS1039/TS1254/TS1255/TS1184/TS1234/TS1235/TS1035/TS2668，ambient 中跳过严格模式保留词的名称检查。语义模型新增 `ScopeKind::Namespace`（var 作用域）
-- [x] 模块声明的 import attributes `declare module "*.css" with { type: "css" }`（ModuleDeclaration 的 `attributes`，用例见 `tests/ts_declarations.rs`）：按对象类型解析后以 `checkGrammarImportAttributesType` 逐成员检查（TS1552–TS1558）；名称不含 `*` 的 TS1550 取决于是否为模块增强，在文件结束时判定
+- [x] 模块声明的 import attributes `declare module "*.css" with { type: "css" }`（ModuleDeclaration 的 `attributes`，用例见 `tests/ts_declarations.rs`）：按对象类型解析后以 `checkGrammarImportAttributesType` 逐成员检查（TS1552–TS1558）；名称不含 `*` 的 TS1550 与含多个 `*` 的 TS5061（与有没有 attributes 无关）取决于是否为模块增强，在文件结束时判定
 - [ ] TS 声明的剩余部分：ambient `const` 初始值中的枚举成员引用（`isInitializerSimpleLiteralEnumReference` 需要类型）、`.ts` 的 ambient 中作名称的 `await`（取决于 `reparseTopLevelAwait`）。已处理：模块说明符可以是任意表达式（`import`、`export … from` 与 `require(…)`，checker 只报普通诊断 TS1141），枚举成员可以是私有名称（TS18024）
 - [x] `class` 扩展（`parser/class_modifiers.rs`，用例见 `tests/class_members_ts.rs`）：`public`/`private`/`protected`/`readonly`/`override`/`declare`/`abstract` 修饰符、`abstract class` 与 `declare class`（含 `export`、`export default` 与装饰器）、`extends A<B>`、`implements`、（`static`）索引签名、可选方法、重载签名、参数属性与参数装饰器、`static readonly x: unique symbol`。新节点 ExpressionWithTypeArguments(127)、ModifiedParameter(128)。与 tsc 一样先读全部修饰符，知道成员种类后按 `checkGrammarModifiers` 检查，顺序与组合的错误统一为 `InvalidModifier`；其他诊断 TS1433、TS1187、TS1317、TS1172–TS1175、TS1318、TS1222，以及 ambient 类体的 TS1183、TS1039、TS1254 等。参数装饰器只接受 class 声明中有函数体的 constructor、方法与 setter
 - [x] TS 模块语法（用例见 `tests/module_declarations.rs`）：`import type`（`ImportPhase::Type`）与 `export type { … }`、`export type * …`，内联 `type` 说明符（各节点的 `type_only`），`import a = require('m')` / `import a = N.b` / `export import`（`ImportEqualsDeclaration`、`ExternalModuleReference`），`export =`（`ExportAssignment`）；诊断 TS1363、TS2206、TS2207、TS1392、TS1191。`export as namespace` 在 `.ts` 中报 TS1314–TS1316，声明文件中的节点见阶段五；`require(<非字符串>)` 报 `Unsupported`；`export default interface` 与模块体中的 `export default`（命名空间中带 `default` 的声明报 TS1319，ambient 模块中非名称的表达式报 TS2714；命名空间中的 `export default 表达式` 是 checker 的普通诊断，接受）
@@ -109,7 +109,8 @@
 
 ## 阶段六：全量验收
 
-- [ ] JavaScript、TypeScript、JSX/TSX、声明文件四条线各自的规则覆盖率与上游通过率统计（TS 注明 `main` 提交号），并清空全部 pending 测试
+- [x] 四条线各自的规则覆盖率与上游通过率统计：规则覆盖为 `rule_coverage`（JavaScript）与 `ts_rule_coverage`（其余三条线），上游通过率为 `test262` 与 `ts_cases`。TS `main` `89f33179` 的规则级覆盖：TypeScript 487/487、JSX/TSX 25/25、声明文件 18/18，补齐前为 359/488、11/25、17/18（TS1207 改记为不适用）。不计入的诊断码：取决于选项的（`OPTION_DEPENDENT`）、有意不检查的（`UNCHECKED`）、不适用的（`NOT_APPLICABLE`）
+- [ ] 清空全部 pending 测试
 - [ ] 性能对标结论：在 CodSpeed 持续跟踪，给出与 Yuku 等工作量对比的结果
 
 上游 fixture 可在各阶段能处理原始输入时逐批引入。不在范围内：类型检查、类型推断、模块解析、代码生成；诊断后继续解析的错误恢复也不是当前验收要求。

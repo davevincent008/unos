@@ -57,6 +57,7 @@ mod templates;
 mod try_statement;
 mod ts_declarations;
 mod ts_diagnostics;
+mod ts_nodes;
 mod type_assertions;
 mod type_members;
 mod type_parameters;

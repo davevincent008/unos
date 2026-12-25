@@ -4,13 +4,7 @@
 //! 首个错误就停止，也不逐一区分 tsc 错误恢复的文案，因此这里只要求拒绝并固定错误种类与位置；位置可以
 //! 与 tsc 的不同。没有注明用例的源码按所列函数的触发条件编写。
 //!
-//! 不适用的诊断码：
-//! - JSON 文件（`parseJSONText`、`validateJsonValue`）：TS1012、TS1327、TS1328；
-//! - 注释中的 `/// <reference>`（`processPragmasIntoFields`）：TS1084；
-//! - 附在其他诊断上的相关信息：TS1007、TS1348、TS1349、TS1356、TS1369、TS1486、TS2752、TS2753、TS6204；
-//! - 建议而不是错误：TS80008；
-//! - 只在普通 JavaScript 文件中报告（`IsPlainJSFile`）：TS1111，TypeScript 对应的是普通诊断；
-//! - 取决于 `experimentalDecorators`（`checkClassDeclaration`）：TS18036。
+//! 不适用的诊断码及理由见 `ts_rule_coverage` 示例的 `NOT_APPLICABLE`；该示例也从这里的用例表读取诊断码。
 
 use crate::TokenKind::{
   self, Arrow, At, Bang, Colon, Comma, Dot, Greater, Ident, LBrace, LBracket, LParen, Number, Plus,
@@ -282,6 +276,18 @@ fn missing_syntax_diagnostics() {
       // `parseBlock`；compiler/destructionAssignmentError.ts
       (2809, "{ a, b } = fn();", 9, Kind::ExpectedExpression),
       (2809, "{ } = x;", 4, Kind::ExpectedExpression),
+      // checker.go `checkExportAssignment`。
+      (
+        1231,
+        "{ export = a; }",
+        2,
+        Kind::ModuleDeclarationNotAtTopLevel,
+      ),
+      // grammarchecks.go `checkGrammarPrivateIdentifierExpression`。
+      (18016, "#a in b;", 0, Kind::PrivateNameOutsideClass),
+      // `parsingContextErrors`：对象字面量成员的位置上不能开始成员的 token。
+      (1136, "a = { + };", 6, Kind::ExpectedPropertyName),
+      (1136, "a = { b: 1, ; };", 12, Kind::ExpectedPropertyName),
       // `parseNameOfParameter`；
       // conformance/classes/members/privateNames/privateNamesNotAllowedAsParameters.ts
       (
@@ -314,6 +320,7 @@ fn missing_semicolon_diagnostics() {
     Language::TypeScript,
     &[
       (1435, "clas A {}", 5, unexpected(Semi, Ident)),
+      (1228, "is T;", 3, unexpected(Semi, Ident)),
       // compiler/unicodeSpellingSuggestions.ts
       (1435, "classAé {}", 9, unexpected(Semi, LBrace)),
       // conformance/decorators/class/accessor/decoratorOnClassAccessor3.ts

@@ -561,10 +561,10 @@ struct State {
   pending_extends: Option<NodeId>,
   /// 留给语义阶段的记录，见 [`SemanticFacts`]。
   facts: SemanticFacts,
-  /// TypeScript：是否有带 import attributes 而名称不含 `*` 的 `module "m" with { … }`。它只有作模块
-  /// 增强才合法，取决于文件是否为模块，由 [`Parser::program`] 在结尾判定，见
-  /// `Parser::check_module_attributes`。
-  plain_module_attributes: bool,
+  /// TypeScript：是否有只能作模块增强的 `module "m"`：带 import attributes 而名称不含 `*`，或名称含
+  /// 多个 `*`。是否为模块增强取决于文件是否为模块，由 [`Parser::program`] 在结尾判定，见
+  /// `Parser::check_module_names`。
+  suspicious_module_name: bool,
   /// 外层类体的层数（不含 `extends` 子句），为 0 时私有名称不可能有声明，见 [`private_names`]。
   class_depth: u32,
   /// 正在解析的函数体所属函数的名称与参数，供函数体中的严格模式指令追溯校验
@@ -597,7 +597,7 @@ impl State {
       unique_symbol_offset: u32::MAX,
       pending_extends: None,
       facts: SemanticFacts::default(),
-      plain_module_attributes: false,
+      suspicious_module_name: false,
       class_depth: 0,
       function_head: FunctionHead {
         name: None,
@@ -815,8 +815,8 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     {
       self.check_script_top_level_await(top)?;
     }
-    if self.state.plain_module_attributes {
-      self.check_module_attributes(top)?;
+    if self.state.suspicious_module_name {
+      self.check_module_names(top)?;
     }
     if self.state.unique_symbol_offset != u32::MAX {
       return Err(self.fail(ParseError {

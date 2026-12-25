@@ -230,6 +230,8 @@ fn heritage() {
     assert_class(source, expected);
   }
   // 非严格保留词：其后不是名称时 `implements` 是类名，报保留字错误。
+  // grammarchecks.go `checkGrammarClassDeclarationHeritageClauses`：TS1172～TS1175（TS1173 是 `extends`
+  // 在 `implements` 之后，TS1174 是多个基类，TS1175 是重复的 `implements`）。
   let kind = ParseErrorKind::InvalidClassHeritage;
   for (source, needle) in [
     ("class C extends A, B {}", ", B"),
@@ -396,7 +398,9 @@ fn abstract_members() {
   assert_accepts("abstract class C { abstract m() {} abstract x = 1 }");
   let kind = ParseErrorKind::InvalidModifier;
   for (source, needle) in [
+    // 不在 abstract class 中：方法 TS1244，字段 TS1253。
     ("class C { abstract m(); }", "abstract"),
+    ("class C { abstract x; }", "abstract"),
     ("(class { abstract x })", "abstract"),
     ("abstract class C { private abstract m(); }", "abstract m"),
     ("abstract class C { static abstract m(); }", "abstract m"),
@@ -460,7 +464,7 @@ fn invalid_member_modifiers() {
   ] {
     assert_member_error(member, needle, kind);
   }
-  // 涉及 `accessor` 时报它自己的种类。
+  // 涉及 `accessor` 时报它自己的种类；带 `?` 是 TS1276。
   for member in [
     "accessor public x",
     "readonly accessor x",

@@ -248,6 +248,7 @@ fn yield_names() {
 
 #[test]
 fn yield_is_not_allowed_in_parameters() {
+  // tsc：grammarchecks.go `checkGrammarYieldExpression` 的 TS2523。
   use ParseErrorKind::{AwaitInParameters, YieldInParameters};
   for language in BOTH {
     let options = script(language);

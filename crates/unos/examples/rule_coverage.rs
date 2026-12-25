@@ -31,6 +31,8 @@ use std::process::{Command, ExitCode};
 
 #[path = "rule_coverage/cite.rs"]
 mod cite;
+#[path = "rule_coverage/comments.rs"]
+mod comments;
 #[path = "rule_coverage/spec.rs"]
 mod spec;
 
@@ -91,8 +93,10 @@ fn main() -> ExitCode {
       return ExitCode::from(2);
     }
   };
-  let mut citations = Vec::new();
-  scan_dir(Path::new("crates"), &mut citations);
+  let citations: Vec<Citation> = comments::rust_files(Path::new("crates"))
+    .iter()
+    .flat_map(|(rel, text)| cite::scan_file(rel, text))
+    .collect();
   if citations.is_empty() {
     eprintln!("没有找到任何引用；请在仓库根目录运行");
     return ExitCode::from(2);
@@ -170,27 +174,6 @@ fn load_page(dir: &Path, page: &str, offline: bool) -> Result<String, String> {
     fs::rename(&partial, &path).map_err(|e| format!("无法写入 {}：{e}", path.display()))?;
   }
   fs::read_to_string(&path).map_err(|e| format!("无法读取 {}：{e}", path.display()))
-}
-
-/// 递归扫描 `.rs` 文件中的引用，跳过 `target`。
-fn scan_dir(dir: &Path, out: &mut Vec<Citation>) {
-  let Ok(entries) = fs::read_dir(dir) else {
-    return;
-  };
-  let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-  paths.sort();
-  for path in paths {
-    if path.is_dir() {
-      if path.file_name().is_some_and(|n| n != "target") {
-        scan_dir(&path, out);
-      }
-    } else if path.extension().is_some_and(|e| e == "rs")
-      && let Ok(text) = fs::read_to_string(&path)
-    {
-      let rel = path.to_string_lossy().replace('\\', "/");
-      out.extend(cite::scan_file(&rel, &text));
-    }
-  }
 }
 
 /// 校验后的引用：节级与规则级的命中集合，以及问题清单。

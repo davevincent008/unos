@@ -76,6 +76,10 @@ const JS_SYNTAX_FUNCTION: &str = "func getAdditionalJSSyntacticDiagnostics";
 #[derive(Debug, Default)]
 pub struct Codes {
   classes: BTreeMap<u32, Class>,
+  /// 全部诊断码的文案名称，即 `diagnostics.名称`；个别诊断码由多条文案共用。
+  names: BTreeMap<u32, Vec<String>>,
+  /// 诊断码到语法类产生位置所在的函数名；写在函数之外的（例如 `parsingContextErrors` 之类的表）不记。
+  sites: BTreeMap<u32, BTreeSet<String>>,
 }
 
 impl Codes {
@@ -88,20 +92,24 @@ impl Codes {
 
   /// 从“相对 `tsc/internal` 的路径、源码”列表建立分类。
   pub fn from_sources(sources: &[(String, String)]) -> Self {
-    let mut syntax = BTreeSet::new();
+    let mut syntax = Sites::default();
     let mut other = BTreeSet::new();
     let mut codes = BTreeMap::new();
     for (path, text) in sources {
       if path.starts_with("diagnostics/") {
         codes.extend(message_codes(text));
       } else if SYNTAX_FILES.contains(&path.as_str()) {
-        syntax.extend(messages(text).map(|(_, name)| name));
+        for function in functions(text) {
+          syntax.extend(function, messages(function).map(|(_, name)| name));
+        }
       } else if path == "binder/binder.go" {
-        for (_, name) in messages(text) {
-          if SYMBOL_MERGE.contains(&name) {
-            other.insert(name);
-          } else {
-            syntax.insert(name);
+        for function in functions(text) {
+          for (_, name) in messages(function) {
+            if SYMBOL_MERGE.contains(&name) {
+              other.insert(name);
+            } else {
+              syntax.insert(function, name);
+            }
           }
         }
       } else if path.starts_with("checker/") {
@@ -112,7 +120,7 @@ impl Codes {
         for function in functions(text) {
           let names = messages(function).map(|(_, name)| name);
           if function.starts_with(JS_SYNTAX_FUNCTION) {
-            syntax.extend(names);
+            syntax.extend(function, names);
           } else {
             other.extend(names);
           }
@@ -120,14 +128,22 @@ impl Codes {
       }
     }
     // 个别诊断码由多条文案共用，按诊断码合并
-    let mut sites: BTreeMap<u32, (bool, bool, bool)> = BTreeMap::new();
+    let mut flags: BTreeMap<u32, (bool, bool, bool)> = BTreeMap::new();
+    let mut names: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    let mut sites: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
     for (name, code) in codes {
-      let site = sites.entry(code).or_default();
-      site.0 |= syntax.contains(name);
+      names.entry(code).or_default().push(name.to_owned());
+      if let Some(functions) = syntax.0.get(name) {
+        let functions = functions.iter().filter(|f| !f.is_empty());
+        let site = sites.entry(code).or_default();
+        site.extend(functions.map(|f| (*f).to_owned()));
+      }
+      let site = flags.entry(code).or_default();
+      site.0 |= syntax.0.contains_key(name);
       site.1 |= other.contains(name);
       site.2 |= OPTION_DEPENDENT.contains(&code);
     }
-    let classes = sites
+    let classes = flags
       .into_iter()
       .filter_map(|(code, site)| {
         if TREAT_AS_OTHER.contains(&code) {
@@ -143,7 +159,11 @@ impl Codes {
         Some((code, class))
       })
       .collect();
-    Self { classes }
+    Self {
+      classes,
+      names,
+      sites,
+    }
   }
 
   pub fn class(&self, code: u32) -> Option<Class> {
@@ -152,6 +172,43 @@ impl Codes {
 
   pub fn count(&self, class: Class) -> usize {
     self.classes.values().filter(|c| **c == class).count()
+  }
+
+  /// 有语法类产生位置的诊断码及其分类，升序。
+  pub fn iter(&self) -> impl Iterator<Item = (u32, Class)> {
+    self.classes.iter().map(|(code, class)| (*code, *class))
+  }
+
+  /// 文案名称；诊断码不存在时为空。
+  pub fn names(&self, code: u32) -> &[String] {
+    self.names.get(&code).map_or(&[], Vec::as_slice)
+  }
+
+  /// 语法类产生位置所在的函数名。
+  pub fn sites(&self, code: u32) -> impl Iterator<Item = &str> {
+    self
+      .sites
+      .get(&code)
+      .into_iter()
+      .flatten()
+      .map(String::as_str)
+  }
+}
+
+/// 语法类产生位置：文案名称到所在函数的名称，函数之外的位置记为空串。
+#[derive(Default)]
+struct Sites<'a>(BTreeMap<&'a str, BTreeSet<&'a str>>);
+
+impl<'a> Sites<'a> {
+  fn insert(&mut self, function: &'a str, name: &'a str) {
+    let site = function_name(function).unwrap_or_default();
+    self.0.entry(name).or_default().insert(site);
+  }
+
+  fn extend(&mut self, function: &'a str, names: impl Iterator<Item = &'a str>) {
+    for name in names {
+      self.insert(function, name);
+    }
   }
 }
 
@@ -203,21 +260,32 @@ fn messages(text: &str) -> impl Iterator<Item = (usize, &str)> {
 }
 
 /// 按顶层 `func` 切开；gofmt 保证顶层声明从行首开始。
-fn functions(text: &str) -> Vec<&str> {
+pub fn functions(text: &str) -> Vec<&str> {
   let mut starts = vec![0];
   starts.extend(text.match_indices("\nfunc ").map(|(i, _)| i + 1));
   starts.push(text.len());
   starts.windows(2).map(|w| &text[w[0]..w[1]]).collect()
 }
 
+/// [`functions`] 切出的函数的名称：`func 名称(` 或 `func (接收者) 名称(`。
+pub fn function_name(function: &str) -> Option<&str> {
+  let rest = function.strip_prefix("func ")?;
+  let rest = match rest.strip_prefix('(') {
+    Some(receiver) => receiver.split_once(") ")?.1,
+    None => rest,
+  };
+  let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_')?;
+  Some(&rest[..end])
+}
+
 fn classify_checker_function<'a>(
   function: &'a str,
-  syntax: &mut BTreeSet<&'a str>,
+  syntax: &mut Sites<'a>,
   other: &mut BTreeSet<&'a str>,
 ) {
   let signature = function.lines().next().unwrap_or_default();
   if signature.contains(") checkGrammar") || signature.starts_with("func checkGrammar") {
-    syntax.extend(messages(function).map(|(_, name)| name));
+    syntax.extend(function, messages(function).map(|(_, name)| name));
     return;
   }
   // `grammarError*(…)` 与 `checkGrammar*(…)` 的实参范围。诊断可以先存进变量再传入；前者的实参里
@@ -246,11 +314,11 @@ fn classify_checker_function<'a>(
       arguments.any(|text| contains_word(text, variable))
     });
     if passed_on || spans.iter().any(|span| span.contains(&at)) {
-      syntax.insert(name);
+      syntax.insert(function, name);
     } else {
       other.insert(name);
       if indirect {
-        syntax.insert(name);
+        syntax.insert(function, name);
       }
     }
   }

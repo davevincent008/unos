@@ -233,6 +233,9 @@ pub enum ParseErrorKind {
   /// `module "m" with { … }` 的名称不含 `*`，又不是模块增强（tsc binder.go
   /// `bindModuleDeclaration`，TS1550）；位置是名称。
   ModuleAttributesWithoutPattern,
+  /// ambient 模块 `module "a*b*c"` 的名称含多个 `*`，又不是模块增强（tsc binder.go
+  /// `bindModuleDeclaration`，TS5061）；位置是名称。
+  MultipleModuleWildcards,
   /// 模块声明的 import attributes 类型中属性签名以外的成员（tsc grammarchecks.go
   /// `checkGrammarImportAttributesType`，TS1552）。
   ModuleAttributesMember,
@@ -924,6 +927,9 @@ impl fmt::Display for ParseErrorKind {
       Self::ModuleAttributesWithoutPattern => f.write_str(
         "an ambient module declaration with import attributes must use a pattern name with an '*' character",
       ),
+      Self::MultipleModuleWildcards => {
+        f.write_str("an ambient module name can have at most one '*' character")
+      }
       Self::ModuleAttributesMember => {
         f.write_str("an import attributes type may only contain property signatures")
       }

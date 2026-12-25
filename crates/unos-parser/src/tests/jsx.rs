@@ -449,6 +449,7 @@ fn elements_are_unary_operands() {
 
 #[test]
 fn adjacent_elements_are_errors() {
+  // parser.go `parseJsxElementOrSelfClosingElementOrFragment` 的 TS2657。
   for (source, offset) in [
     ("<a /><b />", 5),
     ("<a></a><b />", 7),
@@ -463,6 +464,7 @@ fn adjacent_elements_are_errors() {
 
 #[test]
 fn closing_tags_must_match() {
+  // 名称不同是 TS17002，没有结束标签的元素与片段是 TS17008、TS17014，片段的结束标签带名称是 TS17015。
   for (source, offset) in [
     ("<a></b>;", 5),
     ("<a.b></a.c>;", 7),
@@ -569,6 +571,7 @@ fn grammar_errors_in_attributes_and_containers() {
   );
   // 展开属性不经过 `checkGrammarJsxExpression`。
   assert_accepts("var x = <a {...(b, c)} {...b, c} />;", tsx());
+  // parser.go `parseJsxAttributeValue` 的 TS1145。
   assert_error_with_options(
     tsx(),
     "<a b=1 />;",
