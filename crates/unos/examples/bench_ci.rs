@@ -22,9 +22,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+#[path = "callgrind/mod.rs"]
+mod callgrind;
+
 #[cfg(test)]
 #[path = "bench_ci/tests.rs"]
 mod tests;
+
+use callgrind::{parse_callgrind_summary, require_valgrind, run_capture};
 
 const DEFAULT_ROUNDS: usize = 7;
 
@@ -181,20 +186,6 @@ fn parse_args() -> Result<Args, String> {
   })
 }
 
-/// 运行命令并返回去掉首尾空白的标准输出；失败时附带标准错误。
-fn run_capture(cmd: &mut Command) -> Result<String, String> {
-  let output = cmd
-    .output()
-    .map_err(|err| format!("failed to run {cmd:?}: {err}"))?;
-  if !output.status.success() {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    return Err(format!("{cmd:?} exited with {}: {stderr}", output.status));
-  }
-  String::from_utf8(output.stdout)
-    .map(|text| text.trim().to_owned())
-    .map_err(|err| format!("non-UTF-8 output from {cmd:?}: {err}"))
-}
-
 /// 运行命令，输出直接交给终端（用于 cargo 构建进度）。
 fn run_inherit(cmd: &mut Command) -> Result<(), String> {
   let status = cmd
@@ -331,35 +322,6 @@ fn run_one_round(bin: &Path, warmups: &str, samples: &str) -> Result<Vec<SampleR
   let stdout =
     run_capture(Command::new(bin).args(["--tsv", "--warmups", warmups, "--samples", samples]))?;
   parse_tsv_output(&stdout)
-}
-
-fn require_valgrind() -> Result<(), String> {
-  let available = Command::new("valgrind")
-    .arg("--version")
-    .output()
-    .is_ok_and(|out| out.status.success());
-  if available {
-    Ok(())
-  } else {
-    Err("valgrind not found; install it first (e.g. `sudo apt-get install -y valgrind`)".to_owned())
-  }
-}
-
-fn parse_callgrind_summary(path: &Path) -> Result<u64, String> {
-  let content = fs::read_to_string(path)
-    .map_err(|err| format!("failed to read callgrind file {}: {err}", path.display()))?;
-  for line in content.lines() {
-    if let Some(rest) = line.strip_prefix("summary:") {
-      let first = rest
-        .split_whitespace()
-        .next()
-        .ok_or("empty callgrind summary line")?;
-      return first
-        .parse::<u64>()
-        .map_err(|_| format!("invalid callgrind Ir count: {first:?}"));
-    }
-  }
-  Err(format!("missing `summary:` line in {}", path.display()))
 }
 
 fn run_callgrind_once(
