@@ -76,6 +76,7 @@ fn terms_and_quantifiers() {
     "/a|/",
     "/|/",
   ]);
+  // tsc：TS1506、TS1507、TS1508。
   use RegExpError as E;
   rejects(&[
     ("/?/", 1, E::NothingToRepeat),
@@ -159,6 +160,7 @@ fn character_escapes() {
   // Annex B.1.2：不完整的 `\x`、`\u` 是 IdentityEscape（TS 拒绝，见 typescript_rejects_annex_b_escapes）。
   accepts_in_javascript("/\\x4/");
   accepts_in_javascript("/\\u12/");
+  // tsc：TS1125、TS1198、TS1199、TS1487、TS1510、TS1535。
   use RegExpError as E;
   rejects(&[
     ("/\\x4/u", 3, E::HexDigitExpected),
@@ -182,6 +184,7 @@ fn backreferences() {
     "/(?<n>a)(b)\\2/u",
     "/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\\10/u",
   ]);
+  // tsc：TS1533，没有任何分组时 TS1534。
   use RegExpError as E;
   rejects(&[
     ("/(a)\\2/u", 5, E::BackreferenceOutOfRange),
@@ -210,6 +213,7 @@ fn named_groups_and_references() {
     "/[\\k]/",
   ]);
   accepts_in_javascript("/\\k<a/");
+  // tsc：TS1510、TS1514、TS1532。
   use RegExpError as E;
   rejects(&[
     ("/(?<>x)/", 4, E::GroupNameExpected),
@@ -251,6 +255,7 @@ fn duplicate_named_groups() {
     "/((?<a>x)|(?<b>y))|(?<a>z)(?<b>w)/",
     "/(?<a>x)|(?<\\u0061>y)/",
   ]);
+  // tsc：TS1515。
   use RegExpError as E;
   rejects(&[
     ("/(?<a>x)(?<a>y)/", 11, E::DuplicateGroupName),
@@ -269,6 +274,7 @@ fn modifiers() {
   // 早期错误：§22.2.1.1 EE#4 单段重复；§22.2.1.1 EE#5 两段皆空；§22.2.1.1 EE#6 第一段重复；
   // §22.2.1.1 EE#7 第二段重复；§22.2.1.1 EE#8 两段相交。
   accepts(&["/(?i:a)(?ms:b)(?-i:c)(?i-ms:d)(?:e)/", "/(?ims-:a)/u"]);
+  // tsc：TS1500、TS1504，以及 `g` 这样不能在分组中切换的标志 TS1509。
   use RegExpError as E;
   rejects(&[
     ("/(?ii:a)/", 4, E::DuplicateModifier),
@@ -312,6 +318,7 @@ fn class_ranges() {
   ]);
   // LegacyOctalEscapeSequence（TS 拒绝，见 typescript_rejects_annex_b_escapes）。
   accepts_in_javascript("/[\\1-\\7]/");
+  // tsc：TS1512、TS1516、TS1517、TS1536。
   use RegExpError as E;
   rejects(&[
     ("/[b-a]/", 2, E::ClassRangeOutOfOrder),
@@ -355,6 +362,8 @@ fn unicode_sets_mode() {
     "/[[]]/v",
     "/\\p{RGI_Emoji}/v",
   ]);
+  // tsc：TS1508、TS1516～TS1518、TS1519（混用运算符）、TS1520（缺少操作数）、TS1521（`\q`）、
+  // TS1522（保留双标点）。
   use RegExpError as E;
   rejects(&[
     ("/[a&&b--c]/v", 6, E::MixedClassSetOperators),
@@ -426,6 +435,8 @@ fn property_escapes() {
     "/\\p/",
   ]);
   accepts_in_javascript("/\\P{Unknown}/");
+  // tsc：TS1523 与 TS1524（属性名）、TS1525 与 TS1526（属性值）、TS1527 与 TS1529（单独名称）、TS1528
+  // （字符串属性）、TS1531（缺少 `{`）。
   use RegExpError as E;
   rejects(&[
     ("/\\p/u", 1, E::InvalidPropertyEscape),
@@ -434,6 +445,7 @@ fn property_escapes() {
     ("/\\p{}/u", 4, E::UnknownPropertyNameOrValue),
     ("/\\p{Block=Basic_Latin}/u", 4, E::UnknownPropertyName),
     ("/\\p{ASCII=Y}/u", 4, E::UnknownPropertyName),
+    ("/\\p{=Lu}/u", 4, E::UnknownPropertyName),
     ("/\\p{sc=Greek_Extended}/u", 7, E::UnknownPropertyValue),
     ("/\\p{gc=Greek}/u", 7, E::UnknownPropertyValue),
     ("/\\p{gc=}/u", 7, E::UnknownPropertyValue),
@@ -452,6 +464,7 @@ fn property_escapes() {
 fn typescript_rejects_annex_b_escapes() {
   // tsc 的 regExpParser 在非 Unicode 模式下比 Annex B 更严格（`scanEscapeSequence` 与 `run` 的
   // 反向引用检查）：JS 模式接受、TS 模式拒绝。
+  // tsc：TS1530（`\p`）、TS1534、TS1536（`[\1]`）、TS1537（`[\8]`）、TS1538（`\u{…}`）。
   use RegExpError as E;
   let cases: &[(&str, usize, RegExpError)] = &[
     ("/\\01/", 1, E::OctalEscape),

@@ -554,7 +554,7 @@ fn rejects_return_types_after_expressions_that_are_not_arrow_parameters() {
 fn rejects_invalid_parameter_modifiers() {
   // TypeScript main: tsc/internal/parser/parser.go (nextTokenIsOnSameLineAndCanFollowModifier) and
   // the grammar checks in tsc/internal/checker/grammarchecks.go (checkGrammarModifiers): repeated
-  // or misordered modifiers, `static`, and parameter properties with binding patterns.
+  // or misordered modifiers, `static` (TS1090), and parameter properties with binding patterns.
   for source in [
     "function f(public) {}",
     "function f(public\na) {}",

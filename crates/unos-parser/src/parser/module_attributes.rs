@@ -13,17 +13,13 @@ use crate::ast::{ModuleKeyword, NodeData, NodeId, NodeRange, TypeMemberFlags};
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `module "m"` 之后的 `with { … }`，当前 token 是 `with`，可以在换行之后，返回其中的 TypeLiteral。
   ///
-  /// 名称不含 `*` 时只有模块增强合法，留给 [`Self::check_module_attributes`] 判定。模块增强上的
-  /// attributes（TS1551）与多个 `*`（TS5061）是普通诊断。
+  /// 名称是否符合要求见 [`Self::module_name_error`]；模块增强上的 attributes（TS1551）是普通诊断。
   #[cold]
   #[inline(never)]
-  pub(super) fn module_attributes(&mut self, name: NodeId) -> Result<NodeId, Failed> {
+  pub(super) fn module_attributes(&mut self) -> Result<NodeId, Failed> {
     self.advance()?;
     let start = self.state.current_token.span.start;
     let members = self.module_attribute_members()?;
-    if !self.is_pattern_name(name) {
-      self.state.plain_module_attributes = true;
-    }
     Ok(self.finish(start, NodeData::TypeLiteral { members }))
   }
 
@@ -198,22 +194,33 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     })
   }
 
-  /// 字符串模块名 `name` 是否含 `*`（tsc `tsc/internal/core/pattern.go` `TryParsePattern`）。
-  fn is_pattern_name(&self, name: NodeId) -> bool {
-    self.ast.name_or_string_bytes(name).contains(&b'*')
+  /// 字符串模块名 `name` 在模块增强之外的错误（binder.go `bindModuleDeclaration`，按
+  /// `tsc/internal/core/pattern.go` `TryParsePattern` 解析名称）：多个 `*` 是 TS5061，带 import
+  /// attributes 而没有 `*` 是 TS1550。
+  pub(super) fn module_name_error(
+    &self,
+    name: NodeId,
+    has_attributes: bool,
+  ) -> Option<ParseErrorKind> {
+    let name = self.ast.name_or_string_bytes(name);
+    match name.iter().filter(|&&byte| byte == b'*').count() {
+      0 if has_attributes => Some(ParseErrorKind::ModuleAttributesWithoutPattern),
+      0 | 1 => None,
+      _ => Some(ParseErrorKind::MultipleModuleWildcards),
+    }
   }
 
-  /// 文件结束时检查带 import attributes 而名称不含 `*` 的模块声明：不是模块增强时 binder.go
-  /// `bindModuleDeclaration` 在名称处报 TS1550。`top` 是顶层语句在 `scratch.list` 中的起点。
+  /// 文件结束时检查 [`Self::module_name_error`] 有错误的模块声明，不是模块增强时在名称处报告。`top`
+  /// 是顶层语句在 `scratch.list` 中的起点。
   ///
   /// 模块增强（ast/utilities.go `IsModuleAugmentationExternal`）是模块文件顶层的声明，或非模块
   /// 文件中直接位于顶层 ambient 模块（以字符串命名或 `global`）体中的声明。
   #[cold]
   #[inline(never)]
-  pub(super) fn check_module_attributes(&self, top: usize) -> Result<(), Failed> {
+  pub(super) fn check_module_names(&self, top: usize) -> Result<(), Failed> {
     let module = self.file_is_module(top);
     for &statement in &self.scratch.list[top..] {
-      self.check_plain_module_attributes(statement, module, !module)?;
+      self.check_nested_module_names(statement, module, !module)?;
     }
     Ok(())
   }
@@ -221,7 +228,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 按源码顺序检查 `statement` 与它体中的模块声明。`augmentation` 表示直接位于这里的声明是模块
   /// 增强，`nested` 表示它是 ambient 模块时，体中的声明是模块增强。递归只经过 ModuleBlock，受
   /// `max_nesting_depth` 限制；点分名称的各层不限层数，用循环走完。
-  fn check_plain_module_attributes(
+  fn check_nested_module_names(
     &self,
     statement: NodeId,
     augmentation: bool,
@@ -243,8 +250,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       ..
     } = self.ast.data(declaration)
     {
-      if attributes.is_some() && !augmentation && !self.is_pattern_name(name) {
-        return Err(self.error_at(name, ParseErrorKind::ModuleAttributesWithoutPattern));
+      if !augmentation && let Some(kind) = self.module_name_error(name, attributes.is_some()) {
+        return Err(self.error_at(name, kind));
       }
       ambient_module = keyword == ModuleKeyword::Global
         || matches!(self.ast.data(name), NodeData::StringLiteral { .. });
@@ -255,7 +262,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     if let NodeData::ModuleBlock { body } = self.ast.data(declaration) {
       for &statement in self.ast.children(body) {
-        self.check_plain_module_attributes(statement, nested && ambient_module, false)?;
+        self.check_nested_module_names(statement, nested && ambient_module, false)?;
       }
     }
     Ok(())

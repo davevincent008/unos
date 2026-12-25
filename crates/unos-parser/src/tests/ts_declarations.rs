@@ -1019,8 +1019,9 @@ fn declare_errors() {
       AsyncInAmbientContext,
     ),
     ("declare function* f();", "*", GeneratorInAmbientContext),
-    // `using` 不能在 ambient 中
+    // `using`（TS1545）与 `await using`（TS1546）不能在 ambient 中
     ("declare using a;", "declare", UsingInAmbientContext),
+    ("declare await using a;", "declare", UsingInAmbientContext),
     (
       "declare namespace N { using a = b; }",
       "using",
@@ -1115,14 +1116,10 @@ fn module_attributes() {
       "declare module '*.a' with {} {}",
       "(declare module '*.a' with {} { })",
     ),
-    // 含转义的名称按字符串值查找 `*`；多个 `*`（TS5061）是普通诊断
+    // 含转义的名称按字符串值查找 `*`
     (
       r"declare module '\x2a.a' with {};",
       r"(declare module '\x2a.a' with {})",
-    ),
-    (
-      "declare module '*.*' with {};",
-      "(declare module '*.*' with {})",
     ),
   ] {
     assert_ts(source, expected);
@@ -1433,6 +1430,36 @@ fn module_attributes_without_pattern() {
   );
   let arena = Bump::new();
   parse_with_options(&source, &arena, script).unwrap();
+}
+
+/// binder.go `bindModuleDeclaration` 的 TS5061：模块增强之外的名称最多有一个 `*`，与有没有 attributes
+/// 无关；哪些声明是模块增强同上一个测试。
+#[test]
+fn module_names_with_multiple_wildcards() {
+  let declaration_file = options(Language::TypeScriptDeclaration);
+  let script = options(Language::TypeScript);
+  let module = script.with_source_type(SourceType::Module);
+  let error = Some(ParseErrorKind::MultipleModuleWildcards);
+  for (source, options, expected) in [
+    // conformance/ambient/ambientDeclarationsPatterns_tooManyAsterisks.ts
+    ("declare module 'too*many*asterisks' { }", script, error),
+    ("declare module '*.*' with {};", script, error),
+    ("declare module '**';", declaration_file, error),
+    (r"declare module '\x2a.*';", script, error),
+    ("declare module 'a' { module '**' {} }", module, error),
+    ("declare module '*';", script, None),
+    ("declare module '**';", module, None),
+    ("declare module '**' {} export {};", script, None),
+    ("declare module 'a' { module '**' {} }", script, None),
+  ] {
+    let arena = Bump::new();
+    let result = parse_with_options(source, &arena, options);
+    let found = result
+      .err()
+      .map(|error| (error.offset as usize, error.kind));
+    let expected = expected.map(|kind| (source.rfind(" '").unwrap() + 1, kind));
+    assert_eq!(found, expected, "{source:?} ({options:?})");
+  }
 }
 
 /// 模块增强的体中的 import 与 export 一律接受。checker.go `checkModuleAugmentationElement` 对它们报
