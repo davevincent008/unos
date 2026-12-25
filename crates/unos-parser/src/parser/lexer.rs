@@ -309,6 +309,23 @@ fn skip_blocks(bytes: &[u8], mut at: usize, stops: impl Fn(u8) -> bool) -> usize
   at
 }
 
+/// 扫描标识符时每次取的字节数，见 [`ascii_name_len`]。
+const NAME_BLOCK: usize = 16;
+
+/// `block` 中第一个不能继续 ASCII 标识符的字节的下标，没有时为块长。
+///
+/// 块长固定，循环因此会展开，也不必逐字节检查边界。跳过已知的首字节反而更慢（真实代码的语法树
+/// Ir +0.2%）。
+#[inline(always)]
+fn ascii_name_len(block: &[u8; NAME_BLOCK]) -> usize {
+  for (i, &byte) in block.iter().enumerate() {
+    if BYTE_CLASS[usize::from(byte)] & ID_PART == 0 {
+      return i;
+    }
+  }
+  block.len()
+}
+
 impl<'src> Lexer<'src> {
   pub(super) fn new(source: &'src str) -> Self {
     Self {
@@ -1036,7 +1053,8 @@ impl<'src> Lexer<'src> {
     }
   }
 
-  /// 以 ASCII 字符开头的标识符。名称中有转义或非 ASCII 字符时交给 [`Self::next_slow`]。
+  /// 以 ASCII 字符开头、至少两个字节的标识符。名称中有转义或非 ASCII 字符，或离源码末尾不足一个
+  /// 定长块时交给 [`Self::next_slow`]。
   #[inline(never)]
   fn next_identifier(
     &mut self,
@@ -1045,18 +1063,21 @@ impl<'src> Lexer<'src> {
     line_break_before: bool,
   ) -> Result<(), LexError> {
     let bytes = self.source.as_bytes();
-    let mut end = start + 1;
-    while let Some(&byte) = bytes.get(end)
-      && BYTE_CLASS[usize::from(byte)] & ID_PART != 0
-    {
-      end += 1;
-    }
-    if let Some(&stop) = bytes.get(end)
-      && BYTE_INFO[usize::from(stop)].group & GROUP_NAME != 0
-    {
+    let Some(head) = bytes
+      .get(start..)
+      .and_then(|tail| tail.first_chunk::<NAME_BLOCK>())
+    else {
+      return self.next_slow(token, start, line_break_before);
+    };
+    let len = ascii_name_len(head);
+    let Some(&stop) = head.get(len) else {
+      return self.next_long_identifier(token, start, line_break_before);
+    };
+    if BYTE_INFO[usize::from(stop)].group & GROUP_NAME != 0 {
       return self.next_slow(token, start, line_break_before);
     }
-    let (kind, contextual) = classify_word(&bytes[start..end]);
+    let (kind, contextual) = classify_word(&head[..len]);
+    let end = start + len;
     self.cursor = end;
     *token = Token {
       kind,
@@ -1066,6 +1087,38 @@ impl<'src> Lexer<'src> {
       contextual,
     };
     Ok(())
+  }
+
+  /// 前 [`NAME_BLOCK`] 个字节都属于名称的标识符：比所有关键字都长，不必查词表。
+  #[inline(never)]
+  fn next_long_identifier(
+    &mut self,
+    token: &mut Token,
+    start: usize,
+    line_break_before: bool,
+  ) -> Result<(), LexError> {
+    let bytes = self.source.as_bytes();
+    let mut end = start + NAME_BLOCK;
+    while let Some(block) = bytes.get(end..).and_then(|tail| tail.first_chunk()) {
+      let len = ascii_name_len(block);
+      end += len;
+      let Some(&stop) = block.get(len) else {
+        continue;
+      };
+      if BYTE_INFO[usize::from(stop)].group & GROUP_NAME != 0 {
+        break;
+      }
+      self.cursor = end;
+      *token = Token {
+        kind: TokenKind::Ident,
+        span: Span::from_source_offsets(start, end),
+        line_break_before,
+        contains_escape: false,
+        contextual: Contextual::None,
+      };
+      return Ok(());
+    }
+    self.next_slow(token, start, line_break_before)
   }
 
   /// 跳过 `start` 处连续的换行与缩进，再扫描之后的 token。

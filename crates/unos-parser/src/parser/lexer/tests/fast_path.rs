@@ -33,7 +33,15 @@ fn scan(mut lexer: Lexer<'_>, slow: bool) -> Result<(Fields, usize), ParseError>
 }
 
 /// 逐个 token 对照直到源码末尾或出错，返回 token 数。
+///
+/// 快路径在源码末尾附近会提前改走慢路径，所以另外补上一段不影响前面 token 的空白再对照一次。
 fn assert_paths_agree(source: &str, configure: fn(Lexer<'_>) -> Lexer<'_>) -> usize {
+  let padded = format!("{source}{}", " ".repeat(64));
+  assert_paths_agree_exactly(&padded, configure);
+  assert_paths_agree_exactly(source, configure)
+}
+
+fn assert_paths_agree_exactly(source: &str, configure: fn(Lexer<'_>) -> Lexer<'_>) -> usize {
   let mut lexer = configure(Lexer::new(source));
   let mut count = 0;
   loop {
