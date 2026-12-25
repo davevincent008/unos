@@ -137,17 +137,23 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  /// 声明私有成员 `name`（PrivateIdentifier 节点）。`#constructor` 是语法错误（ES2026 §15.7.1；
-  /// tsc 的 TS18012）。
+  /// `#constructor` 是语法错误：ES2026 §15.7.1；tsc 的 binder.go `checkPrivateIdentifier` 对任何位置的
+  /// PrivateIdentifier 报 TS18012。
+  pub(super) fn check_private_constructor(&self, name: NodeId) -> Result<(), Failed> {
+    if self.private_name(name) == "constructor" {
+      return Err(self.error_at(name, ParseErrorKind::PrivateConstructorName));
+    }
+    Ok(())
+  }
+
+  /// 声明私有成员 `name`（PrivateIdentifier 节点）。
   pub(super) fn declare_private(
     &mut self,
     name: NodeId,
     kind: PrivateKind,
     is_static: bool,
   ) -> Result<(), Failed> {
-    if self.private_name(name) == "constructor" {
-      return Err(self.error_at(name, ParseErrorKind::PrivateConstructorName));
-    }
+    self.check_private_constructor(name)?;
     {
       // 散列只用于 JavaScript 的排序查重与查找；TypeScript 只在 `check_private_writes` 中逐个比较名称，
       // 不计算，省下每个私有成员一次散列。

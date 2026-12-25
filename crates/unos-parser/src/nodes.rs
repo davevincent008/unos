@@ -432,8 +432,9 @@ macro_rules! for_each_node {
       /// `import specifiers from source with attributes;` 或 `import source with attributes;`
       /// （ES2026 §16.2.2 ImportDeclaration）。`specifiers` 是按源码顺序排列的
       /// ImportDefaultSpecifier、ImportNamespaceSpecifier 与 ImportSpecifier，`import 'm'` 与
-      /// `import {} from 'm'` 的都为空，按 Span 区分。`source` 是 StringLiteral，`attributes` 是
-      /// WithClause。提案的 `import source x from …` 恰有一个 ImportDefaultSpecifier，
+      /// `import {} from 'm'` 的都为空，按 Span 区分。`source` 是 StringLiteral，TypeScript 中还可以是任意
+      /// 表达式（TypeScript main `tsc/internal/parser/parser.go` `parseModuleSpecifier`，由 checker 报普通
+      /// 诊断 TS1141）；`attributes` 是 WithClause。提案的 `import source x from …` 恰有一个 ImportDefaultSpecifier，
       /// `import defer * as ns from …` 恰有一个 ImportNamespaceSpecifier，由 `phase` 区分。TypeScript 的
       /// `import type …` 的 `phase` 是 `Type`（TypeScript main `tsc/internal/parser/parser.go`
       /// `parseImportDeclarationOrImportEqualsDeclaration`）。
@@ -475,7 +476,7 @@ macro_rules! for_each_node {
       /// attributes;`（ES2026 §16.2.3 ExportDeclaration）。有 `declaration`（VariableDeclaration、
       /// FunctionDeclaration、ClassDeclaration，TypeScript 中还有 InterfaceDeclaration）时
       /// `specifiers` 为空、没有 `source`；否则 `specifiers` 是 ExportSpecifier 节点，`source` 是
-      /// StringLiteral，`attributes` 是 WithClause，只在有 `source` 时出现。TypeScript 中 `declaration`
+      /// 同 ImportDeclaration，`attributes` 是 WithClause，只在有 `source` 时出现。TypeScript 中 `declaration`
       /// 还可以是 TypeAliasDeclaration、EnumDeclaration、ModuleDeclaration 与 ImportEqualsDeclaration
       /// （`export import a = b`）；`type_only` 表示 `export type { … }`（TypeScript main
       /// `tsc/internal/parser/parser.go` `parseExportDeclaration`）。
@@ -493,7 +494,8 @@ macro_rules! for_each_node {
       },
       /// `export * from source` 或 `export * as exported from source`，后接可选的 WithClause
       /// （ES2026 §16.2.3 ExportFromClause）。`exported` 是按 IdentifierName 解析的 Identifier 或
-      /// StringLiteral。`type_only` 表示 TypeScript 的 `export type * …`（同上 `parseExportDeclaration`）。
+      /// StringLiteral，`source` 同 ImportDeclaration。`type_only` 表示 TypeScript 的 `export type * …`（同上
+      /// `parseExportDeclaration`）。
       ExportAllDeclaration = 82 {
         exported: Option<NodeId>,
         source: NodeId,
@@ -623,9 +625,9 @@ macro_rules! for_each_node {
         declare: bool,
       },
       /// 枚举成员 `name = initializer`（同上 `parseEnumMember`），初始值可以省略。`name` 是按
-      /// IdentifierName 解析的 Identifier、StringLiteral、NumberLiteral 或 BigIntLiteral；`computed`
-      /// 为真时是 `[ … ]` 中的表达式。数字名称与非字面量的计算名称由 checker 报普通诊断（TS2452、
-      /// TS1164），不是语法错误。
+      /// IdentifierName 解析的 Identifier、StringLiteral、NumberLiteral、BigIntLiteral 或
+      /// PrivateIdentifier；`computed` 为真时是 `[ … ]` 中的表达式。数字名称、非字面量的计算名称与私有
+      /// 名称由 checker 报普通诊断（TS2452、TS1164、TS18024），不是语法错误。
       EnumMember = 102 {
         name: NodeId,
         initializer: Option<NodeId>,
@@ -677,7 +679,7 @@ macro_rules! for_each_node {
         type_only: bool,
       },
       /// `require(source)`（同上 `parseExternalModuleReference`），只作 ImportEqualsDeclaration 的
-      /// `reference`。`source` 是 StringLiteral。
+      /// `reference`。`source` 同 ImportDeclaration。
       ExternalModuleReference = 108 {
         source: NodeId,
       },

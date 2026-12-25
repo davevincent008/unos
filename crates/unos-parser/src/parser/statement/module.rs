@@ -12,7 +12,7 @@ use crate::parser::names::first_duplicate_name;
 use crate::parser::types::EntityName;
 use crate::parser::{
   Context, ContextualKeyword, Failed, NameRole, ParseError, ParseErrorKind, Parser, Proposals,
-  SourceType, TokenKind, UnsupportedSyntax, is_name_token,
+  SourceType, TokenKind, is_name_token,
 };
 
 /// [`Parser::import_clause`] 的结果。
@@ -56,7 +56,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     let specifiers = self.flush_list(top);
     let source = self.module_specifier()?;
-    let attributes = self.with_clause(false)?;
+    let attributes = self.with_clause(false, phase == ImportPhase::Type)?;
     self.statement_semicolon()?;
     Ok(self.finish(
       start,
@@ -224,16 +224,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ))
   }
 
-  /// `require(source)`（parser.go `parseExternalModuleReference`），当前 token 是 `require`。tsc 的
-  /// `parseModuleSpecifier` 接受任意表达式、由 checker 报普通诊断，非字符串的形式尚未支持。
+  /// `require(source)`（parser.go `parseExternalModuleReference`），当前 token 是 `require`。
   fn external_module_reference(&mut self) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
     self.advance()?;
     self.expect(TokenKind::LParen)?;
-    if self.state.current_token.kind != TokenKind::String {
-      return Err(self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax));
-    }
-    let source = self.string_literal()?;
+    let source = self.module_specifier()?;
     self.expect(TokenKind::RParen)?;
     Ok(self.finish(start, NodeData::ExternalModuleReference { source }))
   }
@@ -405,15 +401,32 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  /// ModuleSpecifier：StringLiteral（ES2026 §16.2.2）。
+  /// ModuleSpecifier：StringLiteral（ES2026 §16.2.2）。TypeScript 中不以字符串开头时可以是任意
+  /// Expression（parser.go `parseModuleSpecifier`），checker.go `checkExternalImportOrExportDeclaration`
+  /// 报的 TS1141 是普通诊断。
   pub(super) fn module_specifier(&mut self) -> Result<NodeId, Failed> {
     match self.state.current_token.kind {
       TokenKind::String => self.string_literal(),
-      found => Err(self.error(ParseErrorKind::UnexpectedToken {
-        expected: TokenKind::String,
-        found,
-      })),
+      _ if self.is_ts() => self.expression(),
+      _ => Err(self.expected_string()),
     }
+  }
+
+  /// AttributeKey 之后的值：StringLiteral（ES2026 §16.2.2）。tsc 解析任意表达式，但非字符串由
+  /// `checkGrammarImportAttributeValues` 报语法类诊断 TS2858。
+  fn attribute_value(&mut self) -> Result<NodeId, Failed> {
+    match self.state.current_token.kind {
+      TokenKind::String => self.string_literal(),
+      _ => Err(self.expected_string()),
+    }
+  }
+
+  #[cold]
+  fn expected_string(&self) -> Failed {
+    self.error(ParseErrorKind::UnexpectedToken {
+      expected: TokenKind::String,
+      found: self.state.current_token.kind,
+    })
   }
 
   /// 可选的 `with { WithEntries? ,? }`（ES2026 §16.2.2 WithClause），返回 WithClause 节点。
@@ -422,10 +435,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 语法诊断，TypeScript 模式接受。`export … from` 之后，tsc 的 `parseExportDeclaration` 只在
   /// `with` 与前面同一行时解析 WithClause（`after_line_break_ends`），否则自动插入分号，`with`
   /// 开始下一条语句；import 声明没有这条限制。`assert { … }` 不属于 ES2026，tsc 报 TS2880，两种模式
-  /// 都在 `assert` 处按缺少分号报错。
+  /// 都在 `assert` 处按缺少分号报错。`type_only` 表示 TypeScript 的 `import type`、`export type` 声明，
+  /// 见 [`Self::check_resolution_mode`]。
   pub(super) fn with_clause(
     &mut self,
     after_line_break_ends: bool,
+    type_only: bool,
   ) -> Result<Option<NodeId>, Failed> {
     let token = self.state.current_token;
     if token.kind != TokenKind::With
@@ -435,10 +450,51 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     self.advance()?;
     let attributes = self.import_attributes()?;
+    if self.is_ts() {
+      self.check_resolution_mode(token.span.start, attributes, type_only)?;
+    }
     Ok(Some(self.finish(
       token.span.start,
       NodeData::WithClause { attributes },
     )))
+  }
+
+  /// TypeScript 的 `resolution-mode` 属性，只看首个同名的（ast.go `GetResolutionModeOverride`）。
+  /// type-only 声明与 import 类型中，它的值只能是 `"import"` 或 `"require"`（TS1453）。
+  ///
+  /// 其他声明中，checker.go `checkImportAttributes` 对有效的值总是在 `with`（偏移 `start`）处报错，
+  /// 只是错误码取决于 `module` 选项：TS2823、TS2856 或 TS1454；其他值不影响解析模式，接受。说明符自己的
+  /// `type` 不算 type-only（`IsExclusivelyTypeOnlyImportOrExport`）。
+  pub(in crate::parser) fn check_resolution_mode(
+    &self,
+    start: u32,
+    attributes: NodeRange,
+    type_only: bool,
+  ) -> Result<(), Failed> {
+    // 键含连字符，只能写成字符串，转义只会更长：较短的属性（如 `type: 'json'`）不必比较文本。
+    const MIN_LENGTH: usize = "'resolution-mode':''".len();
+    let mode = self.ast.children(attributes).iter().find_map(|&attribute| {
+      let span = self.ast.span(attribute);
+      if ((span.end - span.start) as usize) < MIN_LENGTH {
+        return None;
+      }
+      let NodeData::ImportAttribute { key, value } = self.ast.data(attribute) else {
+        unreachable!("a with clause holds import attributes")
+      };
+      (self.ast.name_or_string_bytes(key) == b"resolution-mode").then_some(value)
+    });
+    let Some(value) = mode else {
+      return Ok(());
+    };
+    let valid = matches!(self.ast.name_or_string_bytes(value), b"import" | b"require");
+    match (type_only, valid) {
+      (true, false) => Err(self.error_at(value, ParseErrorKind::InvalidResolutionMode)),
+      (false, true) => Err(self.fail(ParseError {
+        offset: start,
+        kind: ParseErrorKind::ResolutionModeOnValueImport,
+      })),
+      _ => Ok(()),
+    }
   }
 
   /// `{ WithEntries? ,? }`，返回 ImportAttribute 列表。import 类型的属性也用它（tsc parser.go
@@ -450,7 +506,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let start = self.state.current_token.span.start;
       let key = self.name_or_string()?;
       self.expect(TokenKind::Colon)?;
-      let value = self.module_specifier()?;
+      let value = self.attribute_value()?;
       let attribute = self.finish(start, NodeData::ImportAttribute { key, value });
       self.scratch.list.push(attribute);
       if self.state.current_token.kind != TokenKind::Comma {

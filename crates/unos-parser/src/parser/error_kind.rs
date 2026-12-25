@@ -205,9 +205,12 @@ pub enum ParseErrorKind {
   /// TypeScript：只能用在 JSDoc 注释中的类型 `*`、`?T`、`!T`（tsc `checkJSDocTypeIsInJsFile` 的
   /// TS8020、TS17020）。
   JsDocType,
-  /// TypeScript：import 类型的 `resolution-mode` 属性不是 `"import"` 或 `"require"`（tsc
-  /// `GetResolutionModeOverride` 的 TS1453）；位置是属性值。
+  /// TypeScript：import 类型、`import type` 与 `export type` 声明的 `resolution-mode` 属性不是
+  /// `"import"` 或 `"require"`（tsc `GetResolutionModeOverride` 的 TS1453）；位置是属性值。
   InvalidResolutionMode,
+  /// TypeScript：不是 type-only 的 import 或 export 声明带 `resolution-mode` 属性（tsc
+  /// `checkImportAttributes` 的 TS1454）；位置是 `with`。
+  ResolutionModeOnValueImport,
   /// TypeScript：接口的第二个 `extends` 子句（tsc `checkGrammarInterfaceDeclaration`，TS1172）；
   /// 位置是 `extends`。
   DuplicateHeritageClause,
@@ -667,8 +670,8 @@ impl ParseErrorKind {
   /// use unos_parser::parse;
   ///
   /// let arena = Bump::new();
-  /// // 合法但尚未支持的语法
-  /// assert!(!parse("enum E { #a }", &arena).unwrap_err().kind.is_syntax_error());
+  /// // 尚未支持，是否合法取决于类型
+  /// assert!(!parse("declare const a = E.A;", &arena).unwrap_err().kind.is_syntax_error());
   /// // 确定非法的输入
   /// assert!(parse("var a = ;", &arena).unwrap_err().kind.is_syntax_error());
   /// ```
@@ -899,6 +902,9 @@ impl fmt::Display for ParseErrorKind {
       }
       Self::InvalidResolutionMode => {
         f.write_str("'resolution-mode' should be either 'require' or 'import'")
+      }
+      Self::ResolutionModeOnValueImport => {
+        f.write_str("'resolution-mode' can only be set for type-only imports")
       }
       Self::DuplicateHeritageClause => f.write_str("'extends' clause already seen"),
       Self::InterfaceImplements => {

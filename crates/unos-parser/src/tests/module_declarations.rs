@@ -19,7 +19,7 @@ use crate::ast::{Ast, ImportPhase, NodeData, NodeId, NodeRange, Span};
 use crate::semantic::{self, AnalyzeOptions};
 use crate::{
   ContextualKeyword, Language, ParseErrorKind, ParseOptions, SourceType, TokenKind,
-  UnsupportedSyntax, parse_with_options, syntax,
+  parse_with_options, syntax,
 };
 use bumpalo::Bump;
 
@@ -268,16 +268,6 @@ fn assert_source_error(source: &str, options: ParseOptions, offset: usize, kind:
   );
 }
 
-fn assert_unsupported(source: &str, options: ParseOptions) {
-  let arena = Bump::new();
-  let error = parse_with_options(source, &arena, options).unwrap_err();
-  assert_eq!(
-    error.kind,
-    ParseErrorKind::Unsupported(UnsupportedSyntax::TypeScriptModuleSyntax),
-    "{source:?} ({options:?})"
-  );
-}
-
 #[test]
 fn import_clause_forms() {
   // ES2026 §16.2.2 ImportDeclaration 与 ImportClause 的全部产生式：§16.2.2 ImportClause 由
@@ -336,6 +326,73 @@ fn contextual_words_as_names() {
     "import { type as as } from 'm';",
     "(import [(type as as)] \"m\")",
   );
+}
+
+/// `resolution-mode` 属性（tsc main `89f33179`：checker.go `checkImportAttributes`、ast.go
+/// `GetResolutionModeOverride`）。JavaScript 中它是普通的键。
+#[test]
+fn resolution_mode_attribute() {
+  let typescript = module(Language::TypeScript);
+  let error = |source: &str| {
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, typescript)
+      .err()
+      .unwrap_or_else(|| panic!("expected an error for {source:?}"));
+    (error.offset as usize, error.kind)
+  };
+  // 不是 type-only 的声明：`module` 选项只决定错误码是 TS1454、TS2823 还是 TS2856。说明符自己的 `type`
+  // 不算，见 conformance/node/nodeModulesImportAttributesModeDeclarationEmit2.ts。
+  for source in [
+    "import 'm' with { 'resolution-mode': 'import' };",
+    "import { a } from 'm' with { 'resolution-mode': 'require' };",
+    "import { type a } from 'm' with { 'resolution-mode': 'require' };",
+    "import defer * as a from 'm' with { type: 'b', \"resolution-mode\": 'import' };",
+    "export { type a } from 'm' with { 'resolution-mode': 'import' };",
+    "export * from 'm' with { 'resolution-mode': 'import' };",
+    // 键与值之间没有空白的最短写法，以及含转义的键。
+    "import 'm' with {'resolution-mode':'import'};",
+    r"import 'm' with { 'resolution\x2dmode': 'import' };",
+  ] {
+    assert_eq!(
+      error(source),
+      (
+        source.find("with").unwrap(),
+        ParseErrorKind::ResolutionModeOnValueImport
+      ),
+      "{source:?}"
+    );
+    let arena = Bump::new();
+    let options = module(Language::JavaScript);
+    if !source.contains("type a") && !source.contains("defer") {
+      parse_with_options(source, &arena, options).unwrap_or_else(|e| panic!("{source:?}: {e}"));
+    }
+  }
+  // type-only 声明的值只能是 `"import"` 或 `"require"`（TS1453）。
+  for source in [
+    "import type { a } from 'm' with { 'resolution-mode': 'x' };",
+    "export type { a } from 'm' with { 'resolution-mode': 'x' };",
+    "export type * from 'm' with { 'resolution-mode': 'x' };",
+  ] {
+    assert_eq!(
+      error(source),
+      (
+        source.find("'x'").unwrap(),
+        ParseErrorKind::InvalidResolutionMode
+      ),
+      "{source:?}"
+    );
+  }
+  // compiler/importAttributeTypeOnlyImports.ts；无效的值不影响其他声明，只看首个同名的键。
+  for source in [
+    "import type { a } from 'm' with { type: 'css', 'resolution-mode': 'require' };",
+    "export type { a } from 'm' with { 'resolution-mode': 'import' };",
+    "import { a } from 'm' with { 'resolution-mode': 'x' };",
+    "import { a } from 'm' with { 'resolution-mode': 'x', 'resolution-mode': 'import' };",
+    "import { a } from 'm' with { resolution: 'import' };",
+  ] {
+    let arena = Bump::new();
+    parse_with_options(source, &arena, typescript).unwrap_or_else(|e| panic!("{source:?}: {e}"));
+  }
 }
 
 #[test]
@@ -524,12 +581,6 @@ fn import_clause_errors() {
   let unexpected = |expected, found| ParseErrorKind::UnexpectedToken { expected, found };
   for options in module_contexts() {
     let cases = [
-      // ModuleSpecifier 只能是 StringLiteral。
-      (
-        "import a from m;",
-        "m;",
-        unexpected(TokenKind::String, TokenKind::Ident),
-      ),
       (
         "import a 'm';",
         "'m'",
@@ -1032,9 +1083,120 @@ fn typescript_import_equals() {
       Span::new(at(source, "require"), source.len() - 1)
     );
   }
-  // tsc 的 `parseModuleSpecifier` 接受任意表达式，checker 报普通诊断（TS1141）：尚未支持。
+}
+
+/// 模块说明符是任意表达式（main `89f33179` parser.go `parseModuleSpecifier`），checker.go
+/// `checkExternalImportOrExportDeclaration` 的 TS1141 是普通诊断：
+/// compiler/exportDeclarationInInternalModule.ts、conformance/externalModules/importNonStringLiteral.ts。
+#[test]
+fn typescript_module_specifier_expressions() {
+  for (source, specifier) in [
+    ("import a from b;", "b"),
+    ("import type { a } from b.c;", "b.c"),
+    ("import a from `m`;", "`m`"),
+    ("export * from b;", "b"),
+    ("export * as a from b();", "b()"),
+    ("export type { a } from b, c;", "b, c"),
+    ("export { a } from b with { type: 'c' };", "b"),
+    ("namespace N { export * from b in c; }", "b in c"),
+    ("import a = require(b + 'c');", "b + 'c'"),
+    ("import a = require(b, 'c');", "b, 'c'"),
+  ] {
+    for options in ts_contexts() {
+      let arena = Bump::new();
+      let ast = parse_with_options(source, &arena, options)
+        .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+      let found = ast.node_data().iter().find_map(|data| match *data {
+        NodeData::ImportDeclaration { source, .. }
+        | NodeData::ExportAllDeclaration { source, .. }
+        | NodeData::ExternalModuleReference { source }
+        | NodeData::ExportNamedDeclaration {
+          source: Some(source),
+          ..
+        } => Some(ast.source_text(ast.span(source))),
+        _ => None,
+      });
+      assert_eq!(found, Some(specifier), "{source:?}");
+    }
+  }
+  // 以字符串开头时只读这一个 token。
   for options in ts_contexts() {
-    assert_unsupported("import a = require(b);", options);
+    let source = "import a from 'b' + c;";
+    assert_source_error(
+      source,
+      options,
+      at(source, "+"),
+      ParseErrorKind::UnexpectedToken {
+        expected: TokenKind::Semi,
+        found: TokenKind::Plus,
+      },
+    );
+  }
+  // 说明符不能省略。
+  for (source, needle) in [
+    ("import a from ;", ";"),
+    ("export * from ;", ";"),
+    ("import a = require();", ")"),
+  ] {
+    for options in ts_contexts() {
+      assert_source_error(
+        source,
+        options,
+        at(source, needle),
+        ParseErrorKind::ExpectedExpression,
+      );
+    }
+  }
+  // JavaScript 按 ES2026 §16.2.2 只接受 StringLiteral。
+  for source in [
+    "import a from b;",
+    "export * from b;",
+    "export { a } from b;",
+  ] {
+    assert_source_error(
+      source,
+      module(Language::JavaScript),
+      at(source, "b;"),
+      ParseErrorKind::UnexpectedToken {
+        expected: TokenKind::String,
+        found: TokenKind::Ident,
+      },
+    );
+  }
+}
+
+/// 说明符表达式中的名称按读取访问，包括三种声明与 `require(…)`。
+#[test]
+fn module_specifier_names_in_the_model() {
+  let source =
+    "var x; import a from x; import b = require(x); export * from x; export { c } from x;";
+  for options in ts_contexts() {
+    let arena = Bump::new();
+    let tree = syntax::parse(source, &arena, options).unwrap();
+    let model = semantic::analyze(&tree, AnalyzeOptions { check: true }).unwrap();
+    let ast = tree.ast();
+    let mut reads: Vec<usize> = model
+      .names()
+      .iter()
+      .filter(|n| !n.is_declaration && ast.source_text(ast.span(n.node)) == "x")
+      .map(|n| {
+        assert!(matches!(binding(&model, n), Binding::Declaration(id) if ast.span(id).start == 4));
+        ast.span(n.node).start as usize
+      })
+      .collect();
+    reads.sort_unstable();
+    let expected: Vec<usize> = ["from x; import", "(x)", "from x; export", "from x;"]
+      .iter()
+      .map(|needle| {
+        let found = if *needle == "from x;" {
+          source.rfind(needle)
+        } else {
+          source.find(needle)
+        };
+        found.unwrap() + needle.find('x').unwrap()
+      })
+      .collect();
+    assert_eq!(reads, expected);
   }
 }
 
@@ -1094,7 +1256,7 @@ fn typescript_import_equals_errors() {
 
 #[test]
 fn typescript_import_equals_in_the_model() {
-  // 名称是导入的绑定；实体名的首个名称按读取访问，`.` 之后的名称与 `require(…)` 都不是引用。
+  // 名称是导入的绑定；实体名的首个名称按读取访问，`.` 之后的名称与 `require('m')` 都不是引用。
   let source = "namespace N { export var b; } import a = N.b; import c = require('m'); a; c;";
   for options in ts_contexts() {
     let arena = Bump::new();
@@ -1311,7 +1473,6 @@ fn export_syntax_errors() {
       ("export { a as };", "}"),
       ("export { , a };", ","),
       ("export { a } 'm';", "'m'"),
-      ("export { a } from b;", "b"),
       ("export default;", ";"),
       ("export default a, b;", ","),
       ("export default var a;", "var"),

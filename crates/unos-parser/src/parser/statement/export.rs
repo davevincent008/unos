@@ -13,7 +13,7 @@ use crate::ast::{FunctionFlags, ModuleKeyword, NodeData, NodeId, NodeRange, Vari
 use crate::parser::identifier::{Contextual, validate_name};
 use crate::parser::{
   Context, ContextualKeyword, Failed, NameRole, ParseError, ParseErrorKind, Parser, SourceType,
-  TokenKind, UnsupportedSyntax,
+  TokenKind,
 };
 
 /// TypeScript 中 `export` 之后开始 TS 专有声明的上下文关键字（parser.go 的
@@ -141,13 +141,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       None
     };
     self.expect_keyword(ContextualKeyword::From)?;
-    // TypeScript 的 parser.go `parseModuleSpecifier` 接受任意表达式，非字符串由 checker 报错
-    // （compiler/exportDeclarationInInternalModule.ts 中的 `export * from Aaa;`），尚未支持。
-    if self.is_ts() && self.state.current_token.kind == TokenKind::Ident {
-      return Err(self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax));
-    }
     let source = self.module_specifier()?;
-    let attributes = self.with_clause(true)?;
+    let attributes = self.with_clause(true, type_only)?;
     self.statement_semicolon()?;
     Ok(self.finish(
       start,
@@ -181,7 +176,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let (source, attributes) = if self.at_unescaped_word(ContextualKeyword::From.as_str()) {
       self.advance()?;
       let source = self.module_specifier()?;
-      (Some(source), self.with_clause(true)?)
+      (Some(source), self.with_clause(true, type_only)?)
     } else {
       self.check_local_exports(specifiers)?;
       (None, None)
@@ -423,9 +418,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
             .iter()
             .any(|word| self.at_unescaped_word(word))
         {
-          if decorators.is_some() {
-            return Err(self.unsupported(UnsupportedSyntax::TypeScriptModuleSyntax));
-          }
           // tsc 按声明解析时报告修饰符的诊断；按表达式语句解析时 `export` 不能开始表达式（TS1128）。
           return Err(match self.unusual_modifiers(start, BodyKind::Program) {
             Some(failed) => failed,
