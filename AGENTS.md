@@ -76,6 +76,7 @@ JavaScript、TypeScript、JSX/TSX、声明文件分别统计，每条线只跟�
   - Test262 只计 `features` 都已进入 ES2026 的用例：`negative.phase: parse` 必须拒绝，其余必须接受；由 `flags` 决定 Script/Module 和严格性。
   - 拒绝只有在 `ParseErrorKind::is_syntax_error()` 为 `true` 时才算正确拒绝；`Unsupported(..)` 和实现上限（`SourceTooLarge`、`NestingTooDeep`）的拒绝，正例和反例都计为未通过。
   - TS 用例取自 `tsc/testdata/tests/cases`，按 `@filename` 扩展名选语言、按 `@` 选项选上下文；预期取 `tsc/testdata/baselines/reference` 中 `.errors.txt` 的语法类诊断（无该文件即无诊断）。只有类型诊断的用例必须接受。binder 和 checker 的语法诊断只在文件没有解析错误时出现，所以含解析错误的用例只要求拒绝。
+  - 结论取决于类型信息或编译选项、单文件解析器无法判定的 TS 用例，逐个核对 tsc 的产生位置后列入 `ts_cases/differences.rs`，不计入通过率；语法上能确定的照常判定，不确定的一律接受。名单过时时 `ts_cases` 以失败退出。
 
 pending 测试就是待支持清单。最终验收要求两项指标都达到 100%，并且 pending 清空；上游用例覆盖不到的规则用本地用例补齐。上游用例由 `test262` 与 `ts_cases` 示例直接从 `target/` 下的检出运行；确需把上游用例收入仓库时，保留上游路径、原文和许可，并记录来源提交号。
 
