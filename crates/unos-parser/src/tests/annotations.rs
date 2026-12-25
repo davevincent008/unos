@@ -207,7 +207,7 @@ fn parameters_and_return_types() {
 
 #[test]
 fn parameter_grammar_errors() {
-  // `checkGrammarParameterList`：TS1047、TS1015、TS1016
+  // `checkGrammarParameterList`：TS1047、TS1048、TS1014、TS1015、TS1016
   assert_error(
     "function f(...a?: A) {}",
     "?",

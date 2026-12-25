@@ -373,10 +373,9 @@ impl Context {
   /// `new.target` 可以出现（ES2026 §16.1.1、§16.2.1 的早期错误不进入普通函数）：位于普通函数
   /// 或方法的参数与函数体内。箭头函数沿用外层的值（§15.3 箭头函数没有自己的 `new.target`）。
   const NEW_TARGET: Self = Self(1 << 8);
-  /// 位于 class 字段的初始值中（ES2026 §15.7 FieldDefinition 的 Initializer），中间没有函数边界：
-  /// JavaScript 中 AwaitExpression 与 YieldExpression 尚未支持
-  /// （[`UnsupportedSyntax::AwaitOrYieldInClassField`]）；TypeScript 按 tsc 报语法错误，见
-  /// `Parser::class_field_initializer`。普通函数与箭头函数的边界都清除它。
+  /// 位于 class 字段的初始值中（ES2026 §15.7 FieldDefinition 的 Initializer），中间没有函数边界。
+  /// 只有 TypeScript 读取它，用来选择 AwaitExpression 的诊断，见 `Parser::ts_await_expression`。
+  /// 普通函数与箭头函数的边界都清除它。
   const CLASS_FIELD: Self = Self(1 << 9);
   /// JavaScript：`arguments` 不能作 IdentifierReference（ES2026 §15.7.1 的 ContainsArguments，由
   /// `validate_name` 的严格规则检查；class 代码总是严格）：
@@ -561,10 +560,10 @@ struct State {
   pending_extends: Option<NodeId>,
   /// 留给语义阶段的记录，见 [`SemanticFacts`]。
   facts: SemanticFacts,
-  /// TypeScript：是否有带 import attributes 而名称不含 `*` 的 `module "m" with { … }`。它只有作模块
-  /// 增强才合法，取决于文件是否为模块，由 [`Parser::program`] 在结尾判定，见
-  /// `Parser::check_module_attributes`。
-  plain_module_attributes: bool,
+  /// TypeScript：是否有只能作模块增强的 `module "m"`：带 import attributes 而名称不含 `*`，或名称含
+  /// 多个 `*`。是否为模块增强取决于文件是否为模块，由 [`Parser::program`] 在结尾判定，见
+  /// `Parser::check_module_names`。
+  suspicious_module_name: bool,
   /// 外层类体的层数（不含 `extends` 子句），为 0 时私有名称不可能有声明，见 [`private_names`]。
   class_depth: u32,
   /// 正在解析的函数体所属函数的名称与参数，供函数体中的严格模式指令追溯校验
@@ -597,7 +596,7 @@ impl State {
       unique_symbol_offset: u32::MAX,
       pending_extends: None,
       facts: SemanticFacts::default(),
-      plain_module_attributes: false,
+      suspicious_module_name: false,
       class_depth: 0,
       function_head: FunctionHead {
         name: None,
@@ -815,8 +814,8 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     {
       self.check_script_top_level_await(top)?;
     }
-    if self.state.plain_module_attributes {
-      self.check_module_attributes(top)?;
+    if self.state.suspicious_module_name {
+      self.check_module_names(top)?;
     }
     if self.state.unique_symbol_offset != u32::MAX {
       return Err(self.fail(ParseError {

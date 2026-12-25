@@ -332,6 +332,7 @@ fn misplaced_decorators() {
         ParseErrorKind::DecoratorNotAllowed,
       );
     }
+    // tsc 的 TS8038。
     for (source, marker) in [
       ("@a export @b class C {}", "@b"),
       ("@a export default @b class C {}", "@b"),

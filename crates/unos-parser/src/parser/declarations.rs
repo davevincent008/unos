@@ -10,8 +10,7 @@
 use super::class::ClassModifiers;
 use super::type_parameters::TypeParameterOwner;
 use super::{
-  Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, UnsupportedSyntax,
-  is_name_token,
+  Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, is_name_token,
 };
 use crate::ast::{
   ClassFlags, FunctionFlags, KeywordTypeKind, ModuleKeyword, NodeData, NodeId, VariableKind,
@@ -394,10 +393,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         return Err(self.error_at(name, ParseErrorKind::QuotedModuleName));
       }
       let attributes = if self.state.current_token.kind == TokenKind::With {
-        Some(self.module_attributes(name)?)
+        Some(self.module_attributes()?)
       } else {
         None
       };
+      // 只有模块增强不受限制，文件结束时才能判定
+      let error = self.module_name_error(name, attributes.is_some());
+      self.state.suspicious_module_name |= error.is_some();
       return self.ambient_module_rest(start, name, attributes, keyword, declare);
     }
     let top = self.scratch.list.len();
@@ -584,28 +586,38 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  /// ambient 上下文中 `export =` 与 `export default` 的表达式只能是 EntityNameExpression：标识符，或
-  /// 名称是标识符、对象也是 EntityNameExpression 的属性访问（ast/utilities.go `IsEntityNameExpression`）。
-  /// 否则 checker.go `checkExportAssignment` 用 `grammarErrorOnNode` 在表达式处报 TS2714。命名空间
-  /// 的体中 `checkExportAssignment` 先以普通诊断返回（`isContainedByNamespace`），不检查这一条。
-  /// `export default` 后接的函数、class 与接口声明不是表达式，不检查。tsc 的 `a?.b` 也是属性访问，
-  /// 这里的 ChainExpression 因此透明。
-  fn check_ambient_export_expression(&self, expression: NodeId) -> Result<(), Failed> {
+  /// `expression` 是否是 EntityNameExpression：标识符，或名称是标识符、对象也是 EntityNameExpression
+  /// 的属性访问（ast/utilities.go `IsEntityNameExpression`）。tsc 的 `a?.b` 也是属性访问，这里的
+  /// ChainExpression 因此透明。
+  fn is_entity_name_expression(&self, expression: NodeId) -> bool {
     let mut node = expression;
     loop {
       match self.ast.data(node) {
-        NodeData::Identifier { .. }
-        | NodeData::FunctionDeclaration { .. }
-        | NodeData::ClassDeclaration { .. }
-        | NodeData::InterfaceDeclaration { .. } => return Ok(()),
+        NodeData::Identifier { .. } => return true,
         NodeData::ChainExpression { expression } => node = expression,
         NodeData::StaticMemberExpression {
           object, property, ..
         } if matches!(self.ast.data(property), NodeData::Identifier { .. }) => node = object,
-        _ => {
-          return Err(self.error_at(expression, ParseErrorKind::AmbientExportExpression));
-        }
+        _ => return false,
       }
+    }
+  }
+
+  /// ambient 上下文中 `export =` 与 `export default` 的表达式只能是 EntityNameExpression，否则
+  /// checker.go `checkExportAssignment` 用 `grammarErrorOnNode` 在表达式处报 TS2714。命名空间的体中
+  /// `checkExportAssignment` 先以普通诊断返回（`isContainedByNamespace`），不检查这一条。
+  /// `export default` 后接的函数、class 与接口声明不是表达式，不检查。
+  fn check_ambient_export_expression(&self, expression: NodeId) -> Result<(), Failed> {
+    let declaration = matches!(
+      self.ast.data(expression),
+      NodeData::FunctionDeclaration { .. }
+        | NodeData::ClassDeclaration { .. }
+        | NodeData::InterfaceDeclaration { .. }
+    );
+    if declaration || self.is_entity_name_expression(expression) {
+      Ok(())
+    } else {
+      Err(self.error_at(expression, ParseErrorKind::AmbientExportExpression))
     }
   }
 
@@ -860,8 +872,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// ambient 上下文中变量声明符或类字段的初始值（checker.go `checkAmbientInitializer`）。没有类型注解的
   /// `const` 与 `readonly` 字段（`constant`）可以用字符串、数字（含 `-1`）、BigInt、布尔与无替换的模板字面量初始化，其余报
-  /// TS1254；带类型注解或 `var`、`let` 的初始值报 TS1039。`a.b`、`a['b']` 是否为字面量枚举成员的
-  /// 引用取决于类型，报尚未支持。
+  /// TS1254；带类型注解或 `var`、`let` 的初始值报 TS1039。
+  ///
+  /// `isInitializerSimpleLiteralEnumReference` 还允许字面量枚举成员的引用：属性访问，或 EntityName 以
+  /// 字符串、数字字面量作下标。tsc 再看它的类型是不是枚举，单文件无法判定，形状符合就接受。
   pub(super) fn check_ambient_initializer(
     &self,
     constant: bool,
@@ -875,32 +889,32 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if !constant || typed {
       return Err(self.error_at(initializer, ParseErrorKind::AmbientInitializer));
     }
+    // `isInitializerStringOrNumberLiteralExpression`
     let literal = |id| match self.ast.data(id) {
       NodeData::StringLiteral { .. } | NodeData::NumberLiteral { .. } => true,
       NodeData::TemplateLiteral { expressions, .. } => self.ast.children(expressions).is_empty(),
-      _ => false,
-    };
-    let valid = match self.ast.data(initializer) {
-      NodeData::BooleanLiteral { .. } | NodeData::BigIntLiteral { .. } => true,
       NodeData::UnaryExpression {
         argument,
         operator: crate::ast::UnaryOp::Minus,
-      } => matches!(
-        self.ast.data(argument),
-        NodeData::NumberLiteral { .. } | NodeData::BigIntLiteral { .. }
-      ),
-      NodeData::StaticMemberExpression { .. } => {
-        return Err(self.error_at(
-          initializer,
-          ParseErrorKind::Unsupported(UnsupportedSyntax::AmbientEnumReference),
-        ));
-      }
-      NodeData::ComputedMemberExpression { property, .. } if literal(property) => {
-        return Err(self.error_at(
-          initializer,
-          ParseErrorKind::Unsupported(UnsupportedSyntax::AmbientEnumReference),
-        ));
-      }
+      } => matches!(self.ast.data(argument), NodeData::NumberLiteral { .. }),
+      _ => false,
+    };
+    // tsc 的 `E?.A` 也是属性访问，ChainExpression 透明。
+    let target = match self.ast.data(initializer) {
+      NodeData::ChainExpression { expression } => expression,
+      _ => initializer,
+    };
+    let valid = match self.ast.data(target) {
+      NodeData::BooleanLiteral { .. }
+      | NodeData::BigIntLiteral { .. }
+      | NodeData::StaticMemberExpression { .. } => true,
+      NodeData::UnaryExpression {
+        argument,
+        operator: crate::ast::UnaryOp::Minus,
+      } if matches!(self.ast.data(argument), NodeData::BigIntLiteral { .. }) => true,
+      NodeData::ComputedMemberExpression {
+        object, property, ..
+      } => literal(property) && self.is_entity_name_expression(object),
       _ => literal(initializer),
     };
     if valid {

@@ -11,8 +11,8 @@
 use super::types::describe;
 use crate::ast::{Ast, NodeData, NodeId};
 use crate::{
-  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax,
-  parse_with_options, semantic, syntax,
+  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, parse_with_options, semantic,
+  syntax,
 };
 use bumpalo::Bump;
 
@@ -410,17 +410,16 @@ fn index_signatures() {
   ] {
     assert_error(source, needle, kind);
   }
-  // 取决于类型信息：类型引用可能是 `string` 的别名，也可能是泛型或字面量类型。
-  for (source, needle) in [
-    ("interface I { [a: K]: T }", "a:"),
-    ("interface I { [a: 'x' | K]: T }", "a:"),
-    ("interface I { [a: string & K]: T }", "a:"),
+  // 取决于类型信息：类型引用可能是 `string` 的别名，也可能是泛型或字面量类型。单文件无法判定，接受。
+  for source in [
+    "interface I { [a: K]: T }",
+    "interface I { [a: 'x' | K]: T }",
+    "interface I { [a: string & K]: T }",
   ] {
-    assert_error(
-      source,
-      needle,
-      ParseErrorKind::Unsupported(UnsupportedSyntax::IndexSignatureParameterType),
-    );
+    let arena = Bump::new();
+    let options = ParseOptions::default().with_language(Language::TypeScript);
+    let result = parse_with_options(source, &arena, options);
+    assert!(result.is_ok(), "{source}: {result:?}");
   }
 }
 

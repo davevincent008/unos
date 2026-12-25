@@ -1238,7 +1238,7 @@ fn typescript_import_equals_errors() {
       }
     }
   }
-  // 与其他 import 声明一样，只在顶层与模块声明的体中。
+  // 与其他 import 声明一样，只在顶层与模块声明的体中（checker.go `checkImportEqualsDeclaration`，TS1473）。
   for options in ts_contexts() {
     for source in [
       "{ import a = b; }",
@@ -1736,6 +1736,8 @@ fn export_declarations_only_at_the_top_level_of_a_module() {
     );
     assert_accepts(source, script(Language::TypeScript));
   }
+  // tsc：export 列表与 `export *` 是 TS1233 或 TS1474（checker.go `checkExportDeclaration`），
+  // `export default` 是 TS1258（`checkExportAssignment`）。
   for language in BOTH {
     for options in [script(language), module(language)] {
       for source in [

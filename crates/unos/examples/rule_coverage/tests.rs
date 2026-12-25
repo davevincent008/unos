@@ -1,4 +1,5 @@
-use super::cite::{Tag, comment_part, is_test_path, scan_comment, scan_file};
+use super::cite::{Tag, scan_comment, scan_file};
+use super::comments::{comment_part, is_test_path};
 use super::spec::{Grammar, Spec, Unit, parse_toc};
 use super::{Test262Hits, check_citations, esid, in_filter};
 use std::collections::BTreeSet;

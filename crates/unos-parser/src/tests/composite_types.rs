@@ -4,7 +4,7 @@
 
 use super::types::{PREFIX, assert_type, assert_type_error, describe, parse_type};
 use crate::ast::NodeData;
-use crate::{Language, ParseErrorKind, ParseOptions, TokenKind, UnsupportedSyntax};
+use crate::{Language, ParseErrorKind, ParseOptions, TokenKind};
 use bumpalo::Bump;
 
 fn unexpected(expected: TokenKind, found: TokenKind) -> ParseErrorKind {
@@ -121,7 +121,7 @@ fn parentheses_that_do_not_start_parameters() {
 
 #[test]
 fn function_types_in_unions_need_parentheses() {
-  // `parseFunctionOrConstructorTypeToError` 的 TS1385–TS1388；
+  // `parseFunctionOrConstructorTypeToError` 的 TS1385、TS1386、TS1387、TS1388；
   // tsc/testdata/tests/cases/conformance/types/specifyingTypes/typeOperators 及
   // conformance/types/union/unionTypeCallSignatures*.ts 中的正例都加了括号。
   for (source, offset) in [
@@ -182,7 +182,8 @@ fn type_operators_and_indexed_access() {
 
 #[test]
 fn unique_symbol_positions() {
-  // `checkGrammarTypeOperatorNode` 的 TS1330–TS1335；
+  // `checkGrammarTypeOperatorNode` 的 TS1330～TS1335：变量须是 const（TS1332），不能有绑定模式
+  // （TS1333），只能在变量语句中（TS1334）；
   // tsc/testdata/tests/cases/conformance/types/uniqueSymbol/uniqueSymbolsErrors.ts。
   for source in [
     "declare const a: unique symbol;",
@@ -196,6 +197,7 @@ fn unique_symbol_positions() {
     "let a: unique symbol;",
     "var a: unique symbol;",
     "const { a }: unique symbol = b;",
+    "for (const a: unique symbol = b;;) {}",
     "const a: unique symbol | A = b;",
     "const a: [unique symbol] = b;",
     "interface I { a: unique symbol }",
@@ -443,11 +445,8 @@ fn type_queries() {
   // 类型实参须在同一行，否则是下一个成员。
   assert_ok("interface I { a: typeof b\n<T>(): T }");
   assert_ok("class C { #a = 1; m() { let x: typeof this.#a; } }");
-  assert_error(
-    "let x: typeof a.#b;",
-    "#b",
-    ParseErrorKind::Unsupported(UnsupportedSyntax::PrivateMemberOutsideClass),
-  );
+  // 类体之外的私有名称取决于类型，见 `private_names_outside_class_bodies`。
+  assert_ok("let x: typeof a.#b;");
 }
 
 #[test]
@@ -502,11 +501,8 @@ fn template_literal_types() {
   );
   // 作索引签名的键（checker.go `isValidIndexKeyType` 的 `isPatternLiteralType`）。
   assert_ok("interface I { [k: `a${string}`]: A }");
-  assert_error(
-    "interface I { [k: `a${T}`]: A }",
-    "k:",
-    ParseErrorKind::Unsupported(UnsupportedSyntax::IndexSignatureParameterType),
-  );
+  // `T` 可能是字面量类型，也可能是 `string` 的别名，取决于类型，接受。
+  assert_ok("interface I { [k: `a${T}`]: A }");
   assert_error(
     "interface I { [k: () => A]: A }",
     "k:",

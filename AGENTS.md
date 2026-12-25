@@ -7,7 +7,7 @@
 
 ## 辅助工具与规范说明
 
-- 优先复用现有 Rust 测试和 Cargo 工作流；确实需要新增辅助工具时，统一用 Rust 编写，不新增 JavaScript 或 Python 辅助脚本。
+- 优先复用现有 Rust 测试和 Cargo 工作流；确实需要新增辅助工具时，统一用 Rust 编写，不新增 JavaScript 或 Python 辅助脚本。唯一例外是 `crates/unos/examples/yuku_compare/driver.zig`：调用 Yuku 只能用 Zig，它只跑到指定终点并输出测量值，其余逻辑留在 Rust 中。
 - 控制Review和maintenance成本，避免巨型自动生成 JSON、重复的规范清单，以及为规范跟踪批量引入暂未使用的第三方资料
 - 规范说明优先写在相关功能的测试注释中；确实需要补充说明时，保持简短、可人工审阅，并随对应功能一起维护。
 - README 只说明核心目的、支持子集和 wire 契约，不写示例输入的节点数、wire 字节数等随实现变化的细节；演示程序的输入可以随时调整，不必同步 README。
@@ -48,7 +48,7 @@
    - 最小正例检查 token、AST、值或 Span；边界和反例检查诊断种类和字节偏移是否命中目标规则。
    - 需要区分语言模式时，JS 和 TS 两种模式各验证一次，例如类型注解在 JS 模式被拒绝、在 TS 模式生成 AST；TSX 中 JSX 与泛型、类型断言的歧义要有专门用例。修复问题时保留最小复现。
    - 规范允许但未实现的输入放进 pending 测试，实现后迁为正例。这类输入必须报 `ParseErrorKind::Unsupported(..)`；只有能确定输入非法时才报语法错误种类，`is_syntax_error()` 据此区分两者。
-   - 出处写在测试注释里，沿用现有的 `ES2026 §x` 和固定提交链接格式。用例针对单条规则时写精确标签：`§14.2 Block`（该节定义的产生式）、`§13.15.1 EE#2`（早期错误条款内从 1 连续编号的第 2 条）；`rule_coverage` 示例据此统计规则级覆盖，并校验节号与条目序号。
+   - 出处写在测试注释里，沿用现有的 `ES2026 §x` 和固定提交链接格式。用例针对单条规则时写精确标签：`§14.2 Block`（该节定义的产生式）、`§13.15.1 EE#2`（早期错误条款内从 1 连续编号的第 2 条）；`rule_coverage` 示例据此统计规则级覆盖，并校验节号与条目序号。TS 用例写诊断码 `TS1005` 或 `tsc/internal/ast` 的节点种类 `KindEnumMember`，由 `ts_rule_coverage` 示例统计；它只看引用，注释提到诊断码时须确有断言。
 6. **更新文档并验证。** 同步中英文 README 的支持子集。开发中只跑与改动相关的测试；提交前完整运行一次 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` 和 `cargo test --workspace --locked`，通过后没有新改动就不重复运行。难以复现的缺陷和高风险改动（如 AST 布局、回溯）可按需多查。涉及热路径、AST 布局或 wire 时，同步维护 `bench_parse` 对应 workload（`crates/unos/examples/bench_parse/workloads.rs`），提交前运行 `cargo run --release --locked -p unos --example bench_ci -- --base HEAD --format commit`，把输出写进本次提交说明；推送后查看 CodSpeed 报告。
 
 ### 性能与体验规则
@@ -63,7 +63,7 @@
 - **紧凑布局与缓存局部性。** 严守编译期大小断言：`size_of::<NodeData>() <= 24`（加 8 字节 `Span` 恰好每条 64B 缓存行容纳 2 个节点）与 `size_of::<Token>() <= 16`（保持 `Copy`，禁止往 `Token` 塞解码值或堆类型）。大载荷或低频可选字段放入 `extras` 或子节点；子枚举保持 1 字节紧凑表示，多个布尔修饰符（如 `async`、`generator`、`readonly`、`declare`）打包为位标志，禁止堆砌 `bool` 字段。
 - **冷热分离与内联纪律。** 跨模块高频短函数（如 `Ast::add_node`、`Ast::text`、`Ast::data`、`is_identifier_start`、`is_identifier_part`）显式标注 `#[inline]`，防止新增枚举变体改变 codegen unit 划分导致意外失联。把热路径代码拆成新函数，或让已有函数多一处调用方（如 `validate_assignment_target`）之后，它往往不再内联；这类改动必须逐函数核对 Ir（方法见下文“定位回退”）。`#[inline]` 只在实测有效时保留，注释里写的数字必须是实测值：拆出的 `declaration_list` 标注 `#[inline]` 后 Ir 毫无变化，真正起作用的是推迟读取 Span。递归下降路径上的强制内联写成 `#[cfg_attr(not(debug_assertions), inline(always))]`：debug 构建同样执行 `inline(always)`，会把非递归分支的临时变量并入递归路径的栈帧，使默认深度上限在 debug 下耗尽 2 MiB 线程栈（Windows 的栈帧比 Linux 约大 8%）。确定的报错与 `Unsupported` 构造路径标注 `#[cold]`，将错误格式化和 `String` 分配隔离在热循环与指令缓存之外；严禁给常规语法必经的校验路径误标 `#[cold]`。
 - **模式隔离与跨端协议契约。** TS、JSX 与 Annex B 的额外分支不得给纯 JS 热路径加税：先判断语言模式或轻量前件，再做额外扫描或前瞻（参照 `at_interface_declaration`）。Wire 协议保持 4 字节对齐的定长记录与 `try_reserve_exact` 单次预留写入；JS 读取端基于二进制视图（`DataView` / `TypedArray`）按需访问，不为遍历创建逐节点包装对象，纯 ASCII 源码免除额外偏移换算表开销。原生解析、wire 编码与 JS 读取须分项独立计量，不得混算。
-- **体验零热路径税与确定性实测准绳。** 优秀体验不能向热路径收税：AST 统一用左闭右开 UTF-8 字节 `Span` 精确定位，行列号与 UTF-16 偏移仅在诊断展示或调用方查询时惰性换算；任意畸形或超深输入均须返回结构化 `ParseError`（严格区分语法错误、`Unsupported` 与实现上限），绝不 panic。**性能结论只依据确定性指标**：Valgrind Callgrind 退休指令数 `Ir` 与 `Bump::allocated_bytes()` 内存用量；耗时受调频与调度噪声影响，只作参考。修改热路径、AST 布局或 wire 时，用 `bench_ci --base <基线> --format commit` 在本地对比，把输出写进同一个提交的说明，不另做 `docs(bench)` 提交，也不在 workload 注释里写 CI run 号（只比较同机两侧的差值：不同 CPU 与 glibc 的绝对 `Ir` 不同，本地与 CI 相差约 0.1%～0.5%）。CI 侧由 CodSpeed（`.github/workflows/codspeed.yml`，simulation 模式）记录每次推送的分场景 `Ir`，历史与回归以 CodSpeed 报告为准。无确定性实测数据不得声称提速，接受指令数或 Arena 内存回退须说明理由。
+- **体验零热路径税与确定性实测准绳。** 优秀体验不能向热路径收税：AST 统一用左闭右开 UTF-8 字节 `Span` 精确定位，行列号与 UTF-16 偏移仅在诊断展示或调用方查询时惰性换算；任意畸形或超深输入均须返回结构化 `ParseError`（严格区分语法错误、`Unsupported` 与实现上限），绝不 panic。**性能结论只依据确定性指标**：Valgrind Callgrind 退休指令数 `Ir` 与 `Bump::allocated_bytes()` 内存用量；耗时受调频与调度噪声影响，只作参考。修改热路径、AST 布局或 wire 时，用 `bench_ci --base <基线> --format commit` 在本地对比，把输出写进同一个提交的说明，不另做 `docs(bench)` 提交，也不在 workload 注释里写 CI run 号（只比较同机两侧的差值：不同 CPU 与 glibc 的绝对 `Ir` 不同，本地与 CI 相差约 0.1%～0.5%）。CI 侧由 CodSpeed（`.github/workflows/codspeed.yml`，simulation 模式）记录每次推送的分场景 `Ir`，历史与回归以 CodSpeed 报告为准。与 Yuku 的差距用 `yuku_compare` 示例测量（双方提交固定、从源码累计到同一终点），不直接比较两边 CodSpeed 上的场景：Yuku 的 `native parse` 还包含收集注释与序列化。无确定性实测数据不得声称提速，接受指令数或 Arena 内存回退须说明理由。
 - **定位回退。** `bench_ci` 只给出总量，新增 workload 时总量里包含新场景。判断已有场景有没有回退，要临时去掉新场景，再与基线对比一次。确有回退时逐函数比较：用 `git worktree` 检出基线，两侧都带 `RUSTFLAGS=--remap-path-prefix=<源码根>=/unos` 构建 `bench_parse`，各自运行 `valgrind --tool=callgrind --collect-atstart=no --toggle-collect='unos_parser::parser::parse_with_options' … --once=parse --workload <名称>`（不加这两个 collect 选项时，构造基准输入的指令也会计入，把单场景的回退稀释；`--once=wire` 改用 `--toggle-collect='*unos_ci_bench_gate_wire*'`），再用 `callgrind_annotate --inclusive=no` 按函数名对齐求差；用 `--tree=caller` 查是哪个调用方让某个函数的开销变多。需要精确到源码行时，两侧都加 `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` 构建，并把输出文件中的 `/unos/` 替换回各自的源码路径，再用 `--auto=yes` 注释源码。逻辑未变、只在单个循环里多出约每节点一条指令（例如 `to_wire_bytes` 的 `match` 多了分支）是代码生成变化，写明后可以接受，不靠反复调整代码布局去碰运气。
 - **解析上下文用位标志。** 函数、循环、`switch`、严格模式、JS Module 与 `[~In]`、`[Await]`、`[Yield]` 文法参数都放在 `Parser::context`（`Context` 位标志），用 `with_context` 整体保存与恢复，名称校验 `validate_name` 直接读它；不再给 `Parser` 加 `bool` 字段或另建上下文结构体。函数边界用 `in_function` 只保留跨函数的位（`STRICT`、`MODULE`）。以后的 `[Return]`、类体等同样加一位；`[~In]` 这类参数还要在所有 `[+In]` 的子位置（括号、实参、计算成员、条件表达式的 `?` 分支等）恢复，并补嵌套用例。前瞻时注意 `is_name_token` 对保留字也返回真：`let in` 中的 `in` 不能作绑定名。
 
@@ -76,6 +76,7 @@ JavaScript、TypeScript、JSX/TSX、声明文件分别统计，每条线只跟�
   - Test262 只计 `features` 都已进入 ES2026 的用例：`negative.phase: parse` 必须拒绝，其余必须接受；由 `flags` 决定 Script/Module 和严格性。
   - 拒绝只有在 `ParseErrorKind::is_syntax_error()` 为 `true` 时才算正确拒绝；`Unsupported(..)` 和实现上限（`SourceTooLarge`、`NestingTooDeep`）的拒绝，正例和反例都计为未通过。
   - TS 用例取自 `tsc/testdata/tests/cases`，按 `@filename` 扩展名选语言、按 `@` 选项选上下文；预期取 `tsc/testdata/baselines/reference` 中 `.errors.txt` 的语法类诊断（无该文件即无诊断）。只有类型诊断的用例必须接受。binder 和 checker 的语法诊断只在文件没有解析错误时出现，所以含解析错误的用例只要求拒绝。
+  - 结论取决于类型信息或编译选项、单文件解析器无法判定的 TS 用例，逐个核对 tsc 的产生位置后列入 `ts_cases/differences.rs`，不计入通过率；语法上能确定的照常判定，不确定的一律接受。名单过时时 `ts_cases` 以失败退出。
 
 pending 测试就是待支持清单。最终验收要求两项指标都达到 100%，并且 pending 清空；上游用例覆盖不到的规则用本地用例补齐。上游用例由 `test262` 与 `ts_cases` 示例直接从 `target/` 下的检出运行；确需把上游用例收入仓库时，保留上游路径、原文和许可，并记录来源提交号。
 

@@ -24,8 +24,9 @@
 //! - 没有基线（上游跳过）、没有参与编译、诊断可能被 `@ts-ignore` 等抑制、只有产生位置不明或取决于
 //!   编译选项的诊断、只有解析器有意不检查的诊断（见 `ts_cases/codes.rs` 的 `UNCHECKED`），以及各选项
 //!   组合结论不同的文件不计入，单独列出数量。
+//! - 结论取决于类型信息或编译选项、已逐个核实的文件列在 `ts_cases/differences.rs`，同样不计入。
 //!
-//! 解析 panic 或超时使进程以非零状态退出；通过率不设门槛。
+//! 解析 panic、超时或差异名单过时使进程以非零状态退出；通过率不设门槛。
 
 use bumpalo::Bump;
 use std::collections::BTreeMap;
@@ -40,9 +41,12 @@ use unos_parser::{Language, ParseOptions, Proposals, SourceType};
 #[path = "ts_cases/case.rs"]
 mod case;
 #[path = "ts_cases/codes.rs"]
+#[allow(dead_code, reason = "与 ts_rule_coverage 共用")]
 mod codes;
 #[path = "conformance/mod.rs"]
 mod conformance;
+#[path = "ts_cases/differences.rs"]
+mod differences;
 
 #[cfg(test)]
 #[path = "ts_cases/tests.rs"]
@@ -161,6 +165,8 @@ enum Skip {
   Options,
   /// 语法类诊断都是解析器有意不检查的。
   Unchecked,
+  /// 与 tsc 的结论不同，已逐个核实并列入名单（见 [`differences`]）；载荷是原因。
+  Difference(&'static str),
 }
 
 impl Skip {
@@ -172,6 +178,7 @@ impl Skip {
       Self::Suppressed => "诊断可能被抑制（@ts-ignore 等）",
       Self::Options => "结论取决于编译选项",
       Self::Unchecked => "有意不检查的诊断",
+      Self::Difference(reason) => reason,
     }
   }
 }
@@ -348,12 +355,44 @@ impl Run {
       Some(Record {
         name: unit.name.clone(),
         line,
-        expected,
+        expected: excuse(rel, &unit.name, expected, &outcome),
         outcome,
       })
     });
     records.collect()
   }
+}
+
+/// 结论与 tsc 不同的源文件在名单中时，改为不计入。`Unsupported`、实现上限与 panic 不能靠名单免除。
+fn excuse(case: &str, unit: &str, expected: Expected, outcome: &Outcome) -> Expected {
+  if !matches!(outcome, Outcome::WrongAccept | Outcome::WrongReject(_)) {
+    return expected;
+  }
+  let codes = match &expected {
+    Expected::Accept => Vec::new(),
+    Expected::Reject(codes) => codes.clone(),
+    Expected::Skip(..) => return expected,
+  };
+  match differences::reason(case, unit) {
+    Some(reason) => Expected::Skip(Skip::Difference(reason), codes),
+    None => expected,
+  }
+}
+
+/// 过时的名单项：范围 `filter` 之内，源文件不存在，或结论已与 tsc 一致。
+fn stale_differences(cases: &[String], records: &[Vec<Record>], filter: &str) -> Vec<String> {
+  let excused = |case: &str, unit: &str| {
+    cases.iter().zip(records).any(|(rel, records)| {
+      rel == case
+        && records.iter().any(|record| {
+          record.name == unit && matches!(record.expected, Expected::Skip(Skip::Difference(_), _))
+        })
+    })
+  };
+  differences::all()
+    .filter(|(_, case, unit)| case.starts_with(filter) && !excused(case, unit))
+    .map(|(_, case, unit)| format!("{case} [{unit}]"))
+    .collect()
 }
 
 fn options_for(line: Line, source: &Source, case: &Case) -> ParseOptions {
@@ -433,13 +472,22 @@ fn main() -> ExitCode {
     print!("{}", render_failures(&cases, &records));
   }
   eprintln!("用时 {:.1} 秒", started.elapsed().as_secs_f64());
-  if report.panics.is_empty() {
-    ExitCode::SUCCESS
-  } else {
+  let stale = stale_differences(&cases, &records, &args.filter);
+  if !stale.is_empty() {
+    eprintln!("以下源文件已不存在或结论已与 tsc 一致，须从 ts_cases/differences.rs 的名单中移除：");
+    for entry in &stale {
+      eprintln!("- {entry}");
+    }
+  }
+  if !report.panics.is_empty() {
     eprintln!("健壮性底线未达成，以下源文件使解析器 panic：");
     for panic in &report.panics {
       eprintln!("- {panic}");
     }
+  }
+  if stale.is_empty() && report.panics.is_empty() {
+    ExitCode::SUCCESS
+  } else {
     ExitCode::FAILURE
   }
 }

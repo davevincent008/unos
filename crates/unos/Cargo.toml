@@ -26,6 +26,14 @@ test = true
 name = "rule_coverage"
 test = true
 
+[[example]]
+name = "ts_rule_coverage"
+test = true
+
+[[example]]
+name = "yuku_compare"
+test = true
+
 [dependencies]
 bumpalo.workspace = true
 unos-parser.workspace = true

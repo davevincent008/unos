@@ -7,9 +7,7 @@
 
 use super::expressions::assert_shapes_with_options;
 use crate::semantic::{self, AnalyzeOptions};
-use crate::{
-  Language, ParseErrorKind, ParseOptions, UnsupportedSyntax, parse_with_options, syntax,
-};
+use crate::{Language, ParseErrorKind, ParseOptions, parse_with_options, syntax};
 use bumpalo::Bump;
 
 const BOTH: [Language; 2] = [Language::JavaScript, Language::TypeScript];
@@ -165,8 +163,11 @@ fn private_names_outside_class_bodies() {
     };
     assert_rejects(source, needle, kind, js);
   }
-  // TypeScript：`#x in o` 由 grammarchecks.go 拒绝；`o.#x` 只在 `o` 是 any 类型时报语法类诊断，
-  // 尚未支持；`super.#x` 是 checker 的普通诊断，接受。
+  // TypeScript：`#x in o` 由 grammarchecks.go 的 `checkGrammarPrivateIdentifierExpression` 拒绝。
+  // `o.#x` 在 checker.go 的 `checkPropertyAccessExpressionOrQualifiedName` 中只在 `o` 是 any 类型时报
+  // 语法类诊断，其余是普通诊断，单文件无法判定，一律接受
+  // （conformance/classes/members/privateNames/privateNameNotAccessibleOutsideDefiningClass.ts 等 9 个
+  // 用例）；`super.#x` 是 checker 的普通诊断，接受。
   let ts = script(Language::TypeScript);
   assert_rejects(
     "function f(o) { return #x in o; }",
@@ -174,12 +175,14 @@ fn private_names_outside_class_bodies() {
     ParseErrorKind::PrivateNameOutsideClass,
     ts,
   );
-  assert_rejects(
+  for source in [
     "var a = b.#c;",
-    "#c",
-    ParseErrorKind::Unsupported(UnsupportedSyntax::PrivateMemberOutsideClass),
-    ts,
-  );
+    "a.#b = 1; a.#b++; a.#b();",
+    "class C extends (o => o.#x) { #x; }",
+    "class A { #m() {} } new A().#m = 1;",
+  ] {
+    assert_accepts(source, ts);
+  }
   assert_accepts("class C extends B { #x; m() { super.#x; } }", ts);
 }
 
