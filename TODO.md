@@ -48,7 +48,7 @@
 - [x] 符号表：`BindingResolution` 统一为 `Symbol(SymbolId)`，来源与代表节点在 `Symbol` 中；`Name::access` 区分读写；反向索引 `SymbolIndex` 按需建立；`Semantic::unresolved()` 列出未绑定的引用。块级函数对 var 绑定、catch 块中同名 var 对 catch 参数的写入另由 `implicit_writes()` 给出。声明种类（`let`、`const`、import 等）尚未记录
 - [x] `var arguments`：对照 ES2026 §10.2.11 FunctionDeclarationInstantiation，没有形参表达式、也没有同名形参或函数声明时，它与隐式 `arguments` 是同一绑定，声明与引用都解析为 `ImplicitArguments`；有形参表达式时函数体另建绑定（仅初值相同），仍为 `Declaration`
 - [x] Annex B.3.2 块级函数的 var 绑定（ES2026 已并入 §10.2.11、§16.1.7；含 B.3.3 `if` 子句中的函数）：不冲突时函数或全局作用域另有 var 绑定，块外的引用解析为 `HoistedFunction`，已有同名 var 或函数声明时共用其绑定。按条文，同一块中重名的函数都不提升（V8 会提升）；“directly contained” 没有定义，带标签的函数按提升处理（同 V8）。块级函数声明求值时对 var 绑定的写入见 `Semantic::implicit_writes`
-- [ ] 待核对：class 字段初始值是 `Initializer[+In, ?Yield, ?Await]`，§15.7.1 没有限制其中 AwaitExpression、YieldExpression 的条文，Test262 `2e58f87d` 也没有相应用例；tsc 的 `parsePropertyDeclaration` 则在 `[~Yield, ~Await]` 中解析初始值。JavaScript 目前报 `Unsupported(AwaitOrYieldInClassField)`，待确认规范意图；TypeScript 已按 tsc 处理（`await` 表达式报 TS1308，外层是 static 块时报 TS18037，`yield` 按严格模式保留字报错），`ts_cases` 中的 4 个文件通过
+- [x] class 字段初始值中的 `await`、`yield`：§15.7 写作 `Initializer[+In, ?Yield, ?Await]`，但 §15.7.10 把初始值包成普通函数，其中的 AwaitExpression、YieldExpression 无法求值，TC39 记为规范缺陷（tc39/ecma262 的 #2437、#3333，尚未修正）。JavaScript 按 `[~Yield, ~Await]` 解析并报语法错误，与 V8、SpiderMonkey 及 acorn、Babel、Yuku 一致；规范若作出不同的修正再同步。TypeScript 按 tsc 处理（`await` 表达式报 TS1308，外层是 static 块时报 TS18037，`yield` 按严格模式保留字报错）
 
 常设规则：声明类语法（`using`、TS 声明等）落地时，在 `Parser::scope_rules` 置位并同步 `semantic::scan_scope_rules`；debug 构建中两者不一致会断言失败。
 

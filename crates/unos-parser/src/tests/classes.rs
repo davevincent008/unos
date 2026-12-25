@@ -10,8 +10,7 @@ use super::{Binding, binding};
 use crate::ast::{ClassElementFlags, ClassFlags, MethodKind, NodeData, Span};
 use crate::semantic::{self, AnalyzeOptions, ScopeKind};
 use crate::{
-  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax,
-  parse_with_options, syntax,
+  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, parse_with_options, syntax,
 };
 use bumpalo::Bump;
 
@@ -56,10 +55,6 @@ fn assert_rejects(source: &str, needle: &str, kind: ParseErrorKind, options: Par
     (at(source, needle), kind),
     "{source:?} with {options:?}"
   );
-}
-
-fn unsupported(syntax: UnsupportedSyntax) -> ParseErrorKind {
-  ParseErrorKind::Unsupported(syntax)
 }
 
 fn reserved(_: &str) -> ParseErrorKind {
@@ -702,46 +697,82 @@ fn arguments_in_field_initializers() {
 
 #[test]
 fn field_initializer_context() {
-  // 初始值按方法求值（ES2026 §15.7.10），可以使用 `new.target`；
+  // 初始值按方法求值（ES2026 §15.7.10），可以使用 `new.target`。
   for language in BOTH {
     assert_accepts(
       "class C { x = new.target; y = () => new.target }",
       script(language),
     );
   }
-  // 初始值是 `Initializer[+In, ?Yield, ?Await]`，§15.7.1 没有对应的早期错误，tsc 却在
-  // `[~Yield, ~Await]` 中解析（parser.go 的 `parsePropertyDeclaration`）。JavaScript 中意图待核对，
-  // 尚未支持；TypeScript 见 `typescript_field_initializers_are_not_in_await_or_yield`。
-  for (source, needle, options) in [
-    (
-      "async function f() { class C { x = await 1 } }",
-      "await",
-      script(Language::JavaScript),
-    ),
-    (
-      "class C { x = await 1 }",
-      "await",
-      module(Language::JavaScript),
-    ),
-    (
-      "function* g() { class C { x = yield } }",
-      "yield }",
-      script(Language::JavaScript),
-    ),
+}
+
+#[test]
+fn javascript_field_initializers_are_not_in_await_or_yield() {
+  // ES2026 §15.7 FieldDefinition 写作 `Initializer[+In, ?Yield, ?Await]`，但 §15.7.10 把初始值包成
+  // 普通函数，其中的 await、yield 无法求值。这里按规范缺陷 https://github.com/tc39/ecma262/issues/2437
+  // 与 https://github.com/tc39/ecma262/issues/3333（尚未修正）建议的 `[~Yield, ~Await]` 解析。
+  // Test262 `2e58f87d` 没有相应用例。
+  let js = script(Language::JavaScript);
+  let mjs = module(Language::JavaScript);
+  // Script 中 `await` 是名称，其后的操作数是多余的 token。
+  for source in [
+    "async function f() { class C { x = await 1 } }",
+    "async function f() { class C { static x = await 1 } }",
+    "class A { static { class B { x = await 1 } } }",
   ] {
     assert_rejects(
       source,
-      needle,
-      unsupported(UnsupportedSyntax::AwaitOrYieldInClassField),
-      options,
+      "1",
+      ParseErrorKind::UnexpectedToken {
+        expected: TokenKind::Semi,
+        found: TokenKind::Number,
+      },
+      js,
     );
   }
-  // 函数边界清除这一限制，计算属性名沿用外层上下文。
+  // Module 中 `await` 总是保留字（§13.1.1），顶层与 async 函数内一样。
   for source in [
-    "async function f() { class C { x = async () => await 1; [await a] = 1 } }",
-    "function* g() { class C { x = function* () { yield; }; [yield] = 1 } }",
+    "class C { x = await 1 }",
+    "class C { static x = await 1 }",
+    "async function f() { class C { x = await } }",
   ] {
-    assert_accepts(source, script(Language::JavaScript));
+    assert_rejects(
+      source,
+      "await",
+      ParseErrorKind::ReservedWordAsIdentifier,
+      mjs,
+    );
+  }
+  // class 代码严格，`yield` 总是保留字（§13.1.1）。
+  for source in [
+    "function* g() { class C { x = yield } }",
+    "function* g() { class C { x = yield 0 } }",
+    "function* g() { class C { static x = yield* a; } }",
+  ] {
+    for options in [js, mjs] {
+      assert_rejects(
+        source,
+        "yield",
+        ParseErrorKind::ReservedWordAsIdentifier,
+        options,
+      );
+    }
+  }
+  // Script 中作名称的 `await`，外层是 async 函数或 static 块时也一样。
+  for source in [
+    "async function f() { class C { x = await; y = await (1); z = await => 1 } }",
+    "async function f() { class C { x = () => await } }",
+    "class A { static { class B { x = await } } }",
+  ] {
+    assert_accepts(source, js);
+  }
+  // 初始值中的函数有自己的上下文，计算属性名与初始值之后的代码沿用外层上下文。
+  for source in [
+    "async function f() { class C { x = async () => await 1; [await a] = 1 } await 1; }",
+    "function* g() { class C { x = function* () { yield; }; [yield] = 1 } yield 1; }",
+  ] {
+    assert_accepts(source, js);
+    assert_accepts(source, mjs);
   }
 }
 

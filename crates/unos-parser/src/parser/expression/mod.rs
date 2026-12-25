@@ -760,9 +760,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if self.state.context.contains(Context::STATIC_BLOCK) {
       return Err(self.error(ParseErrorKind::AwaitInStaticBlock));
     }
-    if self.state.context.contains(Context::CLASS_FIELD) {
-      return Err(self.unsupported(UnsupportedSyntax::AwaitOrYieldInClassField));
-    }
     let start = self.state.current_token.span.start;
     self.record_await(start);
     self.advance()?;
@@ -825,9 +822,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 操作数沿用外层的 `[In]` 与调用方的 `COLON_FOLLOWS`：它位于表达式的右边缘。参数中的
   /// YieldExpression 由 [`Self::record_yield`] 的记录报错。
   pub(super) fn yield_expression(&mut self, flags: ExpressionFlags) -> Result<NodeId, Failed> {
-    if self.state.context.contains(Context::CLASS_FIELD) {
-      return Err(self.unsupported(UnsupportedSyntax::AwaitOrYieldInClassField));
-    }
     let start = self.state.current_token.span.start;
     self.record_yield(start);
     self.advance()?;
