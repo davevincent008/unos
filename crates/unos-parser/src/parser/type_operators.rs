@@ -386,25 +386,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ))
   }
 
-  /// `{ with: { … }, }`，返回 WithClause。`resolution-mode` 只能是 `"import"` 或 `"require"`
-  /// （ast.go `GetResolutionModeOverride`），只看首个同名属性。
+  /// `{ with: { … }, }`，返回 WithClause。
   fn import_type_attributes(&mut self) -> Result<NodeId, Failed> {
     self.expect(TokenKind::LBrace)?;
     let start = self.expect(TokenKind::With)?.start;
     self.expect(TokenKind::Colon)?;
     let attributes = self.import_attributes()?;
+    self.check_resolution_mode(start, attributes, true)?;
     let clause = self.finish(start, NodeData::WithClause { attributes });
-    let mode = self.ast.children(attributes).iter().find_map(|&attribute| {
-      let NodeData::ImportAttribute { key, value } = self.ast.data(attribute) else {
-        unreachable!("a with clause holds import attributes")
-      };
-      (self.ast.name_or_string_bytes(key) == b"resolution-mode").then_some(value)
-    });
-    if let Some(value) = mode
-      && !matches!(self.ast.name_or_string_bytes(value), b"import" | b"require")
-    {
-      return Err(self.error_at(value, ParseErrorKind::InvalidResolutionMode));
-    }
     if self.state.current_token.kind == TokenKind::Comma {
       self.advance()?;
     }
