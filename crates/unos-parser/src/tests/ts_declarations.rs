@@ -555,13 +555,46 @@ fn enum_errors() {
   assert_ts_error("enum E { A = }", "}", ParseErrorKind::ExpectedExpression);
 }
 
+/// conformance/classes/members/privateNames/privateNameEnum.ts：枚举成员可以按私有名称解析，checker.go
+/// `checkEnumMember` 的 TS18024 是普通诊断。它不是类成员，类体内外、同名多次都接受。
 #[test]
-fn pending_enums() {
-  // The checker reports private names in enums (TS18024).
+fn private_enum_member_names() {
+  let source = "enum E { #a, #a = 1, b, #if = b }";
+  let arena = Bump::new();
+  let ast = parse_with_options(source, &arena, options(Language::TypeScript)).unwrap();
+  let names: Vec<_> = ast
+    .node_data()
+    .iter()
+    .filter_map(|data| match *data {
+      NodeData::EnumMember { name, computed, .. } => {
+        assert!(!computed);
+        let private = matches!(ast.data(name), NodeData::PrivateIdentifier { .. });
+        Some((ast.source_text(ast.span(name)), private))
+      }
+      _ => None,
+    })
+    .collect();
+  assert_eq!(
+    names,
+    [("#a", true), ("#a", true), ("b", false), ("#if", true)]
+  );
+  // 类中的枚举不声明类的私有成员：给 `this.#m` 赋值仍按类中的方法判定（TS2803）。
   assert_ts_error(
-    "enum E { #a }",
+    "class C { #m() {} f() { enum E { #m } this.#m = 1; } }",
+    "#m = 1",
+    ParseErrorKind::PrivateMethodAssignment,
+  );
+  // binder.go `checkPrivateIdentifier` 的 TS18012 不区分位置。
+  assert_ts_error(
+    "enum E { #constructor }",
+    "#constructor",
+    ParseErrorKind::PrivateConstructorName,
+  );
+  // 计算名称与初始值是表达式，单独的私有名称不能作表达式。
+  assert_ts_error(
+    "enum E { [#a] }",
     "#a",
-    ParseErrorKind::Unsupported(UnsupportedSyntax::EnumMember(TokenKind::PrivateName)),
+    ParseErrorKind::UnexpectedPrivateName,
   );
 }
 
@@ -1033,12 +1066,6 @@ fn pending_declarations() {
   for (source, needle, syntax) in [
     ("declare const a = E.A;", "E.A", AmbientEnumReference),
     ("declare const a = E['A'];", "E[", AmbientEnumReference),
-    // compiler/exportDeclarationInInternalModule.ts：模块说明符是表达式，由 checker 报错
-    (
-      "namespace N { export * from M; }",
-      "M;",
-      UnsupportedSyntax::TypeScriptModuleSyntax,
-    ),
   ] {
     assert_ts_error(source, needle, ParseErrorKind::Unsupported(syntax));
   }

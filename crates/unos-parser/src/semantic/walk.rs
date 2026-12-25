@@ -643,13 +643,19 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           }
         }
         ModuleBlock { body } => self.list(body, Role::READ),
-        // 导入的绑定是 Module 顶层的词法名；导入名、模块说明符与 import attributes 都不是引用。
-        ImportDeclaration { specifiers, .. } => self.list(specifiers, Role::READ),
+        // 导入的绑定是 Module 顶层的词法名；导入名与 import attributes 都不是引用。模块说明符通常是
+        // 字符串，TypeScript 中还可以是表达式，其中的名称按读取访问。
+        ImportDeclaration {
+          specifiers, source, ..
+        } => {
+          self.node(source);
+          self.list(specifiers, Role::READ);
+        }
         ImportSpecifier { local, .. }
         | ImportDefaultSpecifier { local }
         | ImportNamespaceSpecifier { local } => self.name(local, Role::LEXICAL),
         // `import a = N.b` 的名称同样是导入的绑定；实体名的首个名称按读取访问（tsc 按值与命名空间
-        // 解析它），`.` 之后的名称与 `require("m")` 都不是引用。
+        // 解析它），`.` 之后的名称不是引用；`require(source)` 的 `source` 同模块说明符。
         ImportEqualsDeclaration {
           name, reference, ..
         } => {
@@ -657,8 +663,10 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           while let QualifiedName { left, .. } = self.ast.data(first) {
             first = left;
           }
-          if matches!(self.ast.data(first), Identifier { .. }) {
-            self.name(first, Role::READ);
+          match self.ast.data(first) {
+            Identifier { .. } => self.name(first, Role::READ),
+            ExternalModuleReference { source } => self.node(source),
+            _ => {}
           }
           self.name(name, Role::LEXICAL);
         }
@@ -676,6 +684,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
             self.declarations.note_export();
           }
           self.optional(declaration);
+          self.optional(source);
           if source.is_none() {
             for &specifier in self.ast.children(specifiers).iter().rev() {
               if let ExportSpecifier { local, .. } = self.ast.data(specifier) {
@@ -690,10 +699,11 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
           }
           self.node(declaration);
         }
-        ExportAllDeclaration { .. } => {
+        ExportAllDeclaration { source, .. } => {
           if CHECK {
             self.declarations.note_export();
           }
+          self.node(source);
         }
         AssignmentExpression {
           left,
