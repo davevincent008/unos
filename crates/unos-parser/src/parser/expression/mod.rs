@@ -123,15 +123,83 @@ const fn assignment_operator(kind: TokenKind) -> Option<AssignmentOp> {
 /// 操作数之后的 token 能否延续表达式：下限小于返回值时才需要进入
 /// [`Parser::binary_expression_rest`]，否则表达式到此结束。0 表示任何下限都不能延续（`)`、`;` 等）。
 ///
-/// 只是 [`infix_binding_power`]、[`assignment_operator`] 等规则的快速否定，编译为一次查表；返回值
-/// 大于下限不代表一定延续（如 `[~In]` 中的 `in`）。
+/// 只是 [`infix_binding_power`]、[`assignment_operator`] 等规则的快速否定；返回值大于下限不代表一定
+/// 延续（如 `[~In]` 中的 `in`）。查 [`CONTINUES_BELOW`]，不直接用 [`continuation_limit`]：后者内联后
+/// 编译成跳转表，每个操作数多两次跳转。
 #[inline(always)]
-const fn continues_below(kind: TokenKind) -> u8 {
+fn continues_below(kind: TokenKind) -> u8 {
+  let limit = CONTINUES_BELOW[usize::from(kind as u8)];
+  debug_assert_eq!(limit, continuation_limit(kind), "{kind:?}");
+  limit
+}
+
+/// 各 [`TokenKind`] 的 [`continuation_limit`]。
+static CONTINUES_BELOW: [u8; 256] = {
+  use TokenKind::*;
+  // 能延续表达式的全部 token；遗漏时 [`continues_below`] 的断言会在 debug 构建中失败。
+  let kinds = [
+    Comma,
+    Question,
+    Arrow,
+    Ident,
+    PipePipe,
+    QuestionQuestion,
+    AmpersandAmpersand,
+    Pipe,
+    Caret,
+    Ampersand,
+    EqualEqual,
+    BangEqual,
+    EqualEqualEqual,
+    BangEqualEqual,
+    In,
+    Instanceof,
+    Less,
+    Greater,
+    LessEqual,
+    GreaterEqual,
+    LessLess,
+    GreaterGreater,
+    GreaterGreaterGreater,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    StarStar,
+    Equal,
+    PlusEqual,
+    MinusEqual,
+    StarEqual,
+    SlashEqual,
+    PercentEqual,
+    StarStarEqual,
+    AmpersandEqual,
+    PipeEqual,
+    CaretEqual,
+    AmpersandAmpersandEqual,
+    PipePipeEqual,
+    QuestionQuestionEqual,
+    LessLessEqual,
+    GreaterGreaterEqual,
+    GreaterGreaterGreaterEqual,
+  ];
+  let mut table = [0; 256];
+  let mut i = 0;
+  while i < kinds.len() {
+    table[kinds[i] as usize] = continuation_limit(kinds[i]);
+    i += 1;
+  }
+  table
+};
+
+/// [`continues_below`] 的规则。
+const fn continuation_limit(kind: TokenKind) -> u8 {
   match kind {
     TokenKind::Comma => 1,
     TokenKind::Question | TokenKind::Arrow => ASSIGNMENT_BINDING_POWER + 1,
     // 可能重新扫描为 `>>`、`>>>`，它们的优先级比 `>` 高；也可能是 `>>=`，交给后面判断。
-    TokenKind::Greater => continues_below(TokenKind::GreaterGreater),
+    TokenKind::Greater => continuation_limit(TokenKind::GreaterGreater),
     // TypeScript 的 `as`、`satisfies` 与关系运算符同级。JavaScript 中运算符位置的名称总是错误，
     // 进入运算链后再报。
     TokenKind::Ident => RELATIONAL_BINDING_POWER + 1,
