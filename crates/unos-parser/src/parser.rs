@@ -837,7 +837,30 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   /// 热路径只看 lexer 给出的分类：不含转义、也不在 [`Contextual`] 词表中的 `Ident` 在任何上下文中
   /// 都是合法名称，其余交给 [`Self::unusual_name`]。严格代码因此不必为每个名称重新切出原文，再与
   /// 严格模式的保留词逐个比较。
+  ///
+  /// 先加节点再前进：lexer 不新增节点，结果与先前进相同，但 Span 不必跨过 lexer 的调用保存。前进失败
+  /// 时整次解析中止，或由 `Checkpoint` 截断回试探的起点，多出的节点不会被使用。
   fn identifier(&mut self, role: NameRole) -> Result<NodeId, Failed> {
+    let token = &self.state.current_token;
+    if token.kind != TokenKind::Ident
+      || token.contains_escape
+      || token.contextual != Contextual::None
+      || !self.ast.has_node_room(1)
+    {
+      return self.identifier_slow(role);
+    }
+    let span = token.span;
+    let text = TextRef::Source(span);
+    let id = self
+      .ast
+      .add_node_in_room(NodeData::Identifier { text }, span);
+    self.advance()?;
+    Ok(id)
+  }
+
+  /// [`Self::identifier`] 的一般情形：名称可能要校验或解码，节点数组可能要扩容。
+  #[inline(never)]
+  fn identifier_slow(&mut self, role: NameRole) -> Result<NodeId, Failed> {
     let token = self.state.current_token;
     let text = if token.kind == TokenKind::Ident
       && !token.contains_escape
