@@ -15,7 +15,8 @@ crates/
   unos-parser/  # Library: AST, lexer, parser, diagnostics, wire encoding, tests
   unos/         # Demo binary, AST printer, and shared benchmark workloads
   unos-bench/   # CodSpeed benchmarks (bench target only)
-js/read.mjs     # JavaScript wire reader
+js/wire.mjs     # JavaScript wire reader
+js/read.mjs     # Prints the tree read by wire.mjs
 ```
 
 `unos-parser` exposes the `ast` module and re-exports `parse`, `parse_with_options`, `Language`, `ParseOptions`, `Proposals`, `SourceType`, `ParseError`, `ParseErrorKind`, `UnsupportedSyntax`, `TokenKind`, `LineIndex`, `Location`, `DEFAULT_MAX_NESTING_DEPTH`, and `DEFAULT_TREE_DEPTH` at the crate root. For example, the `unos` package can use the library like this:
@@ -171,7 +172,7 @@ Every node has an explicit half-open UTF-8 byte `Span { start, end }`. Unescaped
 
 ## Wire format, version 1
 
-`Ast::to_wire_bytes()` writes an explicit little-endian protocol with magic `RYA1` and a separate version field of **1**. `js/read.mjs` requires version 1. Until the first crates.io release, the version stays at 1 even when the layout changes incompatibly, so rerun the Rust demo to regenerate `out/` after updating. After the release, incompatible changes will bump the version.
+`Ast::to_wire_bytes()` writes an explicit little-endian protocol with magic `RYA1` and a separate version field of **1**. `js/wire.mjs` requires version 1 and reports positions as UTF-16 offsets into the source string. Until the first crates.io release, the version stays at 1 even when the layout changes incompatibly, so rerun the Rust demo to regenerate `out/` after updating. After the release, incompatible changes will bump the version.
 
 ```text
 24-byte header:
@@ -333,7 +334,7 @@ The original source is supplied separately. Text payloads use `[origin, start, b
 | 142 | `JsxIdentifier` | `[origin, start, byte_length]`; a JSX name that is not a reference: an attribute name, either part of a namespaced name, or a lowercase or dashed tag name; it may contain `-` |
 | 143 | `JsxNamespacedName` | `[namespace_id, name_id]`; `namespace:name`, both parts `JsxIdentifier` |
 
-The node list in `crates/unos-parser/src/nodes.rs` is the single source of tag numbers and payload layouts. The tests check that each row of this table starts with the generated payload words, and that the layout and code tables in `js/read.mjs` match the list; running the tests with `UNOS_BLESS=1` regenerates the reader's tables. The JavaScript reader traverses records with `DataView`, driven by those tables, and rejects unknown tags and enum codes encountered during traversal.
+The node list in `crates/unos-parser/src/nodes.rs` is the single source of tag numbers and payload layouts. The tests check that each row of this table starts with the generated payload words, and that the layout and code tables in `js/wire.mjs` match the list; running the tests with `UNOS_BLESS=1` regenerates the reader's tables. The JavaScript reader traverses records with `DataView`, driven by those tables, and rejects unknown tags and enum codes encountered during traversal.
 
 ## Conformance and pending work
 

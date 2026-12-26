@@ -1,5 +1,5 @@
 //! 由 [`crate::nodes`] 的清单生成的 wire 布局表，只在测试中使用：README wire 表的 payload 字名
-//! 和 `js/read.mjs` 的生成段都由它渲染，测试据此核对两者。
+//! 和 `js/wire.mjs` 的生成段都由它渲染，测试据此核对两者。
 
 use super::{WireField, WireTag};
 use crate::ast::{
@@ -96,7 +96,7 @@ impl NodeLayout {
   }
 }
 
-/// `js/read.mjs` 生成段的内容（不含首尾标记行）：枚举编码表 `ENUMS` 和按 tag 索引的布局表 `LAYOUT`。
+/// `js/wire.mjs` 生成段的内容（不含首尾标记行）：枚举编码表 `ENUMS` 和按 tag 索引的布局表 `LAYOUT`。
 pub(crate) fn javascript_tables() -> String {
   let mut out = String::new();
 

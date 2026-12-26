@@ -15,7 +15,8 @@ crates/
   unos-parser/  # 解析库：AST、lexer、parser、诊断、wire 编码和测试
   unos/         # 演示程序、AST 打印器和共用的基准测试输入
   unos-bench/   # CodSpeed 基准（只有 bench 目标）
-js/read.mjs     # JavaScript wire 读取器
+js/wire.mjs     # JavaScript wire 读取器
+js/read.mjs     # 打印 wire.mjs 读出的树
 ```
 
 `unos-parser` 公开 `ast` 模块，并在 crate 根部导出 `parse`、`parse_with_options`、`Language`、`ParseOptions`、`Proposals`、`SourceType`、`ParseError`、`ParseErrorKind`、`UnsupportedSyntax`、`TokenKind`、`LineIndex`、`Location`、`DEFAULT_MAX_NESTING_DEPTH` 和 `DEFAULT_TREE_DEPTH`。例如，`unos` 包可以这样使用解析库：
@@ -171,7 +172,7 @@ Lexer 按字节偏移扫描 UTF-8 源码，按需提供 token。Parser 只保留
 
 ## Wire 格式（版本 1）
 
-`Ast::to_wire_bytes()` 写入显式的小端协议，使用 magic `RYA1` 和独立的版本字段 **1**。`js/read.mjs` 要求版本 1。发布到 crates.io 之前，布局做不兼容修改时版本仍保持 1，更新代码后需重新运行 Rust 示例生成 `out/`；发布后，不兼容修改会递增版本。
+`Ast::to_wire_bytes()` 写入显式的小端协议，使用 magic `RYA1` 和独立的版本字段 **1**。`js/wire.mjs` 要求版本 1，给出的位置是源码字符串中的 UTF-16 偏移。发布到 crates.io 之前，布局做不兼容修改时版本仍保持 1，更新代码后需重新运行 Rust 示例生成 `out/`；发布后，不兼容修改会递增版本。
 
 ```text
 24 字节头部：
@@ -333,7 +334,7 @@ extras_count 个 u32 子节点 ID
 | 142 | `JsxIdentifier` | `[origin, start, byte_length]`；JSX 中不作引用的名称：属性名、命名空间名的两部分，以及小写字母开头或含 `-` 的标签名；可以含 `-` |
 | 143 | `JsxNamespacedName` | `[namespace_id, name_id]`；`namespace:name`，两部分都是 `JsxIdentifier` |
 
-tag 编号和 payload 布局以 `crates/unos-parser/src/nodes.rs` 中的节点清单为唯一来源。测试会核对本表每行开头的 payload 字名与清单生成的一致，以及 `js/read.mjs` 中的布局表和编码表与清单一致；设置 `UNOS_BLESS=1` 运行测试可重新生成读取器的表。JavaScript 读取器按这些表通过 `DataView` 遍历记录，遇到未知节点 tag 或枚举编码会报错。
+tag 编号和 payload 布局以 `crates/unos-parser/src/nodes.rs` 中的节点清单为唯一来源。测试会核对本表每行开头的 payload 字名与清单生成的一致，以及 `js/wire.mjs` 中的布局表和编码表与清单一致；设置 `UNOS_BLESS=1` 运行测试可重新生成读取器的表。JavaScript 读取器按这些表通过 `DataView` 遍历记录，遇到未知节点 tag 或枚举编码会报错。
 
 ## 规范验证和待支持项
 
