@@ -63,14 +63,15 @@ function walk(id, depth = 0) {
         return;
     }
     const { name, children, scalars } = ast.shape(id);
-    const values = scalars.map(([, kind, at]) => scalar(id, kind, at));
+    const values = scalars.map(({ kind, at }) => scalar(id, kind, at));
     emit(pad + (values.length === 0 ? name : `${name}(${values.join(", ")})`));
 
     // Printed after the layout fields, like the Rust debug tree.
-    const signature = ast.signatureNodes(id);
+    const signature = [];
+    ast.forEachSignatureNode(id, (child, fieldName) => signature.push([fieldName, child]));
     const labelled =
-        children.filter(([, kind]) => kind !== "node").length + signature.length > 1;
-    for (const [fieldName, kind, at] of children) {
+        children.filter(({ kind }) => kind !== "node").length + signature.length > 1;
+    for (const { name: fieldName, kind, at } of children) {
         if (kind === "node") {
             walk(ast.field(id, at), depth + 1);
             continue;

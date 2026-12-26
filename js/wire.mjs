@@ -345,49 +345,57 @@ export const ABSENT_TEXT = 2;
 // the three bytes `ED A0..BF 80..BF`; everything between them is UTF-8.
 const WTF8_TEXT = 3;
 
-const HEADER_SIZE = 24;
-const RECORD_SIZE = 36;
+// 以下长度都以 4 字节的字为单位：整个协议按 4 字节对齐。
+const HEADER_WORDS = 6;
+const RECORD_WORDS = 9;
 // 记录中 payload 之前是 tag、start、end 三个字。
-const PAYLOAD = 12;
+const PAYLOAD = 3;
 
 // Words each field kind occupies; enum kinds take one word.
 const WORDS = { node: 1, "node?": 1, list: 2, text: 3, "text?": 3, f64: 2, bool: 1 };
-const CHILD_KINDS = new Set(["node", "node?", "list"]);
 
 const flagBit = (kind, name) => FLAGS[kind].find(([, bitName]) => bitName === name)[0];
 // A function's TypeScript signature nodes are not layout fields: when these FunctionFlags bits are
 // set, their IDs sit in extras just before the parameter list, type parameters first.
 // Likewise for a class: the ClassFlags bits mark nodes just before the class body.
+const signatureNodes = (kind, names) =>
+    names.map((name) => Object.freeze({ name, bit: flagBit(kind, name) }));
 const SIGNATURES = Object.freeze({
-    FunctionFlags: ["type_parameters", "return_type"].map((name) => [
-        name,
-        flagBit("FunctionFlags", name),
-    ]),
-    ClassFlags: ["type_parameters", "implements"].map((name) => [name, flagBit("ClassFlags", name)]),
+    FunctionFlags: signatureNodes("FunctionFlags", ["type_parameters", "return_type"]),
+    ClassFlags: signatureNodes("ClassFlags", ["type_parameters", "implements"]),
 });
 // 签名节点排在哪个 list 字段之前。
 const SIGNATURE_LISTS = Object.freeze({ FunctionFlags: "parameters", ClassFlags: "body" });
 
-// LAYOUT 按 tag 预先算好的形状：`children` 与 `scalars` 的每项是 [名称, 种类, 起始字]，
-// `signature` 是签名节点的位置，没有时为 null。
+// LAYOUT 按 tag 预先算好的形状。`children` 与 `scalars` 的每项是 { name, kind, at }，`at` 是起始字；
+// `signature` 是签名节点的位置，没有时为 null。字段用对象而不用数组：解构数组要走迭代器，V8 编译
+// 遍历代码的开销会大几倍，而首次读取的大部分开销就是编译。
 const SHAPES = [];
+// 按 tag 索引的子节点字段：payload 的第 `at` 个字占第 `2 * at` 位起的两位，不是子节点时为 0，全部字段读完
+// 后剩下的位都是 0。`forEachChild` 查它而不遍历 `children`：各 tag 的数组形状不一，会使编译结果反复作废。
+const REQUIRED = 1,
+    OPTIONAL = 2,
+    LIST = 3;
+const CHILD_CODES = { node: REQUIRED, "node?": OPTIONAL, list: LIST };
+const CHILD_FIELDS = new Uint16Array(Object.keys(LAYOUT).length + 1);
 for (const [tag, [name, ...fields]] of Object.entries(LAYOUT)) {
     const placed = [];
     let word = 0;
     for (const [fieldName, kind] of fields) {
-        placed.push([fieldName, kind, word]);
+        placed.push(Object.freeze({ name: fieldName, kind, at: word }));
+        CHILD_FIELDS[tag] |= (CHILD_CODES[kind] ?? 0) << (2 * word);
         word += WORDS[kind] ?? 1;
     }
-    const flags = placed.find(([, kind]) => Object.hasOwn(SIGNATURES, kind));
+    const flags = placed.find(({ kind }) => Object.hasOwn(SIGNATURES, kind));
     const signature = flags && {
-        listAt: placed.find(([fieldName]) => fieldName === SIGNATURE_LISTS[flags[1]])[2],
-        flagsAt: flags[2],
-        nodes: SIGNATURES[flags[1]],
+        listAt: placed.find((field) => field.name === SIGNATURE_LISTS[flags.kind]).at,
+        flagsAt: flags.at,
+        nodes: SIGNATURES[flags.kind],
     };
     SHAPES[tag] = Object.freeze({
         name,
-        children: placed.filter(([, kind]) => CHILD_KINDS.has(kind)),
-        scalars: placed.filter(([, kind]) => !CHILD_KINDS.has(kind)),
+        children: placed.filter(({ kind }) => Object.hasOwn(CHILD_CODES, kind)),
+        scalars: placed.filter(({ kind }) => !Object.hasOwn(CHILD_CODES, kind)),
         signature: signature ?? null,
     });
 }
@@ -413,38 +421,97 @@ export function flagNames(kind, mask) {
     return names.length === 0 ? "none" : names.join(" | ");
 }
 
-// UTF-8 字节偏移到 UTF-16 偏移的换算。纯 ASCII 源码两者相同，不建表；否则从第一个非 ASCII 字节起，
-// `units[i]` 是字节 `ascii + i` 处的 UTF-16 偏移。
+// UTF-8 字节偏移到 UTF-16 偏移的换算。源码按“每个 UTF-16 单元占几个字节”分段：第 i 段从 `starts[i]`
+// 字节、`units[i]` 单元开始，每单元占 `widths[i]` 字节（ASCII 为 1，代理项各算 2）。`blocks` 给出每个
+// 定长块开头所在的段，查询从那里往后找，与段数无关。纯 ASCII 源码只有一段、一个块，两种偏移相同。
+const BLOCK_SHIFT = 6;
+// 开头不早于 `byte` 的第一个块。
+const blockAfter = (byte) => (byte + (1 << BLOCK_SHIFT) - 1) >>> BLOCK_SHIFT;
+// 哨兵：最后一段没有终点。JS 字符串的长度上限远小于 2^30，字节偏移不会到这里。
+const NO_END = 0x7fff_ffff;
 class Offsets {
+    #starts;
+    #units;
+    #widths;
+    #blocks;
+    #blockShift = BLOCK_SHIFT;
+
     constructor(source) {
-        const encoded = new TextEncoder().encode(source);
-        this.byteLength = encoded.length;
-        this.ascii = encoded.length;
-        this.units = null;
-        if (encoded.length === source.length) return;
-        const ascii = encoded.findIndex((byte) => byte >= 0x80);
-        const units = new Uint32Array(encoded.length - ascii + 1);
-        let unit = ascii;
-        for (let i = ascii; i < encoded.length; i++) {
-            const byte = encoded[i];
-            units[i - ascii] = unit;
-            // 每个字符在首字节计数，四字节字符是一对代理项；后续字节不计。
-            if (byte < 0x80 || byte >= 0xc0) unit += byte >= 0xf0 ? 2 : 1;
+        const starts = [0],
+            units = [0],
+            widths = [1];
+        // 用正则跳过 ASCII：它由 V8 编译成机器码，不必等 JS 循环预热。
+        const nonAscii = /[^\0-\x7f]/g;
+        let byte = 0,
+            unit = 0;
+        while (nonAscii.test(source)) {
+            const from = nonAscii.lastIndex - 1;
+            byte += from - unit;
+            unit = from;
+            let width = 1;
+            for (let code; (code = source.charCodeAt(unit)) >= 0x80; unit++) {
+                const next = code < 0x800 || (code >= 0xd800 && code < 0xe000) ? 2 : 3;
+                if (next !== width) {
+                    starts.push(byte);
+                    units.push(unit);
+                    widths.push((width = next));
+                }
+                byte += width;
+            }
+            starts.push(byte);
+            units.push(unit);
+            widths.push(1);
+            nonAscii.lastIndex = unit;
         }
-        units[encoded.length - ascii] = unit;
-        this.ascii = ascii;
-        this.units = units;
+        this.byteLength = byte + source.length - unit;
+        starts.push(NO_END);
+        if (units.length === 1) {
+            this.#blocks = Int32Array.of(0);
+            this.#blockShift = 31;
+        } else {
+            const blocks = new Int32Array((this.byteLength >>> BLOCK_SHIFT) + 1);
+            // 第 0 块已经是第 0 段；其余各段填写开头落在段内的块。
+            for (let i = 1; i < units.length; i++) {
+                const from = blockAfter(starts[i]),
+                    to = blockAfter(starts[i + 1]);
+                if (from !== to) blocks.fill(i, from, to);
+            }
+            this.#blocks = blocks;
+        }
+        this.#starts = Int32Array.from(starts);
+        this.#units = Int32Array.from(units);
+        this.#widths = Uint8Array.from(widths);
     }
 
+    // 循环体至少执行一次，写法也不分“找到”与“没找到”：V8 会把没执行过的运算编译成去优化，等第一次
+    // 遇到非 ASCII 字符附近的偏移时，全部调用方都要重新编译。
     at(byte) {
-        return byte <= this.ascii ? byte : this.units[byte - this.ascii];
+        const starts = this.#starts;
+        let segment = this.#blocks[byte >>> this.#blockShift],
+            step;
+        do {
+            step = byte >= starts[segment + 1] ? 1 : 0;
+            segment += step;
+        } while (step !== 0);
+        return (this.#units[segment] + (byte - starts[segment]) / this.#widths[segment]) | 0;
     }
+}
+
+// 按小端读出的全部字。协议是小端，绝大多数机器也是，此时直接建视图；起点没有对齐时先整块复制。
+function littleEndianWords(bytes) {
+    const count = bytes.byteLength >>> 2;
+    if (new Uint8Array(Uint32Array.of(1).buffer)[0] === 1) {
+        const aligned = bytes.byteOffset % 4 === 0 ? bytes : new Uint8Array(bytes);
+        return new Uint32Array(aligned.buffer, aligned.byteOffset, count);
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return Uint32Array.from({ length: count }, (_, i) => view.getUint32(i * 4, true));
 }
 
 /** 一份 wire 数据的读取器。节点用编号表示，`root` 是根节点；字段位置见 `shape(id)`。 */
 export class WireReader {
     #bytes;
-    #view;
+    #words;
     #source;
     #offsets = null;
     #extraCount;
@@ -457,18 +524,19 @@ export class WireReader {
      * @param {string} source 解析时的源码
      */
     constructor(bytes, source) {
+        const words = littleEndianWords(bytes);
         this.#bytes = bytes;
-        this.#view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        this.#words = words;
         this.#source = source;
-        if (MAGIC.some((byte, i) => bytes[i] !== byte) || this.#u32(4) !== VERSION) {
+        if (MAGIC.some((byte, i) => bytes[i] !== byte) || words[1] !== VERSION) {
             throw new Error("unknown AST wire format");
         }
-        this.nodeCount = this.#u32(8);
-        this.#extraCount = this.#u32(12);
-        this.#poolBytes = this.#u32(16);
-        this.root = this.#u32(20);
-        this.#extraStart = HEADER_SIZE + this.nodeCount * RECORD_SIZE;
-        this.#poolStart = this.#extraStart + this.#extraCount * 4;
+        this.nodeCount = words[2];
+        this.#extraCount = words[3];
+        this.#poolBytes = words[4];
+        this.root = words[5];
+        this.#extraStart = HEADER_WORDS + this.nodeCount * RECORD_WORDS;
+        this.#poolStart = (this.#extraStart + this.#extraCount) * 4;
         if (
             this.#poolStart + this.#poolBytes !== bytes.length ||
             this.root >= this.nodeCount
@@ -476,13 +544,9 @@ export class WireReader {
             throw new Error("invalid AST length/root");
     }
 
-    #u32(offset) {
-        return this.#view.getUint32(offset, true);
-    }
-
     #record(id) {
         if (id >= this.nodeCount) throw new RangeError("invalid node id");
-        return HEADER_SIZE + id * RECORD_SIZE;
+        return HEADER_WORDS + id * RECORD_WORDS;
     }
 
     // 第一次读位置或源码文本时才扫描源码。
@@ -492,7 +556,7 @@ export class WireReader {
 
     /** 节点的名称、子节点字段与标量字段。 */
     shape(id) {
-        const tag = this.#u32(this.#record(id));
+        const tag = this.#words[this.#record(id)];
         const shape = SHAPES[tag];
         if (shape === undefined) throw new Error(`unknown tag ${tag}`);
         return shape;
@@ -500,21 +564,24 @@ export class WireReader {
 
     /** 节点的起点，UTF-16 偏移。 */
     start(id) {
-        return this.#units.at(this.#u32(this.#record(id) + 4));
+        return this.#units.at(this.#words[this.#record(id) + 1]);
     }
 
     /** 节点的终点（不含），UTF-16 偏移。 */
     end(id) {
-        return this.#units.at(this.#u32(this.#record(id) + 8));
+        return this.#units.at(this.#words[this.#record(id) + 2]);
     }
 
     /** payload 的第 `at` 个字。 */
     field(id, at) {
-        return this.#u32(this.#record(id) + PAYLOAD + at * 4);
+        return this.#words[this.#record(id) + PAYLOAD + at];
     }
 
     f64(id, at) {
-        return this.#view.getFloat64(this.#record(id) + PAYLOAD + at * 4, true);
+        const value = new DataView(new ArrayBuffer(8));
+        value.setUint32(0, this.field(id, at), true);
+        value.setUint32(4, this.field(id, at + 1), true);
+        return value.getFloat64(0, true);
     }
 
     /** `text` 字段的值；`text?` 须先用 `ABSENT_TEXT` 判断是否存在。 */
@@ -559,30 +626,38 @@ export class WireReader {
         const offset = this.field(id, at),
             end = offset + this.field(id, at + 1);
         if (end > this.#extraCount) throw new RangeError("invalid node list");
-        for (let i = offset; i < end; i++) visit(this.#u32(this.#extraStart + i * 4));
+        for (let i = offset; i < end; i++) visit(this.#words[this.#extraStart + i]);
     }
 
-    /** 函数与 class 的 TypeScript 签名节点，按源码顺序的 `[名称, 编号]`。 */
-    signatureNodes(id) {
+    /** 函数与 class 的 TypeScript 签名节点，按源码顺序用 `(编号, 名称)` 调用 `visit`。 */
+    forEachSignatureNode(id, visit) {
         const { signature } = this.shape(id);
-        if (signature === null) return [];
+        if (signature === null) return;
+        const { nodes } = signature;
         const flags = this.field(id, signature.flagsAt);
-        const present = signature.nodes.filter(([, bit]) => flags & bit);
-        let at = this.field(id, signature.listAt) - present.length;
+        // 节点紧挨在 list 之前，从最后一个往前数出起点。
+        let at = this.field(id, signature.listAt);
+        for (let i = 0; i < nodes.length; i++) if (flags & nodes[i].bit) at--;
         if (at < 0) throw new RangeError("invalid signature");
-        return present.map(([name]) => [name, this.#u32(this.#extraStart + 4 * at++)]);
+        for (let i = 0; i < nodes.length; i++) {
+            if (flags & nodes[i].bit) visit(this.#words[this.#extraStart + at++], nodes[i].name);
+        }
     }
 
     /** 依次用每个子节点的编号调用 `visit`，跳过缺省的子节点；签名节点在最后。 */
     forEachChild(id, visit) {
-        for (const [, kind, at] of this.shape(id).children) {
-            if (kind === "list") {
+        const tag = this.#words[this.#record(id)];
+        const { signature } = this.shape(id);
+        for (let at = 0, fields = CHILD_FIELDS[tag]; fields !== 0; at++, fields >>= 2) {
+            const kind = fields & 3;
+            if (kind === 0) continue;
+            if (kind === LIST) {
                 this.forEachInList(id, at, visit);
                 continue;
             }
             const child = this.field(id, at);
-            if (kind === "node" || child !== NO_NODE) visit(child);
+            if (kind === REQUIRED || child !== NO_NODE) visit(child);
         }
-        for (const [, child] of this.signatureNodes(id)) visit(child);
+        if (signature !== null) this.forEachSignatureNode(id, visit);
     }
 }
