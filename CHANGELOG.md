@@ -2,7 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
-First public release of `unos-parser`. Conformance figures are from `main` on 2026-12-25.
+First public release of `unos-parser`. Conformance figures are from `main` on 2026-12-26.
 
 ### Parsing
 
@@ -14,7 +14,7 @@ First public release of `unos-parser`. Conformance figures are from `main` on 20
 
 ### AST and output
 
-- Arena-backed flat AST and a binary wire format, with the JavaScript reader `js/read.mjs` in the repository.
+- Arena-backed flat AST and a binary wire format, with the JavaScript reader `js/wire.mjs` (`WireReader`) in the repository.
 
 ### Semantics
 
