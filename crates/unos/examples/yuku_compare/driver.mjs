@@ -42,7 +42,7 @@ const readers = {
                     end = ast.end(id);
                 nodes++;
                 chars += end - start;
-                for (const [, kind, at] of scalars) {
+                for (const { kind, at } of scalars) {
                     if (kind !== "text" && (kind !== "text?" || ast.field(id, at) === ABSENT_TEXT))
                         continue;
                     const text = ast.text(id, at);

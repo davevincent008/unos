@@ -1883,21 +1883,34 @@ fn javascript_reads_every_wire_tag() {
 #[test]
 fn javascript_positions_are_utf16_offsets() {
   // `js/wire.mjs` 把 UTF-8 字节偏移换算成 UTF-16 偏移：2、3、4 字节字符各占 1、1、2 个单元。
-  // 第二份源码是纯 ASCII，不建换算表；第三份从第一个字符起就不是 ASCII。
+  // 读取器按字符宽度分段，并以定长块索引，所以另测纯 ASCII、从第一个字符起就不是 ASCII、各种宽度
+  // 在多个块中反复交替，以及一长段 ASCII 之后才出现的字符。缓冲区起点没有对齐时结果应相同。
   const SCRIPT: &str = "
     import { readFileSync } from 'node:fs';
     import { pathToFileURL } from 'node:url';
     const { WireReader } = await import(pathToFileURL(process.argv[1]));
-    const ast = new WireReader(readFileSync('out/ast.bin'), readFileSync('out/source.js', 'utf8'));
-    for (let id = 0; id < ast.nodeCount; id++) console.log(ast.start(id), ast.end(id));
+    const wire = readFileSync('out/ast.bin'), source = readFileSync('out/source.js', 'utf8');
+    const shifted = new Uint8Array(wire.length + 4);
+    const positions = [0, 1].map((at) => {
+      shifted.set(wire, at);
+      const ast = new WireReader(shifted.subarray(at, at + wire.length), source);
+      const lines = [];
+      for (let id = 0; id < ast.nodeCount; id++) lines.push(`${ast.start(id)} ${ast.end(id)}`);
+      return lines.join('\\n');
+    });
+    if (positions[0] !== positions[1]) throw new Error('unaligned input differs');
+    console.log(positions[0]);
   ";
   let directory = TempDir::new();
   let module = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../js/wire.mjs");
   for source in [
-    "a; var é = '中文' + b, 𠮷 = '😀x'; c",
-    "var x = 1; y",
-    "'😀'; é",
+    "a; var é = '中文' + b, 𠮷 = '😀x'; c".to_owned(),
+    "var x = 1; y".to_owned(),
+    "'😀'; é".to_owned(),
+    "f('é中😀中é', 名é, 'x'); 𠮷; a; ".repeat(40),
+    format!("{}é; b; '中'; c", "a; ".repeat(100)),
   ] {
+    let source = source.as_str();
     let arena = Bump::new();
     let ast = parse(source, &arena).unwrap();
     fs::write(
