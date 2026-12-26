@@ -79,9 +79,9 @@ macro_rules! reserved_words {
 
     /// 不含转义的名称的 token 种类与上下文关键字分类，一次 `match` 同时查两张词表。
     ///
-    /// 内联进 `Lexer::next_into`：`bench_parse --once=parse` 的 Callgrind 总 Ir 为 3 504.7M，
-    /// 标 `#[inline(never)]` 时为 3 518.6M。
-    #[inline]
+    /// 强制内联：两个调用方（`Lexer::next_identifier` 与慢路径）都只有一处，单独成函数时要多一次
+    /// 调用并经内存返回。
+    #[inline(always)]
     pub(super) fn classify_word(name: &[u8]) -> (TokenKind, Contextual) {
       match name {
         $($word => (TokenKind::$kind, Contextual::None),)*
