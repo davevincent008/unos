@@ -363,7 +363,7 @@ impl std::fmt::Debug for CookedText {
 /// 声明一个运算符或种类枚举，同时生成 `symbol()`（源码写法或显示名）和 wire 编码。
 ///
 /// 编码从 1 开始，0 保留给未使用的 payload 字。编码是对外契约，与 README 的 wire 表一致；
-/// `js/read.mjs` 的编码表由测试从 `WIRE_CODES` 生成。
+/// `js/wire.mjs` 的编码表由测试从 `WIRE_CODES` 生成。
 macro_rules! wire_enum {
   (
     $(#[$meta:meta])*
@@ -606,7 +606,7 @@ wire_enum! {
 /// 声明一组打包为一个字节的布尔修饰符。
 ///
 /// wire 中写作一个字的位掩码；各位的编号是对外契约，与 README 的 wire 表一致，
-/// `js/read.mjs` 的位名表由测试从 `WIRE_BITS` 生成。`Debug` 打印已设置的位名，例如
+/// `js/wire.mjs` 的位名表由测试从 `WIRE_BITS` 生成。`Debug` 打印已设置的位名，例如
 /// `FunctionFlags[async | generator]`。
 macro_rules! bit_flags {
   (

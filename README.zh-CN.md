@@ -15,7 +15,8 @@ crates/
   unos-parser/  # 解析库：AST、lexer、parser、诊断、wire 编码和测试
   unos/         # 演示程序、AST 打印器和共用的基准测试输入
   unos-bench/   # CodSpeed 基准（只有 bench 目标）
-js/read.mjs     # JavaScript wire 读取器
+js/wire.mjs     # JavaScript wire 读取器
+js/read.mjs     # 打印 wire.mjs 读出的树
 ```
 
 `unos-parser` 公开 `ast` 模块，并在 crate 根部导出 `parse`、`parse_with_options`、`Language`、`ParseOptions`、`Proposals`、`SourceType`、`ParseError`、`ParseErrorKind`、`UnsupportedSyntax`、`TokenKind`、`LineIndex`、`Location`、`DEFAULT_MAX_NESTING_DEPTH` 和 `DEFAULT_TREE_DEPTH`。例如，`unos` 包可以这样使用解析库：
@@ -74,7 +75,7 @@ cargo nextest run --workspace --locked --no-tests fail -E 'test(tests::strings::
 cargo nextest run --workspace --locked --no-tests fail -E 'test(parser::lexer::tests::)'
 ```
 
-Nextest 不运行文档测试，需另行执行 `cargo test --workspace --doc --locked`。安装 Bacon 后，`bacon run` 运行演示程序，`bacon test` 调用仓库配置的 nextest 任务，在编辑时自动重跑 workspace 测试。修改热路径前后运行 `cargo run --release --locked -p unos --example bench_parse`，它在固定输入上报告解析耗时、wire 编码耗时和 arena 用量。`cargo run --release --locked -p unos --example bench_ci -- --base HEAD --format commit` 只用确定性指标（Callgrind 指令数和 arena 字节数）对比工作区与基线提交，需要 Valgrind，输出可直接写进提交说明。`cargo run --release --locked -p unos --example yuku_compare` 与固定提交的 Yuku 对比：同一份真实代码，两边从源码分别跑到语法树、检查、模型，比较指令数与保留的内存；需要 Valgrind、Zig 0.17.0 与 `target/yuku` 检出（不存在时打印获取命令），`--zig` 指定 Zig 路径，`--timing` 另给出仅供参考的耗时。`cargo run --release --locked -p unos --example test262` 用 JavaScript 模式跑 `target/test262` 下固定提交的 Test262（不存在时打印获取命令），按目录、feature、模式和失败原因汇总通过率；`--filter <目录前缀>` 缩小范围，`--list-failures` 列出未通过用例。`--proposals <feature 列表>`（逗号分隔的 Test262 feature 名，或 `all`）开启这些提案，只计用到它们的用例，与 ES2026 通过率分开报告。解析 panic 或超时时以非零状态退出；加 `--require-all` 后，计入的用例未全部通过或检出不是固定提交时也以非零状态退出，CI 的 `test262` job 用它对一遍检查和 `--staged` 两条管线守住 100%。`cargo run --release --locked -p unos --example rule_coverage` 统计 ECMA-262 每个产生式和每条早期错误有没有带出处的本地测试，并与 Test262 用例的 `esid` 交叉对照；规范页面用 `curl` 下载到 `target/ecma262-2026` 缓存，不进入仓库。`--filter <节号>` 缩小范围，`--list-uncovered` 列出缺少精确标签的单元；测试注释引用了不存在的节号或越界的条目时以非零状态退出。`cargo run --release --locked -p unos --example ts_rule_coverage` 按同样的方式统计 `target/typescript` 检出中的语法类诊断与语法节点，TypeScript、JSX/TSX、声明文件分开报告；`--filter <诊断码、节点种类或函数名>` 缩小范围。
+Nextest 不运行文档测试，需另行执行 `cargo test --workspace --doc --locked`。安装 Bacon 后，`bacon run` 运行演示程序，`bacon test` 调用仓库配置的 nextest 任务，在编辑时自动重跑 workspace 测试。修改热路径前后运行 `cargo run --release --locked -p unos --example bench_parse`，它在固定输入上报告解析耗时、wire 编码耗时和 arena 用量。`cargo run --release --locked -p unos --example bench_ci -- --base HEAD --format commit` 只用确定性指标（Callgrind 指令数和 arena 字节数）对比工作区与基线提交，需要 Valgrind，输出可直接写进提交说明。`cargo run --release --locked -p unos --example yuku_compare` 与固定提交的 Yuku 对比：同一份真实代码，两边从源码分别跑到语法树、检查、模型，比较指令数与保留的内存；wire 编码与 JavaScript 读取分别另计。需要 Valgrind、Zig 0.17.0、Node.js 22.18 或更高版本，以及 `target/yuku` 检出（不存在时打印获取命令），`--zig` 指定 Zig 路径，`--timing` 另给出仅供参考的耗时。`cargo run --release --locked -p unos --example test262` 用 JavaScript 模式跑 `target/test262` 下固定提交的 Test262（不存在时打印获取命令），按目录、feature、模式和失败原因汇总通过率；`--filter <目录前缀>` 缩小范围，`--list-failures` 列出未通过用例。`--proposals <feature 列表>`（逗号分隔的 Test262 feature 名，或 `all`）开启这些提案，只计用到它们的用例，与 ES2026 通过率分开报告。解析 panic 或超时时以非零状态退出；加 `--require-all` 后，计入的用例未全部通过或检出不是固定提交时也以非零状态退出，CI 的 `test262` job 用它对一遍检查和 `--staged` 两条管线守住 100%。`cargo run --release --locked -p unos --example rule_coverage` 统计 ECMA-262 每个产生式和每条早期错误有没有带出处的本地测试，并与 Test262 用例的 `esid` 交叉对照；规范页面用 `curl` 下载到 `target/ecma262-2026` 缓存，不进入仓库。`--filter <节号>` 缩小范围，`--list-uncovered` 列出缺少精确标签的单元；测试注释引用了不存在的节号或越界的条目时以非零状态退出。`cargo run --release --locked -p unos --example ts_rule_coverage` 按同样的方式统计 `target/typescript` 检出中的语法类诊断与语法节点，TypeScript、JSX/TSX、声明文件分开报告；`--filter <诊断码、节点种类或函数名>` 缩小范围。
 
 ## 开发检查和 CI
 
@@ -171,7 +172,7 @@ Lexer 按字节偏移扫描 UTF-8 源码，按需提供 token。Parser 只保留
 
 ## Wire 格式（版本 1）
 
-`Ast::to_wire_bytes()` 写入显式的小端协议，使用 magic `RYA1` 和独立的版本字段 **1**。`js/read.mjs` 要求版本 1。发布到 crates.io 之前，布局做不兼容修改时版本仍保持 1，更新代码后需重新运行 Rust 示例生成 `out/`；发布后，不兼容修改会递增版本。
+`Ast::to_wire_bytes()` 写入显式的小端协议，使用 magic `RYA1` 和独立的版本字段 **1**。`js/wire.mjs` 要求版本 1，给出的位置是源码字符串中的 UTF-16 偏移。发布到 crates.io 之前，布局做不兼容修改时版本仍保持 1，更新代码后需重新运行 Rust 示例生成 `out/`；发布后，不兼容修改会递增版本。
 
 ```text
 24 字节头部：
@@ -333,7 +334,7 @@ extras_count 个 u32 子节点 ID
 | 142 | `JsxIdentifier` | `[origin, start, byte_length]`；JSX 中不作引用的名称：属性名、命名空间名的两部分，以及小写字母开头或含 `-` 的标签名；可以含 `-` |
 | 143 | `JsxNamespacedName` | `[namespace_id, name_id]`；`namespace:name`，两部分都是 `JsxIdentifier` |
 
-tag 编号和 payload 布局以 `crates/unos-parser/src/nodes.rs` 中的节点清单为唯一来源。测试会核对本表每行开头的 payload 字名与清单生成的一致，以及 `js/read.mjs` 中的布局表和编码表与清单一致；设置 `UNOS_BLESS=1` 运行测试可重新生成读取器的表。JavaScript 读取器按这些表通过 `DataView` 遍历记录，遇到未知节点 tag 或枚举编码会报错。
+tag 编号和 payload 布局以 `crates/unos-parser/src/nodes.rs` 中的节点清单为唯一来源。测试会核对本表每行开头的 payload 字名与清单生成的一致，以及 `js/wire.mjs` 中的布局表和编码表与清单一致；设置 `UNOS_BLESS=1` 运行测试可重新生成读取器的表。JavaScript 读取器按这些表通过 `DataView` 遍历记录，遇到未知节点 tag 或枚举编码会报错。
 
 ## 规范验证和待支持项
 

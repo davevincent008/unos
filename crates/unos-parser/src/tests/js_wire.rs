@@ -1881,22 +1881,73 @@ fn javascript_reads_every_wire_tag() {
 }
 
 #[test]
+fn javascript_positions_are_utf16_offsets() {
+  // `js/wire.mjs` 把 UTF-8 字节偏移换算成 UTF-16 偏移：2、3、4 字节字符各占 1、1、2 个单元。
+  // 第二份源码是纯 ASCII，不建换算表；第三份从第一个字符起就不是 ASCII。
+  const SCRIPT: &str = "
+    import { readFileSync } from 'node:fs';
+    import { pathToFileURL } from 'node:url';
+    const { WireReader } = await import(pathToFileURL(process.argv[1]));
+    const ast = new WireReader(readFileSync('out/ast.bin'), readFileSync('out/source.js', 'utf8'));
+    for (let id = 0; id < ast.nodeCount; id++) console.log(ast.start(id), ast.end(id));
+  ";
+  let directory = TempDir::new();
+  let module = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../js/wire.mjs");
+  for source in [
+    "a; var é = '中文' + b, 𠮷 = '😀x'; c",
+    "var x = 1; y",
+    "'😀'; é",
+  ] {
+    let arena = Bump::new();
+    let ast = parse(source, &arena).unwrap();
+    fs::write(
+      directory.0.join("out/ast.bin"),
+      ast.to_wire_bytes().unwrap(),
+    )
+    .unwrap();
+    fs::write(directory.0.join("out/source.js"), source).unwrap();
+    let output = Command::new("node")
+      .args(["--input-type=module", "-e", SCRIPT])
+      .arg(&module)
+      .current_dir(&directory.0)
+      .output()
+      .expect("Node.js must be installed and available as 'node'");
+    assert!(
+      output.status.success(),
+      "{}",
+      String::from_utf8_lossy(&output.stderr)
+    );
+    let units = |byte: u32| source[..byte as usize].encode_utf16().count();
+    let expected: String = ast
+      .node_spans()
+      .iter()
+      .map(|span| format!("{} {}\n", units(span.start), units(span.end)))
+      .collect();
+    assert_eq!(
+      String::from_utf8(output.stdout).unwrap(),
+      expected,
+      "{source}"
+    );
+  }
+}
+
+#[test]
 fn generated_javascript_tables_match_the_node_list() {
-  // `js/read.mjs` 的 ENUMS 和 LAYOUT 表由 `crate::nodes` 的清单生成。设置 UNOS_BLESS=1
+  // `js/wire.mjs` 的 ENUMS 和 LAYOUT 表由 `crate::nodes` 的清单生成。设置 UNOS_BLESS=1
   // 运行测试时把生成结果写回文件；否则要求文件与生成结果一致。
   const BEGIN: &str = "// BEGIN GENERATED\n";
   const END: &str = "// END GENERATED\n";
-  let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../js/read.mjs");
+  let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../js/wire.mjs");
   // Windows 检出时 Git 可能把换行转成 CRLF；统一成 LF 再比较，写回时也用 LF。
   let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
   let start = text
     .find(BEGIN)
-    .expect("read.mjs must contain the BEGIN GENERATED marker")
+    .expect("wire.mjs must contain the BEGIN GENERATED marker")
     + BEGIN.len();
   let end = start
     + text[start..]
       .find(END)
-      .expect("read.mjs must contain the END GENERATED marker");
+      .expect("wire.mjs must contain the END GENERATED marker");
   let generated = crate::wire::schema::javascript_tables();
   if std::env::var_os("UNOS_BLESS").is_some() {
     let updated = format!("{}{generated}{}", &text[..start], &text[end..]);
@@ -1907,6 +1958,6 @@ fn generated_javascript_tables_match_the_node_list() {
   }
   assert!(
     text[start..end] == generated,
-    "js/read.mjs is out of date with the node list; rerun the tests with UNOS_BLESS=1"
+    "js/wire.mjs is out of date with the node list; rerun the tests with UNOS_BLESS=1"
   );
 }

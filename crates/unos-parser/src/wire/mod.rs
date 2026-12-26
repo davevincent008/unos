@@ -9,7 +9,7 @@
 //!
 //! `crate::nodes` is the single source of tags and payload layouts: `WireTag`, the encoder
 //! below and the test-only layout table in `schema` are all generated from it. The README's
-//! "Wire format" section lists every tag with its payload words, and `js/read.mjs` decodes a
+//! "Wire format" section lists every tag with its payload words, and `js/wire.mjs` decodes a
 //! table generated from the same layout; the wire tests check both.
 #[cfg(test)]
 pub(crate) mod schema;
