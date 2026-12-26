@@ -2,6 +2,7 @@ use super::{Lexer, TokenKind};
 use crate::ast::Span;
 use crate::parser::ParseErrorKind;
 
+mod fast_path;
 mod rescan;
 mod trivia;
 mod unicode;

@@ -80,6 +80,15 @@ impl Span {
   }
 }
 
+/// 下一个节点的下标。
+#[inline]
+fn node_index(len: usize) -> u32 {
+  match u32::try_from(len) {
+    Ok(index) if index < u32::MAX => index,
+    _ => panic!("AST node count must stay below u32::MAX"),
+  }
+}
+
 /// 源码内的字节偏移转为 `u32`，不做范围检查，理由同 [`Span::from_source_offsets`]。
 #[expect(
   clippy::cast_possible_truncation,
@@ -1336,15 +1345,34 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   /// 降到 6.124 ms（改前 5.919 ms）。
   #[inline]
   pub(crate) fn add_node(&mut self, data: NodeData, span: Span) -> NodeId {
-    let index = u32::try_from(self.node_data.len())
-      .ok()
-      .filter(|&index| index < u32::MAX)
-      .expect("AST node count must stay below u32::MAX");
-    let id = NodeId::new(index);
+    let id = NodeId::new(node_index(self.node_data.len()));
     self.node_data.push(data);
     self.node_spans.push(span);
     id
   }
+
+  /// 再加 `count` 个节点是否不必扩容。
+  #[inline]
+  pub(crate) fn has_node_room(&self, count: usize) -> bool {
+    self.node_data.capacity() - self.node_data.len() >= count
+      && self.node_spans.capacity() - self.node_spans.len() >= count
+  }
+
+  /// 与 [`Self::add_node`] 相同，但要求 [`Self::has_node_room`] 成立，否则 panic。
+  ///
+  /// [`Self::add_node`] 的扩容调用会返回，所在函数即使从不扩容，也要为它把用到的寄存器存进栈；panic
+  /// 不返回，没有这笔开销。用在每个名称都要经过的小函数里：先查容量，不够时整体改走慢路径。
+  #[inline(always)]
+  pub(crate) fn add_node_in_room(&mut self, data: NodeData, span: Span) -> NodeId {
+    let index = node_index(self.node_data.len());
+    // 断言要紧挨各自的 `push`：写入一个数组之后，编译器不再记得另一个的容量。
+    assert!(self.node_data.len() != self.node_data.capacity());
+    self.node_data.push(data);
+    assert!(self.node_spans.len() != self.node_spans.capacity());
+    self.node_spans.push(span);
+    NodeId::new(index)
+  }
+
   /// 原地改写节点的内容，Span 不变。cover grammar 把字面量改写为解构模式时使用。
   pub(crate) fn set_data(&mut self, id: NodeId, data: NodeData) {
     self.node_data[id.index() as usize] = data;
