@@ -7,7 +7,7 @@
 
 ## 辅助工具与规范说明
 
-- 优先复用现有 Rust 测试和 Cargo 工作流；确实需要新增辅助工具时，统一用 Rust 编写，不新增 JavaScript 或 Python 辅助脚本。唯一例外是 `crates/unos/examples/yuku_compare/driver.zig`：调用 Yuku 只能用 Zig，它只跑到指定终点并输出测量值，其余逻辑留在 Rust 中。
+- 优先复用现有 Rust 测试和 Cargo 工作流；确实需要新增辅助工具时，统一用 Rust 编写，不新增 JavaScript 或 Python 辅助脚本。例外只有 `crates/unos/examples/yuku_compare/` 下的两个入口：`driver.zig`（调用 Yuku 只能用 Zig）与 `driver.mjs`（JS 读取只能在 JavaScript 中测量）。它们只跑到指定终点并输出测量值，其余逻辑留在 Rust 中。
 - 控制Review和maintenance成本，避免巨型自动生成 JSON、重复的规范清单，以及为规范跟踪批量引入暂未使用的第三方资料
 - 规范说明优先写在相关功能的测试注释中；确实需要补充说明时，保持简短、可人工审阅，并随对应功能一起维护。
 - README 只说明核心目的、支持子集和 wire 契约，不写示例输入的节点数、wire 字节数等随实现变化的细节；演示程序的输入可以随时调整，不必同步 README。

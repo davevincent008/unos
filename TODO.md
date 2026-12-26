@@ -43,7 +43,7 @@
 - [x] 扩充 `bench_parse` workload（`crates/unos/examples/bench_parse/workloads.rs`）：大文件与真实代码，在 CodSpeed 持续跟踪 `Ir` 与 Arena 内存。已加入 three.js 的 `WebGLRenderer.js`（`three-webgl-renderer-mjs`，与 Yuku 在 CodSpeed 上的语料相同）、react-dom 开发版（1.2 MB）、pdf.js（0.9 MB）与压缩代码 `d3.min.js`。真实的 TypeScript 与 TSX 有 `typescript/checker.ts`（3.2 MB）、`zod/schemas.ts` 与 `excalidraw/App.tsx`，提交与 Yuku 的 `test/projects/manifest.ts` 相同，可以直接对比。三者解析 Ir 分别为 81.18M、6.54M、12.34M，热点一致：`Lexer::next_into` 占 44%～49%，其次是 `identifier`、`binary_expression`、`left_hand_side`、`static_member`（各 3%～7%），`skip_line_comment` 占 2%～3%；类型语法的函数单个都不到 2%，后续优化仍以 lexer 为先
 - [x] 与 Yuku 等工作量对标，原生部分：`yuku_compare` 示例固定双方提交、语言模式与解析选项，同一份输入从源码分别跑到语法树、检查、模型。首次结果（unos `517a560`，Yuku `22cd8216`，7 份真实代码的 Ir 几何平均，unos ÷ Yuku）：语法树 1.27，检查 0.82，模型 1.10，检查加模型 1.03。差距集中在语法树阶段；unos 一遍完成检查，只比语法树多 0.3%～4.7%。诊断范围不能完全对齐，差异随报告输出
 - [x] 语法树阶段提速：`yuku_compare` 的语法树比值 1.27 → 1.08（7 份真实代码的几何平均，Yuku `22cd8216`），检查 0.70，模型 0.99，检查加模型 0.93；`bench_parse` 全部场景解析 Ir −17.68%，Arena 不变，75 个场景都下降。做法：`Lexer::next_into` 查首字节信息表，单字符标点与标识符走不保存寄存器的快路径；标识符按 16 字节定长块扫描；名称与属性访问先加节点再前进；操作数之后能否延续改查常量表。未采用：`next_into` 内联进 `advance`（真实代码 +3.2%～+3.6%）；64 字节标识符位图供多个名称共用（真实代码约 −1.5%，但短名称场景变慢，全部场景 +0.57%，且依赖 LLVM 编译成 `pmovmskb`）；一次取首 4 字节分派（更慢）；`Ast::add_node` 的扩容整体移到冷函数（+1.1%）
-- [ ] 与 Yuku 等工作量对标，wire 编码与 JS 读取：两项分别计量，不与原生部分混算
+- [x] 与 Yuku 等工作量对标，wire 编码与 JS 读取：两项分别计量，不与原生部分混算。`yuku_compare` 另报编码与 JS 读取（`js/wire.mjs` 对 Yuku 的 `decode` 加遍历，访问每个节点并读出类型、位置与文本）。首次结果（unos `d1ad2a8`，Yuku `22cd8216`，Node.js 22.24.0，7 份真实代码的 Ir 几何平均，unos ÷ Yuku）：编码 0.31，JS 首次读取 1.01，稳定后每次 0.68，编码加首次读取 0.99。位置换算 Yuku 放在编码、unos 放在读取，所以应看合计；合计中 JS 读取占绝大部分。unos 首次读取在小文件上更慢（`zod/schemas.ts` 1.58，`WebGLRenderer.js` 1.32），稳定后只有 `checker.ts` 更慢（1.21），那里约一半耗时用于建换算表
 
 ### 2.4 语义模型与开放问题
 

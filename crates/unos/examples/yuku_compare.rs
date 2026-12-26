@@ -1,5 +1,5 @@
 //! 与 [Yuku](https://github.com/yuku-toolchain/yuku) 的等工作量对比：同一份输入，两边从源码跑到
-//! 同一终点，比较 Callgrind 指令数（Ir）与保留的内存。只测原生部分，不含 wire 编码与 JS 读取。
+//! 同一终点，比较 Callgrind 指令数（Ir）与保留的内存；另外分别比较 wire 编码与 JS 读取。
 //!
 //! 用法：
 //!   `cargo run --release --locked -p unos --example yuku_compare -- [选项]`
@@ -11,10 +11,15 @@
 //! - `--workload <名称>`：改测指定场景（可重复，名称同 `bench_parse`），默认是 [`REAL_WORKLOADS`]。
 //! - `--timing`：另外交替运行两边，给出耗时中位数，只作参考。
 //!
-//! 终点从源码开始累计（见 [`Endpoint`]）：两边把早期错误放在不同阶段，unos 多在解析时报，Yuku 多在
+//! 原生终点从源码开始累计（见 [`Endpoint`]）：两边把早期错误放在不同阶段，unos 多在解析时报，Yuku 多在
 //! checker 中报，只比单个阶段会失真。Yuku 一侧的入口是 `yuku_compare/driver.zig`，用 Yuku 自己的
 //! `zig build profile` 配置构建；unos 一侧由本程序以 `--measure` 重新启动自己。两边都保留括号节点，
 //! 不收集注释与 token，不计读文件与释放内存。任一侧报诊断或采集不到指令数时以非零状态退出。
+//!
+//! 编码只计编码本身，解析在采集范围外；结果写成文件供 JS 读取。JS 读取由 `yuku_compare/driver.mjs`
+//! 在 Node 中完成：访问每个节点，读出类型、起止位置和文本。JIT 生成的函数无法按名称采集，所以用不同
+//! 读取次数的总指令数相减（见 [`js::JS_ROUNDS`]）。两边读出的标识符不一致时以非零状态退出。Yuku 的遍历表
+//! 是 TypeScript 文件，要求 Node 能直接运行它（22.18 起）。
 
 use bumpalo::Bump;
 use std::env;
@@ -27,12 +32,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Instant;
 use unos_bench_workloads::{Workload, build_workloads};
+use unos_parser::ast::Ast;
 use unos_parser::semantic::{self, AnalyzeOptions, Semantic};
 use unos_parser::syntax::{self, Parsed};
-use unos_parser::{Language, ParseError, ParseOptions, SourceType};
+use unos_parser::{Language, ParseError, ParseOptions, SourceType, WireError};
 
 #[path = "callgrind/mod.rs"]
 mod callgrind;
+
+#[path = "yuku_compare/js.rs"]
+mod js;
 
 #[path = "yuku_compare/report.rs"]
 mod report;
@@ -42,7 +51,8 @@ mod report;
 mod tests;
 
 use callgrind::{parse_callgrind_summary, require_valgrind, run_capture};
-use report::{Pair, Report, Row, Sample};
+use js::{JS_READER, JsSide, collect_js, collect_js_times};
+use report::{JsRow, JsTime, Pair, Report, Row, Sample};
 
 /// 对比所用的 Yuku 提交。更换时重新核对 `driver.zig` 用到的 API 与 [`report::CAVEATS`]。
 const YUKU_COMMIT: &str = "22cd8216e957f779e2f7b66506c6696ef4679e86";
@@ -51,6 +61,9 @@ const ZIG_VERSION: &str = "0.17.0";
 const DRIVER: &str = include_str!("yuku_compare/driver.zig");
 /// `driver.zig` 在 Yuku 检出中的位置，`zig build profile` 以它为入口。
 const DRIVER_PATH: &str = "profile/native.zig";
+
+/// Yuku 检出中的 npm 包源码。
+const YUKU_PACKAGE: &str = "npm/yuku";
 
 /// 默认场景：`bench_parse` 中的全部真实代码。
 const REAL_WORKLOADS: [&str; 7] = [
@@ -67,7 +80,7 @@ const TIMING_ROUNDS: usize = 7;
 const TIMING_WARMUPS: usize = 2;
 const TIMING_SAMPLES: usize = 9;
 
-/// 从源码开始、累计到此为止的工作。
+/// 一项原生测量。除 [`Self::Encode`] 外，都是从源码开始、累计到此为止的工作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Endpoint {
   /// `syntax::parse` 对 `parser.parse`。
@@ -78,10 +91,18 @@ enum Endpoint {
   Model,
   /// `syntax::parse_checked` 加 `analyze`，对 `parse` 加带检查的 `analyze`。
   CheckModel,
+  /// 只含编码：`Ast::to_wire_bytes` 对 `transfer.serializeInto`（含它所需的 UTF-16 换算表）。
+  Encode,
 }
 
 impl Endpoint {
-  const ALL: [Self; 4] = [Self::Ast, Self::Check, Self::Model, Self::CheckModel];
+  const ALL: [Self; 5] = [
+    Self::Ast,
+    Self::Check,
+    Self::Model,
+    Self::CheckModel,
+    Self::Encode,
+  ];
 
   /// 命令行中的名称，与 `driver.zig` 的 `Endpoint` 一致。
   const fn name(self) -> &'static str {
@@ -90,6 +111,7 @@ impl Endpoint {
       Self::Check => "check",
       Self::Model => "model",
       Self::CheckModel => "check-model",
+      Self::Encode => "encode",
     }
   }
 
@@ -100,6 +122,7 @@ impl Endpoint {
       Self::Check => ("*yuku_compare*gate_check*", "native.gateCheck"),
       Self::Model => ("*yuku_compare*gate_model*", "native.gateModel"),
       Self::CheckModel => ("*yuku_compare*gate_check_model*", "native.gateCheckModel"),
+      Self::Encode => ("*yuku_compare*gate_encode*", "native.gateEncode"),
     }
   }
 }
@@ -219,7 +242,43 @@ fn gate_check_model<'s, 'a>(
   Ok((parsed, model))
 }
 
-/// 在本进程中跑一项测量，返回保留的字节数与耗时中位数（纳秒）。
+#[inline(never)]
+fn gate_encode(ast: &Ast<'_, '_>) -> Result<Vec<u8>, WireError> {
+  ast.to_wire_bytes()
+}
+
+/// 在本进程中测量编码，返回编码结果与耗时中位数（纳秒）。
+fn measure_encode(job: &Job, source: &str) -> Result<(Vec<u8>, u128), String> {
+  let arena = Bump::new();
+  let parsed = syntax::parse(source, &arena, job.options).map_err(|e| parse_failure(&e, source))?;
+  let mut times = Vec::with_capacity(job.samples);
+  let mut encoded = Vec::new();
+  for i in 0..job.warmups + job.samples {
+    let ast = black_box(parsed.ast());
+    let start = Instant::now();
+    encoded = gate_encode(ast).map_err(|e| format!("unos 编码失败：{e}"))?;
+    let elapsed = start.elapsed();
+    if i >= job.warmups {
+      times.push(elapsed.as_nanos());
+    }
+    black_box(&encoded);
+  }
+  Ok((encoded, median(&mut times)))
+}
+
+fn parse_failure(error: &ParseError, source: &str) -> String {
+  format!("unos 报错：{}", error.display_with(source))
+}
+
+/// 一侧的编码结果文件，与 `driver.zig` 一致。
+fn encoded_path(source: &Path, extension: &str) -> PathBuf {
+  let mut path = source.as_os_str().to_owned();
+  path.push(".");
+  path.push(extension);
+  path.into()
+}
+
+/// 在本进程中跑一项从源码开始的测量，返回保留的字节数与耗时中位数（纳秒）。
 fn measure(job: &Job, source: &str) -> Result<(u64, u128), ParseError> {
   let mut times = Vec::with_capacity(job.samples);
   let mut bytes = 0;
@@ -238,6 +297,7 @@ fn measure(job: &Job, source: &str) -> Result<(u64, u128), ParseError> {
         let (tree, model) = gate_check_model(source, &arena, job.options)?;
         (tree, Some(model))
       }
+      Endpoint::Encode => unreachable!("由 measure_encode 测量"),
     };
     let elapsed = start.elapsed();
     if i >= job.warmups {
@@ -259,8 +319,14 @@ fn run_measure(args: &[String]) -> Result<(), String> {
   let job = Job::from_args(args)?;
   let source =
     fs::read_to_string(&job.path).map_err(|e| format!("无法读取 {}：{e}", job.path.display()))?;
-  let (bytes, nanos) =
-    measure(&job, &source).map_err(|e| format!("unos 报错：{}", e.display_with(&source)))?;
+  let (bytes, nanos) = if job.endpoint == Endpoint::Encode {
+    let (encoded, nanos) = measure_encode(&job, &source)?;
+    let path = encoded_path(&job.path, "unos");
+    fs::write(&path, &encoded).map_err(|e| format!("无法写入 {}：{e}", path.display()))?;
+    (encoded.len() as u64, nanos)
+  } else {
+    measure(&job, &source).map_err(|e| parse_failure(&e, &source))?
+  };
   println!("{bytes}\t{nanos}");
   Ok(())
 }
@@ -403,38 +469,66 @@ impl Side<'_> {
   }
 }
 
-/// 并行采集全部 Ir。各进程互不影响，Ir 与内存不受并行度影响。
-fn collect_ir(sides: &Pair<Side<'_>>, jobs: &[Job], temp: &Path) -> Result<Vec<Row>, String> {
+/// 并行求 `run(0)..run(count)`，结果按编号排列。各进程互不影响，Ir 与内存不受并行度影响。
+fn parallel<T: Send>(
+  count: usize,
+  run: impl Fn(usize) -> Result<T, String> + Sync,
+) -> Result<Vec<T>, String> {
   let next = AtomicUsize::new(0);
-  let rows: Vec<Mutex<Option<Result<Row, String>>>> =
-    jobs.iter().map(|_| Mutex::new(None)).collect();
+  let results: Vec<Mutex<Option<Result<T, String>>>> =
+    (0..count).map(|_| Mutex::new(None)).collect();
   thread::scope(|scope| {
     for _ in 0..thread::available_parallelism().map_or(1, |n| n.get()) {
       scope.spawn(|| {
-        while let Some((index, job)) = {
+        while let Some(slot) = {
           let index = next.fetch_add(1, Ordering::Relaxed);
-          jobs.get(index).map(|job| (index, job))
+          results.get(index).map(|result| (index, result))
         } {
-          let (unos_gate, yuku_gate) = job.endpoint.gates();
-          let out = temp.join(format!("{index}.callgrind"));
-          let run = || {
-            Ok(Row {
-              unos: sides.unos.callgrind(job, unos_gate, &out)?,
-              yuku: sides.yuku.callgrind(job, yuku_gate, &out)?,
-            })
-          };
-          *rows[index].lock().unwrap() = Some(run());
+          let (index, result) = slot;
+          *result.lock().unwrap() = Some(run(index));
         }
       });
     }
   });
-  rows
+  results
     .into_iter()
-    .map(|row| row.into_inner().unwrap().expect("每项都已测量"))
+    .map(|result| result.into_inner().unwrap().expect("每项都已测量"))
     .collect()
 }
 
-/// 两边正反交替运行，抵消热漂移与先后顺序带来的偏差。
+fn collect_ir(sides: &Pair<Side<'_>>, jobs: &[Job], temp: &Path) -> Result<Vec<Row>, String> {
+  parallel(jobs.len(), |index| {
+    let job = &jobs[index];
+    let (unos_gate, yuku_gate) = job.endpoint.gates();
+    let out = temp.join(format!("{index}.callgrind"));
+    Ok(Row {
+      unos: sides.unos.callgrind(job, unos_gate, &out)?,
+      yuku: sides.yuku.callgrind(job, yuku_gate, &out)?,
+    })
+  })
+}
+
+/// 两边正反交替运行，抵消热漂移与先后顺序带来的偏差，返回各自的中位数。
+fn alternate(
+  unos: impl Fn() -> Result<u128, String>,
+  yuku: impl Fn() -> Result<u128, String>,
+) -> Result<Pair<u128>, String> {
+  let (mut unos_times, mut yuku_times) = (Vec::new(), Vec::new());
+  for round in 0..TIMING_ROUNDS {
+    if round % 2 == 0 {
+      unos_times.push(unos()?);
+      yuku_times.push(yuku()?);
+    } else {
+      yuku_times.push(yuku()?);
+      unos_times.push(unos()?);
+    }
+  }
+  Ok(Pair {
+    unos: median(&mut unos_times),
+    yuku: median(&mut yuku_times),
+  })
+}
+
 fn collect_times(sides: &Pair<Side<'_>>, jobs: &[Job]) -> Result<Vec<Pair<u128>>, String> {
   jobs
     .iter()
@@ -444,59 +538,62 @@ fn collect_times(sides: &Pair<Side<'_>>, jobs: &[Job]) -> Result<Vec<Pair<u128>>
         samples: TIMING_SAMPLES,
         ..job.clone()
       };
-      let (mut unos, mut yuku) = (Vec::new(), Vec::new());
-      for round in 0..TIMING_ROUNDS {
-        if round % 2 == 0 {
-          unos.push(sides.unos.time(&job)?);
-          yuku.push(sides.yuku.time(&job)?);
-        } else {
-          yuku.push(sides.yuku.time(&job)?);
-          unos.push(sides.unos.time(&job)?);
-        }
-      }
-      Ok(Pair {
-        unos: median(&mut unos),
-        yuku: median(&mut yuku),
-      })
+      alternate(|| sides.unos.time(&job), || sides.yuku.time(&job))
     })
     .collect()
 }
 
-/// Ir 与内存，以及 `--timing` 时的耗时。
-type Measured = (Vec<Row>, Option<Vec<Pair<u128>>>);
+/// 全部测量结果。
+struct Measured {
+  rows: Vec<Row>,
+  js: Vec<JsRow>,
+  times: Option<Vec<Pair<u128>>>,
+  js_times: Option<Vec<JsTime>>,
+}
 
 /// 把输入写进 `temp`，逐项测量。任务按终点、场景的顺序排列。
 fn compare(
   sides: &Pair<Side<'_>>,
+  js_sides: &Pair<JsSide<'_>>,
   workloads: &[Workload],
   timing: bool,
   temp: &Path,
 ) -> Result<Measured, String> {
+  let sources: Vec<(&str, PathBuf)> = workloads
+    .iter()
+    .map(|workload| (workload.name, temp.join(workload.name)))
+    .collect();
   let mut jobs = Vec::new();
   for endpoint in Endpoint::ALL {
-    for workload in workloads {
+    for (workload, (_, path)) in workloads.iter().zip(&sources) {
       jobs.push(Job {
         endpoint,
         options: workload.options,
         warmups: 0,
         samples: 1,
-        path: temp.join(workload.name),
+        path: path.clone(),
       });
     }
   }
-  for workload in workloads {
-    fs::write(temp.join(workload.name), &workload.source)
-      .map_err(|e| format!("无法写入临时输入：{e}"))?;
+  for (workload, (_, path)) in workloads.iter().zip(&sources) {
+    fs::write(path, &workload.source).map_err(|e| format!("无法写入临时输入：{e}"))?;
   }
-  eprintln!("yuku_compare: 采集 Ir 与内存");
+  eprintln!("yuku_compare: 采集原生部分的 Ir 与内存");
   let rows = collect_ir(sides, &jobs, temp)?;
-  let times = if timing {
+  eprintln!("yuku_compare: 采集 JS 读取的 Ir（约需几分钟）");
+  let js = collect_js(js_sides, &sources, temp)?;
+  let (mut times, mut js_times) = (None, None);
+  if timing {
     eprintln!("yuku_compare: 交替采样耗时");
-    Some(collect_times(sides, &jobs)?)
-  } else {
-    None
-  };
-  Ok((rows, times))
+    times = Some(collect_times(sides, &jobs)?);
+    js_times = Some(collect_js_times(js_sides, &sources)?);
+  }
+  Ok(Measured {
+    rows,
+    js,
+    times,
+    js_times,
+  })
 }
 
 fn run(args: &Args) -> Result<(), String> {
@@ -517,6 +614,8 @@ fn run(args: &Args) -> Result<(), String> {
     args.zig.clone()
   };
   let zig_version = zig_version(&zig)?;
+  let node = run_capture(Command::new("node").arg("--version"))
+    .map_err(|e| format!("JS 读取需要 Node.js：{e}"))?;
   let yuku = build_yuku(&args.dir, &zig)?;
   let unos = env::current_exe().map_err(|e| format!("找不到自身路径：{e}"))?;
   let sides = Pair {
@@ -531,13 +630,24 @@ fn run(args: &Args) -> Result<(), String> {
       prefix: &[],
     },
   };
+  let package = args.dir.join(YUKU_PACKAGE);
+  let js_sides = Pair {
+    unos: JsSide {
+      name: "unos",
+      module: Path::new(JS_READER),
+    },
+    yuku: JsSide {
+      name: "yuku",
+      module: &package,
+    },
+  };
 
   // 路径固定：它会进入被测进程的参数，每次不同会使 Ir 差十几条。
   let temp = PathBuf::from("target/yuku_compare");
   fs::create_dir_all(&temp).map_err(|e| format!("无法创建临时目录：{e}"))?;
-  let result = compare(&sides, &workloads, args.timing, &temp);
+  let result = compare(&sides, &js_sides, &workloads, args.timing, &temp);
   let _ = fs::remove_dir_all(&temp);
-  let (rows, times) = result?;
+  let measured = result?;
 
   let mut unos_label = run_capture(Command::new("git").args(["rev-parse", "--short", "HEAD"]))?;
   if !run_capture(Command::new("git").args(["status", "--porcelain", "--untracked-files=no"]))?
@@ -549,9 +659,12 @@ fn run(args: &Args) -> Result<(), String> {
     unos: unos_label,
     rustc: run_capture(Command::new("rustc").arg("--version"))?,
     zig: zig_version,
+    node,
     names: workloads.iter().map(|w| w.name).collect(),
-    rows,
-    times,
+    rows: measured.rows,
+    js: measured.js,
+    times: measured.times,
+    js_times: measured.js_times,
   };
   print!("{}", report.render());
   Ok(())
