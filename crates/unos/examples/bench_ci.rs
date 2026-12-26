@@ -2,7 +2,7 @@
 //!
 //! 默认只采集确定性指标，结果可以直接写进同一个提交的说明：
 //! 1. CPU 指令数：通过 Valgrind Callgrind 门控函数分别统计纯解析（`parse Ir`）与纯 wire 编码
-//!    （`wire Ir`）退休指令数；
+//!    （`wire Ir`）退休指令数，不含构造输入；采集不到时以非零状态退出；
 //! 2. 内存：每个 workload 解析一次后的 `Bump::allocated_bytes()`。
 //!
 //! `--timing` 额外做同机正反交替采样（`A -> B` / `B -> A` 多轮中位数），本地耗时受调频与调度噪声
@@ -29,7 +29,7 @@ mod callgrind;
 #[path = "bench_ci/tests.rs"]
 mod tests;
 
-use callgrind::{parse_callgrind_summary, require_valgrind, run_capture};
+use callgrind::{gated_callgrind, parse_gated_ir, require_valgrind, run_capture};
 
 const DEFAULT_ROUNDS: usize = 7;
 
@@ -324,58 +324,21 @@ fn run_one_round(bin: &Path, warmups: &str, samples: &str) -> Result<Vec<SampleR
   parse_tsv_output(&stdout)
 }
 
-fn run_callgrind_once(
-  bin: &Path,
-  once_arg: &str,
-  toggle_pattern: Option<&str>,
-  out_file: &Path,
-) -> Result<u64, String> {
+/// 只采集 `gate` 函数，不含构造输入等其余工作。
+fn run_callgrind(bin: &Path, once_arg: &str, gate: &str, out_file: &Path) -> Result<u64, String> {
+  run_capture(gated_callgrind(gate, out_file).arg(bin).arg(once_arg))?;
+  let ir = parse_gated_ir(gate, out_file);
   let _ = fs::remove_file(out_file);
-  let mut cmd = Command::new("valgrind");
-  cmd.arg("--tool=callgrind");
-  cmd.arg(format!("--callgrind-out-file={}", out_file.display()));
-  if let Some(pattern) = toggle_pattern {
-    cmd.arg("--instr-atstart=no");
-    cmd.arg(format!("--toggle-collect={pattern}"));
-  }
-  cmd.arg(bin).arg(once_arg);
-  run_capture(&mut cmd)?;
-  let ir = parse_callgrind_summary(out_file)?;
-  let _ = fs::remove_file(out_file);
-  Ok(ir)
+  ir
 }
 
 fn collect_callgrind(bin: &Path, tag: &str) -> Result<CallgrindTotals, String> {
   let mut out_file = env::temp_dir();
   out_file.push(format!("unos-callgrind-{tag}-{}.out", std::process::id()));
-
-  let gated_parse = run_callgrind_once(
-    bin,
-    "--once=parse",
-    Some("*unos_ci_bench_gate_parse*"),
-    &out_file,
-  )?;
-  let gated_wire = run_callgrind_once(
-    bin,
-    "--once=wire",
-    Some("*unos_ci_bench_gate_wire*"),
-    &out_file,
-  )?;
-
-  if gated_parse > 0 && gated_wire > 0 {
-    return Ok(CallgrindTotals {
-      parse_ir: gated_parse,
-      wire_ir: gated_wire,
-    });
-  }
-
-  // 若符号被剥离导致 toggle-collect 为 0，则用全进程 Ir 减去空载校准值兜底。
-  let noop_ir = run_callgrind_once(bin, "--once=noop", None, &out_file)?;
-  let full_parse_ir = run_callgrind_once(bin, "--once=parse", None, &out_file)?;
-  let full_wire_ir = run_callgrind_once(bin, "--once=wire", None, &out_file)?;
-  let parse_ir = full_parse_ir.saturating_sub(noop_ir);
-  let wire_ir = full_wire_ir.saturating_sub(full_parse_ir);
-  Ok(CallgrindTotals { parse_ir, wire_ir })
+  Ok(CallgrindTotals {
+    parse_ir: run_callgrind(bin, "--once=parse", "*unos_ci_bench_gate_parse*", &out_file)?,
+    wire_ir: run_callgrind(bin, "--once=wire", "*unos_ci_bench_gate_wire*", &out_file)?,
+  })
 }
 
 fn median_u128(values: &mut [u128]) -> u128 {

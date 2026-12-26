@@ -50,7 +50,7 @@ mod report;
 #[path = "yuku_compare/tests.rs"]
 mod tests;
 
-use callgrind::{parse_callgrind_summary, require_valgrind, run_capture};
+use callgrind::{gated_callgrind, parse_gated_ir, require_valgrind, run_capture};
 use js::{JS_READER, JsSide, collect_js, collect_js_times};
 use report::{JsRow, JsTime, Pair, Report, Row, Sample};
 
@@ -443,19 +443,13 @@ impl Side<'_> {
   /// 在 Callgrind 下跑一次，只采集 `gate`，返回 Ir 与保留的字节数。
   fn callgrind(&self, job: &Job, gate: &str, out: &Path) -> Result<Sample, String> {
     let stdout = run_capture(
-      Command::new("valgrind")
-        .args(["--tool=callgrind", "--collect-atstart=no"])
-        .arg(format!("--toggle-collect={gate}"))
-        .arg(format!("--callgrind-out-file={}", out.display()))
+      gated_callgrind(gate, out)
         .arg(self.program)
         .args(self.prefix)
         .args(job.to_args()?),
     )?;
     let (bytes, _) = parse_measurement(&stdout)?;
-    let ir = parse_callgrind_summary(out)?;
-    if ir == 0 {
-      return Err(format!("{} 没有采集到 {gate}", self.name));
-    }
+    let ir = parse_gated_ir(gate, out).map_err(|e| format!("{}：{e}", self.name))?;
     Ok(Sample { ir, bytes })
   }
 

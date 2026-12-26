@@ -7,7 +7,6 @@
 //!   `cargo run --release --locked -p unos --example bench_parse -- --tsv [--warmups W] [--samples S]`
 //!   `cargo run --release --locked -p unos --example bench_parse -- --once=parse`
 //!   `cargo run --release --locked -p unos --example bench_parse -- --once=wire`
-//!   `cargo run --release --locked -p unos --example bench_parse -- --once=noop`
 //!
 //! `--workload <名称>` 只运行指定场景（可重复），用于逐场景比较 Callgrind `Ir`。
 
@@ -28,7 +27,6 @@ enum Mode {
   Tsv,
   OnceParse,
   OnceWire,
-  OnceNoop,
   Stages,
 }
 
@@ -60,7 +58,6 @@ fn parse_args() -> Result<Config, String> {
       "--tsv" => mode = Mode::Tsv,
       "--once" | "--once=parse" => mode = Mode::OnceParse,
       "--once=wire" => mode = Mode::OnceWire,
-      "--once=noop" => mode = Mode::OnceNoop,
       "--warmups" => warmups = parse_usize_arg("--warmups", args.next())?,
       "--samples" => {
         samples = parse_usize_arg("--samples", args.next())?;
@@ -128,11 +125,6 @@ fn unos_ci_bench_gate_wire(asts: &[unos_parser::ast::Ast<'_, '_>]) -> usize {
   black_box(total_bytes)
 }
 
-#[inline(never)]
-fn unos_ci_bench_gate_noop(workloads: &[Workload]) -> usize {
-  black_box(workloads.len())
-}
-
 fn run_once_wire(workloads: &[Workload]) {
   let arenas: Vec<Bump> = (0..workloads.len()).map(|_| Bump::new()).collect();
   let asts: Vec<_> = workloads
@@ -182,7 +174,7 @@ fn run_sampled(workloads: &[Workload], config: &Config) {
           wire_len
         );
       }
-      Mode::OnceParse | Mode::OnceWire | Mode::OnceNoop | Mode::Stages => unreachable!(),
+      Mode::OnceParse | Mode::OnceWire | Mode::Stages => unreachable!(),
     }
   }
 }
@@ -268,9 +260,6 @@ fn main() -> ExitCode {
     }
     Mode::OnceWire => {
       run_once_wire(&workloads);
-    }
-    Mode::OnceNoop => {
-      unos_ci_bench_gate_noop(&workloads);
     }
     Mode::Stages => run_stages(&workloads, &config),
     Mode::Human | Mode::Tsv => run_sampled(&workloads, &config),
