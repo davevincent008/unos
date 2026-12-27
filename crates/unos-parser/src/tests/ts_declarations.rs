@@ -1792,3 +1792,41 @@ fn unusual_statement_modifiers() {
     assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
   }
 }
+
+/// parser.go `isStartOfStatement`：`readonly`、`accessor` 之后同一行是名称或关键字，又不开始声明时，
+/// 不能开始语句列表中的语句，在该词处报 TS1128。后接二元运算符关键字的写法在 JavaScript 中合法。
+#[test]
+fn modifier_words_before_keyword_operators() {
+  for word in ["readonly", "accessor"] {
+    for rest in ["in class C {}", "instanceof x", "as any", "satisfies any"] {
+      for (before, after) in [
+        ("", ";"),
+        ("a;\n", ""),
+        ("{ ", " }"),
+        ("function f() { ", " }"),
+        ("namespace N { ", " }"),
+        ("switch (a) { case 0: ", " }"),
+      ] {
+        let source = format!("{before}{word} {rest}{after}");
+        assert_ts_error(&source, word, ParseErrorKind::InvalidModifier);
+      }
+    }
+    // 换行之后，或者不在语句开头时是普通的标识符。子句与标签的体直接由 `parseStatement` 解析，
+    // 不经过列表的检查。
+    let arena = Bump::new();
+    for source in [
+      format!("{word}\nin x;"),
+      format!("({word} in x);"),
+      format!("a = {word} in x;"),
+      format!("{word} + 1;"),
+      format!("if (a) {word} in b;"),
+      format!("l: {word} in b;"),
+    ] {
+      if let Err(error) = parse_with_options(&source, &arena, options(Language::TypeScript)) {
+        panic!("{source:?}: {error}");
+      }
+    }
+    let source = format!("{word} in x; {word} instanceof x;");
+    assert!(parse_with_options(&source, &arena, options(Language::JavaScript)).is_ok());
+  }
+}

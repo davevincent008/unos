@@ -574,6 +574,8 @@ pub enum ParseErrorKind {
   /// `checkGrammarModifiers` 的 TS1024、TS1028–TS1031、TS1042、TS1044、TS1071、TS1079、TS1090、
   /// TS1146、TS1242–TS1244、TS1248、TS1253、TS1274、TS1275、TS18010、TS18019），例如 `declare declare var x`、
   /// `abstract declare class C {}`、`abstract interface I {}`、`declare import a = b`；位置是修饰符。
+  /// 语句列表中的 `readonly in x`、`accessor as T` 等也报这个错误（parser.go `isStartOfStatement`，
+  /// TS1128）。
   InvalidModifier,
   /// TypeScript：`export =`、`export default` 或 `export { … }` 之类的 export 声明前有修饰符，例如
   /// `declare export = x`（tsc checker.go `checkExportAssignment` 的 TS1120、`checkExportDeclaration` 的
