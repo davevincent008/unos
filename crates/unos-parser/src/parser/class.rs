@@ -136,12 +136,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         .with(Context::STRICT)
         .without(Context::DISALLOW_IN);
       parser.with_context(context, |parser| {
+        if modifiers.contains(ClassFlags::DECLARE) {
+          // 名称与类型参数不在 await 上下文中，其余部分见 `Parser::declare_context`。
+          parser.state.context = context.without(Context::AWAIT);
+        }
         let name = parser.class_name(form)?;
         // parser.go 的 `parseClassDeclarationOrExpression` 调用 `parseTypeParameters`。
         let mut signature = ClassSignature::default();
         if parser.is_ts() {
           signature.type_parameters = parser.optional_type_parameters(TypeParameterOwner::Class)?;
         }
+        parser.state.context = context;
         // ClassHeritage：`extends LeftHandSideExpression`。
         let super_class = if parser.state.current_token.kind == TokenKind::Extends {
           parser.advance()?;

@@ -34,8 +34,6 @@ pub enum UnsupportedSyntax {
   /// 诊断，对 `import.defer?.(…)` 没有（grammarchecks.go 的 `checkGrammarImportCallExpression`），
   /// 意图待核对。
   OptionalImportDefer,
-  /// TypeScript ambient 上下文中作名称的 `await`：模块顶层是否保留取决于 tsc 对顶层 await 的重新解析。
-  AmbientAwait,
 }
 
 /// 解析诊断：种类加字节偏移。
@@ -195,9 +193,6 @@ impl fmt::Display for UnsupportedSyntax {
       Self::TypeArguments => f.write_str("type arguments are not supported yet"),
       Self::OptionalImportDefer => {
         f.write_str("optional 'import.defer' calls are not supported yet")
-      }
-      Self::AmbientAwait => {
-        f.write_str("'await' as a name in ambient contexts is not supported yet")
       }
     }
   }

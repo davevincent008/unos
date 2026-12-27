@@ -480,7 +480,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         let name = self.private_identifier()?;
         self.reference_private(name, PrivateUse::Member)?;
         name
-      } else if kind != EntityName::Module {
+      } else if kind != EntityName::Module || self.is_await_word(token) {
+        // `import a = N.await`：`.` 之后的名称是 IdentifierName（`IsIdentifierName`），binder 不检查
+        // `await`，`parseRightSideOfDot` 也恢复 `statementHasAwaitIdentifier`。
         if !is_name_token(token.kind) {
           return Err(self.error(ParseErrorKind::ExpectedPropertyName));
         }

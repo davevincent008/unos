@@ -548,6 +548,9 @@ struct State {
   /// 位置作名称的 `await`；没有时为 `u32::MAX`。文件是模块时 tsc 会在 await 上下文中重新解析这些
   /// 语句，见 [`Parser::check_script_top_level_await`]。
   await_name_offset: u32,
+  /// TypeScript Script：最早一处 `import x = …` 中作名称的 `await`，文件是模块时是保留字；没有时为
+  /// `u32::MAX`，见 [`Parser::import_alias_name`]。
+  import_alias_await: u32,
   /// TypeScript：最近一处 `[~Await]` 顶层的 AwaitExpression 中 `await` 的位置；没有时为
   /// `u32::MAX`。cover 括号成为普通箭头的参数时，若它在括号之内，这处 `await` 就在箭头函数中，
   /// 见 [`Parser::check_script_await_in_arrow_parameters`]。
@@ -592,6 +595,7 @@ impl State {
       namespace_await: None,
       namespace_await_name: u32::MAX,
       await_name_offset: u32::MAX,
+      import_alias_await: u32::MAX,
       last_script_await_expression: u32::MAX,
       unique_symbol_offset: u32::MAX,
       pending_extends: None,
@@ -811,6 +815,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     if self.state.top_level_await.is_some()
       || self.state.namespace_await.is_some()
       || self.state.await_name_offset != u32::MAX
+      || self.state.import_alias_await != u32::MAX
     {
       self.check_script_top_level_await(top)?;
     }
@@ -921,7 +926,10 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
       if role != NameRole::TypeReference {
         self.record_await(token.span.start);
       }
-      if role != NameRole::IdentifierName {
+      // ambient 上下文中的绑定名与类型引用不论文件是否为模块都合法，见 `validate_name`。
+      let always_valid = self.state.context.contains(Context::AMBIENT)
+        && matches!(role, NameRole::Binding | NameRole::TypeReference);
+      if role != NameRole::IdentifierName && !always_valid {
         self.record_await_name(token.span.start);
       }
     }

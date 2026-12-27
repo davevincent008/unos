@@ -220,6 +220,8 @@ fn module_detection() {
     "f(import.meta.url)",
     "{ }\nexport {};",
     "@dec export class C {}",
+    "import a = require('a');",
+    "export import a = N.a;",
   ] {
     assert!(detect(text), "{text:?}");
   }
@@ -231,6 +233,8 @@ fn module_detection() {
     "a.export",
     "'unterminated\\",
     "export as namespace Foo;",
+    "import a = N.a;",
+    "import /* c */ await = foo.await;",
   ] {
     assert!(!detect(text), "{text:?}");
   }

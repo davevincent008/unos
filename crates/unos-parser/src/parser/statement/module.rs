@@ -46,7 +46,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if self.state.current_token.kind != TokenKind::String {
       // ImportedBinding 是 `BindingIdentifier[~Yield, +Await]`：TypeScript Script 的顶层没有
       // `[Await]`，在这里补上（tsc 在模块中按 await 上下文重新解析，`import await from` 报错）。
-      // tsc 同样在 await 上下文中解析 `import x = …`。
+      // `import x = …` 中的名称不在 await 上下文中，见 `Parser::import_alias_name`。
       let context = self.state.context.with(Context::AWAIT);
       match self.with_context(context, |parser| parser.import_clause(start))? {
         ImportHead::Clause(clause_phase) => phase = clause_phase,
@@ -108,7 +108,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     if is_name_token(self.state.current_token.kind) {
       let local_start = self.state.current_token.span.start;
-      let local = self.imported_binding()?;
+      let token = self.state.current_token;
+      let local =
+        if self.is_ts() && self.is_await_word(token) && self.peek_token()?.kind == TokenKind::Equal
+        {
+          let local = self.import_alias_name(NameRole::Binding)?;
+          self.declare(local, true);
+          local
+        } else {
+          self.imported_binding()?
+        };
       if self.is_ts() && self.state.current_token.kind == TokenKind::Equal {
         let type_only = phase == ImportPhase::Type;
         return self
@@ -203,7 +212,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if self.at_unescaped_word("require") && self.peek_token()?.kind == TokenKind::LParen {
         self.external_module_reference()?
       } else {
-        let first = self.identifier(NameRole::Reference)?;
+        let first = self.import_alias_name(NameRole::Reference)?;
         let reference = self.entity_name_rest(first, EntityName::Module)?;
         if type_only {
           return Err(self.fail(ParseError {
