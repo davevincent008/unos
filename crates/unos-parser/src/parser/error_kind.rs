@@ -673,8 +673,8 @@ impl ParseErrorKind {
   /// use unos_parser::parse;
   ///
   /// let arena = Bump::new();
-  /// // 尚未支持，是否合法待核对
-  /// assert!(!parse("import.defer?.('m');", &arena).unwrap_err().kind.is_syntax_error());
+  /// // 超出深度上限，是否合法未知
+  /// assert!(!parse(&"(".repeat(300), &arena).unwrap_err().kind.is_syntax_error());
   /// // 确定非法的输入
   /// assert!(parse("var a = ;", &arena).unwrap_err().kind.is_syntax_error());
   /// ```

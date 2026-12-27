@@ -414,18 +414,20 @@ macro_rules! for_each_node {
       },
       /// 一条完整的可选链（ES2026 §13.3 OptionalExpression）。`expression` 是链中最后一环：
       /// StaticMemberExpression、ComputedMemberExpression、CallExpression 或 TypeScript 的
-      /// NonNullExpression，其中至少一环 `optional` 为真。链在括号或运算符处结束：`(a?.b).c` 中
+      /// NonNullExpression，其中至少一环 `optional` 为真（`import.defer?.(…)` 中是 ImportExpression）。链在括号或运算符处结束：`(a?.b).c` 中
       /// ChainExpression 只包住 `a?.b`。
       ChainExpression = 71 {
         expression: NodeId,
       },
       /// `import(source)` 或 `import(source, options)`（ES2026 §13.3.10 ImportCall），允许尾逗号。
       /// 它是 CallExpression，不能作 `new` 的 callee。提案的 `import.source(…)`、`import.defer(…)`
-      /// 形状相同，由 `phase` 区分。
+      /// 形状相同，由 `phase` 区分。`optional` 只在 TypeScript 的 `import.defer?.(…)` 中为真，外面
+      /// 总有 ChainExpression。
       ImportExpression = 72 {
         phase: ImportPhase,
         source: NodeId,
         options: Option<NodeId>,
+        optional: bool,
       },
       /// `import.meta`（ES2026 §13.3.12 ImportMeta），JavaScript 中只出现在 Module 里。
       ImportMeta = 73,

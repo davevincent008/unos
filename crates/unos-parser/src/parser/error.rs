@@ -18,18 +18,10 @@ pub enum UnsupportedSyntax {
   /// 函数体内尚未支持的语句或声明，包括嵌套的函数声明。
   Statement,
 
-  /// 尚未实现的运算符。
-  Operator(TokenKind),
-
   /// TypeScript 的类型注解。
   TypeAnnotation,
   /// TypeScript 表达式中的类型实参，如 `f<T>(x)`、`a<T>`；包括有界前瞻无法排除类型实参的 `<`。
   TypeArguments,
-
-  /// TypeScript 的 `import.defer?.(…)`。提案文法不允许可选调用；tsc 对 `import.source?.(…)` 报语法类
-  /// 诊断，对 `import.defer?.(…)` 没有（grammarchecks.go 的 `checkGrammarImportCallExpression`），
-  /// 意图待核对。
-  OptionalImportDefer,
 }
 
 /// 解析诊断：种类加字节偏移。
@@ -181,12 +173,8 @@ impl fmt::Display for UnsupportedSyntax {
     match self {
       Self::TopLevelStatement => f.write_str("this top-level statement is not supported yet"),
       Self::Statement => f.write_str("this statement is not supported inside functions yet"),
-      Self::Operator(operator) => write!(f, "operator {operator} is not supported yet"),
       Self::TypeAnnotation => f.write_str("type annotations are not supported yet"),
       Self::TypeArguments => f.write_str("type arguments are not supported yet"),
-      Self::OptionalImportDefer => {
-        f.write_str("optional 'import.defer' calls are not supported yet")
-      }
     }
   }
 }
@@ -379,8 +367,8 @@ mod tests {
         r"at byte 7: legacy escape sequence `\1` is not allowed in strict mode code",
       ),
       (
-        ParseErrorKind::Unsupported(UnsupportedSyntax::Operator(TokenKind::EqualEqual)),
-        "at byte 7: operator `==` is not supported yet",
+        ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments),
+        "at byte 7: type arguments are not supported yet",
       ),
       (
         ParseErrorKind::InvalidCharacter { character: '\u{1}' },

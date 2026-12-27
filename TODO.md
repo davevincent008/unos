@@ -62,7 +62,7 @@
 - [x] 提案开关：`ParseOptions::proposals`（`Proposals` 位集，名称同 Test262 feature）。JavaScript 关闭时只按 ES2026 判定，`using x`、`@`、`accessor x`、`import defer`、`import.source(…)` 等报语法错误（此前 `using x` 与 `@` 误报 `Unsupported`）；开启后与 TypeScript 一样接受。TypeScript 不看开关（tsc main `5b5c3cf2` 无条件解析）。用例见 `tests/proposals.rs`。Test262 运行器 `--proposals <feature 列表|all>` 只计用到所选提案的用例，单独报告；当前全部提案 956/956
 - [x] `using` / `await using`（explicit-resource-management，430/430）：语句列表与 `for` 头部，沿用 `VariableDeclaration`，`VariableKind` 增加 `Using`、`AwaitUsing`；用例见 `tests/using_declarations.rs`。`case`/`default` 子句中的限制以 Test262 与 tsc 为准，提案仓库的 spec.emu 没有这一条。类型注解随阶段四
 - [x] decorators（24/24）：`@` 与 `accessor` 字段。依据是 tc39/ecma262 的 PR #2417（提案仓库的说明已过时）。新增 `DecoratorList`、`Decorator` 节点，class 与类元素的 `decorators` 指向前者；`ClassElementFlags` 增加 `ACCESSOR`。Test262 只有正例，早期错误的用例见 `tests/decorators.rs`。TypeScript 的参数装饰器见阶段四的 `class` 扩展
-- [x] phase imports（source-phase-imports 251/251，import-defer 251/251）：`import source x from …`、`import defer * as ns from …` 声明，以及 `import.source(…)`、`import.defer(…)`。依据是 tc39/ecma262 的 PR #3492（提案仓库的 spec.emu 已过时，缺少第二个实参与 `with`）与 proposal-defer-import-eval。`ImportDeclaration`、`ImportExpression` 增加 `phase` 字段；用例见 `tests/phase_imports.rs`。TypeScript 的 `import.defer?.(…)` 提案文法不允许而 tsc 没有诊断，报 `Unsupported(OptionalImportDefer)`
+- [x] phase imports（source-phase-imports 251/251，import-defer 251/251）：`import source x from …`、`import defer * as ns from …` 声明，以及 `import.source(…)`、`import.defer(…)`。依据是 tc39/ecma262 的 PR #3492（提案仓库的 spec.emu 已过时，缺少第二个实参与 `with`）与 proposal-defer-import-eval。`ImportDeclaration`、`ImportExpression` 增加 `phase` 字段；用例见 `tests/phase_imports.rs`。TypeScript 的 `import.defer?.(…)` 提案文法不允许而 tsc 没有诊断，因此接受（`ImportExpression` 的 `optional`）
 
 ## 阶段四：TypeScript
 
