@@ -1047,7 +1047,8 @@ fn declare_errors() {
     ("declare let a!: number;", "!", InvalidDefiniteAssignment),
     // 变量名仍不能是 `eval`、`arguments`（`bindVariableDeclarationOrBindingElement`）
     ("declare var eval;", "eval", RestrictedBindingIdentifier),
-    // `checkGrammarModifiers`（TS2668）
+    // binder.go `bindModuleDeclaration`（TS2668）
+    ("export global {}", "export", ExportOnAmbientModule),
     (
       "export declare module 'm' {}",
       "export",

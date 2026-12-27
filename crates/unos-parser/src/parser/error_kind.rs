@@ -251,7 +251,7 @@ pub enum ParseErrorKind {
   ResolutionModeModuleAttribute,
   /// 模块声明的 import attribute 的类型不是字符串字面量（同上，TS1555）；位置是类型。
   ModuleAttributeTypeNotString,
-  /// `export` 修饰以字符串命名的模块或 `global`（tsc grammarchecks.go `checkGrammarModifiers`，
+  /// `export` 修饰以字符串命名的模块或 `global`（tsc binder.go `bindModuleDeclaration`，
   /// TS2668）。
   ExportOnAmbientModule,
   /// 命名空间的体中带 `default` 修饰符的声明，例如 `namespace N { export default class C {} }`

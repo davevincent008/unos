@@ -444,7 +444,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 诊断都位于 `export`（`start`）：
   ///
-  /// - `export` 不能修饰以字符串命名的模块与 `global`（tsc grammarchecks.go `checkGrammarModifiers`，
+  /// - `export` 不能修饰以字符串命名的模块与 `global`（tsc binder.go `bindModuleDeclaration`，
   ///   TS2668）；
   /// - `export` 只能修饰 `import x = …`，不能修饰 import 声明（tsc checker.go `checkImportDeclaration`，
   ///   TS1191）。
