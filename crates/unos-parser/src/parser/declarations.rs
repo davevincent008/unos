@@ -39,8 +39,8 @@ enum DeclareTarget {
   Class {
     is_abstract: bool,
   },
-  /// 与其他修饰符、import 或 export 组合，尚未支持。
-  Unsupported,
+  /// 与其他修饰符、import 或 export 组合，总是非法，由 [`Parser::unusual_modifiers`] 报错。
+  Invalid,
 }
 
 impl DeclareTarget {
@@ -94,7 +94,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  /// 当前 token 是否开始 [`Self::ts_declaration`] 处理的声明，只前瞻。`declare` 之后尚未支持的组合
+  /// 当前 token 是否开始 [`Self::ts_declaration`] 处理的声明，只前瞻。`declare` 之后非法的组合
   /// 不算，仍由 [`Self::declare_declaration`] 报告。
   pub(super) fn at_ts_declaration(&self) -> Result<bool, Failed> {
     Ok(
@@ -102,10 +102,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         || self.at_module_declaration()?
         || self.at_abstract_class()?
         || (self.at_unescaped_word("declare")
-          && !matches!(
-            self.declare_target()?,
-            None | Some(DeclareTarget::Unsupported)
-          )),
+          && !matches!(self.declare_target()?, None | Some(DeclareTarget::Invalid))),
     )
   }
 
@@ -631,7 +628,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let Some(target) = self.declare_target()? else {
       return Ok(None);
     };
-    if target == DeclareTarget::Unsupported {
+    if target == DeclareTarget::Invalid {
       return match self.unusual_modifiers(statement_start, body_kind) {
         Some(failed) => Err(failed),
         None => Ok(None),
@@ -694,7 +691,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }
         parser.modified_class(decorators, ClassModifiers { start, flags }, false)
       }
-      DeclareTarget::Using | DeclareTarget::AsyncFunction | DeclareTarget::Unsupported => {
+      DeclareTarget::Using | DeclareTarget::AsyncFunction | DeclareTarget::Invalid => {
         unreachable!("handled before entering the ambient context")
       }
     })?;
@@ -744,7 +741,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Function => DeclareTarget::Function,
       TokenKind::Enum => DeclareTarget::Enum { is_const: false },
       TokenKind::Class => DeclareTarget::Class { is_abstract: false },
-      TokenKind::Import | TokenKind::Export | TokenKind::Default => DeclareTarget::Unsupported,
+      TokenKind::Import | TokenKind::Export | TokenKind::Default => DeclareTarget::Invalid,
       TokenKind::Await => {
         let using = after()?;
         let binding = after()?;
@@ -806,12 +803,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
             }
             match following.kind {
               TokenKind::Class => DeclareTarget::Class { is_abstract: true },
-              _ => DeclareTarget::Unsupported,
+              _ => DeclareTarget::Invalid,
             }
           }
-          // 其余修饰符总是不合法的组合，诊断尚未细分。
           "accessor" | "declare" | "private" | "protected" | "public" | "readonly" | "static"
-          | "override" => DeclareTarget::Unsupported,
+          | "override" => DeclareTarget::Invalid,
           _ => return Ok(None),
         }
       }

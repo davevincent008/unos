@@ -468,7 +468,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 失败的位置记入 `Scratch::failed_arrows`（tsc 的 `notParenthesizedArrow`）：参数默认值或函数体中
   /// 嵌套的箭头函数试探失败后，外层回退重解析时不再试探，避免指数级回溯；嵌套 d 层时总量是 O(d²)，
-  /// d 受深度上限约束。尚未支持的语法与实现上限照常报告。
+  /// d 受深度上限约束。实现上限照常报告。
   ///
   /// 在 `?` 分支中（[`ExpressionFlags::ARROW_NEEDS_COLON`]）带返回类型时，函数体之后还须紧跟 `:`，
   /// 否则同样回退。TSX 中 `nextIsParenthesizedArrowFunctionExpression` 对能到这里的形式返回 True，
@@ -800,7 +800,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///   一遍。
   /// - 函数体用 [`Self::try_parse`] 试探，其中可以再有这样的箭头函数。失败的位置记入
   ///   `Scratch::failed_arrows`，外层回退重解析时不再试探，避免指数级回溯。
-  /// - 类型或函数体含尚未支持的语法时不能确定，把 `:` 记入 `ambiguous_return_colon`，由
+  /// - 类型或函数体超出实现上限时不能确定，把 `:` 记入 `ambiguous_return_colon`，由
   ///   [`Self::check_uncertain_return_type`] 检查。
   #[cold]
   #[inline(never)]

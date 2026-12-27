@@ -6,7 +6,7 @@
 //! use [`ParseOptions::with_source_type`] with [`SourceType::Module`] for Module code.
 //! [`syntax::parse_checked`] runs the same one-pass check and returns [`syntax::Parsed`], which
 //! [`semantic::analyze`] accepts.
-//! Valid syntax outside the supported subset reports [`ParseErrorKind::Unsupported`]; see
+//! Input whose validity the parser cannot decide reports [`ParseErrorKind::Unsupported`]; see
 //! [`ParseErrorKind::is_syntax_error`].
 //! The source and the arena must both outlive the AST.
 //!

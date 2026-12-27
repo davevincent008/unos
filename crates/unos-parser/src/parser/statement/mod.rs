@@ -1,6 +1,5 @@
 use super::{
-  Context, Failed, Language, NameRole, ParseError, ParseErrorKind, Parser, TokenKind,
-  UnsupportedSyntax, is_name_token,
+  Context, Failed, Language, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, is_name_token,
 };
 use crate::Proposals;
 use crate::ast::{FunctionFlags, NodeData, NodeId, TextRef, VariableKind};
@@ -376,16 +375,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.enum_declaration(start, false, false, true)
   }
 
-  /// 按所在位置报告尚未支持的语句。
-  #[cold]
-  pub(super) fn unsupported_statement(&self) -> Failed {
-    self.unsupported(if self.state.context.contains(Context::FUNCTION) {
-      UnsupportedSyntax::Statement
-    } else {
-      UnsupportedSyntax::TopLevelStatement
-    })
-  }
-
   /// 以标识符开头的语句：TypeScript 的声明（见 [`Self::ts_declaration`]）、`let` 声明，或表达式语句。
   ///
   /// `body_kind` 为 `None` 表示 Statement 位置（[`Self::statement`]：子句或标签语句的体），那里只能有
@@ -572,8 +561,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - `using x`、`await using x`（[`Proposals::EXPLICIT_RESOURCE_MANAGEMENT`]）：语句列表中的已由
   ///   [`Self::statement_list_item`] 按声明解析，到达这里的位于子句或标签之后，那里不能是声明
   ///   （提案 §14.3 的 Statement 不含 LexicalDeclaration；tsc 的 TS1156）。
-  /// - 单独一个未转义的上下文关键字，在同一行后接名称、`{` 或字符串时，在完整语法中开始一个
-  ///   声明，报尚未支持而不是语法错误：TypeScript 的 `type`、`declare`、`namespace`、`module`、
+  /// - 单独一个未转义的上下文关键字，在同一行后接名称、`{` 或字符串时可能开始一个声明，
+  ///   报告 tsc 对修饰符组合的诊断：TypeScript 的 `type`、`declare`、`namespace`、`module`、
   ///   `abstract`、`global`，对应
   ///   `tsc/internal/parser/parser.go` 的 `isStartOfDeclaration`，它们之后的 token 须与关键字
   ///   位于同一行（`nextTokenIsIdentifierOrKeywordOnSameLine` 等）。TypeScript `[~Await]` 中的
@@ -623,13 +612,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       _ => return self.fail(error),
     };
-    // 尚未支持时指向关键字本身，而不是它之后的 token。
-    let unsupported = || {
-      self.fail(ParseError {
-        offset: start,
-        ..self.failure.take(self.unsupported_statement())
-      })
-    };
     match self.scan_declaration_start(start) {
       // tsc 按表达式语句解析，`parseErrorForMissingSemicolonAfter` 总是报错（`declare` 见
       // `Self::declare_ends_statement`）：`namespace`、`module`、`type` 之后不是名称时报缺少名称。
@@ -637,16 +619,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         "namespace" | "module" | "type" => self.error(ParseErrorKind::InvalidDeclarationName),
         _ => self.fail(error),
       },
-      DeclarationStart::Declaration { modifiers, kind } => match position {
-        StatementPosition::ListItem(body_kind) => {
-          match self.statement_modifier_error(&modifiers, kind, body_kind) {
-            Some(error) => self.fail(error),
-            None => unsupported(),
-          }
-        }
-        _ => unsupported(),
-      },
-      DeclarationStart::Unknown => unsupported(),
+      DeclarationStart::Declaration { modifiers, kind } => {
+        let body_kind = match position {
+          StatementPosition::ListItem(body_kind) => body_kind,
+          _ => BodyKind::Block,
+        };
+        self.fail(self.statement_modifier_error(start, &modifiers, kind, body_kind))
+      }
+      DeclarationStart::Invalid(error) => self.fail(error),
     }
   }
 

@@ -1719,3 +1719,76 @@ fn words_that_do_not_start_declarations() {
   // JavaScript 没有这一例外。
   assert_js_rejects("declare foo;");
 }
+
+/// 修饰符之后是 `using`、装饰器、`export type`、`defer`、`source` 或子句位置的声明。预期与 TypeScript
+/// 7.1.2 的 `tsc` 输出逐条核对。
+#[test]
+fn unusual_statement_modifiers() {
+  use ParseErrorKind::{
+    DeclareInAmbientContext, ExportWithModifiers, InvalidModifier, ModifierNotAllowedHere,
+    UsingInAmbientContext,
+  };
+  for (source, needle, kind) in [
+    // TS1491、TS1495
+    (
+      "declare public using x = a;",
+      "declare",
+      UsingInAmbientContext,
+    ),
+    (
+      "declare abstract await using x = a;",
+      "declare",
+      UsingInAmbientContext,
+    ),
+    ("export abstract using x = a;", "export", InvalidModifier),
+    // TS1242
+    ("abstract using x = a;", "abstract", InvalidModifier),
+    // TS1184
+    (
+      "{ abstract using x = a; }",
+      "abstract",
+      ModifierNotAllowedHere,
+    ),
+    (
+      "if (a) abstract using x = a;",
+      "abstract",
+      ModifierNotAllowedHere,
+    ),
+    // TS1029
+    ("declare export @d class C {}", "export", InvalidModifier),
+    ("abstract export @d class C {}", "export", InvalidModifier),
+    // TS1193
+    ("declare export type { a };", "declare", ExportWithModifiers),
+    // TS1038
+    (
+      "declare namespace Q { declare export type { a }; }",
+      "declare export",
+      DeclareInAmbientContext,
+    ),
+    // TS1146
+    ("declare defer x", "declare", InvalidModifier),
+    ("if (a) declare source x", "declare", InvalidModifier),
+  ] {
+    assert_ts_error(source, needle, kind);
+  }
+  // `using`、`await` 之后没有绑定名时不开始声明，`declare` 单独成为表达式语句。
+  assert_ts("declare using;", "declare using;");
+  assert_ts("declare using\nx;", "declare using x;");
+  let ts = ParseOptions::default().with_language(Language::TypeScript);
+  let arena = Bump::new();
+  assert!(parse_with_options("declare await x; export {};", &arena, ts).is_ok());
+  // 其余情形在 tsc 中是 TS1128、TS1434 等缺少分号或声明的错误。
+  for source in [
+    "export type;",
+    "export type\nT = 1",
+    "abstract using",
+    "abstract await x",
+    "if (a) abstract global x",
+    "while (a) abstract import 'a';",
+    "l: declare export type { a };",
+    "declare declare '\n",
+  ] {
+    let error = parse_with_options(source, &arena, ts).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+  }
+}

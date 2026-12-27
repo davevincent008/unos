@@ -335,6 +335,6 @@ fn blocks_share_the_nesting_limit_with_expressions() {
 }
 
 #[test]
-fn unsupported_statement_variants_are_not_syntax_errors() {
-  assert!(!ParseErrorKind::Unsupported(UnsupportedSyntax::Statement).is_syntax_error());
+fn unsupported_syntax_is_not_a_syntax_error() {
+  assert!(!ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments).is_syntax_error());
 }
