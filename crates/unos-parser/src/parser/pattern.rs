@@ -274,8 +274,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       && self.state.current_token.kind != TokenKind::Colon
       && let NodeData::Identifier { text } = self.ast.data(key)
     {
-      validate_name(self.ast.text(text), NameRole::Binding, self.state.context)
+      let name = self.ast.text(text);
+      let is_await = name == "await";
+      validate_name(name, NameRole::Binding, self.state.context)
         .map_err(|kind| self.error_at(key, kind))?;
+      if is_await {
+        self.record_await_role(NameRole::Binding, start);
+      }
       let value = self.binding_initializer(start, key)?;
       return Ok(self.finish(
         start,

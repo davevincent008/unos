@@ -1147,6 +1147,7 @@ fn await_names_rejected_in_ambient_module_declarations() {
     "declare interface I<await> {}",
     "declare type await = any;",
     "declare type T<await> = any;",
+    "declare function f<await>(): void;",
   ] {
     let offset = u32::try_from(source.find("await").unwrap()).unwrap();
     let error = parse_with_options(source, &arena, module).unwrap_err();
@@ -1159,15 +1160,11 @@ fn await_names_rejected_in_ambient_module_declarations() {
       parse_with_options(source, &arena, script).is_ok(),
       "{source}"
     );
-    // 由语法判定为模块时一遍解析不能确定，报尚未支持
     let detected = format!("{source} export {{}};");
     let error = parse_with_options(&detected, &arena, script).unwrap_err();
     assert_eq!(
       (error.offset, error.kind),
-      (
-        offset,
-        ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelAwaitReparse)
-      ),
+      (offset, ParseErrorKind::ReservedWordAsIdentifier),
       "{source}"
     );
   }

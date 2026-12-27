@@ -114,9 +114,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 取决于 `module` 选项的 TS1203 都是普通诊断或取决于选项，接受。
   fn export_assignment(&mut self, start: u32) -> Result<NodeId, Failed> {
     self.advance()?;
-    let expression = self.assignment_expression()?;
+    let expression = self.exported_expression()?;
     self.statement_semicolon()?;
     Ok(self.finish(start, NodeData::ExportAssignment { expression }))
+  }
+
+  /// `export default` 或 `export =` 的表达式。parser.go `parseExportAssignment` 总在 await 上下文中
+  /// 解析它，声明文件、命名空间与由语法判定为模块的文件中也是，所以 `export default await;` 缺少
+  /// 操作数。ECMAScript 中只能出现在 Module 顶层，本来就在 `[+Await]` 中（ES2026 §16.2.3）。
+  fn exported_expression(&mut self) -> Result<NodeId, Failed> {
+    let context = self.state.context.with(Context::AWAIT);
+    self.with_context(context, Self::assignment_expression)
   }
 
   /// 声明文件顶层的 `export as namespace name;`（parser.go `parseNamespaceExportDeclaration`），当前
@@ -297,7 +305,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         if self.at_interface_declaration()? {
           return self.export_default_interface(start, decorators);
         }
-        let expression = self.assignment_expression()?;
+        let expression = self.exported_expression()?;
         self.statement_semicolon()?;
         expression
       }
@@ -371,9 +379,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Var => self.variable_declaration(VariableKind::Var),
       TokenKind::Const if self.is_ts() && self.peek_token()?.kind == TokenKind::Enum => {
         self.advance()?;
-        self.enum_declaration(token.span.start, true, false)
+        self.enum_declaration(token.span.start, true, false, false)
       }
-      TokenKind::Enum if self.is_ts() => self.enum_declaration(token.span.start, false, false),
+      TokenKind::Enum if self.is_ts() => {
+        self.enum_declaration(token.span.start, false, false, false)
+      }
       TokenKind::Const => self.variable_declaration(VariableKind::Const),
       TokenKind::Function => self.function_declaration(
         token.span.start,

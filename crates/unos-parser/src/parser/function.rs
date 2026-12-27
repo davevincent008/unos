@@ -60,6 +60,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let (parameters, body, signature) = self.function_context(flags, inherited, |parser| {
       parser.parameters_and_body(None, declaration, true)
     })?;
+    if self.state.await_type_name {
+      self.check_type_parameter_names(parameters, signature)?;
+    }
     if shape != MethodShape::Method {
       self.check_no_type_parameters(parameters, signature)?;
       if !self.accessor_parameters_are_valid(shape, parameters) {
@@ -198,6 +201,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let (parameters, body, signature) = self.in_function(flags, |parser| {
       parser.parameters_and_body(name, true, false)
     })?;
+    if self.state.await_type_name {
+      self.check_type_parameter_names(parameters, signature)?;
+    }
     // 重载签名不能是 generator（grammarchecks.go `checkGrammarForGenerator`，TS1222）。
     if signature.contains(FunctionFlags::NO_BODY) && flags.is_generator() {
       return Err(self.fail(ParseError {
@@ -250,7 +256,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let flags = self.generator_star(flags)?;
     let token = self.state.current_token;
     if (token.kind == TokenKind::Await || token.contains_escape) && self.is_ts() {
-      self.ts_await_function_name(flags)?;
+      self.ts_await_function_name(flags.is_async())?;
     }
     let (name, parameters, body, signature) = self.in_function(flags, |parser| {
       let name = if is_name_token(parser.state.current_token.kind) {
@@ -261,6 +267,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let (parameters, body, signature) = parser.parameters_and_body(name, false, false)?;
       Ok((name, parameters, body, signature))
     })?;
+    if self.state.await_type_name {
+      self.check_type_parameter_names(parameters, signature)?;
+    }
     Ok(self.finish(
       start,
       NodeData::FunctionExpression {
@@ -270,24 +279,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         flags: flags.with(signature),
       },
     ))
-  }
-
-  /// TypeScript：当前 token 是函数表达式的名称，拼写可能是 `await`；不消费。
-  ///
-  /// 与 ES2026 §15.2 FunctionExpression 的 `BindingIdentifier[~Yield, ~Await]` 不同，parser.go
-  /// `parseFunctionExpression` 只为 async、generator 加上相应的上下文，不清除外层的，所以 async
-  /// 函数、static 块与模块顶层中的 `(function await() {})` 由 binder.go `checkContextualIdentifier`
-  /// 报 TS1359。这里在外层上下文中校验并记录，async 箭头函数的参数与 `reparseTopLevelAwait` 也据此判定。
-  #[cold]
-  #[inline(never)]
-  fn ts_await_function_name(&mut self, flags: FunctionFlags) -> Result<(), Failed> {
-    let mut context = self.state.context;
-    if flags.is_async() {
-      context = context.with(Context::AWAIT);
-    }
-    self
-      .with_context(context, |parser| parser.unusual_name(NameRole::Binding))
-      .map(|_| ())
   }
 
   /// `function` 之后可选的 `*`：有时消费它，并在 `flags` 中加上 generator。
@@ -385,8 +376,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     unique: bool,
   ) -> Result<(NodeRange, NodeRange, FunctionFlags), Failed> {
     let typescript = self.is_ts();
-    let type_parameters = if typescript {
-      self.optional_type_parameters(TypeParameterOwner::Function)?
+    let type_parameters = if typescript && self.state.current_token.kind == TokenKind::Less {
+      // 类型参数不在函数自身的 await 上下文中，名称另由调用方在外层上下文中检查，见
+      // `Self::check_type_parameter_names`。
+      let context = self.state.context.without(Context::AWAIT);
+      let marks = self.take_parameter_marks();
+      let list = self.with_context(context, |parser| {
+        parser.type_parameter_list(TypeParameterOwner::Function)
+      })?;
+      self.restore_parameter_marks(marks);
+      Some(list)
     } else {
       None
     };

@@ -223,8 +223,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 枚举 `const? enum Name { Member (= Initializer)?, … }`，当前 token 是 `enum`，声明从 `start`
   /// 开始（parser.go `parseEnumDeclaration`）。
   ///
-  /// - 名称按 `parseIdentifier` 解析（[`NameRole::TypeBinding`]：严格模式的保留词与模块顶层的
-  ///   `await` 由 binder 的 `checkContextualIdentifier` 拒绝，`eval`、`arguments` 可以）。
+  /// - 名称按 `parseIdentifier` 解析（[`NameRole::TypeBinding`]：严格模式的保留词由 binder 的
+  ///   `checkContextualIdentifier` 拒绝，`eval`、`arguments` 可以）。`await` 与 `nested`（不直接是顶层
+  ///   语句）见 [`Self::container_name`]。
   /// - 成员是逗号分隔的列表，允许尾逗号（`parseDelimitedList(PCEnumMembers, …)`）；成员之后不是
   ///   `,` 或 `}` 时报 TS1357。
   /// - 成员在 `[~Yield, ~Await]` 中解析，初始值是 `[+In]` 的 AssignmentExpression（`parseEnumMember`
@@ -236,9 +237,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     start: u32,
     is_const: bool,
     declare: bool,
+    nested: bool,
   ) -> Result<NodeId, Failed> {
     self.advance()?;
-    let name = self.identifier(NameRole::TypeBinding)?;
+    let name = self.container_name(nested)?;
     self.expect(TokenKind::LBrace)?;
     let context = self
       .state
@@ -341,33 +343,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - `module "m"` 与 `global`：体可以省略，以分号结束。ambient 上下文之外的字符串名称由
   ///   `checkModuleDeclaration` 报 TS1035；`global` 不带 `declare` 时的 TS2669、TS2670 是普通诊断。
   /// - `module "m" with { … }`：见 [`Self::module_attributes`]。
-  ///
-  /// 最外层的命名空间声明是一条顶层语句。体中（函数之外）有 AwaitExpression、`for await` 或
-  /// `await using` 时（见 [`Self::script_await`]），若这条语句中任意位置还有作名称的 `await`
-  /// （parser.go `newIdentifier` 置 `statementHasAwaitIdentifier`，函数与类型中的也算），文件是模块时
-  /// tsc 会在 await 上下文中重新解析整条语句，体中的写法随之合法：记入 `await_name_offset`，模块中
-  /// 报尚未支持。
   fn module_declaration(
-    &mut self,
-    start: u32,
-    declare: bool,
-    body_kind: BodyKind,
-  ) -> Result<NodeId, Failed> {
-    if self.state.context.contains(Context::NAMESPACE) {
-      return self.module_declaration_inner(start, declare, body_kind);
-    }
-    let outer = self.state.namespace_await.take();
-    self.state.namespace_await_name = u32::MAX;
-    let node = self.module_declaration_inner(start, declare, body_kind)?;
-    let state = &mut self.state;
-    if let Some(error) = std::mem::replace(&mut state.namespace_await, outer) {
-      state.namespace_await.get_or_insert(error);
-      state.await_name_offset = state.await_name_offset.min(state.namespace_await_name);
-    }
-    Ok(node)
-  }
-
-  fn module_declaration_inner(
     &mut self,
     start: u32,
     declare: bool,
@@ -413,7 +389,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return self.ambient_module_rest(start, name, attributes, keyword, declare);
     }
     let top = self.scratch.list.len();
-    let name = self.identifier(NameRole::TypeBinding)?;
+    let name = self.container_name(false)?;
     self.scratch.list.push(name);
     while self.state.current_token.kind == TokenKind::Dot {
       self.advance()?;
@@ -681,7 +657,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if target == DeclareTarget::AsyncFunction {
       return Err(self.error(ParseErrorKind::AsyncInAmbientContext));
     }
-    let await_name = self.state.await_name_offset;
+    let await_names = (self.state.await_name_offset, self.state.module_await_name);
     let context = self.declare_context(target, statement_start != start);
     let declaration = self.with_context(context, |parser| match target {
       DeclareTarget::Variable(kind) => {
@@ -705,7 +681,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         if is_const {
           parser.advance()?;
         }
-        parser.enum_declaration(start, is_const, true)
+        parser.enum_declaration(start, is_const, true, false)
       }
       DeclareTarget::TypeAlias => parser.type_alias_declaration(start, true),
       DeclareTarget::Interface => parser.interface_declaration(start, true),
@@ -723,7 +699,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
     })?;
     if target.restores_await_name() {
-      self.state.await_name_offset = await_name;
+      (self.state.await_name_offset, self.state.module_await_name) = await_names;
     }
     Ok(Some(declaration))
   }

@@ -239,14 +239,18 @@ fn await_is_always_a_name() {
       "export function await(await: A): void;",
       "export {}; declare class await {} declare var a: await;",
       "declare namespace N { var await: A; } export {};",
-      "export default await;",
       "import await = foo.await; export {};",
       "import a = await.b; export {};",
       "import await from 'm';",
     ] {
       assert_eq!(error_kind(source, options), None, "{source:?}");
     }
-    // `await x` 按前瞻仍是 AwaitExpression，不是合法的 ambient 导出表达式。
+    // parser.go `parseExportAssignment` 总在 await 上下文中解析表达式：`await` 缺少操作数，`await a`
+    // 不是合法的 ambient 导出表达式。
+    for source in ["export default await;", "export = await;"] {
+      let kind = error_kind(source, options).unwrap();
+      assert!(kind.is_syntax_error(), "{source:?}: {kind:?}");
+    }
     assert_eq!(
       error_kind("export default await a;", options),
       Some(ParseErrorKind::AmbientExportExpression)

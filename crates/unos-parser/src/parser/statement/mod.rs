@@ -204,11 +204,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Const if self.is_ts() && self.peek_token()?.kind == TokenKind::Enum => {
         let start = self.state.current_token.span.start;
         self.advance()?;
-        self.enum_declaration(start, true, false)
+        self.enum_declaration(start, true, false, body_kind != BodyKind::Program)
       }
       TokenKind::Enum if self.is_ts() => {
         let start = self.state.current_token.span.start;
-        self.enum_declaration(start, false, false)
+        self.enum_declaration(start, false, false, body_kind != BodyKind::Program)
       }
       TokenKind::Const => self.variable_declaration(VariableKind::Const),
       // class 声明可以出现在任何语句列表中（ES2026 §14 Declaration）。
@@ -364,7 +364,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if self.is_ts() && self.peek_token()?.kind == TokenKind::Enum {
       let start = self.state.current_token.span.start;
       self.advance()?;
-      return self.enum_declaration(start, true, false);
+      return self.enum_declaration(start, true, false, true);
     }
     Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
   }
@@ -373,7 +373,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[cold]
   fn enum_in_statement_position(&mut self) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
-    self.enum_declaration(start, false, false)
+    self.enum_declaration(start, false, false, true)
   }
 
   /// 按所在位置报告尚未支持的语句。

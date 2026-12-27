@@ -16,16 +16,23 @@
 //! 顶层由 `ast.IsInTopLevelContext` 判定：`getThisContainer` 是源文件。枚举成员置
 //! [`Context::FUNCTION`] 位，按非顶层处理（见 `Parser::enum_declaration`）。命名空间与模块声明的
 //! 体也不是顶层，但其中可以有 `return` 之外的语句，置 [`Context::NAMESPACE`] 位：体中的这三种写法
-//! 报 TS1308、TS1103、TS2852，与文件是否为模块无关。只有一种例外：文件是模块而这条顶层语句含作名称的
-//! `await` 时，tsc 在 await 上下文中重新解析整条语句，体中的写法随之合法，与顶层的一样报尚未支持。
-//! 这些诊断也在文件结束时报告，见 [`Parser::check_script_top_level_await`]。
+//! 报 TS1308、TS1103、TS2852，与文件是否为模块无关。这些诊断也在文件结束时报告，见
+//! [`Parser::check_script_top_level_await`]。
+//!
+//! 作名称的 `await` 有两种来源的错误（TypeScript main
+//! `89f33179f4362995cc4a9d523e49493f52127b31`）：
+//!
+//! - `reparseTopLevelAwait` 只重新解析 `statementHasAwaitIdentifier` 仍为真的顶层语句。绑定名、枚举、
+//!   命名空间、`declare class`、`export =` 与 `export default` 结束时都恢复这个标志，不会触发。
+//! - binder.go `checkContextualIdentifier` 在模块的 `IsInTopLevelContext` 处报 TS1262，在 await
+//!   上下文中报 TS1359。枚举名、命名空间名与函数表达式名的容器是声明自身，不在顶层。
 
 use super::identifier::{NameRole, decoded_name_is, is_name_token};
 use super::{
   Context, Failed, ParseError, ParseErrorKind, Parser, SourceType, Token, TokenKind,
   UnsupportedSyntax,
 };
-use crate::ast::{Ast, NodeData, NodeId};
+use crate::ast::{Ast, FunctionFlags, NodeData, NodeId, NodeRange};
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 当前 token `await` 在 TypeScript 的 `[~Await]` 中是否开始 AwaitExpression（tsc
@@ -90,29 +97,162 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }))
   }
 
-  /// 记录一处作名称（IdentifierName 除外）的 `await`。`await_name_offset` 只记 TypeScript
-  /// `[~Await]` 中函数之外的：文件是模块时，tsc 在 await 上下文中重新解析它所在的顶层语句，结果可能
-  /// 不同。[`crate::SourceType::Module`] 的顶层在 `[+Await]` 中，只有命名空间的体会记下；接口成员
-  /// 之类也不在 `[Await]` 中，重新解析后结果不变，不记。命名空间中的另见
-  /// `Parser::module_declaration`。ambient 上下文中的绑定名与类型引用由调用方排除，整条不会重新解析的
-  /// `declare` 声明由 `Parser::declare_declaration` 在结束时恢复。声明文件不重新解析（parser.go
-  /// `parseSourceFileWorker`），不记。
-  #[inline]
-  pub(super) fn record_await_name(&mut self, offset: u32) {
-    let is_ts = self.is_ts();
-    let declaration_file = self.is_declaration_file();
-    let script = self.options.source_type == SourceType::Script;
-    let state = &mut self.state;
-    state.namespace_await_name = state.namespace_await_name.min(offset);
-    if is_ts
-      && !declaration_file
-      && !state
-        .context
-        .contains(Context::AWAIT.with(Context::FUNCTION))
-      && (script || state.context.contains(Context::NAMESPACE))
-    {
-      state.await_name_offset = state.await_name_offset.min(offset);
+  /// 记录一处已通过校验、作 `role` 的 `await`（含转义写法）。
+  pub(super) fn record_await_role(&mut self, role: NameRole, offset: u32) {
+    // 若最终位于 async 箭头的参数中就是早期错误。
+    if role != NameRole::TypeReference {
+      self.record_await(offset);
     }
+    self.state.await_type_name |= role == NameRole::TypeBinding;
+    // ambient 上下文中的绑定名与类型引用不论文件是否为模块都合法，见 `validate_name`。
+    let always_valid = self.state.context.contains(Context::AMBIENT)
+      && matches!(role, NameRole::Binding | NameRole::TypeReference);
+    if role != NameRole::IdentifierName && !always_valid {
+      self.record_await_name(role, offset);
+    }
+  }
+
+  /// 记录一处作 `role`（IdentifierName 除外）的 `await`，只记 TypeScript Script 的 `[~Await]` 中函数与
+  /// 命名空间之外的，由 [`Self::check_script_top_level_await`] 在文件结束时判定：
+  ///
+  /// - 顶层的绑定名、类型名与类型引用在模块中总是错误：binder.go `checkContextualIdentifier` 报
+  ///   TS1262，或者重新解析时 `parseIdentifier` 不接受。记入 `module_await_name`。
+  /// - 引用（`await(x)` 重新解析后是 AwaitExpression）与 [`Context::INNER_CONTAINER`]、class 字段中的
+  ///   名称不能确定，记入 `await_name_offset`。
+  ///
+  /// 命名空间声明不会重新解析（parser.go `parseModuleOrNamespaceDeclaration` 恢复
+  /// `statementHasAwaitIdentifier`），体也不在顶层，其中的名称总是合法。ambient 上下文中的绑定名与
+  /// 类型引用由调用方排除，整条不会重新解析的 `declare` 声明由 `Parser::declare_declaration` 在结束时
+  /// 恢复。声明文件不重新解析（parser.go `parseSourceFileWorker`），不记。
+  #[inline]
+  pub(super) fn record_await_name(&mut self, role: NameRole, offset: u32) {
+    let excluded = Context::AWAIT
+      .with(Context::FUNCTION)
+      .with(Context::NAMESPACE);
+    if !self.is_ts()
+      || self.is_declaration_file()
+      || self.options.source_type == SourceType::Module
+      || self.state.context.contains(excluded)
+    {
+      return;
+    }
+    let uncertain = Context::INNER_CONTAINER
+      .with(Context::CLASS_FIELD)
+      .with(Context::STATIC_BLOCK);
+    let slot = if role == NameRole::Reference || self.state.context.contains(uncertain) {
+      &mut self.state.await_name_offset
+    } else {
+      &mut self.state.module_await_name
+    };
+    *slot = offset.min(*slot);
+  }
+
+  /// 当前是否在 [`SourceType::Module`] 的模块顶层，即 `[+Await]` 来自模块而不是 async 函数、async
+  /// 箭头或 static 块。
+  fn at_module_top_level(&self) -> bool {
+    let inner = Context::FUNCTION
+      .with(Context::CLASS_FIELD)
+      .with(Context::STATIC_BLOCK)
+      .with(Context::INNER_CONTAINER);
+    self.options.source_type == SourceType::Module
+      && self.state.context.contains(Context::AWAIT)
+      && !self.state.context.contains(inner)
+  }
+
+  /// 在 `[~Await]` 中解析名称 `await`，并恢复作名称的记录：tsc 不会因它重新解析所在的语句。
+  fn restored_await_name(&mut self, role: NameRole) -> Result<NodeId, Failed> {
+    let recorded = (self.state.await_name_offset, self.state.module_await_name);
+    let context = self.state.context.without(Context::AWAIT);
+    let name = self.with_context(context, |parser| parser.identifier(role))?;
+    (self.state.await_name_offset, self.state.module_await_name) = recorded;
+    Ok(name)
+  }
+
+  /// [`SourceType::Module`] 的 `[+Await]` 中一遍解析无从得知 tsc 是否重新解析这条语句（例如其中另有
+  /// `await(1)`），当前 token `await` 能否作名称因此不能确定。
+  fn unknown_await_reparse(&self) -> Failed {
+    self.error(ParseErrorKind::Unsupported(
+      UnsupportedSyntax::TopLevelAwaitReparse,
+    ))
+  }
+
+  /// 枚举或命名空间的名称。parser.go `parseEnumDeclaration` 与 `parseModuleOrNamespaceDeclaration` 按
+  /// `parseIdentifier` 解析它，结束时恢复 `statementHasAwaitIdentifier`；`GetThisContainer` 又停在
+  /// 声明自身，所以模块顶层的 `enum await {}` 合法，await 上下文（async 函数、static 块）中的不合法。
+  /// `nested` 表示声明不直接是顶层语句，同一条语句的其他部分可能触发重新解析。
+  pub(super) fn container_name(&mut self, nested: bool) -> Result<NodeId, Failed> {
+    if !self.is_await_word(self.state.current_token) {
+      return self.identifier(NameRole::TypeBinding);
+    }
+    if self.state.context.contains(Context::AWAIT) {
+      if !self.at_module_top_level() {
+        return self.identifier(NameRole::TypeBinding);
+      }
+      if nested {
+        return Err(self.unknown_await_reparse());
+      }
+    }
+    self.restored_await_name(NameRole::TypeBinding)
+  }
+
+  /// TypeScript：校验当前 token，即函数表达式的名称，拼写可能是 `await`；不消费。
+  ///
+  /// 与 ES2026 §15.2 FunctionExpression 的 `BindingIdentifier[~Yield, ~Await]` 不同，parser.go
+  /// `parseFunctionExpression` 只为 async、generator 加上相应的上下文，不清除外层的，所以 async
+  /// 函数与 static 块中的 `(function await() {})` 由 binder.go `checkContextualIdentifier` 报 TS1359。
+  /// `parseBindingIdentifier` 恢复 `statementHasAwaitIdentifier`，`GetThisContainer` 停在函数表达式
+  /// 自身，所以模块顶层的合法，除非语句因其他名称重新解析。
+  ///
+  /// 在外层上下文中校验，async 箭头函数的参数也据此判定（[`Self::record_await`]）。
+  #[cold]
+  #[inline(never)]
+  pub(super) fn ts_await_function_name(&mut self, is_async: bool) -> Result<(), Failed> {
+    let mut context = self.state.context;
+    if is_async {
+      context = context.with(Context::AWAIT);
+    } else if self.at_module_top_level() && self.is_await_word(self.state.current_token) {
+      return Err(self.unknown_await_reparse());
+    }
+    let recorded = (self.state.await_name_offset, self.state.module_await_name);
+    self.with_context(context, |parser| parser.unusual_name(NameRole::Binding))?;
+    (self.state.await_name_offset, self.state.module_await_name) = recorded;
+    Ok(())
+  }
+
+  /// 函数、方法或接口成员签名的类型参数名 `await`，在签名之后、外层的上下文中调用。parser.go
+  /// `parseFunctionDeclaration`、`parseMethodDeclaration`、`parseSignatureMember` 等在进入函数自身的
+  /// await 上下文之前调用 `parseTypeParameters`，名称按 `parseIdentifier` 解析。约束与默认值按
+  /// `parseType` 解析，不在 await 上下文中。只在 `State::await_type_name` 为真时需要调用：
+  /// 逐个签名读取名称在 `type-members-ts` 中使解析 Ir 增加约 1%。
+  #[cold]
+  #[inline(never)]
+  pub(super) fn check_type_parameter_names(
+    &mut self,
+    parameters: NodeRange,
+    flags: FunctionFlags,
+  ) -> Result<(), Failed> {
+    let Some(list) = self.ast.signature_before(parameters, flags).type_parameters else {
+      return Ok(());
+    };
+    let NodeData::TypeParameterList { parameters } = self.ast.data(list) else {
+      return Ok(());
+    };
+    for index in 0..self.ast.children(parameters).len() {
+      let parameter = self.ast.children(parameters)[index];
+      let NodeData::TypeParameter { name, .. } = self.ast.data(parameter) else {
+        continue;
+      };
+      if self.ast.identifier_name(name) != "await" {
+        continue;
+      }
+      if self.state.context.contains(Context::AWAIT) {
+        return Err(self.error_at(name, ParseErrorKind::ReservedWordAsIdentifier));
+      }
+      let offset = self.ast.span(name).start;
+      self.record_await(offset);
+      self.record_await_name(NameRole::TypeBinding, offset);
+    }
+    Ok(())
   }
 
   /// `import x = …` 中的绑定名（`role` 为 [`NameRole::Binding`]），或 `=` 之后实体名的首个名称。
@@ -120,7 +260,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// parser.go `parseImportDeclarationOrImportEqualsDeclaration` 在 `[~Await]` 中解析它们，结束时恢复
   /// `statementHasAwaitIdentifier`，不会重新解析。所以 `await` 总能作名称，只由 binder.go
   /// `checkContextualIdentifier` 在模块顶层报 TS1262：命名空间的体与 ambient 上下文中合法，Script 要到
-  /// 文件结束才知道是否为模块，记入 `import_alias_await`。
+  /// 文件结束才知道是否为模块，记入 `module_await_name`。
   pub(super) fn import_alias_name(&mut self, role: NameRole) -> Result<NodeId, Failed> {
     let token = self.state.current_token;
     if !self.is_await_word(token) {
@@ -131,21 +271,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if self.options.source_type == SourceType::Module {
         return Err(self.error(ParseErrorKind::ReservedWordAsIdentifier));
       }
-      let offset = &mut self.state.import_alias_await;
+      let offset = &mut self.state.module_await_name;
       *offset = token.span.start.min(*offset);
     }
-    let recorded = (
-      self.state.await_name_offset,
-      self.state.namespace_await_name,
-    );
-    let name = self.with_context(context.without(Context::AWAIT), |parser| {
-      parser.identifier(role)
-    })?;
-    (
-      self.state.await_name_offset,
-      self.state.namespace_await_name,
-    ) = recorded;
-    Ok(name)
+    self.restored_await_name(role)
   }
 
   /// `token` 是否为 `await`，含转义的写法也算。
@@ -171,11 +300,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///   [`ParseErrorKind::ForAwaitOutsideAsyncFunction`]（TS1103）、
   ///   [`ParseErrorKind::AwaitUsingOutsideAsyncFunction`]（TS2852），两者合起来取最早的一处，与 tsc
   ///   首个诊断一致；作名称的 `await` 合法。
-  /// - 文件是模块：顶层的三种写法接受。作名称的 `await` 所在的语句 tsc 会在 await 上下文中重新解析
-  ///   （`await (x)` 成为 AwaitExpression，`var await` 成为错误，命名空间体中的三种写法也随之合法），
-  ///   一遍解析做不到，报 [`UnsupportedSyntax::TopLevelAwaitReparse`]；否则命名空间体中的照常报错。
-  ///
-  /// `import x = …` 中名为 `await` 的名称在模块中是保留字，见 [`Self::import_alias_name`]。
+  /// - 文件是模块：顶层的三种写法接受，命名空间体中的照常报错，`module_await_name` 是保留字，报最早
+  ///   的一处。没有这些错误而有 `await_name_offset` 时，tsc 会在 await 上下文中重新解析那条语句
+  ///   （`await (x)` 成为 AwaitExpression），一遍解析做不到，报
+  ///   [`UnsupportedSyntax::TopLevelAwaitReparse`]。
   ///
   /// 模块的判定见 [`top_level_module_indicator`]，[`crate::SourceType::Module`]（`.mts`、
   /// `moduleDetection: force`）总是模块：那时顶层在 `[+Await]` 中，只有命名空间的体会到这里。只在出现过
@@ -194,11 +322,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         None => Ok(()),
       };
     }
-    if state.import_alias_await != u32::MAX {
-      return Err(self.fail(ParseError {
-        offset: state.import_alias_await,
-        kind: ParseErrorKind::ReservedWordAsIdentifier,
-      }));
+    let reserved = (state.module_await_name != u32::MAX).then_some(ParseError {
+      offset: state.module_await_name,
+      kind: ParseErrorKind::ReservedWordAsIdentifier,
+    });
+    let certain = [reserved, state.namespace_await]
+      .into_iter()
+      .flatten()
+      .min_by_key(|error| error.offset);
+    if let Some(error) = certain {
+      return Err(self.fail(error));
     }
     if state.await_name_offset != u32::MAX {
       return Err(self.fail(ParseError {
@@ -206,10 +339,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         kind: ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelAwaitReparse),
       }));
     }
-    match state.namespace_await {
-      Some(error) => Err(self.fail(error)),
-      None => Ok(()),
-    }
+    Ok(())
   }
 }
 

@@ -760,8 +760,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let context = self
       .state
       .context
-      .without(Context::AWAIT)
-      .without(Context::YIELD);
+      .without(Context::AWAIT.with(Context::YIELD))
+      .with(Context::INNER_CONTAINER);
     self.with_context(context, |parser| parser.index_signature(start, flags))
   }
 
