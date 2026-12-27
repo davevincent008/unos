@@ -528,7 +528,7 @@ struct State {
   /// 当前函数的第一个标签在 [`Scratch::labels`] 中的下标：标签的查找不跨越函数边界。
   label_base: usize,
   /// TypeScript：条件表达式 `?` 分支中，可作箭头参数的 `( … )` 后紧跟的 `:` 的位置，只在没能确定
-  /// 它是否开始返回类型时写入（类型或函数体含尚未支持的语法）；没有时为 `u32::MAX`。
+  /// 它是否开始返回类型时写入（类型或函数体超出实现上限）；没有时为 `u32::MAX`。
   /// 由条件表达式在解析完 `:` 分支后检查，见 `Parser::ambiguous_arrow`。
   ambiguous_return_colon: u32,
   /// 字面量中只在它没有成为解构模式时才成立的早期错误，见 [`pattern`] 模块。
@@ -656,7 +656,7 @@ struct Scratch {
 /// 试探后已判定不开始箭头函数的位置（`(`、`<` 或 `async`），升序，对应 parser.go 的
 /// `notParenthesizedArrow`。外层试探失败、重新解析同一段源码时不再试探，所以每个位置至多失败一次。
 ///
-/// 每项另记这个判定是否不确定：试探因尚未支持的语法或实现上限而停下，见 `Parser::ambiguous_arrow`。
+/// 每项另记这个判定是否不确定：试探因实现上限而停下，见 `Parser::ambiguous_arrow`。
 #[derive(Default)]
 struct FailedArrows(Vec<(u32, bool)>);
 
@@ -763,11 +763,6 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
       end: self.state.prev_token_end,
     };
     self.ast.add_node(data, span)
-  }
-
-  #[cold]
-  fn unsupported(&self, syntax: UnsupportedSyntax) -> Failed {
-    self.error(ParseErrorKind::Unsupported(syntax))
   }
 
   /// 预读下一个 token，不改变解析位置。Lexer 只有源码引用和游标，克隆没有堆分配。

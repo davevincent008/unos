@@ -29,7 +29,7 @@ impl ContextualKeyword {
 /// 变体分三类：
 /// - 实现上限：[`Self::SourceTooLarge`]、[`Self::NestingTooDeep`]。
 /// - 语法错误：输入确实违反 ECMAScript 规范或 TypeScript 的语法规则，包括早期错误。
-/// - 尚未支持：[`Self::Unsupported`]，输入用到了尚未实现的语法，解析器没有判断它是否合法。
+/// - 尚未支持：[`Self::Unsupported`]，解析器没有判断输入是否合法。
 ///
 /// 只有第二类的 [`Self::is_syntax_error`] 返回 `true`。统计一致性测试时，其余两类的拒绝
 /// 不能算作“正确拒绝”。
@@ -572,7 +572,7 @@ pub enum ParseErrorKind {
   DuplicateConstructor,
   /// TypeScript：class 成员、参数或语句的修饰符不能用在这里、重复、顺序不对或不能组合（tsc grammarchecks.go
   /// `checkGrammarModifiers` 的 TS1024、TS1028–TS1031、TS1042、TS1044、TS1071、TS1079、TS1090、
-  /// TS1242–TS1244、TS1248、TS1253、TS1274、TS1275、TS18010、TS18019），例如 `declare declare var x`、
+  /// TS1146、TS1242–TS1244、TS1248、TS1253、TS1274、TS1275、TS18010、TS18019），例如 `declare declare var x`、
   /// `abstract declare class C {}`、`abstract interface I {}`、`declare import a = b`；位置是修饰符。
   InvalidModifier,
   /// TypeScript：`export =`、`export default` 或 `export { … }` 之类的 export 声明前有修饰符，例如
@@ -659,7 +659,7 @@ pub enum ParseErrorKind {
   /// 私有名称只能出现在 `.` 之后、成员名位置，或直接作关系运算 `#x in o` 的左项（ES2026
   /// §13.10）；例如 `#x;`、`(#x) in o`、`1 + #x in o`。
   UnexpectedPrivateName,
-  /// 输入用到了尚未实现的语法，合法与否未知。
+  /// 解析器无法判断输入是否合法，见 [`UnsupportedSyntax`]。
   Unsupported(UnsupportedSyntax),
 }
 

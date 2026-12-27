@@ -9,7 +9,7 @@
 use super::numeric_literal::numeric_value;
 use super::{
   Context, Failed, Language, LoneSurrogate, NameRole, ParseError, ParseErrorKind, Parser,
-  TokenKind, UnsupportedSyntax, Wtf8Sink, decode_string_into, is_name_token,
+  TokenKind, Wtf8Sink, decode_string_into, is_name_token,
 };
 use crate::Proposals;
 use crate::ast::source_offset;
@@ -620,7 +620,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `Parser::ambiguous_arrow`），已按结束 `?` 分支解析，`alternate` 是之后的 `:` 分支。
   ///
   /// `(a): T => b : c` 若被误当作 `(a)`，`:` 分支会把 `T` 当作表达式：或者报语法错误，或者停在
-  /// `=>` 或同一行的名称（`keyof T`），或者得到箭头函数 `T => b` 并停在下一个 `:`。遇到这些情形时报尚未支持。
+  /// `=>` 或同一行的名称（`keyof T`），或者得到箭头函数 `T => b` 并停在下一个 `:`。判定不了只因为返回类型
+  /// 或函数体超出实现上限，遇到这些情形时就报这个上限。
   #[cold]
   fn check_uncertain_return_type(
     &self,
@@ -639,7 +640,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if mistaken {
       return Err(self.fail(ParseError {
         offset: colon.start,
-        kind: ParseErrorKind::Unsupported(UnsupportedSyntax::TypeAnnotation),
+        kind: ParseErrorKind::NestingTooDeep {
+          limit: self.options.max_nesting_depth,
+        },
       }));
     }
     alternate

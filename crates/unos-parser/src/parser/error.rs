@@ -7,20 +7,13 @@ use bumpalo::collections::String as ArenaString;
 use std::borrow::Cow;
 use std::fmt;
 
-/// 解析器尚未实现、因而无法判断合法性的语法。
+/// 解析器无法判断合法性的输入。
 ///
 /// 支持对应语法后，相应变体会被移除：输入改为生成 AST，或报告确定的语法错误。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnsupportedSyntax {
-  /// 函数之外尚未支持的语句或声明，例如 TypeScript 的 `declare class`、`abstract class`，以及子句
-  /// 位置的 `type`、`enum` 声明。块内的语句按所在位置归类。
-  TopLevelStatement,
-  /// 函数体内尚未支持的语句或声明，包括嵌套的函数声明。
-  Statement,
-
-  /// TypeScript 的类型注解。
-  TypeAnnotation,
-  /// TypeScript 表达式中的类型实参，如 `f<T>(x)`、`a<T>`；包括有界前瞻无法排除类型实参的 `<`。
+  /// TypeScript 表达式中的 `<` 之后，按类型解析有语法错误，按比较解析却可能合法，而有界的前瞻找不到
+  /// 与它配对的 `>`，例如 `a < { [b in c]: d, e: /f/ }`。
   TypeArguments,
 }
 
@@ -171,9 +164,6 @@ fn decode_string(raw: &str, escaped: bool) -> Cow<'_, str> {
 impl fmt::Display for UnsupportedSyntax {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
-      Self::TopLevelStatement => f.write_str("this top-level statement is not supported yet"),
-      Self::Statement => f.write_str("this statement is not supported inside functions yet"),
-      Self::TypeAnnotation => f.write_str("type annotations are not supported yet"),
       Self::TypeArguments => f.write_str("type arguments are not supported yet"),
     }
   }
@@ -391,7 +381,7 @@ mod tests {
     for kind in [
       ParseErrorKind::SourceTooLarge,
       ParseErrorKind::NestingTooDeep { limit: 1 },
-      ParseErrorKind::Unsupported(UnsupportedSyntax::Statement),
+      ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments),
     ] {
       assert!(!kind.is_syntax_error(), "{kind:?}");
     }

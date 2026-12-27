@@ -7,7 +7,10 @@
 //! 与 `canFollowTypeArgumentsInExpression`。
 
 use super::expressions::{PREFIX, assert_error_with_options, assert_shapes_with_options};
-use crate::{Language, ParseErrorKind, ParseOptions, UnsupportedSyntax, parse_with_options};
+use crate::{
+  DEFAULT_MAX_NESTING_DEPTH, Language, ParseErrorKind, ParseOptions, UnsupportedSyntax,
+  parse_with_options,
+};
 use bumpalo::Bump;
 
 fn options(language: Language) -> ParseOptions {
@@ -243,6 +246,107 @@ fn typescript_type_argument_errors() {
   );
 }
 
+/// 类型有语法错误，而 `TYPE_ARGUMENT_LOOKAHEAD` 个 token 的前瞻不能确定 tsc 会不会得到类型实参。预期与
+/// TypeScript 7.1.2 的 `tsc` 输出逐条核对。
+#[test]
+fn errors_in_undecided_type_arguments() {
+  use ParseErrorKind::{
+    EmptyTypeParameterList, InvalidAccessorParameters, InvalidTypeParameterModifier,
+    OptionalRestElement, PropertySignatureInitializer, RequiredElementAfterOptional,
+    RestElementInitializer, UnparenthesizedFunctionType,
+  };
+  // 按表达式解析同样非法，直接报错。
+  for (source, needle, kind) in [
+    // TS1385
+    ("f<c | () => void>(x);", "()", UnparenthesizedFunctionType),
+    // TS1098
+    ("f<<>(a: c) => void>(x);", "<>", EmptyTypeParameterList),
+    // TS1274
+    (
+      "f<<in T>(a: c) => void>(x);",
+      "in",
+      InvalidTypeParameterModifier,
+    ),
+    // TS1016
+    ("f<(a?, b) => c>(x);", "b)", RequiredElementAfterOptional),
+    // TS1047
+    ("f<(...a?) => c>(x);", "?", OptionalRestElement),
+    // TS1048
+    ("f<(...a = 1) => c>(x);", "=", RestElementInitializer),
+    // TS1257
+    ("f<[a?, b, `${c}`]>(x);", "b,", RequiredElementAfterOptional),
+    // TS1054
+    (
+      "f<{ get a(b): c, x: `${c}` }>(x);",
+      "(b",
+      InvalidAccessorParameters,
+    ),
+    // TS1247：模板的 `${` 与 `}` 配对之后才找到 `>`
+    (
+      "f<{ a: b = 1, x: `${c}` }>(x);",
+      "1",
+      PropertySignatureInitializer,
+    ),
+  ] {
+    assert_error_in(TS, source, source.find(needle).unwrap(), kind);
+  }
+  // 第一次前瞻不够长时再前瞻一次。
+  let many: String = (0..40).map(|index| format!("y{index}: z, ")).collect();
+  let source = format!("f<{{ a: b = 1, {many} }}>(x);");
+  assert_error_in(TS, &source, 11, PropertySignatureInitializer);
+  assert!(parses_in(TS, &format!("a < {{ a: b = 1, {many} }};")).is_ok());
+}
+
+/// 对象字面量的方法不是类型成员：`{` 不能开始类型成员（parser.go `isListElement`），tsc 找不到 `>`，回退为
+/// 比较。`f<{ m() {} }>(x)` 因此是 `(f < {…}) > (x)`，与 JavaScript 相同。
+#[test]
+fn object_literals_after_less_than() {
+  for source in [
+    "a < { m() {}, x: b }",
+    "f<{ m() {} }>(x)",
+    "a < { m() {}, x: b } > (c)",
+    "a < { m() {}, x: `${b}` }",
+    "a < { async m() {}, x: `${b}` }",
+    "a < { get m() { return 1 }, x: `${b}` }",
+    "a < { set m(x) {}, x: `${b}` }",
+    "a < { [b in c]: d, e: `${f}` }",
+  ] {
+    let dump = |language| {
+      let arena = Bump::new();
+      let ast = parse_with_options(source, &arena, options(language)).unwrap();
+      format!("{:#?}", ast.tree())
+    };
+    assert_eq!(dump(TS), dump(JS), "{source}");
+  }
+}
+
+/// 待支持：对象字面量合法，但前瞻不能越过其中的正则字面量，也就不能确定有没有 `>`。
+#[test]
+fn undecided_type_arguments_are_pending() {
+  assert_error_in(
+    TS,
+    "a < { [b in c]: d, e: /f/ };",
+    2,
+    ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments),
+  );
+}
+
+/// TSX 中 `<` 之后可能是 JSX 元素，其中的文本不是类型，不能据此报语法错误。
+#[test]
+fn jsx_after_less_than_is_not_a_type_error() {
+  for source in [
+    "a < <b>(c?, d)</b>;",
+    "a < <b>(c: [d?, e])</b>;",
+    "a < <b>(...c, d)</b>;",
+    "a < <in T />;",
+  ] {
+    let result = parses_in(Language::Tsx, source);
+    assert!(result.is_ok(), "{source}: {result:?}");
+  }
+  let kind = ParseErrorKind::RequiredElementAfterOptional;
+  assert_error_in(Language::Tsx, "f<(a?, b) => c>(x);", 7, kind);
+}
+
 #[test]
 fn type_argument_lookahead_stays_bounded_on_long_chains() {
   // `<` 处先用有界前瞻（至多 TYPE_ARGUMENT_LOOKAHEAD 个 token）过滤，再在检查点上试探解析类型
@@ -253,10 +357,12 @@ fn type_argument_lookahead_stays_bounded_on_long_chains() {
     let typescript = parses_in(TS, &source);
     if operator == "<" {
       // tsc 把 `a < a < a < …` 逐层解析为嵌套的类型实参，直到遇到 `;` 才回退为比较；嵌套超出
-      // 深度上限时无法判断，报尚未支持，不报语法错误。
+      // 深度上限时无法判断，报这个上限，不报语法错误。
       assert_eq!(
         typescript.unwrap_err().kind,
-        ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments),
+        ParseErrorKind::NestingTooDeep {
+          limit: DEFAULT_MAX_NESTING_DEPTH
+        },
         "{operator}"
       );
     } else {

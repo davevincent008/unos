@@ -255,7 +255,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::LParen | TokenKind::Less
     ) {
       let (parameters, signature) = self.member_signature(key_context)?;
-      if let Some(offset) = modifiers.first() {
+      // 试探类型实参时，`{ async m() { … } }` 只能是对象字面量，由分隔符的检查报错并回退。
+      if let Some(offset) = modifiers.first()
+        && self.state.current_token.kind != TokenKind::LBrace
+      {
         return Err(self.type_member_modifier_error(offset));
       }
       if let Some(bracket) = computed {
