@@ -657,7 +657,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if target == DeclareTarget::AsyncFunction {
       return Err(self.error(ParseErrorKind::AsyncInAmbientContext));
     }
-    let await_names = (self.state.await_name_offset, self.state.module_await_name);
+    let await_names = (self.state.await_names, self.state.module_await_name);
     let context = self.declare_context(target, statement_start != start);
     let declaration = self.with_context(context, |parser| match target {
       DeclareTarget::Variable(kind) => {
@@ -699,7 +699,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
     })?;
     if target.restores_await_name() {
-      (self.state.await_name_offset, self.state.module_await_name) = await_names;
+      (self.state.await_names, self.state.module_await_name) = await_names;
     }
     Ok(Some(declaration))
   }

@@ -109,7 +109,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Ok(key);
     }
     // 类成员中的类型不在模块顶层，见 `Context::await_reserved_in_type`。
-    let context = self.state.context.without(Context::AWAIT);
+    let context = self
+      .state
+      .context
+      .without(Context::AWAIT)
+      .with(Context::INNER_CONTAINER);
     self.with_context(context, |parser| {
       if parser.at_definite_mark() {
         let allowed = !element.is_static()

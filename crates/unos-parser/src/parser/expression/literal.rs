@@ -295,9 +295,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Number => Ok((self.number_literal()?, false)),
       TokenKind::BigInt => Ok((self.bigint_literal()?, false)),
       TokenKind::LBracket => {
+        let await_names = self.state.await_names;
         self.advance()?;
         let key = self.with_in_allowed(Self::assignment_expression)?;
         self.expect_after_expression(TokenKind::RBracket)?;
+        if self.state.await_names != await_names {
+          self.restore_computed_key_await(await_names, key);
+        }
         Ok((key, true))
       }
       kind if is_name_token(kind) => Ok((self.identifier(NameRole::IdentifierName)?, false)),
@@ -446,7 +450,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     validate_name(name, NameRole::Reference, self.state.context)
       .map_err(|kind| self.error_at(key, kind))?;
     if is_await {
-      self.record_await_name(NameRole::Reference, start);
+      self.record_shorthand_await(start);
     }
     let value = if self.state.current_token.kind == TokenKind::Equal {
       let equal = self.state.current_token.span.start;
