@@ -10,8 +10,7 @@ use super::types::describe;
 use crate::ast::{Ast, FunctionFlags, NodeData, NodeId, NodeRange};
 use crate::semantic::{self, AnalyzeOptions, NameSpace, ScopeKind};
 use crate::{
-  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax,
-  parse_with_options, syntax,
+  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, parse_with_options, syntax,
 };
 use bumpalo::Bump;
 
@@ -1177,16 +1176,9 @@ fn await_names_rejected_in_ambient_module_declarations() {
       assert!(error.kind.is_syntax_error(), "{source}: {error:?}");
     }
   }
-  // 其他语句中的名称不受 `declare` 声明影响
+  // 其他语句照常重新解析，不影响 `declare` 声明
   let source = "await(a); declare class await {} export {};";
-  let error = parse_with_options(source, &arena, script).unwrap_err();
-  assert_eq!(
-    (error.offset, error.kind),
-    (
-      0,
-      ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelAwaitReparse)
-    )
-  );
+  assert!(parse_with_options(source, &arena, script).is_ok());
 }
 
 /// parser.go `parseAmbientExternalModuleDeclaration`：`module "m"` 之后可以有 `with` 与对象类型。

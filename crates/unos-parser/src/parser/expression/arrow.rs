@@ -19,6 +19,7 @@ use crate::ast::{
 };
 use crate::parser::function::FunctionHead;
 use crate::parser::identifier::Contextual;
+use crate::parser::script_await::AwaitPass;
 use crate::parser::type_parameters::TypeParameterOwner;
 use crate::parser::{
   Context, Failed, NameRole, ParseErrorKind, Parser, Token, TokenKind, is_name_token, validate_name,
@@ -65,7 +66,8 @@ struct ArrowHead {
 struct GenericArrowHead {
   start: u32,
   top: usize,
-  type_parameters: NodeId,
+  /// 没有时来自 [`Parser::arrow_in_await_context`]。
+  type_parameters: Option<NodeId>,
   return_type: Option<NodeId>,
   function_flags: FunctionFlags,
   /// 参数所在的上下文。
@@ -108,6 +110,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 赋值层的 `( … )`：括号表达式，或箭头函数的参数列表。
   fn parenthesized_or_arrow(&mut self, flags: ExpressionFlags) -> Result<Operand, Failed> {
+    if self.reparse.pass != AwaitPass::Normal
+      && let Some(arrow) = self.arrow_in_await_context(flags)?
+    {
+      return Ok(Operand::Complete(arrow));
+    }
     self.with_parameter_segment(|parser| parser.parenthesized_or_arrow_segment(flags))
   }
 
@@ -543,11 +550,18 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if function_flags.is_async() {
       self.advance()?;
     }
-    let type_parameters = self.type_parameter_list(TypeParameterOwner::Function)?;
+    let type_parameters = if self.state.current_token.kind == TokenKind::LParen {
+      None
+    } else {
+      Some(self.type_parameter_list(TypeParameterOwner::Function)?)
+    };
     // ES2026 §15.9 AsyncArrowHead 与 tsc 的 `parseParametersWorker`：async 箭头的参数在 await
     // 上下文中解析。
     let context = if function_flags.is_async() {
       self.state.context.with(Context::AWAIT)
+    } else if self.reparse.pass != AwaitPass::Normal {
+      // parser.go `parseParametersWorker` 按箭头函数自身是否为 async 设置 await 上下文
+      self.state.context.without(Context::AWAIT)
     } else {
       self.state.context
     };
@@ -583,6 +597,32 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     })
   }
 
+  /// TypeScript 的 `[+Await]` 中不含类型参数的箭头函数 `( … ) => …`，只在重新解析时使用（见
+  /// `script_await` 模块）。当前 token 是 `(`。
+  ///
+  /// parser.go `parseParametersWorker` 在 `[~Await]` 中解析非 async 箭头函数的参数，`(a, await) => 1`
+  /// 因此合法，而 cover 在外层的上下文中解析各项。这里与 [`Self::generic_arrow`] 一样直接按参数试探。
+  /// `(` 之后就是 `await` 时，`nextIsParenthesizedArrowFunctionExpression` 判定不是箭头函数。
+  #[cold]
+  #[inline(never)]
+  fn arrow_in_await_context(&mut self, flags: ExpressionFlags) -> Result<Option<NodeId>, Failed> {
+    if !self.state.context.contains(Context::AWAIT) || self.is_await_word(self.peek_token()?) {
+      return Ok(None);
+    }
+    let start = self.state.current_token.span.start;
+    if self.scratch.failed_arrows.get(start).is_some() {
+      return Ok(None);
+    }
+    let checkpoint = self.checkpoint();
+    let arrow = self
+      .with_parameter_segment(|parser| parser.generic_arrow_segment(FunctionFlags::NONE, flags))?;
+    if arrow.is_none() {
+      self.rewind(checkpoint);
+      self.scratch.failed_arrows.insert(start, false);
+    }
+    Ok(arrow)
+  }
+
   /// 泛型箭头函数参数的语法类检查：可选参数之后的必选参数，参数中的 `await`、`yield`。
   fn check_generic_arrow_parameters(&mut self, head: &GenericArrowHead) -> Result<(), Failed> {
     self.check_optional_parameters(head.top)?;
@@ -600,7 +640,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     flags: ExpressionFlags,
   ) -> Result<NodeId, Failed> {
     let (parameters, signature) =
-      self.flush_parameters(head.top, Some(head.type_parameters), head.return_type);
+      self.flush_parameters(head.top, head.type_parameters, head.return_type);
     let body = self.arrow_body(head.function_flags, parameters, flags)?;
     Ok(self.finish(
       head.start,
@@ -1014,6 +1054,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         context.contains(Context::YIELD),
       )?;
       self.check_script_await_in_arrow_parameters(head.start)?;
+      if self.state.await_names != 0 || self.state.module_await_name != u32::MAX {
+        self.release_arrow_parameter_names(head.start, head.top);
+      }
     }
     Ok(())
   }

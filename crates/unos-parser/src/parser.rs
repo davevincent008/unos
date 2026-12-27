@@ -44,6 +44,7 @@ use names::NameKey;
 use pattern::CoverError;
 pub use regexp::RegExpError;
 use scope::Declarations;
+use script_await::{AwaitPass, AwaitReparse};
 use statement::BodyKind;
 use string_literal::{LoneSurrogate, Wtf8Sink, decode_string_into};
 pub use token_kind::TokenKind;
@@ -307,11 +308,13 @@ pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
     });
   }
   let mut parser = Parser::<CHECK>::new(source, arena, options);
+  let start = parser.checkpoint();
   // 因为初始化的token是eof，所以这里先前进一步
-  parser
-    .advance()
-    .and_then(|()| parser.program())
-    .map_err(|failed| parser.failure.take(failed))?;
+  let mut result = parser.advance().and_then(|()| parser.program());
+  if parser.reparse.requested || (result.is_err() && options.language.is_typescript()) {
+    result = parser.reparse_top_level_await(start, result);
+  }
+  result.map_err(|failed| parser.failure.take(failed))?;
   Ok((parser.ast, parser.state.facts))
 }
 
@@ -331,6 +334,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
       scratch: Scratch::default(),
       options,
       failure: FailureSlot::default(),
+      reparse: AwaitReparse::default(),
       #[cfg(test)]
       hooks: checkpoint::Hooks::default(),
     }
@@ -543,11 +547,10 @@ struct State {
   /// 诊断是 TS1308、TS1103、TS2852，与文件是否为模块无关；与 `top_level_await` 比较先后之后在结尾
   /// 报告，见 [`Parser::check_script_top_level_await`]。
   namespace_await: Option<ParseError>,
-  /// TypeScript Script：最早一处函数与命名空间之外、作名称的 `await`，文件是模块时 tsc 在 await
-  /// 上下文中重新解析它所在的顶层语句，结果不能确定；没有时为 `u32::MAX`，见
-  /// [`Parser::record_await_name`]。
-  await_name_offset: u32,
-  /// TypeScript Script：最早一处文件是模块时必为保留字的 `await`（顶层的绑定名、类型名与
+  /// TypeScript `[~Await]`：函数与命名空间之外、使 tsc 重新解析所在顶层语句的名称 `await` 的个数
+  /// （`statementHasAwaitIdentifier`），见 [`Parser::record_await_name`]。
+  await_names: u32,
+  /// TypeScript `[~Await]`：最早一处文件是模块时必为保留字的 `await`（顶层的绑定名、类型名与
   /// `import x = …` 中的名称），没有时为 `u32::MAX`，见 [`Parser::record_await_name`]。
   module_await_name: u32,
   /// TypeScript：最近一处 `[~Await]` 顶层的 AwaitExpression 中 `await` 的位置；没有时为
@@ -595,7 +598,7 @@ impl State {
       yield_offset: u32::MAX,
       top_level_await: None,
       namespace_await: None,
-      await_name_offset: u32::MAX,
+      await_names: 0,
       module_await_name: u32::MAX,
       last_script_await_expression: u32::MAX,
       unique_symbol_offset: u32::MAX,
@@ -682,6 +685,8 @@ struct Parser<'src, 'arena, const CHECK: bool> {
   options: ParseOptions,
   /// 失败时的诊断，见 [`failure`]。
   failure: FailureSlot,
+  /// TypeScript 模块顶层 `await` 的重新解析，见 [`script_await`]。
+  reparse: AwaitReparse,
   /// 测试用的试探钩子与计数，见 [`checkpoint`] 的测试。
   #[cfg(test)]
   hooks: checkpoint::Hooks,
@@ -809,15 +814,20 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     // 再把顶层列表连续写入 AST。
     let top = self.scratch.list.len();
     let scope = self.enter_scope();
-    self.statement_list(BodyKind::Program)?;
+    if self.reparse.pass == AwaitPass::Normal {
+      self.statement_list(BodyKind::Program)?;
+    } else {
+      self.await_statement_list()?;
+    }
     self.exit_module_scope(scope, top)?;
     if self.is_declaration_file() {
       self.check_declaration_file(top)?;
     }
     if self.state.top_level_await.is_some()
       || self.state.namespace_await.is_some()
-      || self.state.await_name_offset != u32::MAX
+      || self.state.await_names != 0
       || self.state.module_await_name != u32::MAX
+      || self.reparse.pass != AwaitPass::Normal
     {
       self.check_script_top_level_await(top)?;
     }
