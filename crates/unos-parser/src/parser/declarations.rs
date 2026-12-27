@@ -43,6 +43,16 @@ enum DeclareTarget {
   Unsupported,
 }
 
+impl DeclareTarget {
+  /// tsc 是否在声明结束时恢复 `statementHasAwaitIdentifier`（parser.go
+  /// `parseClassDeclarationOrExpression` 的 ambient 分支、`parseEnumDeclaration`、
+  /// `parseModuleOrNamespaceDeclaration`、`parseAmbientExternalModuleDeclaration`）：其中作名称的
+  /// `await` 不会使 `reparseTopLevelAwait` 重新解析这条语句。
+  const fn restores_await_name(self) -> bool {
+    matches!(self, Self::Enum { .. } | Self::Module | Self::Class { .. })
+  }
+}
+
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 以标识符开始的 TypeScript 声明（接口除外，见 `identifier_statement`）。不是
   /// 声明时返回 `None`，由调用方按表达式语句解析。
@@ -671,48 +681,70 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if target == DeclareTarget::AsyncFunction {
       return Err(self.error(ParseErrorKind::AsyncInAmbientContext));
     }
+    let await_name = self.state.await_name_offset;
+    let context = self.declare_context(target, statement_start != start);
+    let declaration = self.with_context(context, |parser| match target {
+      DeclareTarget::Variable(kind) => {
+        let declarations = parser.declaration_list(kind, false)?;
+        parser.statement_semicolon()?;
+        let declaration = parser.finish(
+          start,
+          NodeData::VariableDeclaration {
+            kind,
+            declarations,
+            declare: true,
+          },
+        );
+        parser.check_ambient_declarations(declaration)?;
+        Ok(declaration)
+      }
+      DeclareTarget::Function => {
+        parser.function_declaration(start, FunctionFlags::DECLARE, body_kind, false)
+      }
+      DeclareTarget::Enum { is_const } => {
+        if is_const {
+          parser.advance()?;
+        }
+        parser.enum_declaration(start, is_const, true)
+      }
+      DeclareTarget::TypeAlias => parser.type_alias_declaration(start, true),
+      DeclareTarget::Interface => parser.interface_declaration(start, true),
+      DeclareTarget::Module => parser.module_declaration(start, true, body_kind),
+      DeclareTarget::Class { is_abstract } => {
+        let mut flags = ClassFlags::DECLARE;
+        if is_abstract {
+          parser.advance()?;
+          flags = flags.with(ClassFlags::ABSTRACT);
+        }
+        parser.modified_class(decorators, ClassModifiers { start, flags }, false)
+      }
+      DeclareTarget::Using | DeclareTarget::AsyncFunction | DeclareTarget::Unsupported => {
+        unreachable!("handled before entering the ambient context")
+      }
+    })?;
+    if target.restores_await_name() {
+      self.state.await_name_offset = await_name;
+    }
+    Ok(Some(declaration))
+  }
+
+  /// `declare` 之后的声明 `target` 的上下文，`exported` 表示带 `export` 修饰符。
+  ///
+  /// [`Context::AWAIT`] 按 tsc 最终采用的那次解析决定。模块顶层的语句先在 `[~Await]` 中解析，其中有
+  /// 作名称的 `await` 时才在 await 上下文中重新解析；class、枚举与命名空间结束时恢复
+  /// `statementHasAwaitIdentifier`，所以整条声明都在 `[~Await]` 中。例外是顶层的
+  /// `export declare class`：`parseClassDeclarationOrExpression` 在类型参数之后总是进入 await 上下文。
+  fn declare_context(&self, target: DeclareTarget, exported: bool) -> Context {
     let context = self.state.context.with(Context::AMBIENT);
-    self
-      .with_context(context, |parser| match target {
-        DeclareTarget::Variable(kind) => {
-          let declarations = parser.declaration_list(kind, false)?;
-          parser.statement_semicolon()?;
-          let declaration = parser.finish(
-            start,
-            NodeData::VariableDeclaration {
-              kind,
-              declarations,
-              declare: true,
-            },
-          );
-          parser.check_ambient_declarations(declaration)?;
-          Ok(declaration)
-        }
-        DeclareTarget::Function => {
-          parser.function_declaration(start, FunctionFlags::DECLARE, body_kind, false)
-        }
-        DeclareTarget::Enum { is_const } => {
-          if is_const {
-            parser.advance()?;
-          }
-          parser.enum_declaration(start, is_const, true)
-        }
-        DeclareTarget::TypeAlias => parser.type_alias_declaration(start, true),
-        DeclareTarget::Interface => parser.interface_declaration(start, true),
-        DeclareTarget::Module => parser.module_declaration(start, true, body_kind),
-        DeclareTarget::Class { is_abstract } => {
-          let mut flags = ClassFlags::DECLARE;
-          if is_abstract {
-            parser.advance()?;
-            flags = flags.with(ClassFlags::ABSTRACT);
-          }
-          parser.modified_class(decorators, ClassModifiers { start, flags }, false)
-        }
-        DeclareTarget::Using | DeclareTarget::AsyncFunction | DeclareTarget::Unsupported => {
-          unreachable!("handled before entering the ambient context")
-        }
-      })
-      .map(Some)
+    if !target.restores_await_name() {
+      return context;
+    }
+    let is_class = matches!(target, DeclareTarget::Class { .. });
+    if is_class && exported && !context.contains(Context::NAMESPACE) {
+      context.with(Context::AWAIT)
+    } else {
+      context.without(Context::AWAIT)
+    }
   }
 
   /// 当前的 `declare` 之后是什么声明（parser.go `scanStartOfDeclaration` 对 `declare` 的分支）：

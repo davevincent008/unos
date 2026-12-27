@@ -1091,29 +1091,105 @@ fn ambient_enum_references() {
   }
 }
 
+/// `declare` 声明中作名称的 `await`。binder.go `checkContextualIdentifier` 跳过 ambient 上下文；parser.go
+/// 的 `reparseTopLevelAwait` 只重新解析 `statementHasAwaitIdentifier` 仍为真的语句，绑定名、class、
+/// 枚举与命名空间都会恢复它，所以在模块中也合法（TypeScript main
+/// `89f33179f4362995cc4a9d523e49493f52127b31`；conformance/externalModules/topLevelAwait.2.ts 与
+/// topLevelAwait.3.ts）。
 #[test]
-fn pending_declarations() {
-  // conformance/externalModules/topLevelAwait.2.ts：Module 中 ambient 声明里作名称的 `await`。
-  // 模块顶层的报 AmbientAwait；命名空间的体首次解析时不在 await 上下文中，名称合法，但 tsc 会在
-  // await 上下文中重新解析整条语句（parser.go `reparseTopLevelAwait`），报 TopLevelAwaitReparse。
+fn await_names_in_ambient_declarations() {
   let arena = Bump::new();
-  let options = options(Language::TypeScript).with_source_type(SourceType::Module);
-  for (source, syntax) in [
-    ("declare const await: any;", UnsupportedSyntax::AmbientAwait),
-    (
-      "declare namespace N { const await: any; }",
-      UnsupportedSyntax::TopLevelAwaitReparse,
-    ),
+  let script = options(Language::TypeScript);
+  let module = script.with_source_type(SourceType::Module);
+  for source in [
+    "declare const await: any;",
+    "declare var a, await: any;",
+    "declare let { await, a: [b] }: any;",
+    "declare let [await]: any;",
+    r"declare const aw\u0061it: any;",
+    "declare function await(): void;",
+    "declare function f(await: any, ...{ await: b }: any): void;",
+    "declare enum await {}",
+    "declare const enum await { await, a = await }",
+    "declare namespace await {}",
+    "declare namespace await.await {}",
+    "declare class await {}",
+    "declare class C<await> extends await {}",
+    "declare abstract class C<T> extends await<T> implements await { [await]: await; await(await: await): await; }",
+    "declare var a: await, b: await.c, c: typeof await;",
+    "declare namespace N { const await: any; class C extends await {} interface await {} type T<await> = await; }",
+    "declare module 'm' { function await(): await; import await = N.await; }",
+    "declare global { enum await {} var a: await; }",
+    "export declare const await: any;",
+    "export declare class await<await> {}",
+    "export declare namespace N { export class C extends await {} }",
   ] {
-    let error = parse_with_options(source, &arena, options).unwrap_err();
+    for (source, options) in [
+      (source.to_owned(), script),
+      (source.to_owned(), module),
+      (format!("{source} export {{}};"), script),
+    ] {
+      let result = parse_with_options(&source, &arena, options);
+      assert!(result.is_ok(), "{source}: {result:?}");
+    }
+  }
+}
+
+/// 接口与类型别名的名称、类型参数按 `parseIdentifier` 解析：在模块中重新解析时 `await` 不是标识符。
+/// `export declare class` 的 `extends` 与类体总在 await 上下文中（`parseClassDeclarationOrExpression`）。
+#[test]
+fn await_names_rejected_in_ambient_module_declarations() {
+  let arena = Bump::new();
+  let script = options(Language::TypeScript);
+  let module = script.with_source_type(SourceType::Module);
+  for source in [
+    "declare interface await {}",
+    "declare interface I<await> {}",
+    "declare type await = any;",
+    "declare type T<await> = any;",
+  ] {
+    let offset = u32::try_from(source.find("await").unwrap()).unwrap();
+    let error = parse_with_options(source, &arena, module).unwrap_err();
     assert_eq!(
-      (error.offset as usize, error.kind),
+      (error.offset, error.kind),
+      (offset, ParseErrorKind::ReservedWordAsIdentifier),
+      "{source}"
+    );
+    assert!(
+      parse_with_options(source, &arena, script).is_ok(),
+      "{source}"
+    );
+    // 由语法判定为模块时一遍解析不能确定，报尚未支持
+    let detected = format!("{source} export {{}};");
+    let error = parse_with_options(&detected, &arena, script).unwrap_err();
+    assert_eq!(
+      (error.offset, error.kind),
       (
-        source.find("await").unwrap(),
-        ParseErrorKind::Unsupported(syntax)
-      )
+        offset,
+        ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelAwaitReparse)
+      ),
+      "{source}"
     );
   }
+  for source in [
+    "export declare class C extends await {}",
+    "export declare class C { [await]: any; }",
+  ] {
+    for options in [script, module] {
+      let error = parse_with_options(source, &arena, options).unwrap_err();
+      assert!(error.kind.is_syntax_error(), "{source}: {error:?}");
+    }
+  }
+  // 其他语句中的名称不受 `declare` 声明影响
+  let source = "await(a); declare class await {} export {};";
+  let error = parse_with_options(source, &arena, script).unwrap_err();
+  assert_eq!(
+    (error.offset, error.kind),
+    (
+      0,
+      ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelAwaitReparse)
+    )
+  );
 }
 
 /// parser.go `parseAmbientExternalModuleDeclaration`：`module "m"` 之后可以有 `with` 与对象类型。

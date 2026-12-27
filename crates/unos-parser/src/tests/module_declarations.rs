@@ -2073,3 +2073,56 @@ fn module_early_errors() {
     ],
   );
 }
+
+/// `import x = N.a` 中作名称的 `await`：parser.go `parseImportDeclarationOrImportEqualsDeclaration` 不重新
+/// 解析这条声明，只由 binder.go `checkContextualIdentifier` 在模块顶层报 TS1262
+/// （conformance/externalModules/topLevelAwait.2.ts、topLevelAwaitErrors.12.ts）。
+#[test]
+fn import_aliases_named_await() {
+  let script = script(Language::TypeScript);
+  let module = module(Language::TypeScript);
+  let arena = Bump::new();
+  for source in [
+    "declare namespace foo { const await: any; }\nimport await = foo.await;",
+    "import a = await.b;",
+    r"import aw\u0061it = foo.b;",
+  ] {
+    let result = parse_with_options(source, &arena, script);
+    assert!(result.is_ok(), "{source}: {result:?}");
+  }
+  for (source, needle) in [
+    ("import await = foo.await;", "await"),
+    ("import a = await.b;", "await"),
+    (r"import aw\u0061it = foo.b;", "aw"),
+    ("import await = await.b;", "await"),
+    ("import await = require('m');", "await"),
+  ] {
+    let kind = ParseErrorKind::ReservedWordAsIdentifier;
+    assert_source_error(source, module, at(source, needle), kind);
+    let detected = format!("{source} export {{}};");
+    assert_source_error(&detected, script, at(source, needle), kind);
+  }
+  // `.` 之后是 IdentifierName；命名空间的体不是模块顶层
+  for source in [
+    "import a = foo.await;",
+    "namespace N { import await = M.a; import b = await.c; }",
+  ] {
+    for options in [script, module] {
+      let detected = format!("{source} export {{}};");
+      let result = parse_with_options(&detected, &arena, options);
+      assert!(result.is_ok(), "{source}: {result:?}");
+    }
+  }
+  // 普通导入的绑定总在模块中（topLevelAwaitErrors.7.ts 至 topLevelAwaitErrors.9.ts）
+  for source in [
+    "import * as await from './other';",
+    "import await from './other';",
+    "import { await } from './other';",
+    "import await, { a } from './other';",
+  ] {
+    for options in [script, module] {
+      let kind = ParseErrorKind::ReservedWordAsIdentifier;
+      assert_source_error(source, options, at(source, "await"), kind);
+    }
+  }
+}

@@ -10,9 +10,7 @@
 use super::assert_early_errors_with;
 use crate::ast::NodeData;
 use crate::semantic::{self, AnalyzeOptions};
-use crate::{
-  Language, ParseErrorKind, ParseOptions, SourceType, UnsupportedSyntax, parse_with_options, syntax,
-};
+use crate::{Language, ParseErrorKind, ParseOptions, SourceType, parse_with_options, syntax};
 use bumpalo::Bump;
 
 fn declaration_file() -> ParseOptions {
@@ -242,6 +240,9 @@ fn await_is_always_a_name() {
       "export {}; declare class await {} declare var a: await;",
       "declare namespace N { var await: A; } export {};",
       "export default await;",
+      "import await = foo.await; export {};",
+      "import a = await.b; export {};",
+      "import await from 'm';",
     ] {
       assert_eq!(error_kind(source, options), None, "{source:?}");
     }
@@ -251,13 +252,16 @@ fn await_is_always_a_name() {
       Some(ParseErrorKind::AmbientExportExpression)
     );
   }
-  // 对照：`.ts` 模块顶层的 `await` 是保留字，ambient 中报尚未支持。
+  // 对照：`.ts` 模块中接口名按 `parseIdentifier` 解析，重新解析时 `await` 不是标识符。
+  let source = "declare interface await {}";
+  let module = SourceType::Module;
   assert_eq!(
-    error_kind(
-      "declare var await: A;",
-      ParseOptions::default().with_source_type(SourceType::Module)
-    ),
-    Some(ParseErrorKind::Unsupported(UnsupportedSyntax::AmbientAwait))
+    error_kind(source, ParseOptions::default().with_source_type(module)),
+    Some(ParseErrorKind::ReservedWordAsIdentifier)
+  );
+  assert_eq!(
+    error_kind(source, declaration_file().with_source_type(module)),
+    None
   );
 }
 

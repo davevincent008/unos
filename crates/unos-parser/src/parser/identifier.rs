@@ -1,4 +1,4 @@
-use super::{Context, ParseError, ParseErrorKind, TokenKind, UnsupportedSyntax};
+use super::{Context, ParseError, ParseErrorKind, TokenKind};
 use crate::ast::source_offset;
 use bumpalo::collections::String as ArenaString;
 
@@ -377,6 +377,14 @@ pub(super) fn validate_name(
   let strict = context.only(Context::STRICT.with(Context::AMBIENT)) == Context::STRICT;
   let reserved = match name {
     // 类型不在 `[Await]` 中解析，`await` 只在模块顶层是保留字，见 [`Context::await_reserved_in_type`]。
+    // ambient 上下文中 binder 也不检查 `await`；绑定名与类型引用又不会使 tsc 重新解析所在的语句
+    // （见 `script_await` 模块），所以总是合法。其余用途的 `await` 在重新解析时不是标识符。
+    "await"
+      if context.contains(Context::AMBIENT)
+        && matches!(role, NameRole::Binding | NameRole::TypeReference) =>
+    {
+      false
+    }
     "await" if role == NameRole::TypeReference => context.await_reserved_in_type(),
     "await" => context.await_reserved(),
     "yield" => strict || context.contains(Context::YIELD),
@@ -384,11 +392,6 @@ pub(super) fn validate_name(
   };
 
   if reserved {
-    // ambient 上下文中 binder 不检查 `await`，模块顶层的 `await` 是否保留还取决于 tsc 对顶层 await
-    // 的重新解析（parser.go `reparseTopLevelAwait`），尚未支持。
-    if name == "await" && context.contains(Context::AMBIENT) {
-      return Err(ParseErrorKind::Unsupported(UnsupportedSyntax::AmbientAwait));
-    }
     return Err(ParseErrorKind::ReservedWordAsIdentifier);
   }
 
