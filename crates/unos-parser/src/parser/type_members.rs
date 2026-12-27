@@ -10,7 +10,7 @@ use super::function::MethodShape;
 use super::identifier::{Contextual, NameRole, is_name_token};
 use super::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind};
 use crate::ast::{
-  BinaryOp, BindingFlags, KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange,
+  BinaryOp, BindingFlags, FunctionFlags, KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange,
   TypeMemberFlags, UnaryOp,
 };
 use crate::parser::Token;
@@ -46,7 +46,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   pub(super) fn type_members(&mut self, owner: TypeMemberOwner) -> Result<NodeRange, Failed> {
     self.expect(TokenKind::LBrace)?;
     let outer = self.state.context;
-    let context = outer.without(Context::AWAIT).without(Context::YIELD);
+    let context = outer
+      .without(Context::AWAIT.with(Context::YIELD))
+      .with(Context::INNER_CONTAINER);
     let key_context = match owner {
       TypeMemberOwner::Interface => outer,
       TypeMemberOwner::TypeLiteral => context,
@@ -74,13 +76,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let start = token.span.start;
     match token.kind {
       TokenKind::LParen | TokenKind::Less => {
-        let (parameters, flags) = self.signature(TokenKind::Colon)?;
+        let (parameters, flags) = self.member_signature(key_context)?;
         self.type_member_separator()?;
         return Ok(self.finish(start, NodeData::CallSignature { parameters, flags }));
       }
       TokenKind::New if matches!(self.peek_token()?.kind, TokenKind::LParen | TokenKind::Less) => {
         self.advance()?;
-        let (parameters, flags) = self.signature(TokenKind::Colon)?;
+        let (parameters, flags) = self.member_signature(key_context)?;
         self.type_member_separator()?;
         return Ok(self.finish(start, NodeData::ConstructSignature { parameters, flags }));
       }
@@ -116,6 +118,22 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return self.index_signature(start, flags);
     }
     self.property_or_method_signature(start, key_context, first, modifiers)
+  }
+
+  /// 成员的签名。类型参数的名称在 `key_context` 中检查：接口成员的在接口外层的 await 上下文中，见
+  /// [`Self::check_type_parameter_names`]。
+  #[inline]
+  fn member_signature(
+    &mut self,
+    key_context: Context,
+  ) -> Result<(NodeRange, FunctionFlags), Failed> {
+    let (parameters, flags) = self.signature(TokenKind::Colon)?;
+    if self.state.await_type_name {
+      self.with_context(key_context, |parser| {
+        parser.check_type_parameter_names(parameters, flags)
+      })?;
+    }
+    Ok((parameters, flags))
   }
 
   /// 当前 token 是否为词表外的修饰符 `declare`、`accessor`、`out`。多数成员名不是上下文关键字，
@@ -171,7 +189,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ) -> Result<NodeId, Failed> {
     let (key, computed) = self.type_member_key(key_context)?;
     let signature_start = self.state.current_token.span.start;
-    let (parameters, flags) = self.signature(TokenKind::Colon)?;
+    let (parameters, flags) = self.member_signature(key_context)?;
     let mut member_flags = TypeMemberFlags::NONE;
     if !modifiers.is_empty() {
       let private = matches!(self.ast.data(key), NodeData::PrivateIdentifier { .. });
@@ -236,7 +254,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.state.current_token.kind,
       TokenKind::LParen | TokenKind::Less
     ) {
-      let (parameters, signature) = self.signature(TokenKind::Colon)?;
+      let (parameters, signature) = self.member_signature(key_context)?;
       if let Some(offset) = modifiers.first() {
         return Err(self.type_member_modifier_error(offset));
       }

@@ -417,6 +417,10 @@ impl Context {
   /// `global`，ast/utilities.go `IsAmbientModule`）。grammarchecks.go `checkGrammarModifiers` 只在
   /// 这里允许带 `default` 修饰符的声明，其他命名空间的体中报 TS1319。每个模块体按自己的名称重新设置。
   const AMBIENT_MODULE: Self = Self(1 << 19);
+  /// TypeScript：不在函数体中，但也不在模块顶层（`IsInTopLevelContext` 为假）的位置：类型成员、箭头
+  /// 函数的参数与表达式体、class 的索引签名。这里作绑定名或类型名的 `await` 在模块中不一定是错误，见
+  /// [`Parser::record_await_name`]。
+  const INNER_CONTAINER: Self = Self(1 << 20);
   /// 箭头函数从外层沿用的位：箭头函数没有自己的 `new.target`、`arguments` 与 `super`（ES2026
   /// §15.3；Contains 进入箭头函数查找 NewTarget、SuperProperty 与 SuperCall）。
   const ARROW_INHERITED: Self =
@@ -536,21 +540,16 @@ struct State {
   /// [`Parser::check_script_top_level_await`]。
   top_level_await: Option<ParseError>,
   /// TypeScript：最早一处命名空间体中（函数之外）的 AwaitExpression、`for await` 或 `await using`，
-  /// 诊断是 TS1308、TS1103、TS2852，与文件是否为模块无关；文件是模块而有作名称的 `await` 时，tsc
-  /// 会重新解析，也在结尾判定，见 [`Parser::check_script_top_level_await`]。
+  /// 诊断是 TS1308、TS1103、TS2852，与文件是否为模块无关；与 `top_level_await` 比较先后之后在结尾
+  /// 报告，见 [`Parser::check_script_top_level_await`]。
   namespace_await: Option<ParseError>,
-  /// TypeScript：最外层命名空间声明开始以来最早一处作名称（IdentifierName 除外）的 `await`，不论是否
-  /// 在函数或类型中；没有时为 `u32::MAX`。tsc 的 `statementHasAwaitIdentifier` 也不区分这些位置，
-  /// 文件是模块时据此重新解析整条顶层语句，见 `Parser::module_declaration`。
-  namespace_await_name: u32,
-  /// TypeScript：最早一处 `[~Await]` 中、函数之外作名称的 `await` 的位置（[`crate::SourceType::Module`]
-  /// 中只有命名空间的体在 `[~Await]` 中），或命名空间体中有 AwaitExpression 等写法的顶层语句中任意
-  /// 位置作名称的 `await`；没有时为 `u32::MAX`。文件是模块时 tsc 会在 await 上下文中重新解析这些
-  /// 语句，见 [`Parser::check_script_top_level_await`]。
+  /// TypeScript Script：最早一处函数与命名空间之外、作名称的 `await`，文件是模块时 tsc 在 await
+  /// 上下文中重新解析它所在的顶层语句，结果不能确定；没有时为 `u32::MAX`，见
+  /// [`Parser::record_await_name`]。
   await_name_offset: u32,
-  /// TypeScript Script：最早一处 `import x = …` 中作名称的 `await`，文件是模块时是保留字；没有时为
-  /// `u32::MAX`，见 [`Parser::import_alias_name`]。
-  import_alias_await: u32,
+  /// TypeScript Script：最早一处文件是模块时必为保留字的 `await`（顶层的绑定名、类型名与
+  /// `import x = …` 中的名称），没有时为 `u32::MAX`，见 [`Parser::record_await_name`]。
+  module_await_name: u32,
   /// TypeScript：最近一处 `[~Await]` 顶层的 AwaitExpression 中 `await` 的位置；没有时为
   /// `u32::MAX`。cover 括号成为普通箭头的参数时，若它在括号之内，这处 `await` 就在箭头函数中，
   /// 见 [`Parser::check_script_await_in_arrow_parameters`]。
@@ -567,6 +566,9 @@ struct State {
   /// 多个 `*`。是否为模块增强取决于文件是否为模块，由 [`Parser::program`] 在结尾判定，见
   /// `Parser::check_module_names`。
   suspicious_module_name: bool,
+  /// TypeScript：是否出现过名为 `await` 的类型名（含类型参数）。为假时签名不必检查类型参数的名称，见
+  /// [`Parser::check_type_parameter_names`]。
+  await_type_name: bool,
   /// 外层类体的层数（不含 `extends` 子句），为 0 时私有名称不可能有声明，见 [`private_names`]。
   class_depth: u32,
   /// 正在解析的函数体所属函数的名称与参数，供函数体中的严格模式指令追溯校验
@@ -593,14 +595,14 @@ impl State {
       yield_offset: u32::MAX,
       top_level_await: None,
       namespace_await: None,
-      namespace_await_name: u32::MAX,
       await_name_offset: u32::MAX,
-      import_alias_await: u32::MAX,
+      module_await_name: u32::MAX,
       last_script_await_expression: u32::MAX,
       unique_symbol_offset: u32::MAX,
       pending_extends: None,
       facts: SemanticFacts::default(),
       suspicious_module_name: false,
+      await_type_name: false,
       class_depth: 0,
       function_head: FunctionHead {
         name: None,
@@ -815,7 +817,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     if self.state.top_level_await.is_some()
       || self.state.namespace_await.is_some()
       || self.state.await_name_offset != u32::MAX
-      || self.state.import_alias_await != u32::MAX
+      || self.state.module_await_name != u32::MAX
     {
       self.check_script_top_level_await(top)?;
     }
@@ -922,16 +924,7 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
       })
     })?;
     if name == "await" {
-      // 作名称的 `await`（含转义写法）若最终位于 async 箭头的参数中就是早期错误。
-      if role != NameRole::TypeReference {
-        self.record_await(token.span.start);
-      }
-      // ambient 上下文中的绑定名与类型引用不论文件是否为模块都合法，见 `validate_name`。
-      let always_valid = self.state.context.contains(Context::AMBIENT)
-        && matches!(role, NameRole::Binding | NameRole::TypeReference);
-      if role != NameRole::IdentifierName && !always_valid {
-        self.record_await_name(token.span.start);
-      }
+      self.record_await_role(role, token.span.start);
     }
     Ok(text)
   }

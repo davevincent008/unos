@@ -553,7 +553,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     };
     self.expect(TokenKind::LParen)?;
     let top = self.scratch.list.len();
-    self.with_context(context, |parser| {
+    self.with_context(context.with(Context::INNER_CONTAINER), |parser| {
       while parser.state.current_token.kind != TokenKind::RParen {
         let parameter = parser.parameter()?;
         parser.scratch.list.push(parameter);
@@ -626,7 +626,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     } else {
       self.state.context.with(Context::AWAIT)
     };
-    let parameter = self.with_context(context, |parser| parser.identifier(NameRole::Binding))?;
+    let parameter = self.with_context(context.with(Context::INNER_CONTAINER), |parser| {
+      parser.identifier(NameRole::Binding)
+    })?;
     let top = self.scratch.list.len();
     self.scratch.list.push(parameter);
     let head = ArrowHead {
@@ -923,12 +925,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     // 表达式体同样是函数边界：class 字段初始值与 static 块的 `await` 限制不进入箭头函数（见
     // `Context::CLASS_FIELD`、`Context::STATIC_BLOCK`）。
-    let mut context = self.state.context.without(
-      Context::YIELD
-        .with(Context::AWAIT)
-        .with(Context::CLASS_FIELD)
-        .with(Context::STATIC_BLOCK),
-    );
+    let mut context = self
+      .state
+      .context
+      .without(
+        Context::YIELD
+          .with(Context::AWAIT)
+          .with(Context::CLASS_FIELD)
+          .with(Context::STATIC_BLOCK),
+      )
+      .with(Context::INNER_CONTAINER);
     if function_flags.is_async() {
       context = context.with(Context::AWAIT);
     }

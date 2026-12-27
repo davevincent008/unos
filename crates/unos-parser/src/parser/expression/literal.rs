@@ -446,7 +446,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     validate_name(name, NameRole::Reference, self.state.context)
       .map_err(|kind| self.error_at(key, kind))?;
     if is_await {
-      self.record_await_name(start);
+      self.record_await_name(NameRole::Reference, start);
     }
     let value = if self.state.current_token.kind == TokenKind::Equal {
       let equal = self.state.current_token.span.start;
