@@ -302,10 +302,12 @@ pub(super) fn shape(ast: &Ast<'_, '_>, id: NodeId) -> String {
       phase,
       source,
       options,
+      optional,
     } => {
       let callee = match phase {
         ImportPhase::Evaluation => "import",
         ImportPhase::Source => "import.source",
+        ImportPhase::Defer if optional => "import.defer?.",
         ImportPhase::Defer => "import.defer",
         ImportPhase::Type => unreachable!("`import type` is a declaration"),
       };

@@ -1109,3 +1109,68 @@ fn async_arrow_shorthand_parameters_named_await() {
   }
   assert_accepts("({ await }: any) => 1;", ts);
 }
+
+/// 以 `await` 开头的操作数不能直接作 `**` 的左操作数，不论 `await` 是名称还是 AwaitExpression：parser.go
+/// `isUpdateExpression` 对它总返回假，`reportInvalidExponentiationLeftOperand` 报 TS17006。JavaScript 的
+/// `[~Await]` 中它是标识符，合法（ES2026 §13.6 ExponentiationExpression）。
+#[test]
+fn typescript_await_names_before_exponentiation() {
+  let kind = ParseErrorKind::UnaryBeforeExponentiation;
+  for source in [
+    "await(1) ** 2;",
+    "await ** 2;",
+    "await[0] ** 2;",
+    "await++ ** 2;",
+    "2 ** await(1) ** 2;",
+    "function f() { await(1) ** 2; }",
+  ] {
+    let offset = source.rfind("**").unwrap();
+    let ts = script(Language::TypeScript);
+    assert_error_with_options(ts, source, offset, kind);
+    assert_accepts(source, script(Language::JavaScript));
+  }
+  for (source, options) in [
+    (
+      "namespace N { await(1) ** 2; }",
+      script(Language::TypeScript),
+    ),
+    ("await(1) ** 2; export {};", script(Language::TypeScript)),
+    ("await(1) ** 2;", module(Language::TypeScript)),
+  ] {
+    assert_rejects(source, "** 2", kind, options);
+  }
+  for source in [
+    "2 ** await(1);",
+    "(await(1)) ** 2;",
+    // `as` 之后只看 AwaitExpression，这里的 `await` 是名称
+    "await(1) as any ** 2;",
+  ] {
+    assert_accepts(source, script(Language::TypeScript));
+  }
+}
+
+/// 模块中与 tsc 不一致的写法，固定现状；改正后把用例移到相应的测试。tsc 的结论与 TypeScript 7.1.2 的
+/// 输出核对过，都要求名称就叫 `await`，在实际代码中几乎不会出现。
+#[test]
+fn typescript_known_await_differences() {
+  let module = module(Language::TypeScript);
+  for source in [
+    // TS1262：tsc 不因属性名重新解析，其中的 `await` 仍是名称。这里直接在 `[+Await]` 中解析，与
+    // ES2026 一致；判定它要给每个计算属性名加一次比较。
+    "({ [await(1)]: 1 });",
+    "({ [await(1)]: a } = b);",
+    // TS1109：重新解析时 `[await: string]` 是计算属性名。
+    "f(await(1), class { [await: string]: any });",
+    // TS1359：类型注解中的 `await` 使整条语句重新解析，函数表达式名随之不合法。
+    "f((a: await) => 1, function await() {});",
+    // TS1003：第一条语句在 `[~Await]` 中出错，错误恢复得到的语句边界使重新解析延伸到第二条。
+    "await { a: 1 }; { enum await {} }",
+  ] {
+    assert_accepts(source, module);
+  }
+  // tsc 接受：非 async 箭头函数的参数不在 await 上下文中，嵌套在 async 箭头函数的参数里也是如此。
+  let arena = Bump::new();
+  let source = "f(await(1), async (a = (b, await) => 1) => 1);";
+  let error = parse_with_options(source, &arena, module).unwrap_err();
+  assert!(error.kind.is_syntax_error(), "{error:?}");
+}

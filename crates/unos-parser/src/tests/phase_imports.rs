@@ -18,8 +18,8 @@ use crate::ast::NodeData;
 use crate::parser::ContextualKeyword;
 use crate::semantic::{self, AnalyzeOptions};
 use crate::{
-  Language, ParseErrorKind, ParseOptions, Proposals, SourceType, TokenKind, UnsupportedSyntax,
-  parse_with_options, syntax,
+  Language, ParseErrorKind, ParseOptions, Proposals, SourceType, TokenKind, parse_with_options,
+  syntax,
 };
 use bumpalo::Bump;
 
@@ -427,27 +427,84 @@ fn phase_call_errors() {
   );
 }
 
+/// 提案文法没有可选的 ImportCall，JavaScript 拒绝。grammarchecks.go `checkGrammarImportCallExpression`
+/// 只对 `import.source?.(…)` 报 TS18114，`checkGrammarMetaProperty` 只要求阶段名是调用的 callee，
+/// TypeScript 因此接受 `import.defer?.(…)`。预期与 TypeScript 7.1.2 的 `tsc` 输出逐条核对。
 #[test]
-fn optional_defer_call_is_pending_in_typescript() {
-  // 提案文法没有可选的 ImportCall；tsc 的 `checkGrammarImportCallExpression` 只对
-  // `import.source?.(…)` 报诊断。
-  let source = "import.defer?.('m');";
-  assert_error(
-    source,
-    module(Language::JavaScript),
-    12,
-    unexpected(TokenKind::LParen, TokenKind::QuestionDot),
-  );
-  assert_error(
-    source,
-    module(Language::TypeScript),
-    12,
-    ParseErrorKind::Unsupported(UnsupportedSyntax::OptionalImportDefer),
-  );
-  assert_error(
-    "import.defer?.a;",
-    module(Language::TypeScript),
-    12,
-    unexpected(TokenKind::LParen, TokenKind::QuestionDot),
-  );
+fn optional_defer_calls() {
+  let ts = Language::TypeScript;
+  for (source, expected) in [
+    ("import.defer?.('m');", "(chain (import.defer?. \"m\"))"),
+    (
+      "import.defer?.('m', o,);",
+      "(chain (import.defer?. \"m\" o))",
+    ),
+    (
+      "import.defer?.('m').a;",
+      "(chain (. (import.defer?. \"m\") a))",
+    ),
+    (
+      "import.defer?.('m')?.a(1);",
+      "(chain (call (?. (import.defer?. \"m\") a) 1))",
+    ),
+    (
+      "(import.defer?.('m')).a;",
+      "(. (group (chain (import.defer?. \"m\"))) a)",
+    ),
+    ("import.defer\n?.\n('m');", "(chain (import.defer?. \"m\"))"),
+  ] {
+    for options in [script(ts), module(ts)] {
+      assert_eq!(statement_shapes(source, options), [expected], "{source:?}");
+    }
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, module(Language::JavaScript)).unwrap_err();
+    assert_eq!(
+      (error.offset as usize, error.kind),
+      (
+        source.find("?.").unwrap(),
+        unexpected(TokenKind::LParen, TokenKind::QuestionDot)
+      ),
+      "{source:?}"
+    );
+  }
+  for (source, offset, kind) in [
+    // TS18114
+    (
+      "import.source?.('m');",
+      13,
+      unexpected(TokenKind::LParen, TokenKind::QuestionDot),
+    ),
+    // TS1326
+    (
+      "import.defer?.<T>('m');",
+      12,
+      unexpected(TokenKind::LParen, TokenKind::QuestionDot),
+    ),
+    // `checkGrammarMetaProperty` 的 TS1005
+    (
+      "import.defer?.a;",
+      12,
+      unexpected(TokenKind::LParen, TokenKind::QuestionDot),
+    ),
+    // TS1450、TS1325
+    ("import.defer?.();", 15, ParseErrorKind::ExpectedExpression),
+    (
+      "import.defer?.(...a);",
+      15,
+      ParseErrorKind::ExpectedExpression,
+    ),
+    // TS1358
+    (
+      "import.defer?.('m')`x`;",
+      19,
+      ParseErrorKind::OptionalChainTemplate,
+    ),
+    (
+      "new import.defer?.('m');",
+      4,
+      ParseErrorKind::ReservedWordAsIdentifier,
+    ),
+  ] {
+    assert_error(source, module(ts), offset, kind);
+  }
 }

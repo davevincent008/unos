@@ -844,7 +844,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return self.ts_await_expression();
     }
     let argument = self.left_hand_side()?;
-    self.postfix_update(argument)
+    let operand = self.postfix_update(argument)?;
+    // parser.go `isUpdateExpression` 不看上下文，以 `await` 开头的总按一元表达式解析，所以作名称的
+    // `await(1) ** 2` 也由 `reportInvalidExponentiationLeftOperand` 报 TS17006。
+    if self.is_ts() && self.state.current_token.kind == TokenKind::StarStar {
+      return Err(self.error(ParseErrorKind::UnaryBeforeExponentiation));
+    }
+    Ok(operand)
   }
 
   /// TypeScript `[~Await]` 中的 AwaitExpression：函数中报 TS1308，顶层的由 [`Self::script_await`]
@@ -1630,7 +1636,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.advance()?;
     match self.state.current_token.kind {
       TokenKind::Dot => self.import_property(span, in_new_callee),
-      TokenKind::LParen if !in_new_callee => self.import_call(span.start, ImportPhase::Evaluation),
+      TokenKind::LParen if !in_new_callee => {
+        self.import_call(span.start, ImportPhase::Evaluation, false)
+      }
       _ => Err(self.unexpected_after_expression(if in_new_callee {
         TokenKind::Dot
       } else {
@@ -1649,7 +1657,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 提案的 `import.source`、`import.defer` 之后是同样的实参（tc39/ecma262 PR #3492 的 ImportCall；
   /// proposal-defer-import-eval 的 ImportCallArguments），只有 `phase` 不同。
-  fn import_call(&mut self, start: u32, phase: ImportPhase) -> Result<NodeId, Failed> {
+  fn import_call(
+    &mut self,
+    start: u32,
+    phase: ImportPhase,
+    optional: bool,
+  ) -> Result<NodeId, Failed> {
     self.advance()?;
     let (source, options) = self.with_in_allowed(|parser| {
       let source = parser.assignment_expression()?;
@@ -1672,6 +1685,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         phase,
         source,
         options,
+        optional,
       },
     ))
   }
@@ -1724,18 +1738,20 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 阶段名之后必须直接是实参：单独的 `import.defer`、`(import.defer)(…)` 都是语法错误（tsc 的
   /// `checkGrammarMetaProperty` 报 TS1005）。tsc 的 `checkGrammarImportCallExpression` 只拒绝
-  /// `import.source?.(…)`，没有诊断 `import.defer?.(…)`，而提案文法两者都不允许；TypeScript 中后者
-  /// 报尚未支持。
+  /// `import.source?.(…)`（TS18114），接受 `import.defer?.(…)`；提案文法两者都不允许，JavaScript
+  /// 因此都拒绝。`import.defer?.<T>(…)` 报 TS1326，`import.defer?.a` 报 TS1005。
   fn import_phase_call(&mut self, start: u32, phase: ImportPhase) -> Result<NodeId, Failed> {
     self.advance()?;
     match self.state.current_token.kind {
-      TokenKind::LParen => self.import_call(start, phase),
+      TokenKind::LParen => self.import_call(start, phase, false),
       TokenKind::QuestionDot
         if self.is_ts()
           && phase == ImportPhase::Defer
           && self.peek_token()?.kind == TokenKind::LParen =>
       {
-        Err(self.unsupported(UnsupportedSyntax::OptionalImportDefer))
+        self.advance()?;
+        let call = self.import_call(start, phase, true)?;
+        self.optional_chain(call)
       }
       _ => Err(self.unexpected_after_expression(TokenKind::LParen)),
     }

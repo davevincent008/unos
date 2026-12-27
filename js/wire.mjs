@@ -262,7 +262,7 @@ const LAYOUT = Object.freeze({
     69: ["RegExpLiteral", ["pattern", "text"], ["flags", "RegExpFlags"]],
     70: ["BigIntLiteral", ["text", "text"]],
     71: ["ChainExpression", ["expression", "node"]],
-    72: ["ImportExpression", ["phase", "ImportPhase"], ["source", "node"], ["options", "node?"]],
+    72: ["ImportExpression", ["phase", "ImportPhase"], ["source", "node"], ["options", "node?"], ["optional", "bool"]],
     73: ["ImportMeta"],
     74: ["ImportDeclaration", ["phase", "ImportPhase"], ["specifiers", "list"], ["source", "node"], ["attributes", "node?"]],
     75: ["ImportSpecifier", ["imported", "node"], ["local", "node"], ["type_only", "bool"]],

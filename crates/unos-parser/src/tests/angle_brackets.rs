@@ -17,9 +17,7 @@
 use super::expressions::{PREFIX, assert_error_with_options, assert_shapes_with_options};
 use super::types::describe;
 use crate::ast::{Ast, NodeData, NodeId};
-use crate::{
-  Language, ParseErrorKind, ParseOptions, UnsupportedSyntax, parse_with_options, semantic, syntax,
-};
+use crate::{Language, ParseErrorKind, ParseOptions, parse_with_options, semantic, syntax};
 use bumpalo::Bump;
 
 fn ts() -> ParseOptions {
@@ -305,12 +303,13 @@ fn generic_arrow_return_types_in_conditionals() {
     "c)",
     ParseErrorKind::RequiredElementAfterOptional,
   );
-  // 函数体含尚未支持的语法时照常报告。
+  // 函数体超出深度上限时照常报告。
+  let deep = format!("{}b{}", "[".repeat(300), "]".repeat(300));
   let error =
-    parse_with_options("a ? <T>(b): T => import.defer?.(b) : c;", &arena, ts()).unwrap_err();
-  assert_eq!(
-    error.kind,
-    ParseErrorKind::Unsupported(UnsupportedSyntax::OptionalImportDefer)
+    parse_with_options(&format!("a ? <T>(b): T => {deep} : c;"), &arena, ts()).unwrap_err();
+  assert!(
+    matches!(error.kind, ParseErrorKind::NestingTooDeep { .. }),
+    "{error}"
   );
 }
 
