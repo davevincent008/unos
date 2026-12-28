@@ -10,15 +10,16 @@
 use super::class::ClassModifiers;
 use super::type_parameters::TypeParameterOwner;
 use super::{
-  Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, is_name_token,
+  Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, Token, TokenKind, is_name_token,
 };
 use crate::ast::{
   ClassFlags, FunctionFlags, KeywordTypeKind, ModuleKeyword, NodeData, NodeId, VariableKind,
   source_offset,
 };
-use crate::parser::identifier::Contextual;
+use crate::parser::identifier::{Contextual, decoded_name_is};
 use crate::parser::script_await::top_level_module_indicator;
 use crate::parser::statement::BodyKind;
+use crate::parser::statement::declaration::starts_using_binding;
 
 /// `declare` 之后的声明，由 [`Parser::declare_target`] 按 parser.go `scanStartOfDeclaration`
 /// 的前瞻判断。
@@ -53,6 +54,16 @@ impl DeclareTarget {
   }
 }
 
+/// `global` 之后的 `next` 是否使它开始模块声明。`as`、`satisfies` 是关键字，不是
+/// `scanStartOfDeclaration` 要求的标识符：`gl\u006fbal as T` 是表达式。
+pub(super) fn follows_global(next: Token) -> bool {
+  match next.kind {
+    TokenKind::LBrace | TokenKind::Export => true,
+    TokenKind::Ident => !matches!(next.contextual, Contextual::As | Contextual::Satisfies),
+    _ => false,
+  }
+}
+
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 以标识符开始的 TypeScript 声明（接口除外，见 `identifier_statement`）。不是
   /// 声明时返回 `None`，由调用方按表达式语句解析。
@@ -70,7 +81,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let body_kind = body_kind.unwrap_or(BodyKind::Block);
     let token = self.state.current_token;
     if token.contains_escape {
-      return Ok(None);
+      return self.escaped_ts_declaration(clause, body_kind);
     }
     let start = token.span.start;
     match self.ast.source_text(token.span) {
@@ -93,6 +104,50 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       "readonly" | "accessor" if !clause => self.check_modifier_word_statement().map(|()| None),
       _ => Ok(None),
     }
+  }
+
+  /// 以含转义的标识符开始的语句，返回值同 [`Self::ts_declaration`]。
+  ///
+  /// scanner.go `GetIdentifierToken` 按解码后的拼写分类，转义的上下文关键字与未转义的一样参与
+  /// `isStartOfStatement`、`isStartOfDeclaration`；按声明解析时 `nextToken` 越过它并报 TS1260。
+  /// `global` 由 `parseIdentifier` 作为名称解析，不经过这项检查。其余的词（`abstract`、`declare` 等）
+  /// 之后开始声明时，按表达式语句解析也会报错，见 `scan_declaration_start`。
+  #[cold]
+  fn escaped_ts_declaration(
+    &mut self,
+    clause: bool,
+    body_kind: BodyKind,
+  ) -> Result<Option<NodeId>, Failed> {
+    let token = self.state.current_token;
+    let raw = self.ast.source_text(token.span);
+    let is = |word| decoded_name_is(raw, word);
+    if is("global") {
+      return if self.at_module_declaration()? {
+        self
+          .module_declaration(token.span.start, false, body_kind)
+          .map(Some)
+      } else {
+        Ok(None)
+      };
+    }
+    if is("readonly") || is("accessor") {
+      if !clause {
+        self.check_modifier_word_statement()?;
+      }
+      return Ok(None);
+    }
+    let declaration = if is("type") || is("namespace") || is("module") {
+      self.identifier_follows_on_same_line()?
+    } else if is("using") {
+      let next = self.peek_token()?;
+      starts_using_binding(next.kind) && !next.line_break_before
+    } else {
+      false
+    };
+    if declaration {
+      return Err(self.error(ParseErrorKind::EscapedKeyword));
+    }
+    Ok(None)
   }
 
   /// 语句列表中以 `readonly`、`accessor` 开头的语句。之后同一行是名称或关键字，又不开始声明时，
@@ -316,15 +371,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ))
   }
 
-  /// 当前未转义的 `namespace`、`module` 或 `global` 是否开始模块声明（parser.go
+  /// 当前的 `namespace`、`module`（未转义）或 `global` 是否开始模块声明（parser.go
   /// `scanStartOfDeclaration`）：
   ///
   /// - `namespace`、`module` 之后同一行是标识符或字符串（`nextTokenIsIdentifierOrStringLiteralOnSameLine`）；
-  /// - `global` 之后是 `{`、标识符或 `export`，不论是否换行。
+  /// - `global` 之后是 `{`、标识符或 `export`，不论是否换行；它可以含转义，见
+  ///   [`Self::escaped_ts_declaration`]。
   pub(super) fn at_module_declaration(&self) -> Result<bool, Failed> {
     let token = self.state.current_token;
-    if token.kind != TokenKind::Ident || token.contains_escape {
+    if token.kind != TokenKind::Ident {
       return Ok(false);
+    }
+    if token.contains_escape {
+      return self.at_escaped_global_declaration();
     }
     match self.ast.source_text(token.span) {
       "namespace" | "module" => {
@@ -342,6 +401,18 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       )),
       _ => Ok(false),
     }
+  }
+
+  /// 当前含转义的标识符是否为开始模块声明的 `global`。
+  #[cold]
+  fn at_escaped_global_declaration(&self) -> Result<bool, Failed> {
+    if !decoded_name_is(
+      self.ast.source_text(self.state.current_token.span),
+      "global",
+    ) {
+      return Ok(false);
+    }
+    Ok(follows_global(self.peek_token()?))
   }
 
   /// 模块声明，当前 token 是 `namespace`、`module` 或 `global`，声明从 `start` 开始（parser.go
@@ -826,6 +897,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           | "override" => DeclareTarget::Invalid,
           _ => return Ok(None),
         }
+      }
+      // `global` 作为名称解析，可以含转义；其余转义的关键字由 `scan_declaration_start` 报错。
+      TokenKind::Ident if decoded_name_is(self.ast.source_text(next.span), "global") => {
+        if !follows_global(after()?) {
+          return Ok(None);
+        }
+        DeclareTarget::Module
       }
       _ => return Ok(None),
     };

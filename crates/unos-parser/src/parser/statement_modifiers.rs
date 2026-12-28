@@ -8,8 +8,12 @@
 //! 合法的组合（`declare class`、`export declare abstract class` 等）由各声明的解析函数处理。这里只在
 //! 它们之外的冷路径上调用：重新按 tsc 扫描，报告 tsc 的第一个语法类诊断。
 
+use std::borrow::Cow;
+
+use super::declarations::follows_global;
+use super::error::decode_name;
 use super::identifier::is_name_token;
-use super::{BodyKind, Context, ParseError, ParseErrorKind, Parser, TokenKind};
+use super::{BodyKind, Context, ParseError, ParseErrorKind, Parser, Token, TokenKind};
 
 /// `scanStartOfDeclaration` 循环中跳过的修饰符。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +74,30 @@ pub(super) enum DeclarationStart {
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 从语句开头 `start`（token 边界）按 tsc parser.go `scanStartOfDeclaration` 扫描。只用于冷路径：
   /// 克隆 lexer 逐个预读，修饰符记在堆上。
+  ///
+  /// 与 tsc 一样按解码后的拼写识别关键字；按声明解析时，`nextToken` 在第一个含转义的关键字处报
+  /// TS1260。`global` 作为名称解析，不报。
   pub(super) fn scan_declaration_start(&self, start: u32) -> DeclarationStart {
+    let mut escaped = None;
+    match (self.scan_declaration(start, &mut escaped), escaped) {
+      (DeclarationStart::Declaration { .. }, Some(offset)) => {
+        DeclarationStart::Invalid(ParseError {
+          offset,
+          kind: ParseErrorKind::EscapedKeyword,
+        })
+      }
+      (result, _) => result,
+    }
+  }
+
+  /// 标识符 `token` 解码后的拼写，其他 token 为 `None`。
+  fn identifier_word(&self, token: Token) -> Option<Cow<'_, str>> {
+    (token.kind == TokenKind::Ident)
+      .then(|| decode_name(self.ast.source_text(token.span), token.contains_escape))
+  }
+
+  /// [`Self::scan_declaration_start`] 的扫描；`escaped` 是经过的第一个含转义的关键字。
+  fn scan_declaration(&self, start: u32, escaped: &mut Option<u32>) -> DeclarationStart {
     let mut lexer = self.lexer.at_offset(start as usize);
     let mut modifiers = Vec::new();
     let mut token = match lexer.next() {
@@ -79,8 +106,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     };
     let declaration = |modifiers, kind| DeclarationStart::Declaration { modifiers, kind };
     loop {
-      let word = (token.kind == TokenKind::Ident && !token.contains_escape)
-        .then(|| self.ast.source_text(token.span));
+      let word = self.identifier_word(token);
+      let word = word.as_deref();
+      if token.contains_escape && word != Some("global") {
+        escaped.get_or_insert(token.span.start);
+      }
       let mut following = lexer.clone();
       let next = match following.next() {
         Ok(next) => next,
@@ -103,10 +133,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         (TokenKind::Await, _) | (_, Some("using")) => {
           let binding = if token.kind != TokenKind::Await {
             Ok(next)
-          } else if next.kind == TokenKind::Ident
-            && !next.contains_escape
-            && self.ast.source_text(next.span) == "using"
-          {
+          } else if self.identifier_word(next).as_deref() == Some("using") {
+            if next.contains_escape {
+              escaped.get_or_insert(next.span.start);
+            }
             following.next()
           } else {
             return DeclarationStart::Expression;
@@ -147,10 +177,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           };
         }
         (_, Some("global")) => {
-          return if matches!(
-            next.kind,
-            TokenKind::LBrace | TokenKind::Ident | TokenKind::Export
-          ) {
+          return if follows_global(next) {
             declaration(modifiers, DeclarationKind::Other)
           } else {
             DeclarationStart::Expression
@@ -168,9 +195,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           };
         }
         (TokenKind::Export, _) => {
-          let next_word = (next.kind == TokenKind::Ident && !next.contains_escape)
-            .then(|| self.ast.source_text(next.span));
-          match (next.kind, next_word) {
+          let next_word = self.identifier_word(next);
+          match (next.kind, next_word.as_deref()) {
             (TokenKind::Equal | TokenKind::Default, _) => {
               return declaration(modifiers, DeclarationKind::ExportAssignment);
             }
@@ -210,11 +236,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           if next.line_break_before {
             return DeclarationStart::Expression;
           }
-          if modifier == Modifier::Declare
-            && next.kind == TokenKind::Ident
-            && !next.contains_escape
-            && self.ast.source_text(next.span) == "type"
+          if modifier == Modifier::Declare && self.identifier_word(next).as_deref() == Some("type")
           {
+            if next.contains_escape {
+              escaped.get_or_insert(next.span.start);
+            }
             modifiers.push((modifier, token.span.start));
             return declaration(modifiers, DeclarationKind::Other);
           }

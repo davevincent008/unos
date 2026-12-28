@@ -127,7 +127,7 @@ impl ParseError {
   }
 }
 
-fn decode_name(raw: &str, escaped: bool) -> Cow<'_, str> {
+pub(super) fn decode_name(raw: &str, escaped: bool) -> Cow<'_, str> {
   if !escaped {
     return Cow::Borrowed(raw);
   }

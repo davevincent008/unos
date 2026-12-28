@@ -31,6 +31,10 @@ name = "ts_rule_coverage"
 test = true
 
 [[example]]
+name = "tsc_compare"
+test = true
+
+[[example]]
 name = "yuku_compare"
 test = true
 
