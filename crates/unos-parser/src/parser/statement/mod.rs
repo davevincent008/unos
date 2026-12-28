@@ -286,7 +286,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           let label = self.label_identifier()?;
           return self.labelled_statement(label, position);
         }
-        if next.contextual == Contextual::Using && self.at_await_using_declaration()? {
+        // 含转义的拼写没有分类，交给它解码。
+        if (next.contextual == Contextual::Using || next.contains_escape)
+          && self.at_await_using_declaration()?
+        {
           return Err(self.error(ParseErrorKind::DeclarationInStatementPosition));
         }
         self.expression_statement(position)

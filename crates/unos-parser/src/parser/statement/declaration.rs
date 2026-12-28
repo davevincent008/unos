@@ -1,7 +1,9 @@
 use super::BodyKind;
 use crate::ast::{NodeData, NodeId, NodeRange, VariableKind};
 use crate::parser::identifier::Contextual;
-use crate::parser::{Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind};
+use crate::parser::{
+  Context, Failed, Lexer, NameRole, ParseError, ParseErrorKind, Parser, Token, TokenKind,
+};
 use crate::{Proposals, SourceType};
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
@@ -103,14 +105,40 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 提案的 AwaitUsingDeclarationHead 是 `await [no LineTerminator here] using`；tsc 的
   /// `nextIsUsingKeywordThenBindingIdentifierOrStartOfObjectDestructuringOnSameLine` 只要求绑定与
   /// `using` 同行，TypeScript 因此接受两者之间换行。
+  ///
+  /// TypeScript 中含转义的 `using` 仍是关键字（scanner.go `GetIdentifierToken` 按解码后的拼写
+  /// 分类），开始声明时由 `nextToken` 报 TS1260；JavaScript 中它只是标识符。
   pub(super) fn await_using_follows(&self) -> Result<bool, Failed> {
     let mut lexer = self.lexer.clone();
     let using = lexer.next().map_err(|error| self.fail(error))?;
-    if using.contextual != Contextual::Using || (using.line_break_before && !self.is_ts()) {
+    if using.contextual != Contextual::Using {
+      if using.contains_escape && self.is_ts() {
+        self.check_escaped_await_using(using, lexer)?;
+      }
+      return Ok(false);
+    }
+    if using.line_break_before && !self.is_ts() {
       return Ok(false);
     }
     let binding = lexer.next().map_err(|error| self.fail(error))?;
     Ok(!binding.line_break_before && starts_using_binding(binding.kind))
+  }
+
+  /// [`Self::await_using_follows`] 遇到含转义的 `token` 时调用，`lexer` 在它之后：解码后是 `using`
+  /// 且同一行接绑定时报 [`ParseErrorKind::EscapedKeyword`]。
+  #[cold]
+  fn check_escaped_await_using(&self, token: Token, mut lexer: Lexer<'_>) -> Result<(), Failed> {
+    if self.identifier_word(token).as_deref() != Some("using") {
+      return Ok(());
+    }
+    let binding = lexer.next().map_err(|error| self.fail(error))?;
+    if binding.line_break_before || !starts_using_binding(binding.kind) {
+      return Ok(());
+    }
+    Err(self.fail(ParseError {
+      offset: token.span.start,
+      kind: ParseErrorKind::EscapedKeyword,
+    }))
   }
 
   /// 跳过 `var`、`let`、`const`、`using` 或 `await using`，解析逗号分隔的声明符，返回声明符列表。

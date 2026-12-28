@@ -300,6 +300,60 @@ fn clauses_with_keyword_operator_names() {
   }
 }
 
+/// TypeScript 中 `await` 之后含转义的 `using` 仍是关键字（scanner.go `GetIdentifierToken`），
+/// parser.go `isAwaitUsingDeclaration` 成立时由 `nextToken` 报 TS1260。JavaScript 中它只是标识符，
+/// 同一行不能再接名称。
+#[test]
+fn escaped_using_after_await() {
+  let typescript = options(Language::TypeScript, SourceType::Module);
+  let javascript = options(Language::JavaScript, SourceType::Module);
+  for using in [r"us\u0069ng", r"\u{75}sing"] {
+    for (before, after) in [
+      ("", ";"),
+      ("{ ", " }"),
+      ("async function f() { ", " }"),
+      ("switch (a) { case 1: ", " }"),
+      ("if (a) ", ";"),
+      ("l: ", ";"),
+      ("for (", ";;) ;"),
+    ] {
+      for rest in ["as any", "satisfies any", "x = a", "of", "{}"] {
+        for gap in [" ", "\n"] {
+          let source = format!("{before}await{gap}{using} {rest}{after}");
+          let offset = before.len() + "await".len() + gap.len();
+          assert_error(&source, typescript, offset, ParseErrorKind::EscapedKeyword);
+        }
+        let source = format!("{before}await {using} {rest}{after}");
+        let error = parse_with_options(&source, &Bump::new(), javascript).unwrap_err();
+        assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+      }
+      // 不开始声明时是标识符。
+      for rest in ["", " in x", " instanceof x", "[x]", ".a"] {
+        // `for` 头部的 `in` 开始 for-in，左侧不能是 `await`。
+        if before == "for (" && rest == " in x" {
+          continue;
+        }
+        let source = format!("{before}await {using}{rest}{after}");
+        for options in [typescript, javascript] {
+          if let Err(error) = parse_with_options(&source, &Bump::new(), options) {
+            panic!("{source:?}: {error}");
+          }
+        }
+      }
+    }
+    for source in [
+      "await {}\nas;",
+      "(await {} as any);",
+      "a = await {} as any;",
+    ] {
+      let source = source.replacen("{}", using, 1);
+      if let Err(error) = parse_with_options(&source, &Bump::new(), typescript) {
+        panic!("{source:?}: {error}");
+      }
+    }
+  }
+}
+
 /// §14.3.1.1：Script 顶层不能有 `using`，块、`for` 头部与函数体中可以。tsc 没有相应的诊断。
 #[test]
 fn script_top_level() {
