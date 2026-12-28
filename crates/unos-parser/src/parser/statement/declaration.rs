@@ -253,7 +253,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 }
 
 /// 能跟在 `using` 之后开始声明的 token，见 [`Parser::at_using_declaration`]。
-fn starts_using_binding(kind: TokenKind) -> bool {
+pub(in crate::parser) fn starts_using_binding(kind: TokenKind) -> bool {
   matches!(
     kind,
     TokenKind::Ident | TokenKind::Yield | TokenKind::Await | TokenKind::LBrace

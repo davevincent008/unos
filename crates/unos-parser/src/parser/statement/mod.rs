@@ -8,7 +8,7 @@ use crate::parser::identifier::{Contextual, decoded_name_is};
 use crate::parser::statement_modifiers::DeclarationStart;
 use crate::parser::string_literal::first_legacy_escape;
 
-mod declaration;
+pub(super) mod declaration;
 mod export;
 mod for_statement;
 mod labelled;
@@ -396,9 +396,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     // 其他 TypeScript 声明以 `type`、`namespace`、`module`、`global`、`declare`、`abstract` 开始，
     // 先按长度（4、6、7、8、9）粗筛，见 [`Self::ts_declaration`]。
-    let span = self.state.current_token.span;
+    // 含转义的拼写长度不定，一律交给它。
+    let token = self.state.current_token;
     if self.is_ts()
-      && matches!(span.end - span.start, 4 | 6 | 7 | 8 | 9)
+      && (matches!(token.span.end - token.span.start, 4 | 6 | 7 | 8 | 9) || token.contains_escape)
       && let Some(declaration) = self.ts_declaration(body_kind)?
     {
       return Ok(declaration);
@@ -604,7 +605,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         kind: ParseErrorKind::DeclarationInStatementPosition,
       });
     }
-    let word = match word(expression) {
+    // 与 tsc 一样比较解码后的名称。
+    let word = match self.ast.data(expression) {
+      NodeData::Identifier { text } => Some(self.ast.text(text)),
+      _ => None,
+    };
+    let word = match word {
       Some(word @ ("type" | "declare" | "namespace" | "module" | "abstract" | "global"))
         if self.is_ts() =>
       {
@@ -633,14 +639,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// TypeScript：表达式语句只是一个 `declare`，之后不能插入分号，而 tsc 不把它当作声明的开头
   /// （parser.go `scanStartOfDeclaration`）。`parseErrorForMissingSemicolonAfter` 认为 `declare`
   /// 开始的声明解析失败时已经报过错，不再报错，语句就此结束，例如 `declare foo;` 是两条表达式语句，
-  /// `declare module {}` 之后的 `module {}` 再报缺少名称。
+  /// `declare module {}` 之后的 `module {}` 再报缺少名称。tsc 比较解码后的名称，`de\u0063lare` 相同。
   #[cold]
   fn declare_ends_statement(&self, expression: NodeId) -> bool {
     matches!(
       self.ast.data(expression),
-      NodeData::Identifier {
-        text: text @ TextRef::Source(_),
-      } if self.ast.text(text) == "declare"
+      NodeData::Identifier { text } if self.ast.text(text) == "declare"
     ) && matches!(
       self.scan_declaration_start(self.ast.span(expression).start),
       DeclarationStart::Expression

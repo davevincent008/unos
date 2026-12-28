@@ -577,6 +577,9 @@ pub enum ParseErrorKind {
   /// 语句列表中的 `readonly in x`、`accessor as T` 等也报这个错误（parser.go `isStartOfStatement`，
   /// TS1128）。
   InvalidModifier,
+  /// TypeScript：开始声明的上下文关键字含 Unicode 转义，例如 `ty\u0070e T = 1`（tsc parser.go
+  /// `nextToken`，TS1260）；位置是该关键字。`global` 作为模块声明的名称解析，可以含转义。
+  EscapedKeyword,
   /// TypeScript：`export =`、`export default` 或 `export { … }` 之类的 export 声明前有修饰符，例如
   /// `declare export = x`（tsc checker.go `checkExportAssignment` 的 TS1120、`checkExportDeclaration` 的
   /// TS1193，`export as namespace` 为 grammarchecks.go `findFirstIllegalModifier` 的 TS1184）；位置是
@@ -1193,6 +1196,7 @@ impl fmt::Display for ParseErrorKind {
       Self::InvalidModifier => {
         f.write_str("this modifier cannot be used here or in this order with the other modifiers")
       }
+      Self::EscapedKeyword => f.write_str("keywords cannot contain escape characters"),
       Self::InvalidParameterModifier => f.write_str(
         "modifiers cannot be applied to 'this' parameters, binding patterns, or rest parameters",
       ),

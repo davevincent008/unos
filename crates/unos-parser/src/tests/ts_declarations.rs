@@ -7,7 +7,7 @@
 //! `checkAmbientInitializer`）。
 
 use super::types::describe;
-use crate::ast::{Ast, FunctionFlags, NodeData, NodeId, NodeRange};
+use crate::ast::{Ast, FunctionFlags, ModuleKeyword, NodeData, NodeId, NodeRange};
 use crate::semantic::{self, AnalyzeOptions, NameSpace, ScopeKind};
 use crate::{
   Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, parse_with_options, syntax,
@@ -1829,5 +1829,120 @@ fn modifier_words_before_keyword_operators() {
     }
     let source = format!("{word} in x; {word} instanceof x;");
     assert!(parse_with_options(&source, &arena, options(Language::JavaScript)).is_ok());
+  }
+}
+
+/// `word` 的两种转义写法：转义第 3 个字符，与用 `\u{…}` 转义首字符。
+fn escaped_spellings(word: &str) -> [String; 2] {
+  let code = |at: usize| u32::from(word.as_bytes()[at]);
+  [
+    format!("{}\\u{:04x}{}", &word[..2], code(2), &word[3..]),
+    format!("\\u{{{:x}}}{}", code(0), &word[1..]),
+  ]
+}
+
+fn assert_ts_accepts(source: &str) {
+  let arena = Bump::new();
+  if let Err(error) = parse_with_options(source, &arena, options(Language::TypeScript)) {
+    panic!("{source:?}: {error}");
+  }
+}
+
+/// scanner.go `GetIdentifierToken` 按解码后的拼写分类，语句开头转义的上下文关键字仍是关键字。
+/// JavaScript 中它们只是标识符（ES2026 §12.7.2）。
+#[test]
+fn escaped_contextual_keywords_at_statement_start() {
+  // parser.go `isStartOfStatement`：与未转义的写法一样报 TS1128，只限语句列表。
+  for word in ["readonly", "accessor"] {
+    for word in escaped_spellings(word) {
+      for rest in ["in x", "instanceof x", "as any", "satisfies any"] {
+        for (before, after) in [("", ";"), ("a;\n", ""), ("{ ", " }")] {
+          let source = format!("{before}{word} {rest}{after}");
+          assert_ts_error(&source, &word, ParseErrorKind::InvalidModifier);
+        }
+        assert_ts_accepts(&format!("if (a) {word} {rest};"));
+        assert_ts_accepts(&format!("l: {word} {rest};"));
+        assert_ts_accepts(&format!("({word} {rest});"));
+      }
+      assert_ts_accepts(&format!("{word}\nin x;"));
+    }
+  }
+  // 开始声明的关键字由 parser.go `nextToken` 报 TS1260，基线 conformance/
+  // scannerUnicodeEscapeInKeyword1、scannerUnicodeEscapeInKeyword2。
+  for word in ["type", "namespace", "module", "using"] {
+    for word in escaped_spellings(word) {
+      for rest in ["as any", "satisfies any", "T = 1"] {
+        for before in ["", "{ } ", "if (a) ", "l: "] {
+          let source = format!("{before}{word} {rest};");
+          assert_ts_error(&source, &word, ParseErrorKind::EscapedKeyword);
+        }
+      }
+      for source in ["{}\nas", "{} in x", "{}.a as any", "({} as any)"] {
+        assert_ts_accepts(&source.replacen("{}", &word, 1));
+      }
+      let arena = Bump::new();
+      let source = format!("{word} in x; {word} instanceof x;");
+      assert!(parse_with_options(&source, &arena, options(Language::JavaScript)).is_ok());
+    }
+  }
+  for (source, needle) in [
+    (r"ab\u0073tract class C {}", "ab"),
+    (r"declare ab\u0073tract class C {}", "ab"),
+    (r"declare ty\u0070e T = 1", "ty"),
+    (r"de\u0063lare var x", "de"),
+    (r"de\u0063lare global {}", "de"),
+  ] {
+    assert_ts_error(source, needle, ParseErrorKind::EscapedKeyword);
+  }
+  assert_ts_accepts(r"ab\u0073tract as any;");
+  // `declare` 不开始声明时语句就此结束（parser.go `parseErrorForMissingSemicolonAfter`）。
+  for word in escaped_spellings("declare") {
+    for rest in ["{}", "foo", "1", "in x", "\nvar x"] {
+      assert_ts_accepts(&format!("{word} {rest}"));
+    }
+  }
+}
+
+/// parser.go `parseAmbientExternalModuleDeclaration`：`global` 由 `parseIdentifier` 解析，可以含转义。
+#[test]
+fn escaped_global_declarations() {
+  for word in escaped_spellings("global") {
+    for rest in [" {}", "\n{}", " { var x: number }"] {
+      for (before, after, declare) in [
+        ("", "", false),
+        ("declare ", "", true),
+        ("namespace N { ", " }", false),
+      ] {
+        let arena = Bump::new();
+        let source = format!("{before}{word}{rest}{after}");
+        let ast = match parse_with_options(&source, &arena, options(Language::TypeScript)) {
+          Ok(ast) => ast,
+          Err(error) => panic!("{source:?}: {error}"),
+        };
+        let found = ast.node_data().iter().any(|node| {
+          matches!(*node, NodeData::ModuleDeclaration {
+            name, keyword: ModuleKeyword::Global, declare: d, ..
+          } if d == declare && matches!(ast.data(name), NodeData::Identifier { text } if ast.text(text) == "global"))
+        });
+        assert!(found, "{source:?}");
+      }
+      // checker.go `checkModuleDeclaration`：TS1234。标签另由 TS1344 报告。
+      for before in ["{ ", "if (a) "] {
+        let source = format!(
+          "{before}{word}{rest}{}",
+          if before == "{ " { " }" } else { "" }
+        );
+        assert_ts_error(&source, &word, ParseErrorKind::NamespaceNotAtTopLevel);
+      }
+      let arena = Bump::new();
+      let source = format!("l: {word}{rest}");
+      assert!(parse_with_options(&source, &arena, options(Language::TypeScript)).is_err());
+      let source = format!("export {word}{rest}");
+      assert_ts_error(&source, "export", ParseErrorKind::ExportOnAmbientModule);
+    }
+    for rest in [" as any", " satisfies any", "\nas", " in x", ".a", ": ;"] {
+      assert_ts_accepts(&format!("{word}{rest}"));
+    }
+    assert_ts_accepts(&format!("declare {word} as any"));
   }
 }
