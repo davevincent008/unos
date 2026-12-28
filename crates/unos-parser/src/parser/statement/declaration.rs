@@ -65,7 +65,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     {
       return Ok(false);
     }
-    let mut lexer = self.lexer.clone();
+    self.using_binding_follows(self.lexer.clone(), for_head)
+  }
+
+  /// `using` 之后是否是同一行的绑定，`lexer` 在 `using` 之后；`for_head` 见
+  /// [`Self::at_using_declaration`]。
+  fn using_binding_follows(&self, mut lexer: Lexer<'_>, for_head: bool) -> Result<bool, Failed> {
     let next = lexer.next().map_err(|error| self.fail(error))?;
     if next.line_break_before || !starts_using_binding(next.kind) {
       return Ok(false);
@@ -113,7 +118,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let using = lexer.next().map_err(|error| self.fail(error))?;
     if using.contextual != Contextual::Using {
       if using.contains_escape && self.is_ts() {
-        self.check_escaped_await_using(using, lexer)?;
+        self.check_escaped_using(using, lexer, false)?;
       }
       return Ok(false);
     }
@@ -124,15 +129,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     Ok(!binding.line_break_before && starts_using_binding(binding.kind))
   }
 
-  /// [`Self::await_using_follows`] 遇到含转义的 `token` 时调用，`lexer` 在它之后：解码后是 `using`
-  /// 且同一行接绑定时报 [`ParseErrorKind::EscapedKeyword`]。
+  /// TypeScript 中遇到含转义的 `token` 时调用，`lexer` 在它之后：解码后是 `using` 且开始声明时报
+  /// [`ParseErrorKind::EscapedKeyword`]。用于 `await` 之后和 `for` 头部；语句开头的由
+  /// [`Self::ts_declaration`] 判断。`for_head` 见 [`Self::at_using_declaration`]。
   #[cold]
-  fn check_escaped_await_using(&self, token: Token, mut lexer: Lexer<'_>) -> Result<(), Failed> {
-    if self.identifier_word(token).as_deref() != Some("using") {
-      return Ok(());
-    }
-    let binding = lexer.next().map_err(|error| self.fail(error))?;
-    if binding.line_break_before || !starts_using_binding(binding.kind) {
+  pub(super) fn check_escaped_using(
+    &self,
+    token: Token,
+    lexer: Lexer<'_>,
+    for_head: bool,
+  ) -> Result<(), Failed> {
+    if self.identifier_word(token).as_deref() != Some("using")
+      || !self.using_binding_follows(lexer, for_head)?
+    {
       return Ok(());
     }
     Err(self.fail(ParseError {

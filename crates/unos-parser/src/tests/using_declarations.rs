@@ -354,6 +354,61 @@ fn escaped_using_after_await() {
   }
 }
 
+/// `for` 头部含转义的 `using`：parser.go `parseForOrForInOrForOfStatement` 按解码后的关键字前瞻
+/// （`disallowOf`），开始声明时由 `nextToken` 报 TS1260，否则是标识符。JavaScript 中它只是标识符。
+#[test]
+fn escaped_using_in_for_head() {
+  let typescript = options(Language::TypeScript, SourceType::Module);
+  let javascript = options(Language::JavaScript, SourceType::Module);
+  for using in [r"us\u0069ng", r"\u{75}sing"] {
+    for (before, rest) in [
+      ("for (", " as any;;) ;"),
+      ("for (", " satisfies any;;) ;"),
+      ("for (", " x = a;;) ;"),
+      ("for (", " x of xs) ;"),
+      ("for (", " x in xs) ;"),
+      ("for (", " {} = a;;) ;"),
+      ("for (", " of = a;;) ;"),
+      ("for (", " of: any = a;;) ;"),
+      ("for (", " as of xs) ;"),
+      ("for await (", " x of xs) ;"),
+      ("for (\n", " as any;;) ;"),
+    ] {
+      let source = format!("{before}{using}{rest}");
+      assert_error(
+        &source,
+        typescript,
+        before.len(),
+        ParseErrorKind::EscapedKeyword,
+      );
+      let error = parse_with_options(&source, &Bump::new(), javascript).unwrap_err();
+      assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+    }
+    for rest in [
+      ";;", " of xs", " of of", " in xs", "[x];;", ".a;;", ".a of xs", " = a;;", "(x);;",
+    ] {
+      let source = format!("for ({using}{rest}) ;");
+      for options in [typescript, javascript] {
+        if let Err(error) = parse_with_options(&source, &Bump::new(), options) {
+          panic!("{source:?}: {error}");
+        }
+      }
+    }
+    // 其他含转义的名称与不在头部开头的 `using` 不受影响。
+    for source in [
+      "for (({} as any);;) ;",
+      "for (a = {} as any;;) ;",
+      "for (;{} as any;) ;",
+      r"for (\u0061 as any;;) ;",
+    ] {
+      let source = source.replacen("{}", using, 1);
+      if let Err(error) = parse_with_options(&source, &Bump::new(), typescript) {
+        panic!("{source:?}: {error}");
+      }
+    }
+  }
+}
+
 /// §14.3.1.1：Script 顶层不能有 `using`，块、`for` 头部与函数体中可以。tsc 没有相应的诊断。
 #[test]
 fn script_top_level() {
