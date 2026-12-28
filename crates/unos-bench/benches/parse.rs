@@ -23,6 +23,48 @@ fn names() -> impl Iterator<Item = &'static str> {
   workloads().iter().map(|workload| workload.name)
 }
 
+/// 没有词法声明等语法、`semantic::check` 不遍历语法树就返回的 JavaScript 场景（判断见 `unos_parser`
+/// 的 `needs_scope_check`）。只有几十条指令，二进制布局一变，模拟耗时就波动 10% 以上。
+///
+/// 逐个列出而不是解析后判断：CodSpeed 为每个场景单独启动进程，每次都会重新求 `args`。新增的场景默认
+/// 参与测量；场景内容改变后须重新核对。
+const WITHOUT_SCOPE_RULES: [&str; 24] = [
+  "arithmetic-js",
+  "arithmetic-mjs",
+  "arrows-js",
+  "asi-js",
+  "asi-return-js",
+  "assign-js",
+  "blocks-js",
+  "comments-js",
+  "control-js",
+  "escaped-js",
+  "exprstmt-js",
+  "functions-js",
+  "labels-js",
+  "long-literals-js",
+  "members-js",
+  "new-this-js",
+  "numbers-js",
+  "optional-chains-js",
+  "regexp-js",
+  "relational-js",
+  "strings-js",
+  "surrogates-js",
+  "templates-js",
+  "with-js",
+];
+
+/// 会遍历语法树的场景，用于单独测量作用域检查。TypeScript 的语法类诊断已由语法入口处理，也直接返回。
+fn scope_check_names() -> impl Iterator<Item = &'static str> {
+  workloads()
+    .iter()
+    .filter(|workload| {
+      !workload.options.language.is_typescript() && !WITHOUT_SCOPE_RULES.contains(&workload.name)
+    })
+    .map(|workload| workload.name)
+}
+
 fn find(name: &str) -> &'static Workload {
   workloads()
     .iter()
@@ -83,8 +125,8 @@ fn semantic_stage(bencher: Bencher, name: &str, pass: Pass, from_source: bool) {
 }
 
 macro_rules! stage_benches {
-  ($(($single:ident, $combined:ident, $pass:ident)),* $(,)?) => {$(
-    #[divan::bench(args = names())]
+  ($(($single:ident($names:ident), $combined:ident, $pass:ident)),* $(,)?) => {$(
+    #[divan::bench(args = $names())]
     fn $single(bencher: Bencher, name: &str) { semantic_stage(bencher,name,Pass::$pass,false); }
 
     #[divan::bench(args = names())]
@@ -92,7 +134,11 @@ macro_rules! stage_benches {
   )*};
 }
 stage_benches!(
-  (scope_check, syntax_check, Check),
-  (analyze, syntax_analyze, Analyze),
-  (analyze_checked, syntax_analyze_checked, AnalyzeChecked)
+  (scope_check(scope_check_names), syntax_check, Check),
+  (analyze(names), syntax_analyze, Analyze),
+  (
+    analyze_checked(names),
+    syntax_analyze_checked,
+    AnalyzeChecked
+  )
 );
