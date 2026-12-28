@@ -1903,6 +1903,55 @@ fn escaped_contextual_keywords_at_statement_start() {
   }
 }
 
+/// 源码中模块声明的个数。
+#[track_caller]
+fn module_declarations(source: &str) -> usize {
+  let arena = Bump::new();
+  let ast = parse_with_options(source, &arena, options(Language::TypeScript))
+    .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+  let is_module = |node: &&NodeData| matches!(node, NodeData::ModuleDeclaration { .. });
+  ast.node_data().iter().filter(is_module).count()
+}
+
+/// parser.go `scanStartOfDeclaration`：`global` 之后须是 `{`、`export` 或 `KindIdentifier` 才开始模块
+/// 声明。scanner.go `textToKeyword` 中的上下文关键字不是 `KindIdentifier`，`global` 此时是标识符。
+#[test]
+fn global_before_contextual_keywords() {
+  for word in ["global", r"gl\u006fbal"] {
+    for rest in [
+      " as any",
+      " satisfies any",
+      "\nas",
+      "\ntype T = 1",
+      "\nof",
+      "\nundefined",
+      "\n\\u0061s",
+    ] {
+      for (before, after) in [
+        ("", ";"),
+        ("{ ", " }"),
+        ("function f() { ", " }"),
+        ("if (a) ", ";"),
+        ("l: ", ";"),
+        ("declare ", ";"),
+        ("{ declare ", " }"),
+      ] {
+        let source = format!("{before}{word}{rest}{after}");
+        assert_eq!(module_declarations(&source), 0, "{source:?}");
+      }
+    }
+    // 其他标识符仍开始声明，换行也是；`eval`、`arguments` 不是 tsc 的关键字。
+    for rest in [" {}", "\n{}", "\nfoo", "\neval", "\narguments"] {
+      for before in ["", "declare "] {
+        let source = format!("{before}{word}{rest}");
+        assert_eq!(module_declarations(&source), 1, "{source:?}");
+      }
+      let source = format!("{{ {word}{rest} }}");
+      assert_ts_error(&source, word, ParseErrorKind::NamespaceNotAtTopLevel);
+    }
+  }
+}
+
 /// parser.go `parseAmbientExternalModuleDeclaration`：`global` 由 `parseIdentifier` 解析，可以含转义。
 #[test]
 fn escaped_global_declarations() {
