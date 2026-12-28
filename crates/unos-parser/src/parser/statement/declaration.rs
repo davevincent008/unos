@@ -59,6 +59,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// `for_head` 为真时位于 `for` 头部，对应 tsc 的 `disallowOf`：`for (using of xs)` 的左侧是
   /// 标识符 `using`（提案的 `[lookahead ≠ using of]`），`of` 之后是 `=`、`;` 或 `:` 时才是绑定名。
+  /// 提案要求 `using` 与绑定名同行；tsc 的 `disallowOf` 分支先于换行检查返回，TypeScript 因此接受
+  /// `of` 之前换行，也按解码后的拼写识别含转义的 `of`（scanner.go `GetIdentifierToken`）。
   pub(super) fn at_using_declaration(&self, for_head: bool) -> Result<bool, Failed> {
     if !self.at_contextual(Contextual::Using)
       || !self.allows(Proposals::EXPLICIT_RESOURCE_MANAGEMENT)
@@ -72,17 +74,20 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// [`Self::at_using_declaration`]。
   fn using_binding_follows(&self, mut lexer: Lexer<'_>, for_head: bool) -> Result<bool, Failed> {
     let next = lexer.next().map_err(|error| self.fail(error))?;
-    if next.line_break_before || !starts_using_binding(next.kind) {
-      return Ok(false);
-    }
-    if for_head && next.contextual == Contextual::Of {
+    let of = for_head
+      && if next.contains_escape {
+        self.is_ts() && self.identifier_word(next).as_deref() == Some("of")
+      } else {
+        next.contextual == Contextual::Of && (!next.line_break_before || self.is_ts())
+      };
+    if of {
       let after = lexer.next().map_err(|error| self.fail(error))?;
       return Ok(matches!(
         after.kind,
         TokenKind::Equal | TokenKind::Semi | TokenKind::Colon
       ));
     }
-    Ok(true)
+    Ok(!next.line_break_before && starts_using_binding(next.kind))
   }
 
   /// 当前的 `await` 是否开始 `await using` 声明。class 的 static 块中不开始声明，由

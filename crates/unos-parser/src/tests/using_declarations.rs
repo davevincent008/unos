@@ -131,6 +131,50 @@ fn declarations_in_for_heads() {
   }
 }
 
+/// `for` 头部的 `using` 与 `of` 之间换行：提案要求同行；tsc parser.go
+/// `nextTokenIsBindingIdentifierOrStartOfDestructuringOnSameLine` 的 `disallowOf` 分支先于换行检查
+/// 返回，`of` 之后是 `=`、`;` 或 `:` 就开始声明。scanner.go `GetIdentifierToken` 按解码后的拼写
+/// 分类，含转义的 `of` 相同。
+#[test]
+fn line_break_before_of_in_for_heads() {
+  let typescript = options(Language::TypeScript, SourceType::Module);
+  let javascript = options(Language::JavaScript, SourceType::Module);
+  for of in ["of", r"o\u0066"] {
+    for gap in ["\n", " /*\n*/ "] {
+      for rest in [" = a", ": any = a", " = a, b = c"] {
+        let source = format!("for (using{gap}{of}{rest};;) ;");
+        let expected = format!("using[using{gap}{of}{rest}]");
+        assert_declarations(&source, typescript, &expected);
+        let error = parse_with_options(&source, &Bump::new(), javascript).unwrap_err();
+        assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+      }
+      // 声明必须有初始化。
+      let source = format!("for (using{gap}{of};;) ;");
+      assert_error(
+        &source,
+        typescript,
+        "for (using".len() + gap.len(),
+        ParseErrorKind::MissingUsingInitializer,
+      );
+    }
+  }
+  for options in [typescript, javascript] {
+    // `of` 开始 for-of，`using` 是标识符。
+    for source in ["for (using\nof xs) ;", "for (using\nof of) ;"] {
+      assert_declarations(source, options, "");
+    }
+    // 只有 `of` 不看换行。
+    let error = parse_with_options("for (using\nx = a;;) ;", &Bump::new(), options).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{error}");
+  }
+  // 含转义的 `of` 在 TypeScript 中仍是关键字，后面不是 `=`、`;` 或 `:` 时不能作绑定名；JavaScript
+  // 中它是普通的绑定名。
+  let source = r"for (using o\u0066 of xs) ;";
+  let error = parse_with_options(source, &Bump::new(), typescript).unwrap_err();
+  assert!(error.kind.is_syntax_error(), "{error}");
+  assert_declarations(source, javascript, r"using[using o\u0066]");
+}
+
 /// 开启提案后仍按 ES2026 解析的输入：`using`、`await using` 之后不是同一行的绑定。
 #[test]
 fn using_stays_an_identifier() {
