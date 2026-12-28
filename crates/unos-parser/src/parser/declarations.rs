@@ -90,8 +90,24 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       "abstract" if self.at_abstract_class()? => self
         .abstract_class_declaration(start, None, false)
         .map(Some),
+      "readonly" | "accessor" if !clause => self.check_modifier_word_statement().map(|()| None),
       _ => Ok(None),
     }
+  }
+
+  /// 语句列表中以 `readonly`、`accessor` 开头的语句。之后同一行是名称或关键字，又不开始声明时，
+  /// parser.go `isStartOfStatement` 认为它不能开始语句，报 TS1128。这里只需检查 `in`、`instanceof`、
+  /// `as`、`satisfies`：它们能延续表达式，其余的名称与关键字按表达式语句解析时已经报错。子句与标签的
+  /// 体由 `parseStatement` 直接解析，没有这项限制。
+  #[cold]
+  fn check_modifier_word_statement(&self) -> Result<(), Failed> {
+    let next = self.peek_token()?;
+    let operator = matches!(next.kind, TokenKind::In | TokenKind::Instanceof)
+      || matches!(next.contextual, Contextual::As | Contextual::Satisfies);
+    if operator && !next.line_break_before {
+      return Err(self.error(ParseErrorKind::InvalidModifier));
+    }
+    Ok(())
   }
 
   /// 当前 token 是否开始 [`Self::ts_declaration`] 处理的声明，只前瞻。`declare` 之后非法的组合

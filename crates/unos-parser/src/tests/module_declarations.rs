@@ -1800,8 +1800,8 @@ fn typescript_export_forms() {
 #[test]
 fn typescript_export_default_interfaces() {
   // parser.go `parseDeclarationWorker`：`export default` 之后的 `interface` 与 `abstract class` 是声明，
-  // 先于 `parseExportAssignment`。接口须有名称：`interface` 之后同一行不是名称时是标识符表达式
-  // （`isStartOfDeclaration`），按保留字报 TS1212（binder.go `checkContextualIdentifier`）。
+  // 先于 `parseExportAssignment`。`export default` 之后的 `interface` 总是开始声明，不看下一个 token，
+  // 可以换行（`nextTokenCanFollowDefaultKeyword`）；接口须有名称（`parseIdentifier` 报 TS1003）。
   // 默认导出的接口与同名或别的默认导出合并，重复与冲突由 checker 报告（TS2528 等），不是语法诊断。
   // TypeScript main `fa381208`：compiler/exportDefaultInterface.ts、
   // exportDefaultInterfaceAndFunctionOverloads.ts、exportDefaultInterfaceClassAndValue.ts 与
@@ -1810,6 +1810,11 @@ fn typescript_export_default_interfaces() {
     "export default interface A<T> extends B<T> { value: number; }",
     &["(export default (interface A))"],
   );
+  assert_ts_shapes(
+    "export default interface\nI {}",
+    &["(export default (interface I))"],
+  );
+  assert_js_syntax_error("export default interface\nI {}");
   assert_ts_shapes(
     "export default function foo(value: number): number\nexport default function foo(value: string | number) { return 1 }\nexport default interface Foo {}",
     &[
@@ -1836,18 +1841,25 @@ fn typescript_export_default_interfaces() {
         ParseErrorKind::DecoratorNotAllowed,
       ),
       (
-        "export default interface {}",
-        15,
-        ParseErrorKind::ReservedWordAsIdentifier,
+        "@dec export default interface\nI {}",
+        0,
+        ParseErrorKind::DecoratorNotAllowed,
       ),
       (
-        "export default interface\nI {}",
-        15,
-        ParseErrorKind::ReservedWordAsIdentifier,
+        "export default interface {}",
+        25,
+        ParseErrorKind::UnexpectedToken {
+          expected: TokenKind::Ident,
+          found: TokenKind::LBrace,
+        },
       ),
     ] {
       assert_source_error(source, options, offset, kind);
     }
+    // 没有 `default` 时名称须在同一行（`scanStartOfDeclaration`）。
+    let arena = Bump::new();
+    let error = parse_with_options("export interface\nI {}", &arena, options).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{error}");
   }
 }
 

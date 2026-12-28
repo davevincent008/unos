@@ -302,7 +302,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
             NodeData::ExportDefaultDeclaration { declaration: class },
           ));
         }
-        if self.at_interface_declaration()? {
+        if self.is_ts() && self.at_contextual(Contextual::Interface) {
           return self.export_default_interface(start, decorators);
         }
         let expression = self.exported_expression()?;
@@ -314,8 +314,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// `export default interface I {}`，当前 token 是 `interface`（parser.go `parseDeclarationWorker`）。
-  /// 接口没有可省略名称的形式：`interface` 之后同一行不是名称时是标识符表达式（`isStartOfDeclaration`），
-  /// 由调用方按保留字报 TS1212。装饰器不能修饰接口（grammarchecks.go `checkGrammarModifiers` 的
+  /// `export default` 之后的 `interface` 总是开始声明，与名称之间可以换行
+  /// （`nextTokenCanFollowDefaultKeyword`）；接口没有可省略名称的形式。装饰器不能修饰接口（grammarchecks.go `checkGrammarModifiers` 的
   /// TS1206）。单独成函数：并入 [`Self::export_default`] 会让内联后的 [`Self::export_declaration`]
   /// 在每条 export 声明上多出约 9 条指令。
   #[inline(never)]
@@ -444,7 +444,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 诊断都位于 `export`（`start`）：
   ///
-  /// - `export` 不能修饰以字符串命名的模块与 `global`（tsc grammarchecks.go `checkGrammarModifiers`，
+  /// - `export` 不能修饰以字符串命名的模块与 `global`（tsc binder.go `bindModuleDeclaration`，
   ///   TS2668）；
   /// - `export` 只能修饰 `import x = …`，不能修饰 import 声明（tsc checker.go `checkImportDeclaration`，
   ///   TS1191）。
