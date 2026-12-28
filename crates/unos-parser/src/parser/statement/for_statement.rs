@@ -58,6 +58,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         Some(VariableKind::Let)
       }
       TokenKind::Ident if self.at_using_declaration(true)? => Some(VariableKind::Using),
+      // 含转义的 `using` 在 TypeScript 中仍是关键字，开始声明时报错；否则是表达式。
+      TokenKind::Ident if self.state.current_token.contains_escape && self.is_ts() => {
+        self.check_escaped_using(self.state.current_token, self.lexer.clone(), true)?;
+        None
+      }
       TokenKind::Await if self.at_await_using_declaration()? => Some(VariableKind::AwaitUsing),
       _ => None,
     };
