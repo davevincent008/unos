@@ -54,17 +54,72 @@ impl DeclareTarget {
   }
 }
 
-/// `global` 之后的 `next` 是否使它开始模块声明。`as`、`satisfies` 是关键字，不是
-/// `scanStartOfDeclaration` 要求的标识符：`gl\u006fbal as T` 是表达式。
-pub(super) fn follows_global(next: Token) -> bool {
-  match next.kind {
-    TokenKind::LBrace | TokenKind::Export => true,
-    TokenKind::Ident => !matches!(next.contextual, Contextual::As | Contextual::Satisfies),
-    _ => false,
-  }
+/// `name` 是否为 tsc 的上下文关键字：scanner.go `textToKeyword` 中 lexer 仍产出 [`TokenKind::Ident`]
+/// 的全部词。只用于 tsc 要求 `KindIdentifier` 的冷路径，因此不并入 lexer 的 `reserved_words!`。
+fn is_tsc_contextual_keyword(name: &str) -> bool {
+  matches!(
+    name,
+    "abstract"
+      | "accessor"
+      | "any"
+      | "as"
+      | "assert"
+      | "asserts"
+      | "async"
+      | "bigint"
+      | "boolean"
+      | "constructor"
+      | "declare"
+      | "defer"
+      | "from"
+      | "get"
+      | "global"
+      | "implements"
+      | "infer"
+      | "interface"
+      | "intrinsic"
+      | "is"
+      | "keyof"
+      | "let"
+      | "module"
+      | "namespace"
+      | "never"
+      | "number"
+      | "object"
+      | "of"
+      | "out"
+      | "override"
+      | "package"
+      | "private"
+      | "protected"
+      | "public"
+      | "readonly"
+      | "require"
+      | "satisfies"
+      | "set"
+      | "source"
+      | "static"
+      | "string"
+      | "symbol"
+      | "type"
+      | "undefined"
+      | "unique"
+      | "unknown"
+      | "using"
+  )
 }
 
 impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+  /// `global` 之后的 `next` 是否使它开始模块声明（parser.go `scanStartOfDeclaration`）：`{`、
+  /// `export` 或 `KindIdentifier`，不论是否换行。上下文关键字不是 `KindIdentifier`，所以
+  /// `global as T` 是表达式，`global` 换行 `type T = 1` 是两条语句。
+  pub(super) fn follows_global(&self, next: Token) -> bool {
+    matches!(next.kind, TokenKind::LBrace | TokenKind::Export)
+      || self
+        .identifier_word(next)
+        .is_some_and(|word| !is_tsc_contextual_keyword(&word))
+  }
+
   /// 以标识符开始的 TypeScript 声明（接口除外，见 `identifier_statement`）。不是
   /// 声明时返回 `None`，由调用方按表达式语句解析。
   ///
@@ -375,8 +430,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `scanStartOfDeclaration`）：
   ///
   /// - `namespace`、`module` 之后同一行是标识符或字符串（`nextTokenIsIdentifierOrStringLiteralOnSameLine`）；
-  /// - `global` 之后是 `{`、标识符或 `export`，不论是否换行；它可以含转义，见
-  ///   [`Self::escaped_ts_declaration`]。
+  /// - `global` 见 [`Self::follows_global`]；它可以含转义，见 [`Self::escaped_ts_declaration`]。
   pub(super) fn at_module_declaration(&self) -> Result<bool, Failed> {
     let token = self.state.current_token;
     if token.kind != TokenKind::Ident {
@@ -395,10 +449,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           ) && !next.line_break_before,
         )
       }
-      "global" => Ok(matches!(
-        self.peek_token()?.kind,
-        TokenKind::LBrace | TokenKind::Ident | TokenKind::Export
-      )),
+      "global" => Ok(self.follows_global(self.peek_token()?)),
       _ => Ok(false),
     }
   }
@@ -412,7 +463,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ) {
       return Ok(false);
     }
-    Ok(follows_global(self.peek_token()?))
+    Ok(self.follows_global(self.peek_token()?))
   }
 
   /// 模块声明，当前 token 是 `namespace`、`module` 或 `global`，声明从 `start` 开始（parser.go
@@ -867,10 +918,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
                     TokenKind::Ident | TokenKind::Yield | TokenKind::Await | TokenKind::String
                   )
               }
-              "global" => matches!(
-                following.kind,
-                TokenKind::LBrace | TokenKind::Ident | TokenKind::Export
-              ),
+              "global" => self.follows_global(following),
               _ => same_line && following.kind == TokenKind::Function,
             };
             if !found {
@@ -900,7 +948,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       // `global` 作为名称解析，可以含转义；其余转义的关键字由 `scan_declaration_start` 报错。
       TokenKind::Ident if decoded_name_is(self.ast.source_text(next.span), "global") => {
-        if !follows_global(after()?) {
+        if !self.follows_global(after()?) {
           return Ok(None);
         }
         DeclareTarget::Module

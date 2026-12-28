@@ -261,6 +261,45 @@ fn positions_without_declarations() {
   }
 }
 
+/// 子句中的 `using as any`：tsc parser.go `parseStatement` 先按 `isUsingDeclaration`、
+/// `isAwaitUsingDeclaration` 前瞻，`as` 是绑定名，之后的 `any` 报 TS1005，不是类型断言。JavaScript
+/// 没有类型断言，同样拒绝。
+#[test]
+fn clauses_with_keyword_operator_names() {
+  let kind = ParseErrorKind::DeclarationInStatementPosition;
+  for language in BOTH {
+    let module = options(language, SourceType::Module);
+    for source in ["if (a) using\nas;", "if (a) await using\nas;"] {
+      assert!(
+        parse_with_options(source, &Bump::new(), module).is_ok(),
+        "{source:?}"
+      );
+    }
+    for (before, after) in [
+      ("if (a) ", ";"),
+      ("if (a) ; else ", ";"),
+      ("while (a) ", ";"),
+      ("for (;;) ", ";"),
+      ("do ", "; while (a)"),
+    ] {
+      for using in ["using", "await using"] {
+        for rest in ["as any", "satisfies any", "of", "{}"] {
+          let source = format!("{before}{using} {rest}{after}");
+          assert_error(&source, module, before.len(), kind);
+        }
+        // 不开始声明时 `using` 是标识符。
+        for rest in ["", " in x", " instanceof x", "[x]", ".a"] {
+          let arena = Bump::new();
+          let source = format!("{before}{using}{rest}{after}");
+          if let Err(error) = parse_with_options(&source, &arena, module) {
+            panic!("{source:?}: {error}");
+          }
+        }
+      }
+    }
+  }
+}
+
 /// §14.3.1.1：Script 顶层不能有 `using`，块、`for` 头部与函数体中可以。tsc 没有相应的诊断。
 #[test]
 fn script_top_level() {

@@ -10,7 +10,6 @@
 
 use std::borrow::Cow;
 
-use super::declarations::follows_global;
 use super::error::decode_name;
 use super::identifier::is_name_token;
 use super::{BodyKind, Context, ParseError, ParseErrorKind, Parser, Token, TokenKind};
@@ -91,7 +90,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 标识符 `token` 解码后的拼写，其他 token 为 `None`。
-  fn identifier_word(&self, token: Token) -> Option<Cow<'_, str>> {
+  pub(super) fn identifier_word(&self, token: Token) -> Option<Cow<'_, str>> {
     (token.kind == TokenKind::Ident)
       .then(|| decode_name(self.ast.source_text(token.span), token.contains_escape))
   }
@@ -177,7 +176,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           };
         }
         (_, Some("global")) => {
-          return if follows_global(next) {
+          return if self.follows_global(next) {
             declaration(modifiers, DeclarationKind::Other)
           } else {
             DeclarationStart::Expression

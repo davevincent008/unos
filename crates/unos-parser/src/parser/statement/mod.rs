@@ -1,8 +1,7 @@
 use super::{
   Context, Failed, Language, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, is_name_token,
 };
-use crate::Proposals;
-use crate::ast::{FunctionFlags, NodeData, NodeId, TextRef, VariableKind};
+use crate::ast::{FunctionFlags, NodeData, NodeId, VariableKind};
 use crate::parser::expression::legacy_escape_error;
 use crate::parser::identifier::{Contextual, decoded_name_is};
 use crate::parser::statement_modifiers::DeclarationStart;
@@ -278,9 +277,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       // `yield`、`await` 后紧跟 `:` 只能是标签：AwaitExpression 和 YieldExpression 的操作数不能以
       // `:` 开始。直接按 LabelIdentifier 校验名称，Module 中的 `await: ;` 因此报保留字，而不是
       // 由表达式解析报 top-level await 尚未支持。
-      TokenKind::Yield | TokenKind::Await if self.peek_token()?.kind == TokenKind::Colon => {
-        let label = self.label_identifier()?;
-        self.labelled_statement(label, position)
+      //
+      // 子句与标签的体中的 `await using x` 与 `using x` 一样不能是声明，见
+      // [`Self::identifier_statement`]；先看已预读的 token，普通的 `await x` 不再多扫描。
+      TokenKind::Yield | TokenKind::Await => {
+        let next = self.peek_token()?;
+        if next.kind == TokenKind::Colon {
+          let label = self.label_identifier()?;
+          return self.labelled_statement(label, position);
+        }
+        if next.contextual == Contextual::Using && self.at_await_using_declaration()? {
+          return Err(self.error(ParseErrorKind::DeclarationInStatementPosition));
+        }
+        self.expression_statement(position)
       }
       TokenKind::Semi => {
         let span = self.expect(TokenKind::Semi)?;
@@ -418,7 +427,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         self.advance()?;
         return self.function_declaration(start, FunctionFlags::ASYNC, body_kind, false);
       }
-    } else if self.at_let_in_statement_position()? {
+    } else if self.at_let_in_statement_position()? || self.at_using_declaration(false)? {
+      // 提案 explicit-resource-management §14.3 的 Statement 不含 LexicalDeclaration。tsc 的
+      // `parseStatement` 在子句中也先按 `isUsingDeclaration` 前瞻，`using as any` 因此是名为 `as`
+      // 的声明，不是类型断言；完整的声明由 checker 报 TS1156。
       return Err(self.error(ParseErrorKind::DeclarationInStatementPosition));
     } else if self.at_async_function()? {
       return self.async_function_in_statement_position();
@@ -559,15 +571,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 表达式语句之后不能插入分号时的诊断。
   ///
-  /// - `using x`、`await using x`（[`Proposals::EXPLICIT_RESOURCE_MANAGEMENT`]）：语句列表中的已由
-  ///   [`Self::statement_list_item`] 按声明解析，到达这里的位于子句或标签之后，那里不能是声明
-  ///   （提案 §14.3 的 Statement 不含 LexicalDeclaration；tsc 的 TS1156）。
-  /// - 单独一个未转义的上下文关键字，在同一行后接名称、`{` 或字符串时可能开始一个声明，
-  ///   报告 tsc 对修饰符组合的诊断：TypeScript 的 `type`、`declare`、`namespace`、`module`、
-  ///   `abstract`、`global`，对应
-  ///   `tsc/internal/parser/parser.go` 的 `isStartOfDeclaration`，它们之后的 token 须与关键字
-  ///   位于同一行（`nextTokenIsIdentifierOrKeywordOnSameLine` 等）。TypeScript `[~Await]` 中的
-  ///   `await x` 按 AwaitExpression 解析（`Parser::at_ts_await_expression`），不会到这里。
+  /// 单独一个上下文关键字，在同一行后接名称、`{` 或字符串时可能开始一个声明，
+  /// 报告 tsc 对修饰符组合的诊断：TypeScript 的 `type`、`declare`、`namespace`、`module`、
+  /// `abstract`、`global`，对应
+  /// `tsc/internal/parser/parser.go` 的 `isStartOfDeclaration`，它们之后的 token 须与关键字
+  /// 位于同一行（`nextTokenIsIdentifierOrKeywordOnSameLine` 等）。TypeScript `[~Await]` 中的
+  /// `await x` 按 AwaitExpression 解析（`Parser::at_ts_await_expression`），不会到这里。
   ///
   /// 只在出错时调用，不增加成功路径的开销。
   #[cold]
@@ -585,26 +594,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     {
       return self.fail(error);
     }
-    let word = |id| match self.ast.data(id) {
-      NodeData::Identifier {
-        text: text @ TextRef::Source(_),
-      } => Some(self.ast.text(text)),
-      _ => None,
-    };
     let start = self.ast.span(expression).start;
-    let using = match self.ast.data(expression) {
-      NodeData::AwaitExpression { argument } => word(argument) == Some("using"),
-      _ => word(expression) == Some("using"),
-    };
-    if using
-      && self.allows(Proposals::EXPLICIT_RESOURCE_MANAGEMENT)
-      && matches!(token.kind, TokenKind::Ident | TokenKind::LBrace)
-    {
-      return self.fail(ParseError {
-        offset: start,
-        kind: ParseErrorKind::DeclarationInStatementPosition,
-      });
-    }
     // 与 tsc 一样比较解码后的名称。
     let word = match self.ast.data(expression) {
       NodeData::Identifier { text } => Some(self.ast.text(text)),
