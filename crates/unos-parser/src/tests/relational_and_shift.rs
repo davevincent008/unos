@@ -434,6 +434,13 @@ fn type_argument_lookahead_stays_bounded_on_long_chains() {
   let statements = "i < n; x << 1; a < b ? c : d;\n".repeat(20_000);
   assert!(parses_in(TS, &statements).is_ok());
 
+  // 开头的 `<<` 与其后的每个 `<<` 都压入两层，正好用满前瞻的括号栈。
+  for count in 1..=100 {
+    let source = format!("{PREFIX}a{};", "<<".repeat(count));
+    let error = parses_in(TS, &source).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{count}: {error}");
+  }
+
   // 前瞻看不到列表结尾时照样试探解析。
   let commas = format!("{PREFIX}(a < b{} > (c));", ", b".repeat(100));
   assert!(parses_in(TS, &commas).is_ok());
