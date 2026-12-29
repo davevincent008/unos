@@ -139,11 +139,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.record_await(offset);
     }
     self.state.await_type_name |= role == NameRole::TypeBinding;
-    // ambient 上下文中的绑定名与类型引用不论文件是否为模块都合法，见 `validate_name`。
-    let always_valid = self.state.context.contains(Context::AMBIENT)
-      && matches!(role, NameRole::Binding | NameRole::TypeReference);
-    if !always_valid {
-      self.record_await_name(role, offset);
+    // ambient 上下文中的绑定名与类型引用不论文件是否为模块都合法，见 `validate_name`。类型引用仍使 tsc
+    // 重新解析所在的语句，同一条语句的 `[await]` 因此可能出错。
+    match role {
+      NameRole::Binding | NameRole::TypeReference
+        if self.state.context.contains(Context::AMBIENT) =>
+      {
+        if role == NameRole::TypeReference && self.records_await_names() {
+          self.state.await_names += 1;
+        }
+      }
+      _ => self.record_await_name(role, offset),
     }
   }
 
@@ -162,10 +168,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 恢复。声明文件不重新解析（parser.go `parseSourceFileWorker`），不记。
   #[inline]
   pub(super) fn record_await_name(&mut self, role: NameRole, offset: u32) {
-    let excluded = Context::AWAIT
-      .with(Context::FUNCTION)
-      .with(Context::NAMESPACE);
-    if !self.is_ts() || self.is_declaration_file() || self.state.context.contains(excluded) {
+    if !self.records_await_names() {
       return;
     }
     if role == NameRole::Reference {
@@ -175,6 +178,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     } else if role != NameRole::Binding {
       self.state.await_names += 1;
     }
+  }
+
+  /// 当前位置作名称的 `await` 是否要记录，见 [`Self::record_await_name`]。
+  #[inline]
+  fn records_await_names(&self) -> bool {
+    let excluded = Context::AWAIT
+      .with(Context::FUNCTION)
+      .with(Context::NAMESPACE);
+    self.is_ts() && !self.is_declaration_file() && !self.state.context.contains(excluded)
   }
 
   /// 对象字面量的简写属性 `await`，它同时是引用。
@@ -193,12 +205,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 计算属性名 `key` 中有名称 `await`，解析它之前的个数是 `recorded`：parser.go `parsePropertyName`
-  /// 恢复 `statementHasAwaitIdentifier`，顶层的由 binder 报 TS1262。
+  /// 恢复 `statementHasAwaitIdentifier`，顶层的由 binder 报 TS1262。binder 不检查 ambient 上下文中的，
+  /// 它们总是合法。
   #[cold]
   #[inline(never)]
   pub(super) fn restore_computed_key_await(&mut self, recorded: u32, key: NodeId) {
     self.state.await_names = recorded;
-    if !self.state.context.contains(INSIDE_TOP_LEVEL) {
+    let excluded = INSIDE_TOP_LEVEL.with(Context::AMBIENT);
+    if !self.state.context.contains(excluded) {
       let offset = self.ast.span(key).start;
       self.state.module_await_name = offset.min(self.state.module_await_name);
     }

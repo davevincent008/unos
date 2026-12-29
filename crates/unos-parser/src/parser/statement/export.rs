@@ -10,6 +10,7 @@
 use super::BodyKind;
 use crate::ast::source_offset;
 use crate::ast::{FunctionFlags, ModuleKeyword, NodeData, NodeId, NodeRange, VariableKind};
+use crate::parser::class::ClassForm;
 use crate::parser::identifier::{Contextual, validate_name};
 use crate::parser::{
   Context, ContextualKeyword, Failed, NameRole, ParseError, ParseErrorKind, Parser, SourceType,
@@ -275,7 +276,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         let decorators = self.decorators()?;
         if self.at_abstract_class()? {
           let start = self.ast.span(decorators).start;
-          self.abstract_class_declaration(start, Some(decorators), true)?
+          self.abstract_class_declaration(start, Some(decorators), ClassForm::DefaultExport)?
         } else if self.state.current_token.kind == TokenKind::Class {
           self.default_export_class(Some(decorators))?
         } else {
@@ -296,7 +297,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         // `export default abstract class …` 与 `export default interface …`。
         if self.at_abstract_class()? {
           let class_start = decorators.map_or(token.span.start, |id| self.ast.span(id).start);
-          let class = self.abstract_class_declaration(class_start, decorators, true)?;
+          let class =
+            self.abstract_class_declaration(class_start, decorators, ClassForm::DefaultExport)?;
           return Ok(self.finish(
             start,
             NodeData::ExportDefaultDeclaration { declaration: class },
@@ -391,7 +393,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         BodyKind::Program,
         false,
       ),
-      TokenKind::Class => self.class_declaration(decorators),
+      TokenKind::Class => self.exported_class(decorators),
       TokenKind::At => {
         let decorators = self.decorators()?;
         self.exported_decorated_class(decorators)
@@ -465,12 +467,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }))
   }
 
-  /// TypeScript 中 `export` 之后的 `namespace`、`module`、`global` 与 `declare` 声明。
+  /// TypeScript 中 `export` 之后的 `namespace`、`module`、`global`、`abstract class` 与 `declare` 声明。
   #[inline(never)]
   fn exported_ts_declaration(&mut self, export_start: u32) -> Result<Option<NodeId>, Failed> {
     let start = self.state.current_token.span.start;
-    if self.at_module_declaration()? || self.at_abstract_class()? {
+    if self.at_module_declaration()? {
       return self.ts_declaration(Some(BodyKind::Program));
+    }
+    if self.at_abstract_class()? {
+      return self
+        .abstract_class_declaration(start, None, ClassForm::Exported)
+        .map(Some);
     }
     if self.at_unescaped_word("declare") {
       return self.declare_declaration(start, export_start, BodyKind::Program, None);
@@ -482,7 +489,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `abstract`、`declare`。
   fn exported_decorated_class(&mut self, decorators: NodeId) -> Result<NodeId, Failed> {
     if self.state.current_token.kind == TokenKind::Class {
-      return self.class_declaration(Some(decorators));
+      return self.exported_class(Some(decorators));
+    }
+    if self.at_abstract_class()? {
+      let start = self.ast.span(decorators).start;
+      return self.abstract_class_declaration(start, Some(decorators), ClassForm::Exported);
     }
     match self.decorated_modified_class(decorators, BodyKind::Program)? {
       Some(class) => Ok(class),

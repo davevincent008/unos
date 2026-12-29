@@ -7,7 +7,7 @@
 //! `checkGrammarStatementInAmbientContext`、`checkAmbientInitializer`）。这些声明都以上下文关键字
 //! 开始，只在 TypeScript 模式中由 [`Parser::ts_declaration`] 识别，JavaScript 的热路径不经过这里。
 
-use super::class::ClassModifiers;
+use super::class::{ClassForm, ClassModifiers};
 use super::type_parameters::TypeParameterOwner;
 use super::{
   Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, Token, TokenKind, is_name_token,
@@ -154,7 +154,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
       }
       "abstract" if self.at_abstract_class()? => self
-        .abstract_class_declaration(start, None, false)
+        .abstract_class_declaration(start, None, ClassForm::Declaration)
         .map(Some),
       "readonly" | "accessor" if !clause => self.check_modifier_word_statement().map(|()| None),
       _ => Ok(None),
@@ -247,14 +247,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     &mut self,
     start: u32,
     decorators: Option<NodeId>,
-    default_export: bool,
+    form: ClassForm,
   ) -> Result<NodeId, Failed> {
     self.advance()?;
     let modifiers = ClassModifiers {
       start,
       flags: ClassFlags::ABSTRACT,
     };
-    self.modified_class(decorators, modifiers, default_export)
+    self.modified_class(decorators, modifiers, form)
   }
 
   /// 装饰器 `decorators` 之后带修饰符的 class 声明：`abstract class`、`declare class` 与
@@ -267,7 +267,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let start = self.ast.span(decorators).start;
     if self.at_abstract_class()? {
       return self
-        .abstract_class_declaration(start, Some(decorators), false)
+        .abstract_class_declaration(start, Some(decorators), ClassForm::Declaration)
         .map(Some);
     }
     if self.is_ts()
@@ -827,7 +827,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           parser.advance()?;
           flags = flags.with(ClassFlags::ABSTRACT);
         }
-        parser.modified_class(decorators, ClassModifiers { start, flags }, false)
+        parser.modified_class(
+          decorators,
+          ClassModifiers { start, flags },
+          ClassForm::Declaration,
+        )
       }
       DeclareTarget::Using | DeclareTarget::AsyncFunction | DeclareTarget::Invalid => {
         unreachable!("handled before entering the ambient context")
