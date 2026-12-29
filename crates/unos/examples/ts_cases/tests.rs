@@ -3,9 +3,10 @@ use super::case::{
   parse_errors, parse_types, same_file, split,
 };
 use super::codes::{Class, Codes, TYPESCRIPT_COMMIT};
+use super::verdicts::{self, Verdict};
 use super::{
   Baseline, Expected, Line, LineReport, Outcome, Record, Report, Skip, Source, Tally, combine,
-  differences, excuse, gate, stale_differences,
+  differences, excuse, gate, render_failures, stale_differences, stale_verdicts,
 };
 
 fn codes(sources: &[(&str, &str)]) -> Codes {
@@ -104,6 +105,26 @@ fn codes_with_fixed_classes() {
   assert_eq!(found.class(2304), None);
   assert_eq!(found.class(1203), Some(Class::Options));
   assert_eq!(found.count(Class::Options), 1);
+}
+
+#[test]
+fn sites_outside_the_checker() {
+  let messages = ("diagnostics/diagnostics_generated.go", MESSAGES);
+  let parser = (
+    "parser/parser.go",
+    "func a() {\n\tp.error(diagnostics.A)\n}\n",
+  );
+  // tsconfig 的诊断不会出现在源文件上
+  let config = (
+    "tsoptions/tsconfigparsing.go",
+    "func b() {\n\tast.NewDiagnostic(diagnostics.A)\n}\n",
+  );
+  let found = codes(&[messages, parser, config]);
+  assert_eq!(found.class(1), Some(Class::Syntax));
+  // `GetResolutionModeOverride` 用传入的 `grammarErrorOnNode` 报告
+  let callback = "func (node *X) Get(grammarErrorOnNode func(node *Node, message *diagnostics.Message) bool) {\n\tif grammarErrorOnNode != nil {\n\t\tgrammarErrorOnNode(node, diagnostics.A)\n\t}\n}\n";
+  let found = codes(&[messages, ("ast/ast.go", callback)]);
+  assert_eq!(found.class(1), Some(Class::Syntax));
 }
 
 #[test]
@@ -292,7 +313,7 @@ fn expectation_uses_syntax_codes_first() {
       errors,
       compiled: Some(compiled.iter().map(|s| (*s).to_owned()).collect()),
     };
-    baseline.expect(&Source::new(&unit, &Case::default()), &found)
+    baseline.expect(&Source::new(&unit, &Case::default()), None, &found)
   };
   let syntax = vec![diagnostic("a.ts", 1, 1, 1), diagnostic("a.ts", 1, 1, 2)];
   assert_eq!(
@@ -345,7 +366,7 @@ fn unchecked_codes_do_not_count() {
         .collect(),
       compiled: None,
     };
-    baseline.expect(&Source::new(&unit, &Case::default()), &found)
+    baseline.expect(&Source::new(&unit, &Case::default()), None, &found)
   };
   assert_eq!(
     expect(&[2307, 2667]),
@@ -357,6 +378,60 @@ fn unchecked_codes_do_not_count() {
     Expected::Skip(Skip::Unchecked, vec![7059, 7060])
   );
   assert_eq!(expect(&[1, 7059, 7060]), Expected::Reject(vec![1]));
+}
+
+/// 产生位置不明的诊断按名单判定；TS2300 不在名单中时是普通诊断，由其余的诊断码决定。
+#[test]
+fn verdicts_decide_mixed_codes() {
+  let found = codes(&[
+    (
+      "diagnostics/diagnostics_generated.go",
+      "var A = &Message{code: 1, category: CategoryError}\nvar M = &Message{code: 2, category: CategoryError}\nvar Duplicate_identifier_0 = &Message{code: 2300, category: CategoryError}\nvar O = &Message{code: 1203, category: CategoryError}\n",
+    ),
+    (
+      "checker/checker.go",
+      "func f() {\n\tc.grammarErrorOnNode(node, diagnostics.A)\n\tc.grammarErrorOnNode(node, diagnostics.M)\n\tc.grammarErrorOnNode(node, diagnostics.Duplicate_identifier_0)\n\tc.grammarErrorOnNode(node, diagnostics.O)\n\tc.error(node, diagnostics.M)\n\tc.error(node, diagnostics.Duplicate_identifier_0)\n}\n",
+    ),
+  ]);
+  for code in [2, 2300] {
+    assert_eq!(found.class(code), Some(Class::Mixed), "TS{code}");
+  }
+  let unit = Unit {
+    name: "a.ts".to_owned(),
+    text: "x".to_owned(),
+  };
+  let expect = |errors: &[u32], verdict| {
+    let baseline = Baseline {
+      errors: errors
+        .iter()
+        .map(|code| diagnostic("a.ts", 1, 1, *code))
+        .collect(),
+      compiled: None,
+    };
+    baseline.expect(&Source::new(&unit, &Case::default()), verdict, &found)
+  };
+  let ambiguous = |codes: &[u32]| Expected::Skip(Skip::Ambiguous, codes.to_vec());
+  assert_eq!(expect(&[2], None), ambiguous(&[2]));
+  assert_eq!(expect(&[2, 2300], None), ambiguous(&[2, 2300]));
+  assert_eq!(expect(&[2], Some(Verdict::Accept)), Expected::Accept);
+  assert_eq!(
+    expect(&[2], Some(Verdict::Reject)),
+    Expected::Reject(vec![2])
+  );
+  assert_eq!(expect(&[2300], None), Expected::Accept);
+  assert_eq!(
+    expect(&[2300], Some(Verdict::Reject)),
+    Expected::Reject(vec![2300])
+  );
+  assert_eq!(
+    expect(&[1203, 2300], None),
+    Expected::Skip(Skip::Options, vec![1203])
+  );
+  // 另有确定的语法类诊断时不看判定
+  assert_eq!(
+    expect(&[1, 2], Some(Verdict::Accept)),
+    Expected::Reject(vec![1])
+  );
 }
 
 #[test]
@@ -388,6 +463,7 @@ fn report_counts_lines_separately() {
     line,
     expected,
     outcome,
+    judged: false,
   };
   let records = vec![vec![
     record("a.ts", Line::TypeScript, Expected::Accept, Outcome::Pass),
@@ -448,6 +524,27 @@ fn gate_requires_every_line_at_the_pinned_commit() {
   assert_eq!(unmet.len(), 1);
   assert!(unmet[0].contains("0000000"), "{unmet:?}");
   assert_eq!(gate(&full, None, "").len(), 1);
+
+  // 产生位置不明的诊断必须判定，列出的是源文件与诊断码
+  let mut undecided = report(&Line::ALL, 3);
+  undecided
+    .skipped
+    .insert(Skip::Ambiguous, [(Line::Jsx, 2)].into());
+  let unmet = gate(&undecided, pinned, "");
+  assert_eq!(unmet.len(), 1);
+  assert!(unmet[0].starts_with("2 个源文件"), "{unmet:?}");
+  let record = Record {
+    name: "a.tsx".to_owned(),
+    line: Line::Jsx,
+    expected: Expected::Skip(Skip::Ambiguous, vec![2880]),
+    outcome: Outcome::Pass,
+    judged: false,
+  };
+  let text = render_failures(&["compiler/a.tsx".to_owned()], &[vec![record]]);
+  assert!(
+    text.contains("- `compiler/a.tsx` [a.tsx] 待判定 TS2880"),
+    "{text}"
+  );
 }
 
 #[test]
@@ -475,6 +572,7 @@ fn listed_differences_are_excused_until_they_go_stale() {
       line: Line::Declaration,
       expected,
       outcome,
+      judged: false,
     };
     stale_differences(&[case.to_owned()], &[vec![record]], case)
   };
@@ -487,12 +585,33 @@ fn listed_differences_are_excused_until_they_go_stale() {
 }
 
 #[test]
-fn listed_differences_are_unique() {
-  let mut entries: Vec<_> = differences::all()
-    .map(|(_, case, unit)| (case, unit))
-    .collect();
-  let count = entries.len();
-  entries.sort_unstable();
-  entries.dedup();
-  assert_eq!(entries.len(), count);
+fn verdicts_go_stale_when_they_change_nothing() {
+  let (verdict, case, unit) = verdicts::all().next().expect("名单非空");
+  assert_eq!(verdicts::verdict(case, unit), Some(verdict));
+  assert_eq!(verdicts::verdict(case, "other.ts"), None);
+  let run = |judged| {
+    let record = Record {
+      name: unit.to_owned(),
+      line: Line::TypeScript,
+      expected: Expected::Accept,
+      outcome: Outcome::Pass,
+      judged,
+    };
+    stale_verdicts(&[case.to_owned()], &[vec![record]], case)
+  };
+  assert!(run(true).is_empty());
+  assert_eq!(run(false), [format!("{case} [{unit}]")]);
+  assert!(stale_verdicts(&[], &[], "conformance/jsx").is_empty());
+}
+
+#[test]
+fn listed_files_are_unique() {
+  let differences = differences::all().map(|(_, case, unit)| (case, unit));
+  let verdicts = verdicts::all().map(|(_, case, unit)| (case, unit));
+  for mut entries in [differences.collect::<Vec<_>>(), verdicts.collect()] {
+    let count = entries.len();
+    entries.sort_unstable();
+    entries.dedup();
+    assert_eq!(entries.len(), count);
+  }
 }

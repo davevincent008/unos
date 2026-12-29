@@ -11,8 +11,9 @@
 //! - `--depth <N>`：按目录汇总时取 `cases/` 下的前 N 层，默认 2。
 //! - `--list-failures`：逐个列出未通过的源文件、诊断码与原因。
 //! - `--timeout <秒>`：单个用例的超时，默认 10；超时视为卡死，立即以失败退出。
-//! - `--require-all`：门禁模式（CI 使用）。任一条线未全部通过或没有计入用例、检出不是固定提交
-//!   （`ts_cases/codes.rs` 的 `TYPESCRIPT_COMMIT`）时，打印原因与未通过的源文件，以非零状态退出。
+//! - `--require-all`：门禁模式（CI 使用）。任一条线未全部通过或没有计入用例、有产生位置不明的诊断
+//!   尚未判定、检出不是固定提交（`ts_cases/codes.rs` 的 `TYPESCRIPT_COMMIT`）时，打印原因与相应的
+//!   源文件，以非零状态退出。
 //!   带 `--filter` 时允许某条线没有用例。
 //! - `--staged`：改用 `syntax::parse` 后接 `semantic::check`，同 `test262` 示例。
 //!
@@ -23,13 +24,15 @@
 //!   源码得出（见 `ts_cases/codes.rs`）。
 //! - `Unsupported(..)` 与实现上限的拒绝都计为未通过。
 //! - 注释里的诊断（JSDoc 类型、三斜线指令）不计。
-//! - 没有基线（上游跳过）、没有参与编译、诊断可能被 `@ts-ignore` 等抑制、只有产生位置不明或取决于
-//!   编译选项的诊断、只有解析器有意不检查的诊断（见 `ts_cases/codes.rs` 的 `UNCHECKED`），以及各选项
-//!   组合结论不同的文件不计入，单独列出数量。
+//! - 没有基线（上游跳过）、没有参与编译、诊断可能被 `@ts-ignore` 等抑制、只有取决于编译选项的诊断、
+//!   只有解析器有意不检查的诊断（见 `ts_cases/codes.rs` 的 `UNCHECKED`），以及各选项组合结论不同的
+//!   文件不计入，单独列出数量。
+//! - 诊断码既有语法类又有普通产生位置时，按诊断位置的源码判定，见 `ts_cases/verdicts.rs`；没有判定的
+//!   文件不计入，`--require-all` 时失败。
 //! - 结论取决于类型信息或编译选项，以及 JavaScript 模式以 ECMA-262 为准而与 tsc 不同、已逐个核实的
 //!   文件，列在 `ts_cases/differences.rs`，同样不计入。
 //!
-//! 解析 panic、超时或差异名单过时使进程以非零状态退出；通过率门槛由 `--require-all` 开启。
+//! 解析 panic、超时或任一名单过时使进程以非零状态退出；通过率门槛由 `--require-all` 开启。
 
 use bumpalo::Bump;
 use std::collections::BTreeMap;
@@ -50,6 +53,8 @@ mod codes;
 mod conformance;
 #[path = "ts_cases/differences.rs"]
 mod differences;
+#[path = "ts_cases/verdicts.rs"]
+mod verdicts;
 
 #[cfg(test)]
 #[path = "ts_cases/tests.rs"]
@@ -58,6 +63,7 @@ mod tests;
 use case::{Case, Diagnostic, Unit};
 use codes::{Class, Codes, TYPESCRIPT_COMMIT};
 use conformance::{Outcome, Pipeline, Tally, checkout_commit, dir_key, run_all, sorted_desc};
+use verdicts::Verdict;
 
 /// 上游在期望 tsc 不去解析的文件中写的占位内容（例如 compiler/duplicatePackage.ts 中按包去重的
 /// `node_modules` 副本）；`.types` 基线仍列出它，须另行识别。
@@ -163,7 +169,7 @@ enum Skip {
   NoBaseline,
   /// 没有参与编译，基线没有它的诊断。
   NotCompiled,
-  /// 只有产生位置不明的诊断。
+  /// 有产生位置不明的诊断，尚未判定（见 [`verdicts`]）。
   Ambiguous,
   /// 基线没有语法类诊断，但源文件或选项抑制了诊断。
   Suppressed,
@@ -240,7 +246,8 @@ impl Baseline {
     }
   }
 
-  fn expect(&self, source: &Source, codes: &Codes) -> Expected {
+  /// `verdict` 是对产生位置不明的诊断的判定。
+  fn expect(&self, source: &Source, verdict: Option<Verdict>, codes: &Codes) -> Expected {
     let unit = &source.unit.name;
     if source.unit.text.trim() == UNPARSED_CONTENT {
       return Expected::Skip(Skip::NotCompiled, Vec::new());
@@ -274,7 +281,13 @@ impl Baseline {
     }
     let mixed = of(Class::Mixed);
     if !mixed.is_empty() {
-      return Expected::Skip(Skip::Ambiguous, mixed);
+      let ordinary = || mixed.iter().all(|code| verdicts::ORDINARY.contains(code));
+      match verdict {
+        Some(Verdict::Reject) => return Expected::Reject(mixed),
+        None if !ordinary() => return Expected::Skip(Skip::Ambiguous, mixed),
+        // 都是普通诊断，由其余的诊断码决定
+        Some(Verdict::Accept) | None => {}
+      }
     }
     let options = of(Class::Options);
     if !options.is_empty() {
@@ -319,6 +332,8 @@ struct Record {
   expected: Expected,
   /// 不计入的文件仍会解析，用来发现 panic。
   outcome: Outcome,
+  /// [`verdicts`] 的名单中有它，而且改变了预期。
+  judged: bool,
 }
 
 /// 一次运行中每个用例共用的输入。
@@ -349,11 +364,13 @@ impl Run {
     let records = case.units.iter().filter_map(|unit| {
       let line = Line::of(&unit.name)?;
       let source = Source::new(unit, &case);
-      let expected = combine(
-        baselines
-          .iter()
-          .map(|baseline| baseline.expect(&source, &self.codes)),
-      );
+      let expect = |verdict| {
+        let expected = baselines.iter();
+        combine(expected.map(|baseline| baseline.expect(&source, verdict, &self.codes)))
+      };
+      let verdict = verdicts::verdict(rel, &unit.name);
+      let expected = expect(verdict);
+      let judged = verdict.is_some() && expected != expect(None);
       arena.reset();
       let negative = matches!(expected, Expected::Reject(_));
       let options = options_for(line, &source, &case);
@@ -363,6 +380,7 @@ impl Run {
         line,
         expected: excuse(rel, &unit.name, expected, &outcome),
         outcome,
+        judged,
       })
     });
     records.collect()
@@ -385,19 +403,39 @@ fn excuse(case: &str, unit: &str, expected: Expected, outcome: &Outcome) -> Expe
   }
 }
 
-/// 过时的名单项：范围 `filter` 之内，源文件不存在，或结论已与 tsc 一致。
+/// 过时的差异名单项：范围 `filter` 之内，源文件不存在，或结论已与 tsc 一致。
 fn stale_differences(cases: &[String], records: &[Vec<Record>], filter: &str) -> Vec<String> {
-  let excused = |case: &str, unit: &str| {
+  let listed = differences::all().map(|(_, case, unit)| (case, unit));
+  stale(listed, cases, records, filter, |record| {
+    matches!(record.expected, Expected::Skip(Skip::Difference(_), _))
+  })
+}
+
+/// 过时的判定：范围 `filter` 之内，源文件不存在，或判定没有改变预期（例如不再有产生位置不明的诊断）。
+fn stale_verdicts(cases: &[String], records: &[Vec<Record>], filter: &str) -> Vec<String> {
+  let listed = verdicts::all().map(|(_, case, unit)| (case, unit));
+  stale(listed, cases, records, filter, |record| record.judged)
+}
+
+/// `listed` 中位于范围 `filter` 之内、却没有对应的源文件满足 `used` 的名单项。
+fn stale(
+  listed: impl Iterator<Item = (&'static str, &'static str)>,
+  cases: &[String],
+  records: &[Vec<Record>],
+  filter: &str,
+  used: impl Fn(&Record) -> bool,
+) -> Vec<String> {
+  let in_use = |case: &str, unit: &str| {
     cases.iter().zip(records).any(|(rel, records)| {
       rel == case
-        && records.iter().any(|record| {
-          record.name == unit && matches!(record.expected, Expected::Skip(Skip::Difference(_), _))
-        })
+        && records
+          .iter()
+          .any(|record| record.name == unit && used(record))
     })
   };
-  differences::all()
-    .filter(|(_, case, unit)| case.starts_with(filter) && !excused(case, unit))
-    .map(|(_, case, unit)| format!("{case} [{unit}]"))
+  listed
+    .filter(|(case, unit)| case.starts_with(filter) && !in_use(case, unit))
+    .map(|(case, unit)| format!("{case} [{unit}]"))
     .collect()
 }
 
@@ -483,10 +521,17 @@ fn main() -> ExitCode {
     print!("{}", render_failures(&cases, &records));
   }
   eprintln!("用时 {:.1} 秒", started.elapsed().as_secs_f64());
-  let stale = stale_differences(&cases, &records, &args.filter);
-  if !stale.is_empty() {
+  let differences = stale_differences(&cases, &records, &args.filter);
+  if !differences.is_empty() {
     eprintln!("以下源文件已不存在或结论已与 tsc 一致，须从 ts_cases/differences.rs 的名单中移除：");
-    for entry in &stale {
+    for entry in &differences {
+      eprintln!("- {entry}");
+    }
+  }
+  let verdicts = stale_verdicts(&cases, &records, &args.filter);
+  if !verdicts.is_empty() {
+    eprintln!("以下源文件已不存在或不再需要判定，须从 ts_cases/verdicts.rs 的名单中移除：");
+    for entry in &verdicts {
       eprintln!("- {entry}");
     }
   }
@@ -499,7 +544,8 @@ fn main() -> ExitCode {
   for reason in &unmet {
     eprintln!("门禁未达成：{reason}");
   }
-  if stale.is_empty() && report.panics.is_empty() && unmet.is_empty() {
+  let problems = [&differences, &verdicts, &report.panics, &unmet];
+  if problems.iter().all(|list| list.is_empty()) {
     ExitCode::SUCCESS
   } else {
     ExitCode::FAILURE
@@ -524,6 +570,12 @@ fn gate(report: &Report, commit: Option<&str>, filter: &str) -> Vec<String> {
       }
       _ => {}
     }
+  }
+  if let Some(lines) = report.skipped.get(&Skip::Ambiguous) {
+    unmet.push(format!(
+      "{} 个源文件的诊断产生位置不明，须判定后列入 ts_cases/verdicts.rs",
+      lines.values().sum::<usize>()
+    ));
   }
   unmet.extend(codes::wrong_commit(commit));
   unmet
@@ -734,18 +786,23 @@ fn write_codes(out: &mut String, title: &str, codes: &BTreeMap<u32, usize>) {
   }
 }
 
-/// 没有语言选项的线全部未通过，不逐个列出。
+/// 未通过的源文件，以及产生位置不明、尚未判定的源文件。
 fn render_failures(cases: &[String], records: &[Vec<Record>]) -> String {
-  let mut out = String::from("\n## 未通过的源文件\n\n");
+  let mut out = String::from("\n## 未通过或尚未判定的源文件\n\n");
   for (rel, records) in cases.iter().zip(records) {
     for record in records {
+      let join = |codes: &[u32]| {
+        let codes: Vec<String> = codes.iter().map(|code| format!("TS{code}")).collect();
+        codes.join(" ")
+      };
       let expected = match &record.expected {
+        Expected::Skip(Skip::Ambiguous, codes) => {
+          let _ = writeln!(out, "- `{rel}` [{}] 待判定 {}", record.name, join(codes));
+          continue;
+        }
         Expected::Skip(..) => continue,
         Expected::Accept => "应接受".to_owned(),
-        Expected::Reject(codes) => {
-          let codes: Vec<String> = codes.iter().map(|code| format!("TS{code}")).collect();
-          format!("应拒绝 {}", codes.join(" "))
-        }
+        Expected::Reject(codes) => format!("应拒绝 {}", join(codes)),
       };
       if record.outcome != Outcome::Pass {
         let _ = writeln!(

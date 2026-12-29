@@ -27,7 +27,7 @@ pub fn wrong_commit(commit: Option<&str>) -> Option<String> {
 pub enum Class {
   /// 只由 scanner、parser、binder 的语法类检查或 checker 的 `checkGrammar*`/`grammarError*` 报告。
   Syntax,
-  /// 语法类与普通诊断都会报告。
+  /// 语法类与普通诊断都会报告；`ts_cases` 按诊断位置的源码逐个文件判定，见 `verdicts.rs`。
   Mixed,
   /// 语法类，但是否报告取决于编译选项（见 [`OPTION_DEPENDENT`]），解析器没有对应的输入。
   Options,
@@ -86,6 +86,13 @@ const SYNTAX_FILES: &[&str] = &[
 /// `compiler/program.go` 中补充 JavaScript 文件语法诊断的函数。
 const JS_SYNTAX_FUNCTION: &str = "func getAdditionalJSSyntacticDiagnostics";
 
+/// 由 checker 传入 `grammarErrorOnNode` 的参数，用它报告的诊断是语法类：`ast/ast.go` 的
+/// `GetResolutionModeOverride`（TS1453）。
+const GRAMMAR_ERROR_PARAMETER: &str = "grammarErrorOnNode func(";
+
+/// 只检查 `tsconfig.json` 的目录，其中的诊断不会出现在源文件上。
+const CONFIG_DIR: &str = "tsoptions/";
+
 /// 诊断码到分类；不在表中的诊断码都是普通诊断。
 #[derive(Debug, Default)]
 pub struct Codes {
@@ -130,8 +137,13 @@ impl Codes {
         for function in functions(text) {
           classify_checker_function(function, &mut syntax, &mut other);
         }
-      } else if path != "parser/jsdoc.go" {
+      } else if path != "parser/jsdoc.go" && !path.starts_with(CONFIG_DIR) {
         for function in functions(text) {
+          let signature = function.lines().next().unwrap_or_default();
+          if signature.contains(GRAMMAR_ERROR_PARAMETER) {
+            classify_checker_function(function, &mut syntax, &mut other);
+            continue;
+          }
           let names = messages(function).map(|(_, name)| name);
           if function.starts_with(JS_SYNTAX_FUNCTION) {
             syntax.extend(function, names);

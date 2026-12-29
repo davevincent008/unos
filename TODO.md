@@ -44,14 +44,14 @@
 ### 阶段四：TypeScript（2026-12-28 完成）
 
 - **范围**：类型注解与全部类型语法、类型参数与类型实参、三种断言、接口、class 扩展、类型别名、枚举、命名空间、`declare`、TS 模块语法，以及模块顶层 `await` 的重新解析。支持子集以 README 为准，规则出处见 `crates/unos-parser/src/tests/` 的各模块。
-- **官方用例**（`main` `89f33179`）：13573/13573。运行命令：`cargo run --release --locked -p unos --example ts_cases -- [--filter <目录>] [--list-failures] [--staged]`。
+- **官方用例**（`main` `89f33179`）：13745/13745。运行命令：`cargo run --release --locked -p unos --example ts_cases -- [--filter <目录>] [--list-failures] [--staged]`。
 - **规则覆盖**（`ts_rule_coverage`）：487/487。
 - **核对工具**：`tsc_compare` 用本机的 tsc 逐段比较接受与拒绝，只列出不一致的输入。
 
 ### 阶段五：JSX/TSX 与声明文件（2026-12-25 完成）
 
 - **范围**：`Language::Jsx`、`Language::Tsx`、`Language::TypeScriptDeclaration`；JSX 词法、元素与 Fragment、HTML 字符引用解码、TSX 中 JSX 与泛型的歧义，以及声明文件的 ambient 与顶层规则。JSX 文本首尾空白的裁剪属于转换阶段，不做。
-- **官方用例**（同一提交）：JSX/TSX 489/489，声明文件 1134/1134。
+- **官方用例**（同一提交）：JSX/TSX 489/489，声明文件 1140/1140。
 - **规则覆盖**：JSX/TSX 25/25，声明文件 18/18。
 
 ## 长期有效的约定
@@ -153,7 +153,7 @@
 - [ ] **模糊测试。** 用 Rust 变异官方用例与真实语料，各语言模式都不能 panic 或耗尽线程栈，失败时输出最小复现。
 - [ ] **真实项目回归。** 选若干固定提交的开源项目，tsc 接受的源文件必须全部接受。
 - [x] **统计接入 CI。** `ts_cases`、`rule_coverage` 与 `ts_rule_coverage` 都以 `--require-all` 作门禁。TypeScript 固定在 `ts_cases/codes.rs` 的 `TYPESCRIPT_COMMIT`，每月更新一次，做法见 `AGENTS.md`“基准”。
-- [ ] **核对产生位置不明的文件。** 195 个源文件（TypeScript 174、声明文件 6、JavaScript 15）的诊断既可能是语法类，也可能不是，目前不计入，多数是 TS2300。用 tsc 逐个判定，之后要么计入，要么写明不计入的原因。
+- [x] **核对产生位置不明的文件。** 195 个源文件都已判定：192 个计入，全部通过；3 个列入 `ts_cases/differences.rs`。以后更新 TypeScript 时新出现的，判定后列入 `ts_cases/verdicts.rs`。
 - [ ] **语法树阶段的性能追平 Yuku。** 先把固定的 `22cd8216` 更新到 0.31.0 之后（`f70d8cc1` 改了解析与传输），核对 `driver.zig` 并重测，再由 1.08 降到 1.00 以下。上次提速前，TS 与 TSX 语料的首要热点是 `Lexer::next_into`，占解析 Ir 的 44%～49%；动手前重新剖析。
 
 ## 已知的边角差异
