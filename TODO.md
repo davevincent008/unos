@@ -107,8 +107,7 @@
 - [x] **逐条线对齐。** Rust 与 JS 两端都达到 100%（差异名单除外）。
   - [x] JavaScript：38450/38450。
   - [x] JSX：86/86。
-  - [x] TypeScript：8304/8304，TSX：111/111，声明文件：10/10。另有 211 个文件被 unos 拒绝，列入差异名单：210 个 tsc 也报语法类诊断，只是 Oxc 的解析器不报；1 个是下一条的误拒。
-- [ ] **修正误拒。** ambient 上下文中剩余参数之后可以有尾逗号，例如 `declare function f(...a: any[], );`：tsc 的 `checkGrammarParameterList`（grammarchecks.go）在此不检查，unos 报 `RestElementTrailingComma`。修正后从差异名单删除 `ts/pass/1314f72c6fbfb2d0.ts`。
+  - [x] TypeScript：8305/8305，TSX：111/111，声明文件：10/10。另有 210 个文件被 unos 拒绝，列入差异名单：tsc 也报语法类诊断，只是 Oxc 的解析器不报。
 - [ ] **发布 0.1.0。** 形状对齐之后 wire 布局才算稳定，所以排在本阶段最后。PR #41 已备好包信息与更新日志，合并前更新其中的通过率，README 开头改用现在的写法，并改掉“三个包都禁止发布”一句；何时发布由仓库所有者决定。
 
 ## 阶段七：遍历、注释与错误恢复
@@ -155,7 +154,10 @@
 
 按 `AGENTS.md`“差异的优先级”分级。下列写法在实际代码中都几乎不出现，不占用阶段进度。
 
-**拒绝合法代码，要修，可以排后：** 目前没有已知的写法。
+**拒绝合法代码，要修，可以排后：**
+
+- generator 中 `declare` 字段的类型名是 `yield`：`function* f() { class A { declare b: yield } }`。
+- 模块中 `declare` 字段的计算属性名是 `await`：`class A { declare [await]: any }`。
 
 **误收，只记录，改到相应代码时再修：**
 
@@ -163,3 +165,5 @@
 - 成员的 `static`、`get`、`set` 含转义且之后换行：`class C { st\u0061tic⏎x }`、`interface I { g\u0065t⏎x(): T }`（TS1260，`⏎` 表示换行）。
 - 名称就叫 `await` 的 5 种写法，见 `typescript_known_await_differences`。
 - async 箭头函数的参数中，嵌套箭头函数的第一个参数是带一个修饰符的 `await`：`async (a = (public await) => 1) => 1`（TS1005；修饰符本身另由 tsc 报 TS2369）。
+- `declare` 字段上的装饰器：`class A { @d declare b: any }`（TS1206）。
+- ambient class 的 `extends` 表达式中，带函数体的函数表达式与 async 箭头函数：`declare class A extends f(async () => 1) {}`（TS1183、TS1040）。

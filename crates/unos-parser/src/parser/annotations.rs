@@ -95,6 +95,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// `!` 不能用于 static、`abstract`、`declare` 字段与 ambient class（grammarchecks.go
   /// `checkGrammarProperty` 的 TS1255）；`static readonly` 字段的类型可以是 `unique symbol`。
+  ///
+  /// `declare` 字段的类型在 ambient 上下文中（parser.go `parseClassElement`）。
   #[inline]
   pub(super) fn annotated_field_name(
     &mut self,
@@ -109,11 +111,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Ok(key);
     }
     // 类成员中的类型不在模块顶层，见 `Context::await_reserved_in_type`。
-    let context = self
+    let mut context = self
       .state
       .context
       .without(Context::AWAIT)
       .with(Context::INNER_CONTAINER);
+    if element.contains(ClassElementFlags::DECLARE) {
+      context = context.with(Context::AMBIENT);
+    }
     self.with_context(context, |parser| {
       if parser.at_definite_mark() {
         let allowed = !element.is_static()

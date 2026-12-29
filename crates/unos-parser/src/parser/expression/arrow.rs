@@ -205,6 +205,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           let rest = parser.rest_parameter()?;
           parser.check_rest_is_last(rest)?;
           parser.scratch.list.push(rest);
+          // 只有 ambient 上下文中才会有尾逗号。
+          if parser.state.current_token.kind == TokenKind::Comma {
+            parser.advance()?;
+          }
           parser.expect(TokenKind::RParen)?;
           cover.arrow_only = true;
           return Ok(cover);

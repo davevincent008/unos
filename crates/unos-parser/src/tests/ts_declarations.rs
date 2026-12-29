@@ -10,7 +10,7 @@ use super::types::describe;
 use crate::ast::{Ast, FunctionFlags, ModuleKeyword, NodeData, NodeId, NodeRange};
 use crate::semantic::{self, AnalyzeOptions, NameSpace, ScopeKind};
 use crate::{
-  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, parse_with_options, syntax,
+  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, estree, parse_with_options, syntax,
 };
 use bumpalo::Bump;
 
@@ -1089,6 +1089,171 @@ fn ambient_enum_references() {
     let result = parse_with_options(source, &arena, options(Language::TypeScript));
     assert!(result.is_ok(), "{source}: {result:?}");
   }
+}
+
+/// ambient 上下文中剩余参数之后可以有尾逗号：grammarchecks.go `checkGrammarParameterList` 只在
+/// `NodeFlagsAmbient` 没有置位时才检查它（TS1013）。JavaScript 总是不允许（ES2026 §15.1）。
+#[test]
+fn rest_parameter_trailing_comma_in_ambient_contexts() {
+  use ParseErrorKind::{
+    InvalidIndexSignatureParameter, RestElementNotLast, RestElementTrailingComma,
+  };
+  let arena = Bump::new();
+  let typescript = options(Language::TypeScript);
+  let declaration_file = options(Language::TypeScriptDeclaration);
+  let tree = |source: &str, options: ParseOptions| {
+    let parsed =
+      syntax::parse_checked(source, &arena, options).unwrap_or_else(|e| panic!("{source:?}: {e}"));
+    estree::to_json(&parsed).unwrap()
+  };
+  for (source, options) in [
+    ("declare function f(...a: any[],): void;", typescript),
+    (
+      "declare function f(b, ...[a]: any[] /* , */ , /* ) */);",
+      typescript,
+    ),
+    (
+      "declare class A { constructor(...a: B[],); c(...d: B[],): E; }",
+      typescript,
+    ),
+    (
+      "declare namespace N { function f(...a: any[],): void }",
+      typescript,
+    ),
+    (
+      "declare module 'm' { function f(...a: any[],): void }",
+      typescript,
+    ),
+    (
+      "declare global { function f(...a: any[],): void }",
+      typescript,
+    ),
+    ("export declare function f(...a: any[],): void;", typescript),
+    // 类型中的参数列表
+    ("declare let f: (...a: any[],) => void;", typescript),
+    (
+      "declare let f: abstract new (...a: any[],) => void;",
+      typescript,
+    ),
+    (
+      "declare let f: { (...a: any[],): void; new (...b: any[],): C; d(...e: any[],): void };",
+      typescript,
+    ),
+    (
+      "declare type A<B extends (...c: any[],) => void> = B;",
+      typescript,
+    ),
+    // 箭头函数
+    ("declare class A extends f((...a,) => 1) {}", typescript),
+    ("declare class A extends f((b, ...a,) => 1) {}", typescript),
+    (
+      "declare class A extends f((...a: any[],): any => 1) {}",
+      typescript,
+    ),
+    // parser.go `parseClassElement`：`declare` 字段也在 ambient 上下文中
+    ("class A { declare b: (...c: any[],) => void; }", typescript),
+    (
+      "class A { static declare readonly b?: { c(...d: any[],): void }; }",
+      typescript,
+    ),
+    // 声明文件整个是 ambient 上下文
+    ("export function f(...a: any[],): void;", declaration_file),
+    ("interface A { b(...c: any[],): void }", declaration_file),
+  ] {
+    // 逗号换成空格后，语法树与各节点的位置都不变
+    let spaced = source.replace(",)", " )").replace(", /* )", "  /* )");
+    assert_ne!(source, spaced);
+    assert_eq!(tree(source, options), tree(&spaced, options), "{source:?}");
+  }
+
+  for (source, needle, kind) in [
+    // ambient 上下文之外
+    ("function f(...a,) {}", ",)", RestElementTrailingComma),
+    (
+      "type A = (...b: any[],) => void;",
+      ",)",
+      RestElementTrailingComma,
+    ),
+    (
+      "interface A { b(...c: any[],): void }",
+      ",)",
+      RestElementTrailingComma,
+    ),
+    ("(...a,) => 1;", ",)", RestElementTrailingComma),
+    (
+      "class A { b: (...c: any[],) => void; }",
+      ",)",
+      RestElementTrailingComma,
+    ),
+    // `declare` 只影响它修饰的声明或字段
+    (
+      "declare function f(...a: B[]): void; function g(...a: C[],) {}",
+      ",)",
+      RestElementTrailingComma,
+    ),
+    (
+      "class A { declare b: (...c: D[]) => void; e(...f: D[],) {} }",
+      ",)",
+      RestElementTrailingComma,
+    ),
+    // 绑定模式照常检查（grammarchecks.go `checkGrammarBindingElement`）
+    (
+      "declare function f([...a,]: any): void;",
+      ",]",
+      RestElementTrailingComma,
+    ),
+    (
+      "declare function f({ ...a, }: any): void;",
+      ", }",
+      RestElementTrailingComma,
+    ),
+    // 只能有一个逗号，剩余参数仍须是最后一项（TS1014）
+    (
+      "declare function f(...a: B[],,): void;",
+      "...a",
+      RestElementNotLast,
+    ),
+    (
+      "declare function f(...a: B[], b: C): void;",
+      "...a",
+      RestElementNotLast,
+    ),
+    // 索引签名的参数列表另有规则（TS1025）
+    (
+      "declare class A { [b: string,]: any }",
+      ",]",
+      InvalidIndexSignatureParameter,
+    ),
+  ] {
+    assert_ts_error(source, needle, kind);
+  }
+  assert_js_rejects("function f(...a,) {}");
+}
+
+/// `declare` 字段的类型在 ambient 上下文中（parser.go `parseClassElement`），binder.go
+/// `checkContextualIdentifier` 不检查其中的名称；没有 `declare` 的字段照常检查（TS1212、TS1100）。
+#[test]
+fn reserved_names_in_declare_fields() {
+  use ParseErrorKind::{ReservedWordAsIdentifier, RestrictedBindingIdentifier};
+  let arena = Bump::new();
+  for source in [
+    "class A { declare b: (yield: string, let: any) => void; }",
+    "class A { declare b: typeof yield; }",
+    "class A { declare b: (arguments: any, eval: any) => void; }",
+  ] {
+    let result = parse_with_options(source, &arena, options(Language::TypeScript));
+    assert!(result.is_ok(), "{source}: {result:?}");
+  }
+  assert_ts_error(
+    "class A { b: (yield: string) => void; }",
+    "yield",
+    ReservedWordAsIdentifier,
+  );
+  assert_ts_error(
+    "class A { b: (eval: any) => void; }",
+    "eval",
+    RestrictedBindingIdentifier,
+  );
 }
 
 /// `declare` 声明中作名称的 `await`。binder.go `checkContextualIdentifier` 跳过 ambient 上下文；parser.go
