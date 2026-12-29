@@ -341,6 +341,10 @@ The original source is supplied separately. Text payloads use `[origin, start, b
 
 The node list in `crates/unos-parser/src/nodes.rs` is the single source of tag numbers and payload layouts. The tests check that each row of this table starts with the generated payload words, and that the layout and code tables in `js/wire.mjs` match the list; running the tests with `UNOS_BLESS=1` regenerates the reader's tables. The JavaScript reader traverses records with `DataView`, driven by those tables, and rejects unknown tags and enum codes encountered during traversal.
 
+## License
+
+Licensed under the [MIT License](LICENSE). The benchmark inputs under `crates/unos/examples/bench_parse/corpus/` come from other projects and keep their own licenses, given in the `LICENSE` file of each directory.
+
 ## Conformance and pending work
 
 The first fixed JavaScript specification baseline is [ECMA-262, 17th edition (ES2026)](https://tc39.es/ecma262/2026/); the identifier Unicode data baseline is separately fixed to Unicode 18.0.0. The long-term JavaScript scope includes all applicable lexical rules, Script and Module grammar, and early errors within the parser's responsibility. Strict and non-strict modes must be validated separately; Annex B browser compatibility rules are tracked separately. JavaScript mode supports Script code, non-strict or made strict by a `"use strict"` directive, and strict Module code, including import/export declarations and all early errors. Proposals after ES2026, such as `using`, decorators, and phase imports, are outside the current baseline: JavaScript mode rejects them as syntax errors unless the matching `ParseOptions::proposals` switch is on, in which case they are accepted.
