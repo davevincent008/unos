@@ -162,7 +162,6 @@
 
 **拒绝合法代码，要修，可以排后：**
 
-- [ ] `undecided_type_arguments_are_pending`：`a < { [b in c]: d, e: /f/ }` 报 `UnsupportedSyntax::TypeArguments`，这是最后一个 pending 用例。前瞻遇到正则字面量或超出 `ERROR_LOOKAHEAD` 时无法判定；把仍会走到这里的错误种类归为“推迟报错”（`Parser::defer_type_error`）或“必然找不到 `>`”，然后删除这个种类。
 - [ ] async 箭头函数的参数中，嵌套的普通箭头函数以 `await` 作参数名，见 `typescript_known_await_differences` 的最后一例。
 
 **误收，只记录，改到相应代码时再修：**

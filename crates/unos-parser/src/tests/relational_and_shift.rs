@@ -8,8 +8,7 @@
 
 use super::expressions::{PREFIX, assert_error_with_options, assert_shapes_with_options};
 use crate::{
-  DEFAULT_MAX_NESTING_DEPTH, Language, ParseErrorKind, ParseOptions, UnsupportedSyntax,
-  parse_with_options,
+  DEFAULT_MAX_NESTING_DEPTH, Language, ParseErrorKind, ParseOptions, parse_with_options,
 };
 use bumpalo::Bump;
 
@@ -310,6 +309,13 @@ fn object_literals_after_less_than() {
     "a < { get m() { return 1 }, x: `${b}` }",
     "a < { set m(x) {}, x: `${b}` }",
     "a < { [b in c]: d, e: `${f}` }",
+    // 映射类型之后只能是 `;`、换行或 `}`：`,` 使 tsc 放弃成员列表（parser.go `parseMappedType`、
+    // `isInSomeParsingContext`），与之后有没有 `>` 无关
+    "a < { [b in c]: d, e: f }",
+    "f<{ [b in c]: d, e: f }>(x)",
+    "f<[{ [b in c]: d, e }]>(x)",
+    "f<{ g: { [b in c]: d, e: f } }>(x)",
+    "f<{ [b in c]: d\n, e: f }>(x)",
   ] {
     let dump = |language| {
       let arena = Bump::new();
@@ -320,15 +326,59 @@ fn object_literals_after_less_than() {
   }
 }
 
-/// 待支持：对象字面量合法，但前瞻不能越过其中的正则字面量，也就不能确定有没有 `>`。
+/// 按类型解析有错误，而两次前瞻都停在正则字面量处：类型中不能有正则字面量，tsc 找不到 `>`，回退为比较。
+/// 预期与 TypeScript 7.1.2 的 `tsc` 输出逐条核对，TS 与 TSX 相同。
 #[test]
-fn undecided_type_arguments_are_pending() {
-  assert_error_in(
-    TS,
+fn regular_expressions_end_undecided_type_arguments() {
+  for source in [
     "a < { [b in c]: d, e: /f/ };",
-    2,
-    ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments),
+    "a < { [b in c]: d, e: /[>]/g } > (c);",
+    "a < [{ [b in c]: d, e: /f/ }];",
+    "f(a < { [b in c]: d, e: () => /f/ }, 1);",
+    "f<{ [b in c]: d, e: /f/ }>(x);",
+    // TS1247
+    "a < { b: c = 1, e: /f/ };",
+    "a < { b: a < { b: c = 1, e: /f/ }, e: /f/ };",
+    // TS1170
+    "a < { [b = 1]: d, e: /f/ };",
+  ] {
+    let dump = |language| {
+      let arena = Bump::new();
+      let ast = parse_with_options(source, &arena, options(language)).unwrap();
+      format!("{:#?}", ast.tree())
+    };
+    assert_eq!(dump(TS), dump(JS), "{source}");
+    assert_eq!(dump(Language::Tsx), dump(JS), "{source}");
+  }
+  // 按对象字面量解析也非法的仍是语法错误：TS1005、TS1162、TS1042、TS1005。
+  for source in [
+    "a < { [b in c]: d; e: /f/ };",
+    "a < { [b in c]?: d, e: /f/ };",
+    "a < { readonly [b in c]: d, e: /f/ };",
+    "a < { get x(): d, e: /f/ };",
+  ] {
+    for language in [TS, Language::Tsx] {
+      let kind = parses_in(language, source).unwrap_err().kind;
+      assert!(kind.is_syntax_error(), "{source}: {kind:?}");
+    }
+  }
+  // 每个 `<` 至多试探一次，嵌套与重复都不会使回溯超线性。
+  let depth = 80;
+  let nested = format!(
+    "{}1{};",
+    "a < { b: c = 1, e: /f/, g: ".repeat(depth),
+    " }".repeat(depth)
   );
+  let result = parses_in(TS, &nested);
+  assert!(result.is_ok(), "{result:?}");
+  // 超出深度上限时与 JavaScript 报在同一处，试探不多占层数。
+  let deeper = nested.replace("g: 1", &format!("g: {}", &nested[..nested.len() - 1]));
+  assert_eq!(
+    parses_in(TS, &deeper).map_err(|e| (e.kind, e.offset)),
+    parses_in(JS, &deeper).map_err(|e| (e.kind, e.offset))
+  );
+  let repeated = "a < { b: c = 1, e: /f/ };\n".repeat(20_000);
+  assert!(parses_in(TS, &repeated).is_ok());
 }
 
 /// TSX 中 `<` 之后可能是 JSX 元素，其中的文本不是类型，不能据此报语法错误。
