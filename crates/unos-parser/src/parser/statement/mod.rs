@@ -633,15 +633,22 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// （parser.go `scanStartOfDeclaration`）。`parseErrorForMissingSemicolonAfter` 认为 `declare`
   /// 开始的声明解析失败时已经报过错，不再报错，语句就此结束，例如 `declare foo;` 是两条表达式语句，
   /// `declare module {}` 之后的 `module {}` 再报缺少名称。tsc 比较解码后的名称，`de\u0063lare` 相同。
+  ///
+  /// 扫描跳过 `declare` 后从当前 token 继续，所以从当前 token 开始的扫描结论相同。记下它，
+  /// `declare declare …` 才不会在每条语句的开头都扫描到末尾。
   #[cold]
-  fn declare_ends_statement(&self, expression: NodeId) -> bool {
-    matches!(
+  fn declare_ends_statement(&mut self, expression: NodeId) -> bool {
+    let ends = matches!(
       self.ast.data(expression),
       NodeData::Identifier { text } if self.ast.text(text) == "declare"
     ) && matches!(
       self.scan_declaration_start(self.ast.span(expression).start),
       DeclarationStart::Expression
-    )
+    );
+    if ends {
+      self.state.expression_statement = self.state.current_token.span.start;
+    }
+    ends
   }
 
   /// ES2026 §14.2 Block：`{ StatementList? }`。与表达式和其他嵌套语句共用嵌套深度计数，

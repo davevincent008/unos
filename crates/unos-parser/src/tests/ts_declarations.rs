@@ -2021,6 +2021,10 @@ fn words_that_do_not_start_declarations() {
   assert_ts("declare foo;", "declare foo;");
   assert_ts("declare declare foo;", "declare declare foo;");
   assert_ts("declare x = 1;", "declare x = 1;");
+  // 每条语句都要判断是否开始声明，总耗时仍是线性的。
+  let chain = "declare ".repeat(50_000);
+  let source = format!("{chain}foo;");
+  assert!(parse_with_options(&source, &Bump::new(), options(Language::TypeScript)).is_ok());
   // 之后的语句照常解析：`override x` 不能插入分号（tsc 的 TS1434）。
   assert_ts_error(
     "declare override x;",

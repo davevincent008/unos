@@ -610,6 +610,9 @@ struct State {
   deferred_type_error: Option<ParseError>,
   /// TypeScript：正在试探表达式中的类型实参，可以嵌套（见 `Parser::type_arguments_in_expression`）。
   in_type_arguments: bool,
+  /// TypeScript：已知 tsc 按表达式语句解析的语句开头，没有时为 `u32::MAX`，见
+  /// `Parser::declare_ends_statement`。
+  expression_statement: u32,
 }
 
 impl State {
@@ -641,6 +644,7 @@ impl State {
       },
       deferred_type_error: None,
       in_type_arguments: false,
+      expression_statement: u32::MAX,
     }
   }
 }
