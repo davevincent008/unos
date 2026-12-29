@@ -112,14 +112,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// [`Lookahead::Maybe`]。后两者都要由 [`Self::type_arguments_in_expression`] 真正解析类型才能确定。
   #[inline]
   pub(super) fn type_arguments_lookahead(&self) -> Lookahead {
-    self.type_arguments_lookahead_in::<{ 2 * TYPE_ARGUMENT_LOOKAHEAD }>(
+    self.type_arguments_lookahead_in::<{ 2 * TYPE_ARGUMENT_LOOKAHEAD + 1 }>(
       self.lexer.clone(),
       self.state.current_token.kind,
     )
   }
 
   /// 从 `lexer`（`<` 或 `<<` 之后，`less` 是它的种类）开始前瞻。`STACK` 是尚未闭合的括号栈的
-  /// 长度，为最多前瞻的 token 数的两倍；用常量泛型，短前瞻不为长前瞻付出边界检查。
+  /// 长度：每个 token 至多压入两个（`<<`），`less` 是 `<<` 时开头已有一个，所以是最多前瞻的 token 数
+  /// 的两倍加一。用常量泛型，短前瞻不为长前瞻付出边界检查。
   fn type_arguments_lookahead_in<const STACK: usize>(
     &self,
     mut lexer: Lexer<'_>,
@@ -387,7 +388,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           let after_less = start as usize + width;
           let is_list = lookahead == Lookahead::Closes
             || self.is_error_in_any_reading(after_less, kind)
-            || self.type_arguments_lookahead_in::<{ 2 * ERROR_LOOKAHEAD }>(
+            || self.type_arguments_lookahead_in::<{ 2 * ERROR_LOOKAHEAD + 1 }>(
               self.lexer.at_offset(after_less),
               less,
             ) == Lookahead::Closes;
