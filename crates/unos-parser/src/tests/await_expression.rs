@@ -685,6 +685,24 @@ fn typescript_await_names_in_namespace_bodies() {
   }
 }
 
+/// 名称的位置上是含转义的字符串或模板时照常报语法错误：判断它是不是转义的 `await` 之前先看 token 的
+/// 种类，不能按标识符解码。
+#[test]
+fn escaped_strings_are_not_await_names() {
+  for (source, needle) in [
+    (r#"enum "\"" {}"#, r#""\"""#),
+    (r"enum `\`` {}", r"`\``"),
+    (r#"import x = A."\"";"#, r#""\"""#),
+    (r#"x = function "\"" () {};"#, r#""\"""#),
+  ] {
+    for options in [script(Language::TypeScript), module(Language::TypeScript)] {
+      let error = parse_with_options(source, &Bump::new(), options).unwrap_err();
+      assert_eq!(error.offset as usize, at(source, needle), "{source}");
+      assert!(error.kind.is_syntax_error(), "{source}: {error}");
+    }
+  }
+}
+
 /// 枚举与命名空间的名称：parser.go `parseEnumDeclaration`、`parseModuleOrNamespaceDeclaration` 恢复
 /// `statementHasAwaitIdentifier`，utilities.go `GetThisContainer` 停在声明自身，binder 不报 TS1262。
 /// await 上下文中的由 `parseIdentifier` 拒绝。
