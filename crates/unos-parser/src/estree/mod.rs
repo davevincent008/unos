@@ -1,6 +1,7 @@
 //! 把语法树输出为 [ESTree](https://github.com/estree/estree)。
 //!
-//! 目前支持 JavaScript 与 JSX，TypeScript 的节点尚未映射。
+//! JavaScript、JSX、TypeScript、TSX 与声明文件都支持。TypeScript 的共用节点比 JavaScript 多一些字段，
+//! 例如 `Identifier` 的 `optional` 与 `typeAnnotation`；JavaScript 与 JSX 的输出没有这些字段。
 //!
 //! ```
 //! use bumpalo::Bump;
@@ -22,19 +23,23 @@
 //!
 //! # 结构
 //!
-//! 形状只在 `table.rs` 写一份，由两端共用：
+//! 形状只在 `table.rs`（TypeScript 专有的在 `table/typescript.rs`）写一份，由两端共用：
 //!
 //! - Rust 端由 `json.rs` 解释这张表，写出 JSON；
 //! - JavaScript 端的 `js/estree.mjs` 由 `javascript.rs` 从这张表生成，直接创建对象。
 //!
 //! 两端都读 wire 数据而不读 [`NodeData`](crate::ast::NodeData)，所以核对其中一端也就核对了字段的
-//! 位置。AST 没有记录的位置（函数体与 class 体的 `{` 等）在输出时从相邻节点的末尾起扫描，解析不为
+//! 位置。AST 没有记录的位置（函数体与 class 体的 `{`、类型注解的 `:` 等）在输出时从相邻节点的末尾起扫描，解析不为
 //! 此付出开销；中间只有标点、关键字、空白与注释，总开销与源码长度成正比。
 //!
 //! # 约定
 //!
 //! - `start`、`end` 按 UTF-16 码元计，左闭右开；不输出 `loc` 与 `range`。
-//! - 括号输出为 `ParenthesizedExpression`。
+//! - 括号输出为 `ParenthesizedExpression`，类型中的是 `TSParenthesizedType`；TypeScript-ESTree 不输出
+//!   括号。
+//! - TypeScript-ESTree 中为 `undefined` 的字段是 `null`：JSON 没有 `undefined`，Oxc 也是如此。例外是没有
+//!   体的 `declare module "m";`，它没有 `body` 字段。
+//! - 不输出 TypeScript-ESTree 已弃用的别名字段。
 //! - 不含注释。
 //! - JSON 表示不了的值：正则与 BigInt 的 `value` 是 `null`，内容见 `regex`、`bigint`；超出双精度范围的
 //!   数写成 `1e400`；孤立代理项写成 `\ud800` 形式的转义。
@@ -46,8 +51,8 @@ mod table;
 #[cfg(test)]
 pub(crate) mod javascript;
 
+use crate::WireError;
 use crate::syntax::Parsed;
-use crate::{Language, WireError};
 use std::error::Error;
 use std::fmt;
 
@@ -55,8 +60,6 @@ use std::fmt;
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum EstreeError {
-  /// 尚不支持该语言。
-  Language(Language),
   /// 该种节点尚未映射，参数是 [`NodeData`](crate::ast::NodeData) 中的名称。
   Node(&'static str),
   /// 无法编码为 wire 数据。
@@ -66,7 +69,6 @@ pub enum EstreeError {
 impl fmt::Display for EstreeError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
-      Self::Language(language) => write!(f, "ESTree output does not support {language:?} yet"),
       Self::Node(name) => write!(f, "ESTree output does not support {name} nodes yet"),
       Self::Wire(error) => error.fmt(f),
     }
@@ -77,7 +79,7 @@ impl Error for EstreeError {
   fn source(&self) -> Option<&(dyn Error + 'static)> {
     match self {
       Self::Wire(error) => Some(error),
-      Self::Language(_) | Self::Node(_) => None,
+      Self::Node(_) => None,
     }
   }
 }
@@ -92,12 +94,7 @@ impl From<WireError> for EstreeError {
 ///
 /// # Errors
 ///
-/// 语言是 TypeScript（包括 TSX 与声明文件），或语法树超出 wire 格式的大小上限时返回 [`EstreeError`]。
+/// 语法树超出 wire 格式的大小上限时返回 [`EstreeError`]。
 pub fn to_json(parsed: &Parsed<'_, '_>) -> Result<String, EstreeError> {
-  // TypeScript 的共用节点多出一些字段，不能按 JavaScript 的形状输出。
-  let language = parsed.options.language;
-  if language.is_typescript() {
-    return Err(EstreeError::Language(language));
-  }
   json::write(parsed)
 }

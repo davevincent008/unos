@@ -1,10 +1,11 @@
-use super::compare::compare;
+use super::compare::{Comparison, compare};
 use super::json::Json;
-use super::{Record, Report, check, options, snapshot_path};
+use super::{Record, Report, check, decode, options, snapshot_path};
 use bumpalo::Bump;
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::path::Path;
-use unos_parser::Language;
+use unos_parser::{Language, SourceType};
 
 fn parse(text: &str) -> Json<'_> {
   Json::parse(text).unwrap()
@@ -12,8 +13,14 @@ fn parse(text: &str) -> Json<'_> {
 
 /// `(路径, 汇总字段)`；一致时为 `None`。
 fn difference(expected: &str, actual: &str) -> Option<(String, String)> {
-  let found = compare("program", &parse(expected), &parse(actual))?;
-  Some((found.path, found.field))
+  match compare("program", &parse(expected), &parse(actual)) {
+    Comparison::Same(_) => None,
+    Comparison::Differs(found) => Some((found.path, found.field)),
+  }
+}
+
+fn pass() -> Record {
+  Record::Pass(BTreeSet::new())
 }
 
 fn at(path: &str, field: &str) -> Option<(String, String)> {
@@ -92,6 +99,24 @@ fn reports_the_first_difference() {
   }
 }
 
+/// 名单中的字段只在快照缺少它时放过。
+#[test]
+fn skips_listed_missing_fields() {
+  let node = |fields: &str| format!(r#"{{"type":"TSModuleDeclaration"{fields}}}"#);
+  let attributes = |items: &str| node(&format!(r#","attributes":[{items}]"#));
+  let compared = compare("program", &parse(&node("")), &parse(&attributes("1")));
+  assert_eq!(compared, Comparison::Same(BTreeSet::from([0])));
+
+  let differs = at("program.attributes", "TSModuleDeclaration.attributes");
+  assert_eq!(difference(&attributes(""), &attributes("")), None);
+  assert_eq!(difference(&attributes(""), &attributes("1")), differs);
+  assert_eq!(difference(&attributes(""), &node("")), differs);
+  assert_eq!(
+    difference(r#"{"type":"A"}"#, r#"{"type":"A","attributes":[]}"#),
+    at("program.attributes", "A.attributes")
+  );
+}
+
 /// JSON 表示不了的值，快照写成带前缀的字符串。
 #[test]
 fn literal_values_without_a_json_form() {
@@ -129,7 +154,7 @@ fn record(source: &str, program: &str) -> Record {
 fn judges_a_source_file() {
   let empty =
     r#"{"type":"Program","start":0,"end":0,"sourceType":"script","hashbang":null,"body":[]}"#;
-  assert_eq!(record("", empty), Record::Pass);
+  assert_eq!(record("", empty), pass());
   assert!(matches!(record(" ", empty), Record::Mismatch(found) if found.field == "Program.end"));
   assert!(matches!(record("a b", empty), Record::Rejected(_)));
   // 生成快照的引擎接受的正则被拒绝，是解析器的问题
@@ -162,30 +187,93 @@ fn finds_the_snapshot_of_a_source_file() {
 fn the_extension_selects_the_language() {
   assert_eq!(options("js/pass/0a.js").language, Language::JavaScript);
   assert_eq!(options("jsx/pass/0b.jsx").language, Language::Jsx);
+  for (case, language, source_type) in [
+    ("0c.ts", Language::TypeScript, SourceType::Script),
+    ("0c.module.ts", Language::TypeScript, SourceType::Module),
+    ("0c.module.tsx", Language::Tsx, SourceType::Module),
+    (
+      "0c.d.ts",
+      Language::TypeScriptDeclaration,
+      SourceType::Script,
+    ),
+    (
+      "0c.module.d.ts",
+      Language::TypeScriptDeclaration,
+      SourceType::Module,
+    ),
+  ] {
+    let options = options(&format!("ts/pass/{case}"));
+    assert_eq!(
+      (options.language, options.source_type),
+      (language, source_type),
+      "{case}"
+    );
+  }
 }
 
-/// 各行分开统计，门禁逐行检查。
+#[test]
+fn decodes_source_files() {
+  let decoded = |bytes: &[u8]| decode(bytes.to_vec());
+  assert_eq!(decoded("a😀".as_bytes()).unwrap(), "a😀");
+  // 只去掉一个 BOM
+  let source = "\u{FEFF}\u{FEFF}a";
+  assert_eq!(decoded(source.as_bytes()).unwrap(), "\u{FEFF}a");
+  let utf16: Vec<u8> = "\u{FEFF}a😀"
+    .encode_utf16()
+    .flat_map(u16::to_le_bytes)
+    .collect();
+  assert_eq!(decoded(&utf16).unwrap(), "a😀");
+  assert!(decoded(&utf16[..utf16.len() - 1]).is_err());
+  assert!(decoded(b"\xFF\xFE\x00\xD8").is_err());
+  assert!(decoded(b"\x80").is_err());
+}
+
+/// 各行分开统计，门禁逐行检查；`ts/pass` 再按语言分行。
 #[test]
 fn counts_each_line_separately() {
-  let cases = ["js/pass/a.js", "jsx/pass/b.jsx", "jsx/pass/c.jsx"].map(str::to_owned);
+  let cases = [
+    "js/pass/a.js",
+    "jsx/pass/b.jsx",
+    "ts/pass/c.ts",
+    "ts/pass/d.module.ts",
+    "ts/pass/e.tsx",
+    "ts/pass/f.d.ts",
+  ]
+  .map(str::to_owned);
   let totals = |report: &Report<'_>| report.tallies.map(|tally| (tally.passed, tally.total));
 
-  let records = [Record::Pass, Record::Pass, Record::Pass];
+  let mut records = [(); 6].map(|()| pass());
   let report = Report::build(&cases, &records);
-  assert_eq!(totals(&report), [(1, 1), (2, 2)]);
+  assert_eq!(totals(&report), [(1, 1), (1, 1), (2, 2), (1, 1), (1, 1)]);
   assert!(report.gate("").is_empty());
 
-  let records = [Record::Pass, Record::Pass, Record::Rejected(String::new())];
+  records[3] = Record::Rejected(String::new());
   let report = Report::build(&cases, &records);
-  assert_eq!(totals(&report), [(1, 1), (1, 2)]);
-  assert_eq!(report.gate(""), ["JSX 通过 1/2，未达 100%"]);
+  assert_eq!(totals(&report), [(1, 1), (1, 1), (1, 2), (1, 1), (1, 1)]);
+  assert_eq!(report.gate(""), ["TypeScript 通过 1/2，未达 100%"]);
 
   // 只跑一部分时，其余各行可以为空
-  let records = [Record::Pass];
-  let report = Report::build(&cases[..1], &records);
-  assert_eq!(report.gate(""), ["JSX 没有计入任何文件"]);
-  assert!(report.gate("js/").is_empty());
+  let records = [(); 5].map(|()| pass());
+  let report = Report::build(&cases[..5], &records);
+  assert_eq!(report.gate(""), ["声明文件 没有计入任何文件"]);
+  assert!(report.gate("ts/").is_empty());
   assert_eq!(Report::build(&[], &[]).gate("js/"), ["没有计入任何文件"]);
+}
+
+/// 缺少的字段一次都没有用到时，名单过时；只跑一部分文件时不判断。
+#[test]
+fn unused_missing_fields_are_stale() {
+  let cases = ["ts/pass/a.ts".to_owned()];
+  let records = [pass()];
+  let report = Report::build(&cases, &records);
+  assert_eq!(
+    report.stale(""),
+    ["TSModuleDeclaration.attributes 不再是差异，应从差异名单中删除"]
+  );
+  assert!(report.stale("ts/").is_empty());
+
+  let records = [Record::Pass(BTreeSet::from([0]))];
+  assert!(Report::build(&cases, &records).stale("").is_empty());
 }
 
 #[test]
@@ -196,18 +284,21 @@ fn listed_files_do_not_count() {
   let javascript = |report: &Report<'_>| (report.tallies[0].passed, report.tallies[0].total);
   let rejected = || Record::Rejected(String::new());
 
-  let records = [rejected(), Record::Pass, Record::NoSnapshot];
+  let records = [rejected(), pass(), Record::NoSnapshot];
   let report = Report::build(&cases, &records);
   assert_eq!(javascript(&report), (1, 1));
-  assert!(report.stale().is_empty() && report.gate("js/").is_empty());
+  assert!(report.stale("js/").is_empty() && report.gate("js/").is_empty());
 
   // 名单过时、有文件未通过
-  let records = [Record::Pass, rejected(), Record::Pass];
+  let records = [pass(), rejected(), pass()];
   let report = Report::build(&cases, &records);
   assert_eq!(javascript(&report), (1, 2));
-  assert_eq!((report.stale().len(), report.gate("js/").len()), (1, 1));
+  assert_eq!(
+    (report.stale("js/").len(), report.gate("js/").len()),
+    (1, 1)
+  );
 
   // 名单不掩盖输出失败
-  let records = [Record::Failed(String::new()), Record::Pass, Record::Pass];
+  let records = [Record::Failed(String::new()), pass(), pass()];
   assert_eq!(Report::build(&cases, &records).gate("js/").len(), 1);
 }

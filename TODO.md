@@ -101,22 +101,14 @@
 
 其余能力都建立在语法树的形状上，所以先做这一项，把 AST 缺少的信息一次找全。快照取自 parser-test-suite `6be67a6d`（见 `AGENTS.md`“基准”），检出到 `target/`；`pass` 用例约为 JavaScript 39000、JSX 88、TypeScript 与声明文件 8700。
 
-- [x] **定方案。** 形状映射只写一份，在 `crates/unos-parser/src/estree/table.rs`：Rust 端解释它输出 JSON，`js/estree.mjs` 由它生成。约定见 README 的“ESTree 输出”与 `estree` 模块注释。
+- [x] **定方案。** 形状映射只写一份，在 `crates/unos-parser/src/estree/table.rs` 与 `table/typescript.rs`：Rust 端解释它输出 JSON，`js/estree.mjs` 由它生成。约定见 README 的“ESTree 输出”与 `estree` 模块注释。
 - [x] **对照工具。** `cargo run --release --locked -p unos --example estree_snapshots -- [--js] [--filter <前缀>] [--list-failures]`，按首个不一致的字段汇总；差异名单在 `estree_snapshots/differences.rs`。这一阶段先不比较注释。
-- [ ] **补齐缺少的信息。** JavaScript 与 JSX 所需的都能在输出时得到，没有改动 AST。TypeScript 已知的缺口如下，其余由对照工具找出：
-
-  | ESTree 需要 | 现状 |
-  |---|---|
-  | `TSInterfaceBody`、`TSEnumBody` 的起点 | 只存成员列表，没有 `{` 的位置；做法同函数体与 `ClassBody` |
-  | `TSTypeAnnotation` 的起点 | 只存类型节点，没有 `:` 的位置 |
-  | 带类型注解、修饰符的参数与字段 | 由 `AnnotatedBinding`、`ModifiedParameter` 包装，要还原成节点自身的字段与范围 |
-
-  缺少的位置优先在输出时从相邻节点的末尾重新扫描，不增加解析开销；行不通再存入 AST，并按 `AGENTS.md` 核对 Ir。
-- [ ] **逐条线对齐。** 都达到 100%（差异名单除外）。
-  - [x] JavaScript：38450/38450，Rust 与 JS 两端相同。
-  - [x] JSX：86/86，两端相同。只含 `.jsx`，`.tsx` 随 TypeScript 对齐。
-  - [ ] TypeScript
-  - [ ] 声明文件
+- [x] **补齐缺少的信息。** 都能在输出时得到，没有改动 AST：缺少的位置从相邻节点的末尾重新扫描，`AnnotatedBinding`、`ModifiedParameter` 并回绑定自身。
+- [x] **逐条线对齐。** Rust 与 JS 两端都达到 100%（差异名单除外）。
+  - [x] JavaScript：38450/38450。
+  - [x] JSX：86/86。
+  - [x] TypeScript：8304/8304，TSX：111/111，声明文件：10/10。另有 211 个文件被 unos 拒绝，列入差异名单：210 个 tsc 也报语法类诊断，只是 Oxc 的解析器不报；1 个是下一条的误拒。
+- [ ] **修正误拒。** ambient 上下文中剩余参数之后可以有尾逗号，例如 `declare function f(...a: any[], );`：tsc 的 `checkGrammarParameterList`（grammarchecks.go）在此不检查，unos 报 `RestElementTrailingComma`。修正后从差异名单删除 `ts/pass/1314f72c6fbfb2d0.ts`。
 - [ ] **发布 0.1.0。** 形状对齐之后 wire 布局才算稳定，所以排在本阶段最后。PR #41 已备好包信息与更新日志，合并前更新其中的通过率，README 开头改用现在的写法，并改掉“三个包都禁止发布”一句；何时发布由仓库所有者决定。
 
 ## 阶段七：遍历、注释与错误恢复

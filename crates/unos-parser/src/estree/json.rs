@@ -3,8 +3,8 @@
 //! 未写完的部分放在显式栈里，长的左结合链不会耗尽调用栈。
 
 use super::EstreeError;
-use super::shape::{Cond, Field, Node, Pos, Value};
-use super::table::{JSX_NAMES, SHAPES, TARGET_PROPERTY};
+use super::shape::{Cond, Field, Node, Patch, Place, Pos, Value};
+use super::table::{BINDINGS, KEYWORD_TYPES, SHAPES, TARGET_PROPERTY, TYPESCRIPT};
 use crate::ast::{Ast, NodeId, NodeRange, StringValue, source_offset};
 use crate::ast_children::ChildSink;
 use crate::parser::TokenFinder;
@@ -19,10 +19,10 @@ enum Step {
   Value(&'static Value, u32),
   /// 一个子节点，由它自己在表中的一项决定写成什么。
   Child(u32),
-  /// 作赋值目标的子节点，见 [`Value::Target`]。
+  /// 作赋值目标或绑定的子节点，见 [`Value::Target`]、[`Value::Binding`]。
   Target(u32),
-  /// JSX 标签名，见 [`Value::JsxName`]。
-  JsxName(u32),
+  /// 按所在位置取形状的子节点，见 [`Value::As`]。
+  As(Place, u32),
   /// 指令语句，写法同 [`Self::Child`]，多一个 `directive`。
   Directive(u32),
   /// 对象的键，连同它之前的逗号。
@@ -30,6 +30,8 @@ enum Step {
   /// 列表中一项之前的逗号。
   Item,
   Close(char),
+  /// `TSQualifiedName` 的开头，连同 `left` 的键，参数是首尾两个名称。
+  QualifiedName(u32, u32),
 }
 
 pub(super) fn write(parsed: &Parsed<'_, '_>) -> Result<String, EstreeError> {
@@ -40,6 +42,7 @@ pub(super) fn write(parsed: &Parsed<'_, '_>) -> Result<String, EstreeError> {
     wire: Wire::new(&bytes, ast.source()),
     source: ast.source(),
     source_type: parsed.options.source_type,
+    ts: parsed.options.language.is_typescript(),
     offsets: Utf16Offsets::new(ast.source()),
     tokens: TokenFinder::new(ast.source(), parsed.options),
     shapes: [None; LAYOUT.len() + 1],
@@ -149,8 +152,16 @@ impl<'a> Wire<'a> {
     })
   }
 
-  /// 字段引用的最后一个子节点：可选子节点缺省或列表为空时为 `None`。
+  /// 字段引用的最后一个子节点，也可以是签名节点：缺省或列表为空时为 `None`。
   fn last_child(&self, id: u32, name: &str) -> Option<u32> {
+    let layout = NodeLayout::of(self.tag(id));
+    let payload = self.record(id) + 3;
+    if let Some(node) = layout.signature(name) {
+      let flags = self.word(payload + node.flags);
+      let list = self.extras + self.word(payload + node.list) as usize;
+      let later = (flags & node.later).count_ones() as usize;
+      return (flags & node.bit != 0).then(|| self.word(list - 1 - later));
+    }
     let (at, kind) = self.field(id, name);
     match kind {
       FieldKind::Node | FieldKind::OptionalNode => Some(self.word(at)).filter(|&id| id != NO_NODE),
@@ -158,12 +169,26 @@ impl<'a> Wire<'a> {
       _ => unreachable!("{name} is not a child field"),
     }
   }
+
+  /// 该种类的子节点；缺省或是其他种类时为 `None`。
+  fn child_of(&self, id: u32, name: &str, tag: WireTag) -> Option<u32> {
+    let child = self.last_child(id, name)?;
+    (self.tag(child) == tag as u32).then_some(child)
+  }
+
+  /// [`Self::child_of`]，种类已由映射表中的条件确认。
+  fn expect_child(&self, id: u32, name: &str, tag: WireTag) -> u32 {
+    let child = self.child_of(id, name, tag);
+    child.unwrap_or_else(|| unreachable!("{name} is not a {}", tag.name()))
+  }
 }
 
 struct Writer<'a> {
   wire: Wire<'a>,
   source: &'a str,
   source_type: SourceType,
+  /// 语言是 TypeScript，包括 TSX 与声明文件。
+  ts: bool,
   offsets: Utf16Offsets<'a>,
   tokens: TokenFinder<'a>,
   /// 各 tag 在映射表中的一项，按 tag 编号排列；编号从 1 开始，第 0 项空着。
@@ -174,41 +199,34 @@ struct Writer<'a> {
 
 impl<'a> Writer<'a> {
   fn write(mut self, root: u32) -> Result<String, EstreeError> {
-    for (tag, value) in SHAPES {
+    for (tag, value) in SHAPES.iter().chain(TYPESCRIPT) {
       self.shapes[*tag as usize] = Some(value);
     }
     self.steps.push(Step::Child(root));
     while let Some(step) = self.steps.pop() {
       match step {
-        Step::Child(id) => self.value(self.shape(id)?, id),
-        Step::Target(mut id) => {
-          while self.wire.tag(id) == WireTag::ParenthesizedExpression as u32 {
-            id = self.wire.scalar(id, "expression");
-          }
-          if self.wire.tag(id) == WireTag::Property as u32 {
-            self.value(&TARGET_PROPERTY, id);
-          } else {
-            self.value(self.shape(id)?, id);
-          }
+        Step::Child(id) => self.value(self.shape(id)?, id)?,
+        Step::Target(id) => {
+          let (shape, id) = self.target(id)?;
+          self.value(shape, id)?;
         }
-        Step::JsxName(id) => {
-          let tag = self.wire.tag(id);
-          let name = JSX_NAMES.iter().find(|&&(name, _)| name as u32 == tag);
-          let shape = match name {
-            Some((_, shape)) => shape,
+        Step::As(place, id) => {
+          let shape = match find(place.shapes(), self.wire.tag(id)).or(place.other()) {
+            Some(shape) => shape,
             None => self.shape(id)?,
           };
-          self.value(shape, id);
+          self.value(shape, id)?;
         }
-        Step::Directive(id) => {
-          self.value(self.shape(id)?, id);
-          // 此时只写出了节点的 `type` 与位置，其余字段还在栈里。
-          self.directive(id);
-        }
-        Step::Value(value, id) => self.value(value, id),
+        Step::Directive(id) => self.directive(id)?,
+        Step::Value(value, id) => self.value(value, id)?,
         Step::Key(name) => self.key(name),
         Step::Item => self.separate('['),
         Step::Close(close) => self.out.push(close),
+        Step::QualifiedName(first, last) => {
+          let (start, end) = (self.wire.start(first), self.wire.end(last));
+          self.head("TSQualifiedName", start, end);
+          self.key("left");
+        }
       }
     }
     Ok(self.out)
@@ -220,13 +238,38 @@ impl<'a> Writer<'a> {
     self.shapes[tag as usize].ok_or_else(|| EstreeError::Node(NodeLayout::of(tag).tag.name()))
   }
 
-  fn value(&mut self, value: &'static Value, id: u32) {
+  /// 赋值目标或绑定的形状，以及去掉括号后的节点。
+  fn target(&self, mut id: u32) -> Result<(&'static Value, u32), EstreeError> {
+    while self.wire.tag(id) == WireTag::ParenthesizedExpression as u32 {
+      id = self.wire.scalar(id, "expression");
+    }
+    let tag = self.wire.tag(id);
+    let shape = if tag == WireTag::Property as u32 {
+      &TARGET_PROPERTY
+    } else if let Some(shape) = find(BINDINGS, tag) {
+      shape
+    } else {
+      self.shape(id)?
+    };
+    Ok((shape, id))
+  }
+
+  fn value(&mut self, value: &'static Value, id: u32) -> Result<(), EstreeError> {
     match *value {
       Value::Field(name) | Value::Copy(name) => self.field(id, name, Step::Child),
       Value::Target(name) => self.field(id, name, Step::Target),
-      Value::JsxName(name) => self.field(id, name, Step::JsxName),
+      Value::Binding(name) if self.ts => self.field(id, name, Step::Target),
+      Value::Binding(name) => self.field(id, name, Step::Child),
+      Value::As(place, name) => self.field(id, name, |child| Step::As(place, child)),
+      Value::Unused => unreachable!("the parent writes this node"),
+      Value::Itself => return self.value(self.shape(id)?, id),
       Value::Null | Value::RegExp(..) | Value::BigInt(_) => self.out.push_str("null"),
       Value::Empty => self.out.push_str("[]"),
+      Value::Single(value) => {
+        self.out.push('[');
+        self.steps.push(Step::Close(']'));
+        self.steps.push(Step::Value(value, id));
+      }
       Value::Str(text) => self.text(text),
       Value::Bool(value) => self.bool(value),
       Value::Test(cond) => {
@@ -234,19 +277,31 @@ impl<'a> Writer<'a> {
         self.bool(value);
       }
       Value::If(cond, yes, no) => {
-        let value = if self.test(cond, id) { yes } else { no };
-        self.value(value, id);
+        return self.value(if self.test(cond, id) { yes } else { no }, id);
       }
-      Value::In(name, value) => {
-        let child = self.wire.scalar(id, name);
-        self.value(value, child);
+      Value::In(name, tag, value) => {
+        return self.value(value, self.wire.expect_child(id, name, tag));
       }
       Value::Node(node) => self.node(node, id),
+      Value::Merge(name, patch) => return self.merge(name, &[(patch, id)]),
       Value::Object(fields) => {
         self.out.push('{');
         self.fields(fields, id);
       }
       Value::Statements(name) => self.statements(id, name),
+      Value::Keyword(name) => {
+        let (_, ty) = KEYWORD_TYPES
+          .iter()
+          .find(|&&(symbol, _)| symbol == self.symbol(id, name))
+          .expect("every keyword type is listed");
+        self.head(ty, self.wire.start(id), self.wire.end(id));
+        self.out.push('}');
+      }
+      Value::ModuleName => self.module_name(id),
+      Value::ModuleBody => match self.wire.last_child(self.innermost_module(id), "body") {
+        Some(body) => self.steps.push(Step::Child(body)),
+        None => self.out.push_str("null"),
+      },
       Value::Raw => {
         let raw = self.slice(self.wire.start(id), self.wire.end(id));
         self.text(raw);
@@ -262,10 +317,85 @@ impl<'a> Writer<'a> {
         self.text(&decimal_digits(text));
       }
     }
+    Ok(())
   }
 
-  /// 写出字段；子节点与列表各项用 `child` 压入栈中。
+  /// 写出子节点 `name`，改写其中一部分。`patches` 从内到外排列，各带求值的节点，`name` 是最内层的
+  /// 字段；外层的改写优先。
+  fn merge(&mut self, name: &str, patches: &[(Patch, u32)]) -> Result<(), EstreeError> {
+    let (_, parent) = patches[0];
+    let (mut shape, child) = self.target(self.wire.scalar(parent, name))?;
+    while let Value::If(cond, yes, no) = *shape {
+      shape = if self.test(cond, child) { yes } else { no };
+    }
+    match *shape {
+      Value::Merge(name, patch) => {
+        let mut inner = vec![(patch, child)];
+        inner.extend_from_slice(patches);
+        self.merge(name, &inner)
+      }
+      Value::Node(node) => {
+        let &(outer, id) = patches.last().expect("there is at least one patch");
+        self.head(
+          node.ty,
+          self.position(outer.start, id),
+          self.position(outer.end, id),
+        );
+        self.steps.push(Step::Close('}'));
+        for field in node.fields.iter().rev() {
+          let patched = patches.iter().rev().find_map(|&(patch, id)| {
+            let found = patch
+              .fields
+              .iter()
+              .find(|patched| patched.name == field.name)?;
+            Some((&found.value, id))
+          });
+          let (value, id) = patched.unwrap_or((&field.value, child));
+          self.steps.push(Step::Value(value, id));
+          self.steps.push(Step::Key(field.name));
+        }
+        Ok(())
+      }
+      _ => unreachable!("a binding is written as a node"),
+    }
+  }
+
+  /// `A.B.C` 在 unos 中从外到内是 `A`、`B`、`C` 的声明，这里从左结合的最外层写起。
+  fn module_name(&mut self, mut id: u32) {
+    let mut names = vec![self.wire.scalar(id, "name")];
+    while let Some(inner) = self.wire.child_of(id, "body", WireTag::ModuleDeclaration) {
+      id = inner;
+      names.push(self.wire.scalar(id, "name"));
+    }
+    // 栈是后进先出：最后压入的是最外层的开头。
+    let first = names[0];
+    for &right in names[1..].iter().rev() {
+      self.steps.push(Step::Close('}'));
+      self.steps.push(Step::Child(right));
+      self.steps.push(Step::Key("right"));
+    }
+    self.steps.push(Step::Child(first));
+    for &last in &names[1..] {
+      self.steps.push(Step::QualifiedName(first, last));
+    }
+  }
+
+  fn innermost_module(&self, mut id: u32) -> u32 {
+    while let Some(inner) = self.wire.child_of(id, "body", WireTag::ModuleDeclaration) {
+      id = inner;
+    }
+    id
+  }
+
+  /// 写出字段；子节点、签名节点与列表各项用 `child` 压入栈中。
   fn field(&mut self, id: u32, name: &str, child: impl Fn(u32) -> Step) {
+    if NodeLayout::of(self.wire.tag(id)).signature(name).is_some() {
+      match self.wire.last_child(id, name) {
+        Some(node) => self.steps.push(child(node)),
+        None => self.out.push_str("null"),
+      }
+      return;
+    }
     let (at, kind) = self.wire.field(id, name);
     let word = self.wire.word(at);
     match kind {
@@ -328,13 +458,28 @@ impl<'a> Writer<'a> {
     (self.wire.tag(expression) == WireTag::StringLiteral as u32).then_some(expression)
   }
 
-  /// `directive` 是字面量不含引号的原文，不解码转义。
-  fn directive(&mut self, statement: u32) {
-    if let Some(literal) = self.directive_literal(statement) {
-      let raw = self.slice(self.wire.start(literal) + 1, self.wire.end(literal) - 1);
-      self.key("directive");
-      self.text(raw);
+  /// 指令语句。`directive` 是字面量不含引号的原文，不解码转义。
+  fn directive(&mut self, statement: u32) -> Result<(), EstreeError> {
+    let (Value::Node(node), Some(literal)) =
+      (*self.shape(statement)?, self.directive_literal(statement))
+    else {
+      unreachable!("a directive is an expression statement")
+    };
+    self.head(
+      node.ty,
+      self.wire.start(statement),
+      self.wire.end(statement),
+    );
+    let raw = self.slice(self.wire.start(literal) + 1, self.wire.end(literal) - 1);
+    self.key("directive");
+    self.text(raw);
+    self.steps.push(Step::Close('}'));
+    // TypeScript 的语句都有 `directive`，不是指令时为 `null`。
+    for field in node.fields.iter().filter(|field| !field.ts).rev() {
+      self.steps.push(Step::Value(&field.value, statement));
+      self.steps.push(Step::Key(field.name));
     }
+    Ok(())
   }
 
   fn node(&mut self, node: Node, id: u32) {
@@ -355,7 +500,8 @@ impl<'a> Writer<'a> {
 
   fn fields(&mut self, fields: &'static [Field], id: u32) {
     self.steps.push(Step::Close('}'));
-    for field in fields.iter().rev() {
+    let ts = self.ts;
+    for field in fields.iter().filter(|field| ts || !field.ts).rev() {
       self.steps.push(Step::Value(&field.value, id));
       self.steps.push(Step::Key(field.name));
     }
@@ -364,16 +510,10 @@ impl<'a> Writer<'a> {
   fn test(&self, cond: Cond, id: u32) -> bool {
     let wire = &self.wire;
     match cond {
-      Cond::Has(name) => match wire.field(id, name) {
-        (at, FieldKind::List) => wire.word(at + 1) != 0,
-        (at, _) => wire.word(at) != NO_NODE,
-      },
-      Cond::Is(name, symbols) => {
-        let (at, FieldKind::Enum { codes, .. }) = wire.field(id, name) else {
-          unreachable!("{name} is not an enum field")
-        };
-        symbols.contains(&symbol(codes, wire.word(at)))
-      }
+      Cond::Ts => self.ts,
+      Cond::Has(name) => wire.last_child(id, name).is_some(),
+      Cond::True(name) => wire.scalar(id, name) != 0,
+      Cond::Is(name, symbols) => symbols.contains(&self.symbol(id, name)),
       Cond::Flag(name, bit) => {
         let (at, FieldKind::Flags { bits, .. }) = wire.field(id, name) else {
           unreachable!("{name} is not a flags field")
@@ -383,10 +523,27 @@ impl<'a> Writer<'a> {
           .iter()
           .any(|&(mask, name)| name == bit && word & mask != 0)
       }
-      Cond::Kind(name, tag) => wire.tag(wire.scalar(id, name)) == tag as u32,
+      Cond::Text(name, text) => {
+        let value = wire.text(wire.field(id, name).0);
+        value.and_then(StringValue::as_str) == Some(text)
+      }
+      Cond::Kind(name, tag) => wire.child_of(id, name, tag).is_some(),
+      Cond::Of(name, tag, cond) => wire
+        .child_of(id, name, tag)
+        .is_some_and(|child| self.test(*cond, child)),
       Cond::Same(left, right) => wire.scalar(id, left) == wire.scalar(id, right),
       Cond::At(pos, text) => self.source[self.position(*pos, id) as usize..].starts_with(text),
+      Cond::All(conds) => conds.iter().all(|&cond| self.test(cond, id)),
+      Cond::Any(conds) => conds.iter().any(|&cond| self.test(cond, id)),
     }
+  }
+
+  /// 枚举字段的 `symbol()`。
+  fn symbol(&self, id: u32, name: &str) -> &'static str {
+    let (at, FieldKind::Enum { codes, .. }) = self.wire.field(id, name) else {
+      unreachable!("{name} is not an enum field")
+    };
+    symbol(codes, self.wire.word(at))
   }
 
   /// 字节偏移。
@@ -395,11 +552,12 @@ impl<'a> Writer<'a> {
     match pos {
       Pos::Start => wire.start(id),
       Pos::End => wire.end(id),
+      Pos::StartOf(name) => wire.start(wire.scalar(id, name)),
       Pos::EndOf(name) => wire
         .last_child(id, name)
         .map_or(wire.start(id), |child| wire.end(child)),
       Pos::Plus(pos, delta) => self.position(*pos, id).saturating_add_signed(delta),
-      Pos::Of(name, pos) => self.position(*pos, wire.scalar(id, name)),
+      Pos::Of(name, tag, pos) => self.position(*pos, wire.expect_child(id, name, tag)),
       Pos::If(cond, yes, no) => self.position(if self.test(cond, id) { *yes } else { *no }, id),
       Pos::Skip(pos) => self.tokens.next(self.position(*pos, id)).start,
       Pos::SkipWord(pos, word) => {
@@ -502,6 +660,12 @@ impl<'a> Writer<'a> {
   fn escaped(&mut self, code: u32) {
     let _ = write!(self.out, "\\u{code:04x}");
   }
+}
+
+/// 按种类查找形状。
+fn find(shapes: &'static [(WireTag, Value)], tag: u32) -> Option<&'static Value> {
+  let found = shapes.iter().find(|&&(listed, _)| listed as u32 == tag);
+  found.map(|(_, shape)| shape)
 }
 
 fn symbol(codes: &'static [(u32, &'static str)], word: u32) -> &'static str {

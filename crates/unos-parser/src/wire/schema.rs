@@ -56,6 +56,27 @@ impl FieldKind {
   }
 }
 
+/// 签名节点依次存放在这个列表之前（[`Ast::function_signature`](crate::ast::Ast::function_signature)、
+/// [`Ast::class_signature`](crate::ast::Ast::class_signature)），名称同标出它们的位。
+const SIGNATURES: [(&str, &[&str]); 2] = [
+  ("parameters", &["type_parameters", "return_type"]),
+  ("body", &["type_parameters", "implements"]),
+];
+
+/// 函数或 class 的一个 TypeScript 签名节点，由 [`NodeLayout::signature`] 给出。各项都是 payload 字的
+/// 序号或位掩码。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SignatureNode {
+  /// 位标志字段。
+  pub(crate) flags: usize,
+  /// 有这个节点时置位。
+  pub(crate) bit: u32,
+  /// 排在它与列表之间的签名节点的位。
+  pub(crate) later: u32,
+  /// 紧随其后的列表的起始字。
+  pub(crate) list: usize,
+}
+
 pub(crate) struct NodeLayout {
   pub(crate) tag: WireTag,
   pub(crate) fields: &'static [(&'static str, FieldKind)],
@@ -104,6 +125,25 @@ impl NodeLayout {
       at += kind.words();
     }
     panic!("{} has no field {name}", self.tag.name())
+  }
+
+  /// TypeScript 签名节点的位置；`name` 不是签名节点，或这种节点没有它时为 `None`。
+  pub(crate) fn signature(&self, name: &str) -> Option<SignatureNode> {
+    let has_field = |name: &str| self.fields.iter().any(|&(field, _)| field == name);
+    let &(list, names) = SIGNATURES
+      .iter()
+      .find(|(list, names)| names.contains(&name) && has_field(list))?;
+    let (flags, FieldKind::Flags { bits, .. }) = self.field("flags") else {
+      unreachable!("signature nodes are marked in `flags`")
+    };
+    let bit = |name: &str| bits.iter().find(|&&(_, bit)| bit == name);
+    let later = names.iter().skip_while(|&&other| other != name).skip(1);
+    Some(SignatureNode {
+      flags,
+      bit: bit(name)?.0,
+      later: later.filter_map(|name| bit(name)).map(|(bit, _)| bit).sum(),
+      list: self.field(list).0,
+    })
   }
 
   /// README wire 表里的 payload 字名，例如 `[left_id, right_id, operator]`。
