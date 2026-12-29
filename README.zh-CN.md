@@ -6,7 +6,7 @@
 
 用 Rust 实现的 JavaScript 与 TypeScript 工具链。总目标是复刻 [Yuku](https://github.com/yuku-toolchain/yuku) 的能力：解析、ESTree 输出、遍历与修改、打印与 source map、含跨文件的语义分析，以及 npm 与 WASM 入口；性能同样以 Yuku 为标杆。复刻的是能力，不是行为：接受与拒绝以 ECMA-262 和 tsc 为准，树的形状以 ESTree 与 TypeScript-ESTree 为准。推进顺序见 [TODO.md](TODO.md)。
 
-目前已实现解析、单文件的作用域与名称绑定分析、供 JavaScript 读取语法树的二进制 wire 格式，以及 ESTree 输出。其余能力尚未实现，AST 与 wire 布局仍可能调整。
+目前已实现解析、语法树的只读遍历、单文件的作用域与名称绑定分析、供 JavaScript 读取语法树的二进制 wire 格式，以及 ESTree 输出。其余能力尚未实现，AST 与 wire 布局仍可能调整。
 
 - **JavaScript：** 覆盖 ES2026 的全部词法、语法与早期错误（含 Annex B），通过固定提交的 Test262 中全部适用用例。
 - **TypeScript、JSX/TSX 与声明文件：** 支持下文列出的语法，接受与拒绝以 tsc 的语法类诊断为准，TypeScript 官方用例中计入统计的源文件全部通过。JSX 用 `Language::Jsx`、`Language::Tsx` 解析，声明文件（`.d.ts`）用 `Language::TypeScriptDeclaration` 解析。少数已知差异见 [TODO.md](TODO.md)。
@@ -25,7 +25,7 @@ js/estree.mjs   # 由 wire 数据创建 ESTree 对象
 js/read.mjs     # 打印 wire.mjs 读出的树
 ```
 
-`unos-parser` 公开 `ast` 模块，并在 crate 根部导出 `parse`、`parse_with_options`、`Language`、`ParseOptions`、`Proposals`、`SourceType`、`ParseError`、`ParseErrorKind`、`UnsupportedSyntax`、`TokenKind`、`LineIndex`、`Location`、`DEFAULT_MAX_NESTING_DEPTH` 和 `DEFAULT_TREE_DEPTH`。例如，`unos` 包可以这样使用解析库：
+`unos-parser` 公开 `ast`、`estree`、`position`、`semantic`、`syntax` 与 `traverse` 模块，并在 crate 根部导出 `parse`、`parse_with_options`、`Language`、`ParseOptions`、`Proposals`、`SourceType`、`ParseError`、`ParseErrorKind`、`UnsupportedSyntax`、`TokenKind`、`LineIndex`、`Location`、`DEFAULT_MAX_NESTING_DEPTH` 和 `DEFAULT_TREE_DEPTH`。例如，`unos` 包可以这样使用解析库：
 
 ```rust
 use bumpalo::Bump;
@@ -58,6 +58,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `semantic::analyze(&parsed, AnalyzeOptions::default().with_check(check))` | 生成文件内作用域和名称绑定模型。启用检查后，同一次 AST 遍历也会报告延后的诊断 |
 
 用 `Semantic::name(node)` 查询名称，结果是绑定的编号 `SymbolId`、未绑定，或受 `with` 影响的动态查找；编号相同就是同一个绑定。`Semantic::symbol(id)` 给出绑定的作用域、代表节点和来源：显式声明、函数隐式的 `arguments`，或 Annex B 另建的 var 绑定。`Name::access` 区分读取、写入和又读又写，`Semantic::unresolved()` 列出文件内没有绑定的引用。需要从绑定查询全部声明与引用时，用 `SymbolIndex::new(&model)` 建立索引，`analyze` 本身不建立它。函数中的 `var arguments` 就是隐式绑定本身，除非有同名的形参或函数声明，或者形参中含表达式。非严格 JavaScript 中，块外对块级函数声明的引用解析为 Annex B 另建的 var 绑定（`SymbolKind::HoistedFunction`）；块级函数求值时对它的写入，以及 catch 块中同名 `var` 对 catch 参数的写入，由 `Semantic::implicit_writes()` 列出。类型名与值名分开。静态属性名和标签不计作变量引用。运行 `cargo run --release --locked -p unos --example bench_parse -- --stages` 可分别测量预建树上的各阶段和从源码开始的各条路径，并查看 AST arena 和模型的保留容量。CodSpeed 单独跟踪各阶段指令数。
+
+### 遍历语法树
+
+`traverse::traverse(&ast, start, &mut visitor)` 从节点 `start`（整棵树传 `ast.root()`）开始，按源码顺序深度优先访问。`Visitor` 的 `enter` 与 `exit` 在进入和离开每个节点时调用，都可以省略：
+
+```rust
+use bumpalo::Bump;
+use unos_parser::ast::{NodeData, NodeId};
+use unos_parser::parse;
+use unos_parser::traverse::{Action, Context, Visitor, traverse};
+
+#[derive(Default)]
+struct Calls(usize);
+
+impl Visitor for Calls {
+  fn enter(&mut self, _: NodeId, data: NodeData, _: &Context<'_, '_, '_>) -> Action {
+    self.0 += usize::from(matches!(data, NodeData::CallExpression { .. }));
+    Action::Proceed
+  }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arena = Bump::new();
+    let ast = parse("f(g(1));", &arena)?;
+    let mut calls = Calls::default();
+    traverse(&ast, ast.root(), &mut calls);
+    assert_eq!(calls.0, 2);
+    Ok(())
+}
+```
+
+- `enter` 返回 `Action::Proceed` 时访问子节点，`Skip` 跳过子节点，`Stop` 结束遍历。不论返回哪一种，进入过的节点都会离开。
+- `Context` 给出语法树、父节点（`parent`）、全部祖先（`ancestors`、`ancestor(n)`）与深度（`depth`）。
+- 每个节点恰好访问一次。`{ a }`、`import { a }`、`export { a }` 中的名称在语法树中是一个节点，所以只访问一次，不像 ESTree 那样有两个对象。
+- 遍历不递归，很深的语法树不会耗尽线程栈。语法树在遍历时不能修改。
 
 ### ESTree 输出
 

@@ -17,7 +17,8 @@
 //! - 任何入口都不 panic、不中止、不超时；
 //! - `parse_with_options` 与 `syntax::parse` 加 `semantic::check` 同时接受或同时拒绝；
 //! - 诊断位置与每个节点的 Span 都在源码的字符边界上；
-//! - 接受的源码能建立语义模型，能输出 wire、ESTree 与调试树。
+//! - 接受的源码能建立语义模型，能输出 wire、ESTree 与调试树；
+//! - 遍历语法树时，每个节点恰好访问一次，同级节点按源码顺序。
 //!
 //! 有任何失败时以非零状态退出。两种构建各有用处：dev 构建的栈帧最大，并且执行 `debug_assert`；
 //! `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true` 的 release 构建也执行 `debug_assert`，同样的时间能跑

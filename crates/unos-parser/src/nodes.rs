@@ -9,7 +9,8 @@
 //! - `wire/wire_tag.rs`：`WireTag`
 //! - `wire/mod.rs`：每种节点的 payload 编码，并在编译期检查 payload 不超过 6 个字
 //! - `ast_tree.rs`：调试树视图
-//! - `ast_children.rs`：按字段顺序列出直接子节点（`semantic/walk.rs` 用它访问无角色语义的节点）
+//! - `ast_children.rs`：按字段顺序列出直接子节点（`semantic/walk.rs` 用它访问无角色语义的节点，`traverse.rs`
+//!   用它访问字段顺序就是源码顺序的节点）
 //! - `wire/schema.rs`（仅测试）：README wire 表与 `js/wire.mjs` 生成段的布局表
 //!
 //! 字段类型按 trait 分派编码、调试视图和子节点遍历（`wire::WireField`、`ast_tree::TreeField`、`ast_children::ChildField`），

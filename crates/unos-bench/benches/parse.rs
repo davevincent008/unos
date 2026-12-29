@@ -1,4 +1,4 @@
-//! CodSpeed 基准：保留历史 parse（带作用域检查）与 wire 序列，分项测量纯语法及语义阶段。
+//! CodSpeed 基准：保留历史 parse（带作用域检查）与 wire 序列，分项测量纯语法、语义阶段与遍历。
 //!
 //! CI 中由 `.github/workflows/codspeed.yml` 以 simulation 模式（Valgrind 指令计数）运行；
 //! 本地 `cargo bench -p unos-bench` 走 divan 的 wall-clock 模式，只作参考。
@@ -109,7 +109,7 @@ fn syntax_only(bencher: Bencher, name: &str) {
 }
 
 // 预建 AST 的单阶段与从源码开始的端到端测量共享业务入口。
-fn semantic_stage(bencher: Bencher, name: &str, pass: Pass, from_source: bool) {
+fn stage(bencher: Bencher, name: &str, pass: Pass, from_source: bool) {
   let w = find(name);
   if from_source {
     bencher.bench(|| {
@@ -127,10 +127,10 @@ fn semantic_stage(bencher: Bencher, name: &str, pass: Pass, from_source: bool) {
 macro_rules! stage_benches {
   ($(($single:ident($names:ident), $combined:ident, $pass:ident)),* $(,)?) => {$(
     #[divan::bench(args = $names())]
-    fn $single(bencher: Bencher, name: &str) { semantic_stage(bencher,name,Pass::$pass,false); }
+    fn $single(bencher: Bencher, name: &str) { stage(bencher,name,Pass::$pass,false); }
 
     #[divan::bench(args = names())]
-    fn $combined(bencher: Bencher, name: &str) { semantic_stage(bencher,name,Pass::$pass,true); }
+    fn $combined(bencher: Bencher, name: &str) { stage(bencher,name,Pass::$pass,true); }
   )*};
 }
 stage_benches!(
@@ -142,3 +142,9 @@ stage_benches!(
     AnalyzeChecked
   )
 );
+
+/// 在预建的语法树上进入与离开每个节点。
+#[divan::bench(args = names())]
+fn traverse(bencher: Bencher, name: &str) {
+  stage(bencher, name, Pass::Traverse, false);
+}
