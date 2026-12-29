@@ -11,6 +11,9 @@
 //! - `--depth <N>`：按目录汇总时取 `cases/` 下的前 N 层，默认 2。
 //! - `--list-failures`：逐个列出未通过的源文件、诊断码与原因。
 //! - `--timeout <秒>`：单个用例的超时，默认 10；超时视为卡死，立即以失败退出。
+//! - `--require-all`：门禁模式（CI 使用）。任一条线未全部通过或没有计入用例、检出不是固定提交
+//!   （`ts_cases/codes.rs` 的 `TYPESCRIPT_COMMIT`）时，打印原因与未通过的源文件，以非零状态退出。
+//!   带 `--filter` 时允许某条线没有用例。
 //! - `--staged`：改用 `syntax::parse` 后接 `semantic::check`，同 `test262` 示例。
 //!
 //! 判定规则见 `AGENTS.md` 的“验收”与“怎样算语法错误”：
@@ -26,7 +29,7 @@
 //! - 结论取决于类型信息或编译选项，以及 JavaScript 模式以 ECMA-262 为准而与 tsc 不同、已逐个核实的
 //!   文件，列在 `ts_cases/differences.rs`，同样不计入。
 //!
-//! 解析 panic、超时或差异名单过时使进程以非零状态退出；通过率不设门槛。
+//! 解析 panic、超时或差异名单过时使进程以非零状态退出；通过率门槛由 `--require-all` 开启。
 
 use bumpalo::Bump;
 use std::collections::BTreeMap;
@@ -53,7 +56,7 @@ mod differences;
 mod tests;
 
 use case::{Case, Diagnostic, Unit};
-use codes::{Class, Codes};
+use codes::{Class, Codes, TYPESCRIPT_COMMIT};
 use conformance::{Outcome, Pipeline, Tally, checkout_commit, dir_key, run_all, sorted_desc};
 
 /// 上游在期望 tsc 不去解析的文件中写的占位内容（例如 compiler/duplicatePackage.ts 中按包去重的
@@ -68,6 +71,7 @@ struct Args {
   filter: String,
   depth: usize,
   list_failures: bool,
+  require_all: bool,
   timeout: Duration,
   pipeline: Pipeline,
 }
@@ -78,6 +82,7 @@ fn parse_args() -> Result<Args, String> {
     filter: String::new(),
     depth: 2,
     list_failures: false,
+    require_all: false,
     timeout: Duration::from_secs(10),
     pipeline: Pipeline::Full,
   };
@@ -99,6 +104,7 @@ fn parse_args() -> Result<Args, String> {
         args.timeout = Duration::from_secs(secs);
       }
       "--list-failures" => args.list_failures = true,
+      "--require-all" => args.require_all = true,
       "--staged" => args.pipeline = Pipeline::Staged,
       other => return Err(format!("未知参数 {other}")),
     }
@@ -468,7 +474,12 @@ fn main() -> ExitCode {
     "{}",
     report.render(commit.as_deref(), &args.filter, &run.codes)
   );
-  if args.list_failures {
+  let unmet = if args.require_all {
+    gate(&report, commit.as_deref(), &args.filter)
+  } else {
+    Vec::new()
+  };
+  if args.list_failures || !unmet.is_empty() {
     print!("{}", render_failures(&cases, &records));
   }
   eprintln!("用时 {:.1} 秒", started.elapsed().as_secs_f64());
@@ -485,17 +496,43 @@ fn main() -> ExitCode {
       eprintln!("- {panic}");
     }
   }
-  if stale.is_empty() && report.panics.is_empty() {
+  for reason in &unmet {
+    eprintln!("门禁未达成：{reason}");
+  }
+  if stale.is_empty() && report.panics.is_empty() && unmet.is_empty() {
     ExitCode::SUCCESS
   } else {
     ExitCode::FAILURE
   }
 }
 
+/// `--require-all` 的门槛：返回全部未达成的条件，空表示达标。
+fn gate(report: &Report, commit: Option<&str>, filter: &str) -> Vec<String> {
+  let mut unmet = Vec::new();
+  if report.lines.is_empty() {
+    unmet.push("没有计入任何用例".to_owned());
+  }
+  for line in Line::ALL {
+    let label = line.label();
+    match report.lines.get(&line).map(|line| line.overall) {
+      Some(overall) if overall.passed < overall.total => unmet.push(format!(
+        "{label} 通过 {}/{}，未达 100%",
+        overall.passed, overall.total
+      )),
+      None if filter.is_empty() && !report.lines.is_empty() => {
+        unmet.push(format!("{label} 没有计入任何用例"));
+      }
+      _ => {}
+    }
+  }
+  unmet.extend(codes::wrong_commit(commit));
+  unmet
+}
+
 fn fetch_help(dir: &Path) -> String {
   let dir = dir.display();
   format!(
-    "找不到 TypeScript 用例：{dir}\n获取 main 的最新提交（只取用例、基线与 Go 源码，约 430 MB）：\n  git init {dir}\n  git -C {dir} remote add origin https://github.com/microsoft/TypeScript.git\n  git -C {dir} sparse-checkout set --no-cone /tsc/internal/ /tsc/testdata/tests/cases/compiler/ /tsc/testdata/tests/cases/conformance/ /tsc/testdata/baselines/reference/compiler/ /tsc/testdata/baselines/reference/conformance/\n  git -C {dir} fetch --depth 1 --filter=blob:none origin main\n  git -C {dir} checkout FETCH_HEAD"
+    "找不到 TypeScript 用例：{dir}\n获取固定提交（只取用例、基线与 Go 源码，约 430 MB）：\n  git init {dir}\n  git -C {dir} remote add origin https://github.com/microsoft/TypeScript.git\n  git -C {dir} sparse-checkout set --no-cone /tsc/internal/ /tsc/testdata/tests/cases/compiler/ /tsc/testdata/tests/cases/conformance/ /tsc/testdata/baselines/reference/compiler/ /tsc/testdata/baselines/reference/conformance/\n  git -C {dir} fetch --depth 1 --filter=blob:none origin {TYPESCRIPT_COMMIT}\n  git -C {dir} checkout FETCH_HEAD"
   )
 }
 

@@ -144,3 +144,83 @@ jobs:
         env:
           DIR: ${{ steps.test262.outputs.dir }}
         run: cargo run --release --locked -p unos --example test262 -- --dir "$DIR" --require-all --staged | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Cache ECMA-262 pages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ecma262-2026
+          # 页面清单在 spec.rs 中；缺少的页面由 rule_coverage 下载。
+          key: ecma262-2026-${{ hashFiles('crates/unos/examples/rule_coverage/spec.rs') }}
+
+      - name: Check JavaScript rule coverage
+        shell: bash
+        env:
+          DIR: ${{ steps.test262.outputs.dir }}
+          SPEC_DIR: ${{ runner.temp }}/ecma262-2026
+        run: cargo run --release --locked -p unos --example rule_coverage -- --spec-dir "$SPEC_DIR" --test262 "$DIR" --require-all | tee -a "$GITHUB_STEP_SUMMARY"
+
+  typescript:
+    name: TypeScript cases
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        # Rustup installs the version and components from rust-toolchain.toml.
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Read pinned TypeScript commit
+        id: typescript
+        # 唯一来源是 ts_cases/codes.rs 中的 TYPESCRIPT_COMMIT 常量。
+        run: |
+          commit=$(sed -n 's/^pub const TYPESCRIPT_COMMIT: &str = "\([0-9a-f]*\)";$/\1/p' crates/unos/examples/ts_cases/codes.rs)
+          test -n "$commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "dir=$RUNNER_TEMP/typescript" >> "$GITHUB_OUTPUT"
+
+      - name: Cache TypeScript checkout
+        id: typescript-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.typescript.outputs.dir }}
+          key: typescript-${{ steps.typescript.outputs.commit }}
+
+      - name: Fetch TypeScript
+        if: steps.typescript-cache.outputs.cache-hit != 'true'
+        env:
+          DIR: ${{ steps.typescript.outputs.dir }}
+          COMMIT: ${{ steps.typescript.outputs.commit }}
+        # 只取 Go 源码、用例与基线，目录同 ts_cases 示例打印的获取命令。
+        run: |
+          git init "$DIR"
+          git -C "$DIR" remote add origin https://github.com/microsoft/TypeScript.git
+          git -C "$DIR" sparse-checkout set --no-cone /tsc/internal/ /tsc/testdata/tests/cases/compiler/ /tsc/testdata/tests/cases/conformance/ /tsc/testdata/baselines/reference/compiler/ /tsc/testdata/baselines/reference/conformance/
+          git -C "$DIR" fetch --depth 1 --filter=blob:none origin "$COMMIT"
+          git -C "$DIR" checkout FETCH_HEAD
+
+      - name: Run TypeScript cases (one-pass check)
+        shell: bash
+        env:
+          DIR: ${{ steps.typescript.outputs.dir }}
+        run: cargo run --release --locked -p unos --example ts_cases -- --dir "$DIR" --require-all | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Run TypeScript cases (syntax then semantic check)
+        shell: bash
+        env:
+          DIR: ${{ steps.typescript.outputs.dir }}
+        run: cargo run --release --locked -p unos --example ts_cases -- --dir "$DIR" --require-all --staged | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check TypeScript rule coverage
+        shell: bash
+        env:
+          DIR: ${{ steps.typescript.outputs.dir }}
+        run: cargo run --release --locked -p unos --example ts_rule_coverage -- --dir "$DIR" --require-all | tee -a "$GITHUB_STEP_SUMMARY"

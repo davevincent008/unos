@@ -8,6 +8,8 @@
 //! - `--dir <路径>`：TypeScript 检出目录，默认 `target/typescript`，获取命令见 `ts_cases`。
 //! - `--filter <文本>`：只统计标签、文案名称或所在函数名包含该文本的单元，例如 `Jsx`。
 //! - `--list-uncovered`：逐个列出没有规则级覆盖的单元。
+//! - `--require-all`：门禁模式（CI 使用）。有单元没有规则级覆盖，或检出不是固定提交
+//!   （`ts_cases/codes.rs` 的 `TYPESCRIPT_COMMIT`）时，列出原因与未覆盖的单元，以非零状态退出。
 //!
 //! 单元直接从检出中的 tsc 源码得出（见 `ts_rule_coverage/units.rs`），不维护规则清单：
 //! - 诊断：有语法类产生位置的诊断码，分类与 `ts_cases` 相同。取决于编译选项、有意不检查和
@@ -58,6 +60,7 @@ struct Args {
   dir: PathBuf,
   filter: String,
   list_uncovered: bool,
+  require_all: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -65,6 +68,7 @@ fn parse_args() -> Result<Args, String> {
     dir: PathBuf::from("target/typescript"),
     filter: String::new(),
     list_uncovered: false,
+    require_all: false,
   };
   let mut iter = env::args().skip(1);
   while let Some(arg) = iter.next() {
@@ -73,6 +77,7 @@ fn parse_args() -> Result<Args, String> {
       "--dir" => args.dir = PathBuf::from(value("--dir")?),
       "--filter" => args.filter = value("--filter")?,
       "--list-uncovered" => args.list_uncovered = true,
+      "--require-all" => args.require_all = true,
       other => return Err(format!("未知参数 {other}")),
     }
   }
@@ -111,20 +116,47 @@ fn main() -> ExitCode {
     .filter(|unit| unit.matches(&args.filter))
     .map(|unit| Row::new(unit, &units, &citations))
     .collect();
-  let commit = checkout_commit(&args.dir).unwrap_or_else(|| "未知提交".to_owned());
-  print!("{}", render_summary(&rows, &commit, &args.filter));
-  if args.list_uncovered {
+  let commit = checkout_commit(&args.dir);
+  print!(
+    "{}",
+    render_summary(&rows, commit.as_deref().unwrap_or("未知提交"), &args.filter)
+  );
+  let unmet = if args.require_all {
+    gate(&rows, commit.as_deref())
+  } else {
+    Vec::new()
+  };
+  if args.list_uncovered || !unmet.is_empty() {
     print!("{}", render_uncovered(&rows));
   }
   let problems = problems(&units, &citations);
-  if problems.is_empty() {
-    return ExitCode::SUCCESS;
+  if !problems.is_empty() {
+    eprintln!("\n引用有误（{} 处）：", problems.len());
+    for problem in &problems {
+      eprintln!("  {problem}");
+    }
   }
-  eprintln!("\n引用有误（{} 处）：", problems.len());
-  for problem in problems {
-    eprintln!("  {problem}");
+  for reason in &unmet {
+    eprintln!("门禁未达成：{reason}");
   }
-  ExitCode::FAILURE
+  if problems.is_empty() && unmet.is_empty() {
+    ExitCode::SUCCESS
+  } else {
+    ExitCode::FAILURE
+  }
+}
+
+/// `--require-all` 的门槛：返回全部未达成的条件，空表示达标。
+fn gate(rows: &[Row<'_>], commit: Option<&str>) -> Vec<String> {
+  let mut unmet = Vec::new();
+  let covered = rows.iter().filter(|row| row.rule_level).count();
+  if rows.is_empty() {
+    unmet.push("没有匹配的单元".to_owned());
+  } else if covered < rows.len() {
+    unmet.push(format!("规则级覆盖 {covered}/{}，未达 100%", rows.len()));
+  }
+  unmet.extend(codes::wrong_commit(commit));
+  unmet
 }
 
 /// 引用了 `main` 上不存在的诊断码或节点种类的位置。

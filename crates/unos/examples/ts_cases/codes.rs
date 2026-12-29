@@ -8,6 +8,20 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+/// 统计所依据的 TypeScript `main` 提交，CI 也从这里读取。每月更新一次，单独提交，做法见 `AGENTS.md`
+/// 的“基准”。
+pub const TYPESCRIPT_COMMIT: &str = "89f33179f4362995cc4a9d523e49493f52127b31";
+
+/// 检出提交 `commit` 不是 [`TYPESCRIPT_COMMIT`] 时，返回 `--require-all` 未达成的原因。
+pub fn wrong_commit(commit: Option<&str>) -> Option<String> {
+  (commit != Some(TYPESCRIPT_COMMIT)).then(|| {
+    format!(
+      "检出提交是 {}，不是固定提交 {TYPESCRIPT_COMMIT}",
+      commit.unwrap_or("未知")
+    )
+  })
+}
+
 /// 一个诊断码的产生位置。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Class {

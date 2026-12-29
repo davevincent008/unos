@@ -11,6 +11,7 @@
 //! - `--test262 <路径>`：Test262 检出目录，默认 `target/test262`；不存在时不做交叉对照。
 //! - `--filter <节号>`：只统计该节及其子节，例如 `13.15`。
 //! - `--list-uncovered`：逐个列出没有精确标签覆盖的单元。
+//! - `--require-all`：门禁模式（CI 使用）。有单元没有精确标签时逐个列出，以非零状态退出。
 //!
 //! 统计分两层：
 //! - 节级：本地测试注释引用了某节，就记该节的全部单元已覆盖。立即可用，但会高估。
@@ -53,6 +54,7 @@ struct Args {
   test262: PathBuf,
   filter: String,
   list_uncovered: bool,
+  require_all: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -62,6 +64,7 @@ fn parse_args() -> Result<Args, String> {
     test262: PathBuf::from("target/test262"),
     filter: String::new(),
     list_uncovered: false,
+    require_all: false,
   };
   let mut iter = env::args().skip(1);
   while let Some(arg) = iter.next() {
@@ -72,6 +75,7 @@ fn parse_args() -> Result<Args, String> {
       "--test262" => args.test262 = PathBuf::from(value("--test262")?),
       "--filter" => args.filter = value("--filter")?.trim_start_matches('§').to_owned(),
       "--list-uncovered" => args.list_uncovered = true,
+      "--require-all" => args.require_all = true,
       other => return Err(format!("未知参数 {other}")),
     }
   }
@@ -117,17 +121,35 @@ fn main() -> ExitCode {
     "{}",
     render_summary(&rows, &args.filter, test262.is_some(), &checked)
   );
-  if args.list_uncovered {
+  let unmet = if args.require_all { gate(&rows) } else { None };
+  if args.list_uncovered || unmet.is_some() {
     print!("{}", render_uncovered(&rows, test262.is_some()));
   }
-  if checked.problems.is_empty() {
-    ExitCode::SUCCESS
-  } else {
+  if !checked.problems.is_empty() {
     eprintln!("\n引用有误（{} 处）：", checked.problems.len());
     for problem in &checked.problems {
       eprintln!("  {problem}");
     }
+  }
+  if let Some(reason) = &unmet {
+    eprintln!("门禁未达成：{reason}");
+  }
+  if checked.problems.is_empty() && unmet.is_none() {
+    ExitCode::SUCCESS
+  } else {
     ExitCode::FAILURE
+  }
+}
+
+/// `--require-all` 的门槛：每个单元都有精确标签；未达成时返回原因。
+fn gate(rows: &[Row<'_>]) -> Option<String> {
+  let covered = rows.iter().filter(|row| row.rule_level).count();
+  if rows.is_empty() {
+    Some("没有匹配的单元".to_owned())
+  } else if covered < rows.len() {
+    Some(format!("规则级覆盖 {covered}/{}，未达 100%", rows.len()))
+  } else {
+    None
   }
 }
 

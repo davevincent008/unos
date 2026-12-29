@@ -92,7 +92,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 ```
 
-GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发时运行。它使用 Node.js 26，在 Linux 和 Windows 上运行 workspace 测试，包括 Rust/JavaScript wire 验证。还会检查格式、将 Clippy 和 rustdoc 警告视为错误，依次运行 demo、JavaScript 读取器和 TypeScript 接口示例，并运行固定提交的 Test262，适用用例未全部通过即失败。工作流缓存 Cargo 构建结果，并取消同一分支上已被新运行取代的任务。目前没有配置自动发布。另有 CodSpeed 工作流，触发条件相同，以 simulation 模式（Valgrind 指令计数）按 workload 分别测量解析与 wire 编码；历史记录和 PR 评论由 CodSpeed 提供。
+GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发时运行。它使用 Node.js 26，在 Linux 和 Windows 上运行 workspace 测试，包括 Rust/JavaScript wire 验证。还会检查格式、将 Clippy 和 rustdoc 警告视为错误，依次运行 demo、JavaScript 读取器和 TypeScript 接口示例，并运行固定提交的 Test262 与 TypeScript 官方用例、统计规则覆盖，适用用例未全部通过或有规则未覆盖即失败。工作流缓存 Cargo 构建结果，并取消同一分支上已被新运行取代的任务。目前没有配置自动发布。另有 CodSpeed 工作流，触发条件相同，以 simulation 模式（Valgrind 指令计数）按 workload 分别测量解析与 wire 编码；历史记录和 PR 评论由 CodSpeed 提供。
 
 ## 当前支持的语法
 
@@ -355,6 +355,6 @@ JavaScript 用 ECMA-262 确定预期，用 Test262 补充用例。本地 Rust �
 
 TypeScript 与 JSX/TSX 从 `main` 上的官方 [TypeScript 编译器测试](https://github.com/microsoft/TypeScript/tree/main/tsc/testdata/tests/cases)中筛选解析相关用例，包括声明文件用例。初期提取测试意图，手写最小 Rust 用例；不把纯类型检查诊断作为解析失败预期。
 
-Test262 由 `test262` 示例直接读取固定提交的原始 fixture 统计通过率，fixture 不进入仓库；判定规则见该示例的模块注释。ES2026 范围内的用例目前全部通过。JavaScript 的规则覆盖由 `rule_coverage` 示例统计，TypeScript、JSX/TSX 与声明文件的由 `ts_rule_coverage` 统计。TypeScript 官方用例由 `ts_cases` 示例读取 TypeScript `main` 的检出，与 `.errors.txt` 基线中的语法类诊断比较，按验收线分别统计通过率；结论取决于类型信息或编译选项，以及 JavaScript 用例中 tsc 与 ECMA-262 不同、已逐个核实的用例，列在 `ts_cases/differences.rs`，不计入通过率。判定规则与获取用例的命令见该示例。需要在仓库中保留上游用例时，应逐批引入上游 fixture（Test262 按固定提交，TypeScript 记录来源 `main` 的提交号），保留上游路径、原文和许可，并按 fixture 元数据选择语言模式及相关解析上下文。分别跟踪 JavaScript、TypeScript、JSX/TSX 和声明文件的适用规则覆盖、适用用例通过率和待支持项。Test262 与 TypeScript 官方用例的结果分开统计，Test262 通过率不代表 TypeScript 覆盖。各项最终规范验收均要求适用规则有验证、适用用例全部通过、待支持项清零；上游测试的覆盖缺口用本地用例补齐。
+Test262 由 `test262` 示例直接读取固定提交的原始 fixture 统计通过率，fixture 不进入仓库；判定规则见该示例的模块注释。ES2026 范围内的用例目前全部通过。JavaScript 的规则覆盖由 `rule_coverage` 示例统计，TypeScript、JSX/TSX 与声明文件的由 `ts_rule_coverage` 统计。TypeScript 官方用例由 `ts_cases` 示例读取 TypeScript `main` 固定提交的检出，与 `.errors.txt` 基线中的语法类诊断比较，按验收线分别统计通过率；结论取决于类型信息或编译选项，以及 JavaScript 用例中 tsc 与 ECMA-262 不同、已逐个核实的用例，列在 `ts_cases/differences.rs`，不计入通过率。判定规则与获取用例的命令见该示例。需要在仓库中保留上游用例时，应逐批引入上游 fixture（Test262 按固定提交，TypeScript 记录来源 `main` 的提交号），保留上游路径、原文和许可，并按 fixture 元数据选择语言模式及相关解析上下文。分别跟踪 JavaScript、TypeScript、JSX/TSX 和声明文件的适用规则覆盖、适用用例通过率和待支持项。Test262 与 TypeScript 官方用例的结果分开统计，Test262 通过率不代表 TypeScript 覆盖。各项最终规范验收均要求适用规则有验证、适用用例全部通过、待支持项清零；上游测试的覆盖缺口用本地用例补齐。
 
 与 Yuku 对比性能时，输入与实际工作量须一致，两边产物相同才能比较。原生解析与 AST 构建，应与 wire 序列化、传输及可能的 JavaScript 对象构建分别衡量；一条路径的成绩不能代替另一条路径的速度。

@@ -55,6 +55,7 @@
 
 - TypeScript 没有仍在维护的语言规范（1.8 版已归档，并在 [#51791](https://github.com/microsoft/TypeScript/pull/51791) 中删除）。TypeScript 7 起编译器改为 Go 实现，`main` 上的源码和基线就是它的规范；6.x 的 JS 实现不再作为依据。
 - ECMA-262、Test262、JSX 草案和 parser-test-suite 使用固定版本或提交的永久链接；更换这些基准须单独提交，并同步更新 README 和测试中的链接。TypeScript 跟随 `main`：引用写 `main` 上的文件路径和函数名，不写行号；核对 TS 行为时，在提交说明里记下当时 `main` 的提交号。`main` 变化导致测试预期不符时，重新核对并同步更新测试和注释。
+- 统计 TypeScript 官方用例与规则覆盖时，本地与 CI 都用固定提交，唯一来源是 `ts_cases/codes.rs` 的 `TYPESCRIPT_COMMIT`。每月更新一次，单独开 PR：改这个常量，更新 `target/typescript` 的检出，重跑 `ts_cases`、`ts_rule_coverage`（都带 `--require-all`），处理新出现的不符，并更新 `TODO.md` 中的提交号与通过数。
 - 树的形状只约束 ESTree 输出。内部 AST 按性能设计，不必与 ESTree 同形，但 ESTree 需要的信息都要能从 AST 与源码得到。快照不是规范：Oxc 也有缺陷，与 ESTree 或 TypeScript-ESTree 不符时以后者为准，差异逐条列出并写明理由。该仓库没有声明许可证，只检出到 `target/` 下使用，不收入本仓库。
 
 ### TypeScript 与 JavaScript 的分工
@@ -113,7 +114,7 @@
 解析与诊断按 JavaScript、TypeScript、JSX/TSX、声明文件分别统计，每条线跟踪两项：
 
 - **规则覆盖：** 适用规则中带出处测试的比例。计数单位：JavaScript 为 ECMA-262 的每个产生式和每条早期错误；其余三条线为 TS `main` 中的每种语法节点和每条语法类诊断消息。
-- **上游通过率：** Test262 与 TS 官方用例分开统计，不能互相代表；TS 结果注明统计时 `main` 的提交号。
+- **上游通过率：** Test262 与 TS 官方用例分开统计，不能互相代表；TS 结果注明统计时 `main` 的提交号。两项指标都由 CI 用 `--require-all` 把关，低于 100% 即失败。
   - Test262 只计 `features` 都已进入 ES2026 的用例：`negative.phase: parse` 必须拒绝，其余必须接受；由 `flags` 决定 Script/Module 和严格性。
   - 拒绝只有在 `ParseErrorKind::is_syntax_error()` 为 `true` 时才算正确拒绝；`Unsupported(..)` 和实现上限（`SourceTooLarge`、`NestingTooDeep`）的拒绝，正例和反例都计为未通过。
   - TS 用例取自 `tsc/testdata/tests/cases`，按 `@filename` 扩展名选语言、按 `@` 选项选上下文；预期取 `tsc/testdata/baselines/reference` 中 `.errors.txt` 的语法类诊断（无该文件即无诊断）。只有类型诊断的用例必须接受。binder 和 checker 的语法诊断只在文件没有解析错误时出现，所以含解析错误的用例只要求拒绝。
