@@ -3,11 +3,11 @@
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use unos_parser::{ParseOptions, SourceType, syntax::Parsed};
+use unos_parser::{Language, ParseOptions, SourceType, syntax::Parsed};
 
 /// 从标准输入读请求，向标准输出写结果，直到输入结束。
 ///
-/// 请求是三个 u32（wire 与源码的字节数、是否 Module）加两段内容；结果是是否成功（u32）、字节数与
+/// 请求是四个 u32（wire 与源码的字节数、是否 Module、是否 JSX）加两段内容；结果是是否成功（u32）、字节数与
 /// JSON 或错误信息。JSON 表示不了的值按快照的写法写成带前缀的字符串。
 const SERVER: &str = r#"
 import { readSync, writeSync } from "node:fs";
@@ -32,14 +32,17 @@ const plain = (key, value) => {
   return value;
 };
 for (;;) {
-  const [wireSize, sourceSize, isModule] = new Uint32Array(read(12).buffer);
+  const [wireSize, sourceSize, isModule, isJsx] = new Uint32Array(read(16).buffer);
   const wire = read(wireSize);
   const source = new TextDecoder("utf-8", { ignoreBOM: true }).decode(read(sourceSize));
   let ok = 1;
   let text;
   try {
-    const sourceType = isModule ? "module" : "script";
-    text = JSON.stringify(toEstree(wire, source, { language: "js", sourceType }), plain);
+    const options = {
+      language: isJsx ? "jsx" : "js",
+      sourceType: isModule ? "module" : "script",
+    };
+    text = JSON.stringify(toEstree(wire, source, options), plain);
   } catch (error) {
     ok = 0;
     text = String(error.stack);
@@ -86,7 +89,7 @@ impl NodeProcess {
     let wire = parsed.ast().to_wire_bytes();
     let wire = wire.map_err(|error| error.to_string())?;
     let (ok, text) = self
-      .request(&wire, source, options.source_type)
+      .request(&wire, source, options)
       .map_err(|error| format!("与 node 通信失败：{error}"))?;
     if ok { Ok(text) } else { Err(text) }
   }
@@ -95,13 +98,15 @@ impl NodeProcess {
     &mut self,
     wire: &[u8],
     source: &str,
-    source_type: SourceType,
+    options: ParseOptions,
   ) -> std::io::Result<(bool, String)> {
     let size = |len: usize| u32::try_from(len).map_err(std::io::Error::other);
     self.stdin.write_all(&size(wire.len())?.to_ne_bytes())?;
     self.stdin.write_all(&size(source.len())?.to_ne_bytes())?;
-    let is_module = u32::from(source_type == SourceType::Module);
+    let is_module = u32::from(options.source_type == SourceType::Module);
     self.stdin.write_all(&is_module.to_ne_bytes())?;
+    let is_jsx = u32::from(options.language == Language::Jsx);
+    self.stdin.write_all(&is_jsx.to_ne_bytes())?;
     self.stdin.write_all(wire)?;
     self.stdin.write_all(source.as_bytes())?;
     self.stdin.flush()?;

@@ -4,7 +4,7 @@
 
 use super::EstreeError;
 use super::shape::{Cond, Field, Node, Pos, Value};
-use super::table::{SHAPES, TARGET_PROPERTY};
+use super::table::{JSX_NAMES, SHAPES, TARGET_PROPERTY};
 use crate::ast::{Ast, NodeId, NodeRange, StringValue, source_offset};
 use crate::ast_children::ChildSink;
 use crate::parser::TokenFinder;
@@ -21,6 +21,8 @@ enum Step {
   Child(u32),
   /// 作赋值目标的子节点，见 [`Value::Target`]。
   Target(u32),
+  /// JSX 标签名，见 [`Value::JsxName`]。
+  JsxName(u32),
   /// 指令语句，写法同 [`Self::Child`]，多一个 `directive`。
   Directive(u32),
   /// 对象的键，连同它之前的逗号。
@@ -189,6 +191,15 @@ impl<'a> Writer<'a> {
             self.value(self.shape(id)?, id);
           }
         }
+        Step::JsxName(id) => {
+          let tag = self.wire.tag(id);
+          let name = JSX_NAMES.iter().find(|&&(name, _)| name as u32 == tag);
+          let shape = match name {
+            Some((_, shape)) => shape,
+            None => self.shape(id)?,
+          };
+          self.value(shape, id);
+        }
         Step::Directive(id) => {
           self.value(self.shape(id)?, id);
           // 此时只写出了节点的 `type` 与位置，其余字段还在栈里。
@@ -213,6 +224,7 @@ impl<'a> Writer<'a> {
     match *value {
       Value::Field(name) | Value::Copy(name) => self.field(id, name, Step::Child),
       Value::Target(name) => self.field(id, name, Step::Target),
+      Value::JsxName(name) => self.field(id, name, Step::JsxName),
       Value::Null | Value::RegExp(..) | Value::BigInt(_) => self.out.push_str("null"),
       Value::Empty => self.out.push_str("[]"),
       Value::Str(text) => self.text(text),
@@ -352,7 +364,10 @@ impl<'a> Writer<'a> {
   fn test(&self, cond: Cond, id: u32) -> bool {
     let wire = &self.wire;
     match cond {
-      Cond::Has(name) => wire.scalar(id, name) != NO_NODE,
+      Cond::Has(name) => match wire.field(id, name) {
+        (at, FieldKind::List) => wire.word(at + 1) != 0,
+        (at, _) => wire.word(at) != NO_NODE,
+      },
       Cond::Is(name, symbols) => {
         let (at, FieldKind::Enum { codes, .. }) = wire.field(id, name) else {
           unreachable!("{name} is not an enum field")

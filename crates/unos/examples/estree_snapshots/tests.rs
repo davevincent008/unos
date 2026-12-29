@@ -4,6 +4,7 @@ use super::{Record, Report, check, options, snapshot_path};
 use bumpalo::Bump;
 use std::borrow::Cow;
 use std::path::Path;
+use unos_parser::Language;
 
 fn parse(text: &str) -> Json<'_> {
   Json::parse(text).unwrap()
@@ -142,12 +143,49 @@ fn judges_a_source_file() {
 
 #[test]
 fn finds_the_snapshot_of_a_source_file() {
-  for case in ["js/pass/0a.js", "js/pass/0a.module.js"] {
-    assert_eq!(
-      snapshot_path(Path::new("suite"), case),
-      Path::new("suite/js/pass/snapshots/0a.snapshot.json")
-    );
+  for (case, snapshot) in [
+    ("js/pass/0a.js", "suite/js/pass/snapshots/0a.snapshot.json"),
+    (
+      "js/pass/0a.module.js",
+      "suite/js/pass/snapshots/0a.snapshot.json",
+    ),
+    (
+      "jsx/pass/0b.jsx",
+      "suite/jsx/pass/snapshots/0b.snapshot.json",
+    ),
+  ] {
+    assert_eq!(snapshot_path(Path::new("suite"), case), Path::new(snapshot));
   }
+}
+
+#[test]
+fn the_extension_selects_the_language() {
+  assert_eq!(options("js/pass/0a.js").language, Language::JavaScript);
+  assert_eq!(options("jsx/pass/0b.jsx").language, Language::Jsx);
+}
+
+/// 各行分开统计，门禁逐行检查。
+#[test]
+fn counts_each_line_separately() {
+  let cases = ["js/pass/a.js", "jsx/pass/b.jsx", "jsx/pass/c.jsx"].map(str::to_owned);
+  let totals = |report: &Report<'_>| report.tallies.map(|tally| (tally.passed, tally.total));
+
+  let records = [Record::Pass, Record::Pass, Record::Pass];
+  let report = Report::build(&cases, &records);
+  assert_eq!(totals(&report), [(1, 1), (2, 2)]);
+  assert!(report.gate("").is_empty());
+
+  let records = [Record::Pass, Record::Pass, Record::Rejected(String::new())];
+  let report = Report::build(&cases, &records);
+  assert_eq!(totals(&report), [(1, 1), (1, 2)]);
+  assert_eq!(report.gate(""), ["JSX 通过 1/2，未达 100%"]);
+
+  // 只跑一部分时，其余各行可以为空
+  let records = [Record::Pass];
+  let report = Report::build(&cases[..1], &records);
+  assert_eq!(report.gate(""), ["JSX 没有计入任何文件"]);
+  assert!(report.gate("js/").is_empty());
+  assert_eq!(Report::build(&[], &[]).gate("js/"), ["没有计入任何文件"]);
 }
 
 #[test]
@@ -155,20 +193,21 @@ fn listed_files_do_not_count() {
   let (_, files) = super::differences::DIFFERENCES[0];
   let listed = files[0].to_owned();
   let cases = [listed, "js/pass/a.js".to_owned(), "js/pass/b.js".to_owned()];
+  let javascript = |report: &Report<'_>| (report.tallies[0].passed, report.tallies[0].total);
   let rejected = || Record::Rejected(String::new());
 
   let records = [rejected(), Record::Pass, Record::NoSnapshot];
   let report = Report::build(&cases, &records);
-  assert_eq!((report.tally.passed, report.tally.total), (1, 1));
-  assert!(report.stale().is_empty() && report.gate().is_empty());
+  assert_eq!(javascript(&report), (1, 1));
+  assert!(report.stale().is_empty() && report.gate("js/").is_empty());
 
   // 名单过时、有文件未通过
   let records = [Record::Pass, rejected(), Record::Pass];
   let report = Report::build(&cases, &records);
-  assert_eq!((report.tally.passed, report.tally.total), (1, 2));
-  assert_eq!((report.stale().len(), report.gate().len()), (1, 1));
+  assert_eq!(javascript(&report), (1, 2));
+  assert_eq!((report.stale().len(), report.gate("js/").len()), (1, 1));
 
   // 名单不掩盖输出失败
   let records = [Record::Failed(String::new()), Record::Pass, Record::Pass];
-  assert_eq!(Report::build(&cases, &records).gate().len(), 1);
+  assert_eq!(Report::build(&cases, &records).gate("js/").len(), 1);
 }
