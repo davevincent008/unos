@@ -32,6 +32,15 @@ const DIFFERENCES: &[(&str, &[&str])] = &[
       "conformance/parser/ecmascript5/CatchClauses/parserCatchClauseWithTypeAnnotation1.ts",
     ],
   ),
+  // checker.go `checkPropertyAccessExpressionOrQualifiedName` 只在 `a` 的类型是 any 时把 class 之外的
+  // `a.#b` 报为语法类诊断（TS18016），其他类型报普通诊断。
+  (
+    "取决于类型：class 之外访问私有名称",
+    &[
+      "conformance/classes/members/privateNames/privateNameBadAssignment.ts",
+      "conformance/esDecorators/esDecorators-privateFieldAccess.ts",
+    ],
+  ),
   // grammarchecks.go `checkGrammarModifiers` 按 `legacyDecorators` 判定（ast/utilities.go
   // `NodeCanBeDecorated`，TS1206、TS1207）。两种设置各自允许的位置，解析器都接受。
   (
@@ -64,6 +73,7 @@ const DIFFERENCES: &[(&str, &[&str])] = &[
     "JavaScript：ECMA-262 拒绝，tsc 不报语法类诊断",
     &[
       "compiler/checkSuperCallBeforeThisAccessing9.ts [noSuperInJSDocExtends.js]",
+      "compiler/jsFileCompilationBindDuplicateIdentifier.ts [a.js]",
       "compiler/jsFileCompilationWithoutJsExtensions.ts [a.js]",
       "compiler/jsdocThisTagWithThisParameter.ts [bug.js]",
       "compiler/usedImportNotElidedInJs.ts [test.js]",
@@ -91,7 +101,7 @@ const DIFFERENCES: &[(&str, &[&str])] = &[
 ];
 
 /// 名单中的一项拆成用例路径与源文件名。
-fn split(entry: &'static str) -> (&'static str, &'static str) {
+pub fn split(entry: &'static str) -> (&'static str, &'static str) {
   match entry.split_once(" [") {
     Some((case, unit)) => (case, unit.trim_end_matches(']')),
     None => (entry, entry.rsplit('/').next().unwrap_or(entry)),
