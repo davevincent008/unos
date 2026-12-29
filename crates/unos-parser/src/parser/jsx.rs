@@ -497,37 +497,46 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  /// 两个标签名是否相同（tsc ast/utilities.go `TagNamesAreEquivalent`）。
-  fn jsx_names_equal(&self, a: NodeId, b: NodeId) -> bool {
+  /// 两个标签名是否相同（tsc ast/utilities.go `TagNamesAreEquivalent`）。`A.B.C` 的长度不受嵌套深度
+  /// 限制，所以从最右的成员名起逐段比较，不递归。
+  fn jsx_names_equal(&self, mut a: NodeId, mut b: NodeId) -> bool {
     let text = |id: NodeId| match self.ast.data(id) {
       NodeData::Identifier { text } | NodeData::JsxIdentifier { text } => Some(self.ast.text(text)),
       _ => None,
     };
-    match (self.ast.data(a), self.ast.data(b)) {
-      (NodeData::ThisExpression, NodeData::ThisExpression) => true,
-      (
-        NodeData::JsxNamespacedName {
-          namespace: a_namespace,
-          name: a_name,
-        },
-        NodeData::JsxNamespacedName {
-          namespace: b_namespace,
-          name: b_name,
-        },
-      ) => text(a_namespace) == text(b_namespace) && text(a_name) == text(b_name),
-      (
-        NodeData::StaticMemberExpression {
-          object: a_object,
-          property: a_property,
-          ..
-        },
-        NodeData::StaticMemberExpression {
-          object: b_object,
-          property: b_property,
-          ..
-        },
-      ) => text(a_property) == text(b_property) && self.jsx_names_equal(a_object, b_object),
-      _ => text(a).is_some() && text(a) == text(b),
+    loop {
+      return match (self.ast.data(a), self.ast.data(b)) {
+        (NodeData::ThisExpression, NodeData::ThisExpression) => true,
+        (
+          NodeData::JsxNamespacedName {
+            namespace: a_namespace,
+            name: a_name,
+          },
+          NodeData::JsxNamespacedName {
+            namespace: b_namespace,
+            name: b_name,
+          },
+        ) => text(a_namespace) == text(b_namespace) && text(a_name) == text(b_name),
+        (
+          NodeData::StaticMemberExpression {
+            object: a_object,
+            property: a_property,
+            ..
+          },
+          NodeData::StaticMemberExpression {
+            object: b_object,
+            property: b_property,
+            ..
+          },
+        ) => {
+          if text(a_property) == text(b_property) {
+            (a, b) = (a_object, b_object);
+            continue;
+          }
+          false
+        }
+        _ => text(a).is_some() && text(a) == text(b),
+      };
     }
   }
 
