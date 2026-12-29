@@ -130,6 +130,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 记录一处已通过校验、作 `role` 的 `await`（含转义写法）。
   pub(super) fn record_await_role(&mut self, role: NameRole, offset: u32) {
+    // 属性名可以是任何 IdentifierName，不受 `[Await]` 影响。
+    if role == NameRole::IdentifierName {
+      return;
+    }
     // 若最终位于 async 箭头的参数中就是早期错误。
     if role != NameRole::TypeReference {
       self.record_await(offset);
@@ -138,7 +142,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     // ambient 上下文中的绑定名与类型引用不论文件是否为模块都合法，见 `validate_name`。
     let always_valid = self.state.context.contains(Context::AMBIENT)
       && matches!(role, NameRole::Binding | NameRole::TypeReference);
-    if role != NameRole::IdentifierName && !always_valid {
+    if !always_valid {
       self.record_await_name(role, offset);
     }
   }
@@ -173,11 +177,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  /// 对象字面量的简写属性 `await`。parser.go `parsePropertyName` 恢复 `statementHasAwaitIdentifier`，
-  /// 不重新解析，所以顶层的由 binder 报 TS1262。仍计入 `await_names`，使它与成为箭头函数参数时
+  /// 对象字面量的简写属性 `await`，它同时是引用。
+  ///
+  /// parser.go `parsePropertyName` 恢复 `statementHasAwaitIdentifier`，不重新解析，所以顶层的由 binder
+  /// 报 TS1262。仍计入 `await_names`，使它与成为箭头函数参数时
   /// [`Self::release_arrow_parameter_names`] 减去的个数一致。
   #[cold]
   pub(super) fn record_shorthand_await(&mut self, offset: u32) {
+    self.record_await(offset);
     let recorded = self.state.await_names;
     self.record_await_name(NameRole::Reference, offset);
     if self.state.await_names != recorded && !self.state.context.contains(INSIDE_TOP_LEVEL) {

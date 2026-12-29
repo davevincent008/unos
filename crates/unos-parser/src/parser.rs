@@ -887,10 +887,10 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   }
 
   /// `.` 之后的属性名。`token` 是当前 token，调用方已确认它是名称 token；任何 IdentifierName 都
-  /// 合法，不需要校验，只有含转义与拼写为 `await` 的名称要走慢路径。
+  /// 合法，不需要校验，只有含转义的名称要走慢路径。
   #[cfg_attr(not(debug_assertions), inline(always))]
   fn property_name(&mut self, token: Token) -> Result<NodeId, Failed> {
-    let text = if token.contains_escape || token.kind == TokenKind::Await {
+    let text = if token.contains_escape {
       self.unusual_name(NameRole::IdentifierName)?
     } else {
       TextRef::Source(token.span)
