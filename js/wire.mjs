@@ -554,9 +554,14 @@ export class WireReader {
         return (this.#offsets ??= new Offsets(this.#source));
     }
 
+    /** 节点的 tag 编号。 */
+    tag(id) {
+        return this.#words[this.#record(id)];
+    }
+
     /** 节点的名称、子节点字段与标量字段。 */
     shape(id) {
-        const tag = this.#words[this.#record(id)];
+        const tag = this.tag(id);
         const shape = SHAPES[tag];
         if (shape === undefined) throw new Error(`unknown tag ${tag}`);
         return shape;

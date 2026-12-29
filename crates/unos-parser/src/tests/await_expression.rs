@@ -184,6 +184,8 @@ fn await_is_not_allowed_in_parameters() {
     "async(a = (await) => {}) => {};",
     "async(a = (...await) => {}) => {};",
     "async(a = [await]) => {};",
+    "async(a = { await }) => {};",
+    "async(a = ({ await }) => {}) => {};",
     "async(a = aw\\u0061it) => {};",
   ] {
     let needle = if source.contains("aw\\u") {
@@ -221,6 +223,15 @@ fn await_outside_parameters_is_unrestricted() {
     // 箭头参数中的 `await` 名称只在 async 箭头中受限。
     "(a = await) => a;",
     "(await) => await;",
+    // §15.9.1 只限制作名称的 `await`；属性名是 IdentifierName（§13.2.5、§13.3），不是引用。
+    "async (a = b.await) => {};",
+    "async (a = b?.await) => {};",
+    "async (a = b.\\u0061wait) => {};",
+    "async (a = { await: 1 }) => {};",
+    "async (a = { await() {} }) => {};",
+    "async (a = class { await() {} }) => {};",
+    "async ({ await: x }) => {};",
+    "async (a = ({ await: x }) => {}) => {};",
     // 先前出现过的 `await` 不影响之后的箭头函数。
     "await; async(a) => a;",
     "async(await, (a) => a);",

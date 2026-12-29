@@ -1402,7 +1402,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         kind: ParseErrorKind::ExpectedPropertyName,
       }));
     }
-    if token.contains_escape || token.kind == TokenKind::Await || !self.ast.has_node_room(2) {
+    if token.contains_escape || !self.ast.has_node_room(2) {
       return self.member_name_slow(object, optional);
     }
     // 成员表达式与属性名在同一处结束，两个节点都可以在前进之前加入，理由同 [`Self::identifier`]。
@@ -1426,7 +1426,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     Ok(member)
   }
 
-  /// [`Self::member_name`] 中属性名含转义、拼写为 `await`，或节点数组需要扩容的情形。
+  /// [`Self::member_name`] 中属性名含转义，或节点数组需要扩容的情形。
   #[inline(never)]
   fn member_name_slow(&mut self, object: NodeId, optional: bool) -> Result<NodeId, Failed> {
     let property = self.property_name(self.state.current_token)?;

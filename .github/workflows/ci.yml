@@ -159,6 +159,73 @@ jobs:
           SPEC_DIR: ${{ runner.temp }}/ecma262-2026
         run: cargo run --release --locked -p unos --example rule_coverage -- --spec-dir "$SPEC_DIR" --test262 "$DIR" --require-all | tee -a "$GITHUB_STEP_SUMMARY"
 
+  estree:
+    name: ESTree snapshots
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        # Rustup installs the version and components from rust-toolchain.toml.
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Read pinned parser-test-suite commit
+        id: suite
+        # 唯一来源是运行器中的 SUITE_COMMIT 常量。
+        run: |
+          commit=$(sed -n 's/^const SUITE_COMMIT: &str = "\([0-9a-f]*\)";$/\1/p' crates/unos/examples/estree_snapshots.rs)
+          test -n "$commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "dir=$RUNNER_TEMP/parser-test-suite" >> "$GITHUB_OUTPUT"
+
+      - name: Cache parser-test-suite checkout
+        id: suite-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.suite.outputs.dir }}
+          # 检出的目录变化时改动键中的目录名。
+          key: parser-test-suite-js-${{ steps.suite.outputs.commit }}
+
+      - name: Fetch parser-test-suite
+        if: steps.suite-cache.outputs.cache-hit != 'true'
+        env:
+          DIR: ${{ steps.suite.outputs.dir }}
+          COMMIT: ${{ steps.suite.outputs.commit }}
+        # 同 estree_snapshots 示例打印的获取命令。
+        run: |
+          git init "$DIR"
+          git -C "$DIR" remote add origin https://github.com/yuku-toolchain/parser-test-suite
+          git -C "$DIR" sparse-checkout set --no-cone /js/pass/
+          git -C "$DIR" fetch --depth 1 --filter=blob:none origin "$COMMIT"
+          git -C "$DIR" checkout FETCH_HEAD
+
+      - name: Compare JSON from Rust
+        shell: bash
+        env:
+          DIR: ${{ steps.suite.outputs.dir }}
+        run: cargo run --release --locked -p unos --example estree_snapshots -- --dir "$DIR" --require-all | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Compare objects from js/estree.mjs
+        shell: bash
+        env:
+          DIR: ${{ steps.suite.outputs.dir }}
+        run: cargo run --release --locked -p unos --example estree_snapshots -- --dir "$DIR" --require-all --js | tee -a "$GITHUB_STEP_SUMMARY"
+
   typescript:
     name: TypeScript cases
     runs-on: ubuntu-latest

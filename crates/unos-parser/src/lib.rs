@@ -24,6 +24,7 @@
 pub mod ast;
 mod ast_children;
 mod ast_tree;
+pub mod estree;
 mod nodes;
 mod parser;
 pub mod position;

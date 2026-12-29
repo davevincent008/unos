@@ -114,6 +114,42 @@ impl<'s> LineIndex<'s> {
   }
 }
 
+/// 字节偏移到 UTF-16 偏移的换算表，不含行列。每块记下起点之前的码元数，查询只数一块之内的码元，
+/// 与行的长度无关；纯 ASCII 源码两种偏移相同，不建表。
+pub(crate) struct Utf16Offsets<'s> {
+  bytes: &'s [u8],
+  blocks: Vec<u32>,
+}
+
+impl<'s> Utf16Offsets<'s> {
+  const BLOCK: usize = 64;
+
+  pub(crate) fn new(source: &'s str) -> Self {
+    let bytes = source.as_bytes();
+    let mut blocks = Vec::new();
+    if !source.is_ascii() {
+      let mut units = 0;
+      for block in bytes.chunks(Self::BLOCK) {
+        blocks.push(saturate(units));
+        units += utf16_len(block);
+      }
+      blocks.push(saturate(units));
+    }
+    Self { bytes, blocks }
+  }
+
+  /// `offset` 不超过源码长度，且在字符边界上。
+  pub(crate) fn at(&self, offset: u32) -> u32 {
+    let offset_in_bytes = offset as usize;
+    let block = offset_in_bytes / Self::BLOCK;
+    match self.blocks.get(block) {
+      // 块的边界可以落在字符中间：码元只计在首字节上，两侧相加仍然正确。
+      Some(units) => units + saturate(utf16_len(&self.bytes[block * Self::BLOCK..offset_in_bytes])),
+      None => offset,
+    }
+  }
+}
+
 /// 只换算一个位置：扫描到 `offset` 为止，不建表。规则与 [`LineIndex::location`] 相同。
 #[cold]
 pub(crate) fn locate(source: &str, offset: u32) -> Location {

@@ -392,7 +392,6 @@ macro_rules! wire_enum {
       }
 
       /// 全部 `(wire 编码, symbol)`，按编码排列。
-      #[cfg(test)]
       pub(crate) const WIRE_CODES: &[(u32, &str)] = &[$(($code, $symbol)),*];
     }
   };
