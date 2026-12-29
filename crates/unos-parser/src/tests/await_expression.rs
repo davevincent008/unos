@@ -1168,9 +1168,75 @@ fn typescript_known_await_differences() {
   ] {
     assert_accepts(source, module);
   }
-  // tsc 接受：非 async 箭头函数的参数不在 await 上下文中，嵌套在 async 箭头函数的参数里也是如此。
-  let arena = Bump::new();
-  let source = "f(await(1), async (a = (b, await) => 1) => 1);";
-  let error = parse_with_options(source, &arena, module).unwrap_err();
-  assert!(error.kind.is_syntax_error(), "{error:?}");
+}
+
+/// async 函数与 async 箭头函数的参数中，嵌套的非 async 箭头函数可以用 `await` 作参数名：parser.go
+/// `parseParametersWorker` 按箭头函数自身是否为 async 设置 await 上下文。ES2026 §15.3 的
+/// ArrowParameters 沿用外层的 `[Await]`，JavaScript 中是错误。预期与 TypeScript 7.1.2 的 `tsc` 输出
+/// 逐条核对。
+#[test]
+fn typescript_await_names_in_nested_arrow_parameters() {
+  for source in [
+    "async (a = (b, await) => 1) => 1;",
+    "async (a = (...await) => 1) => 1;",
+    "async (a = ({ await }) => 1) => 1;",
+    "async (a = ([await]) => 1) => 1;",
+    "async (a = (b, await = 1) => 1) => 1;",
+    "async (a = (b, c = await) => 1) => 1;",
+    "async (a = (b, c = await(1)) => 1) => 1;",
+    "async (a = (b, c = (await) => 1) => 1) => 1;",
+    "async (a = (b, await) => await) => 1;",
+    "async (a = [(b, await) => 1]) => 1;",
+    "async (a = (b, aw\\u0061it) => 1) => 1;",
+    "f(await(1), async (a = (b, await) => 1) => 1);",
+    "function g() { async (a = (b, await) => 1) => 1; }",
+    "async function f(a = (b, await) => 1) {}",
+    "async function f(a = (...await) => 1) {}",
+    "async function f() { async (a = (b, await) => 1) => 1; }",
+    "class C { async m(a = (b, await) => 1) {} }",
+  ] {
+    assert_accepts_everywhere(source);
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, script(Language::JavaScript)).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{source:?}: {error:?}");
+  }
+  for source in [
+    "async (a = (b, await: any) => 1) => 1;",
+    "async (a = (b, await): any => 1) => 1;",
+    // 泛型箭头函数的 `(` 之后可以就是 `await`
+    "async (a = <T>(await) => 1) => 1;",
+    "f(await(1), async (a = <T>(await) => 1) => 1);",
+    "async <T>(a = (b, await) => 1) => 1;",
+    "async function f(a = <T>(await) => 1) {}",
+  ] {
+    assert_accepts_everywhere(source);
+  }
+  // `(` 之后就是 `await` 时，tsc 在 await 上下文中判定不是箭头函数；AwaitExpression、async 箭头函数与
+  // 没有成为箭头函数的括号中的 `await` 仍是错误，已通过的嵌套箭头函数不影响其他位置。
+  for source in [
+    "async (a = (await) => 1) => 1;",
+    "async (a = (await, b) => 1) => 1;",
+    "async (a = (await = 1) => 1) => 1;",
+    "async (a = await => 1) => 1;",
+    "async (a = (b, c = await 1) => 1) => 1;",
+    "async (a = (b, await) => await 1) => 1;",
+    "async (a = <T>(b, c = await 1) => 1) => 1;",
+    "async (a = async (b, await) => 1) => 1;",
+    "async (a = (b, await)) => 1;",
+    "async (a = (b, (await) => 1)) => 1;",
+    "async (a = (b, await) => 1, await) => 1;",
+    "async (a = (b, await) => 1, c = await) => 1;",
+    "async (await, a = (b, await) => 1) => 1;",
+    "async function f(a = (await) => 1) {}",
+    "async function f(a = (b, c = await 1) => 1) {}",
+  ] {
+    for language in BOTH {
+      let arena = Bump::new();
+      if source.contains("<T>") && language == Language::JavaScript {
+        continue;
+      }
+      let error = parse_with_options(source, &arena, script(language)).unwrap_err();
+      assert!(error.kind.is_syntax_error(), "{source:?}: {error:?}");
+    }
+  }
 }

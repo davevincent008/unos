@@ -160,14 +160,11 @@
 
 按 `AGENTS.md`“差异的优先级”分级。下列写法在实际代码中都几乎不出现，不占用阶段进度。
 
-**拒绝合法代码，要修，可以排后：**
-
-- [ ] import、export 中含转义的 `type`：`import typ\u0065 T from 'm'`、`export { typ\u0065 T }`。`createIdentifierWithDiagnostic`（parser.go）把它当名称读取，不报错；`typescript_type_only_imports` 中“含转义的 `type` 不是修饰符”的断言与 tsc 相反，要一起改正。
-- [ ] `undecided_type_arguments_are_pending`：`a < { [b in c]: d, e: /f/ }` 报 `UnsupportedSyntax::TypeArguments`，这是最后一个 pending 用例。前瞻遇到正则字面量或超出 `ERROR_LOOKAHEAD` 时无法判定；把仍会走到这里的错误种类归为“推迟报错”（`Parser::defer_type_error`）或“必然找不到 `>`”，然后删除这个种类。
-- [ ] async 箭头函数的参数中，嵌套的普通箭头函数以 `await` 作参数名，见 `typescript_known_await_differences` 的最后一例。
+**拒绝合法代码，要修，可以排后：** 目前没有已知的写法。
 
 **误收，只记录，改到相应代码时再修：**
 
 - 含转义的关键字类型与类型运算符：`let x: str\u0069ng`、`let x: k\u0065yof`（TS1260）。
 - 成员的 `static`、`get`、`set` 含转义且之后换行：`class C { st\u0061tic⏎x }`、`interface I { g\u0065t⏎x(): T }`（TS1260，`⏎` 表示换行）。
 - 名称就叫 `await` 的 5 种写法，见 `typescript_known_await_differences`。
+- async 箭头函数的参数中，嵌套箭头函数的第一个参数是带一个修饰符的 `await`：`async (a = (public await) => 1) => 1`（TS1005；修饰符本身另由 tsc 报 TS2369）。

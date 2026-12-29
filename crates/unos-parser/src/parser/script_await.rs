@@ -197,6 +197,26 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
+  /// TypeScript 的箭头函数参数已通过检查，其中还有 `await` 的记录：async 箭头函数与 `[+Await]` 中的都已
+  /// 报错，AwaitExpression 也已报错，剩下的只是非 async 箭头函数参数中的名称。撤销记录，外层是 async
+  /// 箭头函数的参数时因此仍然合法。
+  ///
+  /// parser.go `parseParametersWorker` 按箭头函数自身是否为 async 设置 await 上下文，不沿用外层的；
+  /// ES2026 §15.3 的 ArrowParameters 沿用外层的 `[Await]`，JavaScript 不撤销。
+  ///
+  /// `first` 是 cover 括号中的第一项。`(` 之后就是 `await` 时，
+  /// `nextIsParenthesizedArrowFunctionExpression` 在 await 上下文中判定不是箭头函数，仍是错误，保留记录；
+  /// 泛型箭头函数没有这个限制。
+  #[cold]
+  #[inline(never)]
+  pub(super) fn release_arrow_await_names(&mut self, first: Option<NodeId>) {
+    let starts_with_await =
+      first.is_some_and(|first| self.ast.span(first).start == self.state.await_offset);
+    if self.is_ts() && !starts_with_await {
+      self.state.await_offset = u32::MAX;
+    }
+  }
+
   /// 从 `start` 开始的 cover 括号成为箭头函数的参数 `scratch.list[top..]`：绑定名 `await` 不使 tsc 重新
   /// 解析，参数也不在顶层，撤销 cover 中按引用与顶层名称作的记录。默认值中的引用仍然有效。
   #[cold]

@@ -869,9 +869,98 @@ fn typescript_type_only_imports() {
   ] {
     assert_shape(source, expected);
   }
-  // 含转义的 `type` 不是修饰符。
-  for options in ts_contexts() {
-    assert!(parse_with_options("import typ\\u0065 T from 'm';", &Bump::new(), options).is_err());
+}
+
+/// `type` 可以含转义：parser.go 的 `parseImportDeclarationOrImportEqualsDeclaration` 与
+/// `parseImportOrExportSpecifier` 先把它读作标识符，再比较解码后的 `Text()`。结论与 TypeScript 7.1.2
+/// 的输出核对过。JavaScript 中它只是名称。
+#[test]
+fn typescript_escaped_type_modifiers() {
+  for (source, expected) in [
+    (
+      r"import typ\u0065 T from 'm';",
+      "(import type [(default T)] \"m\")",
+    ),
+    (
+      r"import typ\u0065 { T } from 'm';",
+      "(import type [(T)] \"m\")",
+    ),
+    (
+      r"import typ\u0065 * as ns from 'm';",
+      "(import type [(* ns)] \"m\")",
+    ),
+    (
+      r"import typ\u0065 from from 'm';",
+      "(import type [(default from)] \"m\")",
+    ),
+    (
+      r"import typ\u0065 x = require('m');",
+      "(import type x = (require \"m\"))",
+    ),
+    (
+      r"import { \u0074ype T } from 'm';",
+      "(import [(type T)] \"m\")",
+    ),
+    (
+      r"import { typ\u{65} as as x } from 'm';",
+      "(import [(type as as x)] \"m\")",
+    ),
+    (r"export { typ\u0065 T };", "(export [(type T)])"),
+    (
+      r"export { typ\u0065 T as U } from 'm';",
+      "(export [(type T as U)] \"m\")",
+    ),
+  ] {
+    assert_ts_shapes(source, &[expected]);
+    assert_js_syntax_error(source);
+  }
+  // 之后不能接修饰的名称时仍是名称，两种语言相同。
+  for (source, expected) in [
+    (
+      r"import typ\u0065 from 'm';",
+      "(import [(default type)] \"m\")",
+    ),
+    (
+      r"import typ\u0065, { a } from 'm';",
+      "(import [(default type) (a)] \"m\")",
+    ),
+    (
+      r"import { typ\u0065 as x } from 'm';",
+      "(import [(type as x)] \"m\")",
+    ),
+  ] {
+    assert_shape(source, expected);
+  }
+  // 与未转义时受同样的限制（TS1363、TS2206）；解码后不是 `type` 的不是修饰符。
+  assert_ts_error(
+    r"import typ\u0065 T, { a } from 'm';",
+    "typ",
+    ParseErrorKind::TypeOnlyImportWithDefaultAndNamed,
+  );
+  assert_ts_error(
+    r"import type { typ\u0065 T } from 'm';",
+    r"typ\u",
+    ParseErrorKind::TypeModifierInTypeOnlyList,
+  );
+  let found = TokenKind::Ident;
+  let expected = TokenKind::RBrace;
+  assert_ts_error(
+    r"import { typ\u0066 T } from 'm';",
+    "T }",
+    ParseErrorKind::UnexpectedToken { expected, found },
+  );
+  // `export type` 用 `parseOptional` 消费关键字，不能含转义（TS1260）。
+  for source in [
+    r"export typ\u0065 { T };",
+    r"export typ\u0065 { T } from 'm';",
+    r"export typ\u0065 * from 'm';",
+  ] {
+    for options in ts_contexts() {
+      let arena = Bump::new();
+      let error = parse_with_options(source, &arena, options).unwrap_err();
+      assert!(error.kind.is_syntax_error(), "{source:?}: {error:?}");
+    }
+    assert_js_syntax_error(source);
   }
 }
 

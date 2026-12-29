@@ -9,13 +9,10 @@ use std::fmt;
 
 /// 解析器无法判断合法性的输入。
 ///
-/// 支持对应语法后，相应变体会被移除：输入改为生成 AST，或报告确定的语法错误。
+/// 目前没有这样的输入，枚举为空，保留给以后尚未实现的语法。支持对应语法后，相应变体会被移除：输入改为
+/// 生成 AST，或报告确定的语法错误。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UnsupportedSyntax {
-  /// TypeScript 表达式中的 `<` 之后，按类型解析有语法错误，按比较解析却可能合法，而有界的前瞻找不到
-  /// 与它配对的 `>`，例如 `a < { [b in c]: d, e: /f/ }`。
-  TypeArguments,
-}
+pub enum UnsupportedSyntax {}
 
 /// 解析诊断：种类加字节偏移。
 ///
@@ -162,10 +159,8 @@ fn decode_string(raw: &str, escaped: bool) -> Cow<'_, str> {
 }
 
 impl fmt::Display for UnsupportedSyntax {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    match self {
-      Self::TypeArguments => f.write_str("type arguments are not supported yet"),
-    }
+  fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match *self {}
   }
 }
 
@@ -179,7 +174,7 @@ impl std::error::Error for ParseError {}
 
 #[cfg(test)]
 mod tests {
-  use super::{ParseError, ParseErrorKind, TokenKind, UnsupportedSyntax};
+  use super::{ParseError, ParseErrorKind, TokenKind};
   use crate::{Language, ParseOptions, SourceType, parse_with_options};
 
   #[test]
@@ -357,10 +352,6 @@ mod tests {
         r"at byte 7: legacy escape sequence `\1` is not allowed in strict mode code",
       ),
       (
-        ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments),
-        "at byte 7: type arguments are not supported yet",
-      ),
-      (
         ParseErrorKind::InvalidCharacter { character: '\u{1}' },
         r"at byte 7: invalid character '\u{1}'",
       ),
@@ -381,7 +372,6 @@ mod tests {
     for kind in [
       ParseErrorKind::SourceTooLarge,
       ParseErrorKind::NestingTooDeep { limit: 1 },
-      ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments),
     ] {
       assert!(!kind.is_syntax_error(), "{kind:?}");
     }

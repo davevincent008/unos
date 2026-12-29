@@ -623,14 +623,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     Ok(arrow)
   }
 
-  /// 泛型箭头函数参数的语法类检查：可选参数之后的必选参数，参数中的 `await`、`yield`。
+  /// 泛型箭头函数参数的语法类检查：可选参数之后的必选参数，参数中的 `await`、`yield`。通过之后剩下的
+  /// `await` 都是名称，见 [`Self::release_arrow_await_names`]。
   fn check_generic_arrow_parameters(&mut self, head: &GenericArrowHead) -> Result<(), Failed> {
     self.check_optional_parameters(head.top)?;
     self.check_parameter_marks(
       head.function_flags.is_async() || head.context.contains(Context::AWAIT),
       head.context.contains(Context::YIELD),
     )?;
-    self.check_script_await_in_arrow_parameters(head.start)
+    self.check_script_await_in_arrow_parameters(head.start)?;
+    if self.state.await_offset != u32::MAX {
+      self.release_arrow_await_names(None);
+    }
+    Ok(())
   }
 
   /// [`Self::generic_arrow_head`] 之后的 `=>` 与函数体。
@@ -1017,7 +1022,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// - async 箭头（ES2026 §15.9.1）：实参已在外层上下文中解析，改按 `[+Await]` 重新解析时，
   ///   任何 AwaitExpression 或作名称的 `await` 都是错误，包括嵌套箭头参数中的 `await`。tsc
-  ///   同样在 await 上下文中解析这些参数（嵌套箭头沿用该上下文）。
+  ///   同样在 await 上下文中解析这些参数，但嵌套的非 async 箭头函数的参数除外，见
+  ///   [`Self::release_arrow_await_names`]。
   /// - `[+Await]` 中的普通箭头（§15.3.1）：参数不能含 AwaitExpression；那里 `await` 不能作
   ///   名称，记录只可能来自 AwaitExpression。
   /// - `[+Yield]` 中的箭头（§15.3.1、§15.9.1）：参数不能含 YieldExpression。只有那里才有
@@ -1054,6 +1060,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         context.contains(Context::YIELD),
       )?;
       self.check_script_await_in_arrow_parameters(head.start)?;
+      if self.state.await_offset != u32::MAX {
+        self.release_arrow_await_names(self.scratch.list.get(head.top).copied());
+      }
       if self.state.await_names != 0 || self.state.module_await_name != u32::MAX {
         self.release_arrow_parameter_names(head.start, head.top);
       }

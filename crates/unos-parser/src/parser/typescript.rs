@@ -2,8 +2,7 @@ use super::type_members::TypeMemberOwner;
 use super::type_parameters::TypeParameterOwner;
 use super::types::EntityName;
 use super::{
-  Context, Failed, Language, NameRole, ParseError, ParseErrorKind, Parser, TokenKind,
-  UnsupportedSyntax, is_name_token,
+  Context, Failed, Language, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, is_name_token,
 };
 use crate::ast::{NodeData, NodeId, NodeRange};
 use crate::parser::identifier::{Contextual, decoded_name_is};
@@ -319,9 +318,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - 结构完整但违反语法规则的类型（如元组元素的顺序）在 tsc 中照样得到类型实参，随后报语法类
   ///   诊断。前瞻已确认括号配对后有可接续的 `>`（[`Lookahead::Closes`]），或者按表达式解析同样非法
   ///   （[`Self::is_error_in_any_reading`]）时报这个错误。其余的再用 [`ERROR_LOOKAHEAD`] 前瞻一次，仍不能
-  ///   确定时报 [`UnsupportedSyntax::TypeArguments`]；
-  /// - 方法签名之后的 `{` 不能开始类型成员，tsc 的成员列表就此结束，找不到 `>`：
-  ///   `a < { m() {} }` 是与对象字面量的比较；
+  ///   确定时按比较处理：前瞻多半停在正则字面量处，它不能出现在类型中，tsc 找不到 `>`。源码若真是
+  ///   类型实参，而 `>` 远在前瞻范围之外，会漏报这个错误；
+  /// - 方法签名之后的 `{` 与映射类型之后的 `,` 不能延续成员列表，tsc 的列表就此结束，找不到 `>`：
+  ///   `a < { m() {} }` 与 `f<{ [b in c]: d, e: f }>(x)` 都是与对象字面量的比较；
   /// - 回退后可能是合法表达式的错误推迟到最外层列表成立才报（[`Self::defer_type_error`]）：
   ///   `a < { [f<T>(x)]: 1 }` 是与对象字面量的比较，`a < unique * 2` 中的 `unique` 是变量；
   /// - 实现上限照常报告，这时无法判断 tsc 会不会得到 `>`（`a < a < a < …` 也可能是比较）。
@@ -341,7 +341,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Ok(None);
     }
     let less = self.state.current_token.kind;
-    let mut lookahead = self.type_arguments_lookahead();
+    let lookahead = self.type_arguments_lookahead();
     if lookahead == Lookahead::No {
       return Ok(None);
     }
@@ -370,8 +370,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }
         kind
           if is_token_error(kind)
-            || kind == ParseErrorKind::ExpectedMemberSeparator
-              && self.state.current_token.kind == TokenKind::LBrace =>
+            || matches!(
+              kind,
+              ParseErrorKind::ExpectedMemberSeparator | ParseErrorKind::MappedTypeMember
+            ) && matches!(
+              self.state.current_token.kind,
+              TokenKind::LBrace | TokenKind::Comma
+            ) =>
         {
           self.remember_failed_type_arguments(start, checkpoint.open_type_arguments());
           self.rewind(checkpoint);
@@ -380,18 +385,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         kind => {
           let width = if less == TokenKind::LessLess { 2 } else { 1 };
           let after_less = start as usize + width;
-          if lookahead == Lookahead::Maybe && !self.is_error_in_any_reading(after_less, kind) {
-            let after_less = self.lexer.at_offset(after_less);
-            lookahead =
-              self.type_arguments_lookahead_in::<{ 2 * ERROR_LOOKAHEAD }>(after_less, less);
-            if lookahead == Lookahead::Maybe {
-              return Err(self.fail(ParseError {
-                offset: start,
-                kind: ParseErrorKind::Unsupported(UnsupportedSyntax::TypeArguments),
-              }));
-            }
-          }
-          if lookahead == Lookahead::No {
+          let is_list = lookahead == Lookahead::Closes
+            || self.is_error_in_any_reading(after_less, kind)
+            || self.type_arguments_lookahead_in::<{ 2 * ERROR_LOOKAHEAD }>(
+              self.lexer.at_offset(after_less),
+              less,
+            ) == Lookahead::Closes;
+          if !is_list {
             self.remember_failed_type_arguments(start, checkpoint.open_type_arguments());
             self.rewind(checkpoint);
             return Ok(None);
