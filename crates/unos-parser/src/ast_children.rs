@@ -1,7 +1,8 @@
 //! 由节点清单生成的直接子节点遍历。
 //!
 //! 语义遍历（`semantic/walk.rs`）只为带作用域或名称角色的节点手写分支，其余节点经
-//! [`NodeData::children_rev`] 按字段声明顺序的逆序取得子节点，新增节点不必再手写字段遍历。
+//! [`NodeData::children_rev`] 按字段声明顺序的逆序取得子节点，新增节点不必再手写字段遍历。公开的遍历
+//! （[`crate::traverse`]）也是如此，只为字段给不出源码顺序的节点手写分支。
 
 use crate::ast::{
   AssignmentOp, BinaryOp, BindingFlags, ClassElementFlags, ClassFlags, CookedText, FunctionFlags,

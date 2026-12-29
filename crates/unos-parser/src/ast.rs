@@ -12,7 +12,7 @@ pub use crate::ast_tree::NodeTree;
 /// 内部存下标的按位取反：下标不会等于 `u32::MAX`（`Ast::add_node` 保证），取反后不为 0，
 /// `Option<NodeId>` 因此借用零值作 `None`，与 `NodeId` 同为 4 字节，可选子节点不额外占用
 /// `NodeData` 的空间。
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeId(NonZeroU32);
 
 const _: () = assert!(std::mem::size_of::<Option<NodeId>>() == 4);
@@ -953,7 +953,8 @@ const _: () = assert!(std::mem::size_of::<NodeData>() <= 24);
 ///
 /// AST 的深度没有上限：[`ParseOptions::max_nesting_depth`](crate::ParseOptions::max_nesting_depth)
 /// 只限制解析器自身的递归，`1 + 1 + …` 这样的左结合长链会形成同样深的左子树。
-/// 递归遍历 AST 的使用方须自行限制深度（参照 [`NodeTree::max_depth`]），或改用显式栈。
+/// 遍历请用不递归的 [`traverse`](crate::traverse::traverse)；自行递归的使用方须限制深度（参照
+/// [`NodeTree::max_depth`]），或改用显式栈。
 #[derive(Debug)]
 pub struct Ast<'src, 'arena> {
   /// 源码的引用

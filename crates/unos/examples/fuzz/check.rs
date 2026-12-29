@@ -2,9 +2,12 @@
 
 use bumpalo::Bump;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fmt::{self, Write as _};
 use std::panic::{self, AssertUnwindSafe};
+use unos_parser::ast::{Ast, NodeData, NodeId};
 use unos_parser::semantic::{self, AnalyzeOptions};
+use unos_parser::traverse::{Action, Context, Visitor, traverse};
 use unos_parser::{
   Language, ParseError, ParseOptions, Proposals, SourceType, estree, parse_with_options, syntax,
 };
@@ -170,6 +173,9 @@ fn check_language(
       format!("{language:?}：{:?}，{staged:?}", analyzed.err()),
     ));
   }
+  enter("遍历");
+  check_traversal(parsed.ast())
+    .map_err(|detail| Failure::new("遍历错误", format!("{language:?}：{detail}")))?;
   enter("编码 wire");
   let wire = parsed
     .ast()
@@ -245,6 +251,64 @@ pub fn check_spans(source: &str, wire: &[u8]) -> Result<(), String> {
     }
   }
   Ok(())
+}
+
+/// 核对 [`traverse`]：每个节点恰好访问一次，同级节点按源码顺序，进入与离开配对，父节点正确。
+fn check_traversal(ast: &Ast<'_, '_>) -> Result<(), String> {
+  let mut order = Order::default();
+  traverse(ast, ast.root(), &mut order);
+  match order.error {
+    Some(error) => Err(error),
+    None if !order.open.is_empty() => Err(format!("{} 个节点没有离开", order.open.len())),
+    None if order.seen.len() != ast.node_count() => Err(format!(
+      "访问了 {} 个节点，语法树有 {} 个",
+      order.seen.len(),
+      ast.node_count()
+    )),
+    None => Ok(()),
+  }
+}
+
+/// 自行维护一份路径，与 [`Context`] 给出的对照。
+#[derive(Default)]
+struct Order {
+  seen: HashSet<NodeId>,
+  /// 尚未离开的节点，以及它最近访问的子节点的起点。
+  open: Vec<(NodeId, u32)>,
+  error: Option<String>,
+}
+
+impl Visitor for Order {
+  fn enter(&mut self, id: NodeId, data: NodeData, ctx: &Context<'_, '_, '_>) -> Action {
+    let start = ctx.ast().span(id).start;
+    let parent = self.open.last().map(|&(parent, _)| parent);
+    let error = if !self.seen.insert(id) {
+      Some("访问了两次")
+    } else if ctx.parent() != parent || ctx.depth() != self.open.len() + 1 {
+      Some("父节点或深度不对")
+    } else if self.open.last().is_some_and(|&(_, last)| start < last) {
+      Some("在它之后的同级节点已经访问过")
+    } else {
+      None
+    };
+    if let Some((_, last)) = self.open.last_mut() {
+      *last = start;
+    }
+    self.open.push((id, 0));
+    match error {
+      Some(error) => {
+        self.error = Some(format!("{error}：{data:?}，起点 {start}"));
+        Action::Stop
+      }
+      None => Action::Proceed,
+    }
+  }
+
+  fn exit(&mut self, id: NodeId, data: NodeData, _: &Context<'_, '_, '_>) {
+    if self.open.pop().map(|(open, _)| open) != Some(id) && self.error.is_none() {
+      self.error = Some(format!("离开的不是最后进入的节点：{data:?}"));
+    }
+  }
 }
 
 /// 丢弃输出，只执行格式化。

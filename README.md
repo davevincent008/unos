@@ -6,7 +6,7 @@
 
 A JavaScript and TypeScript toolchain written in Rust. The goal is to match the capabilities of [Yuku](https://github.com/yuku-toolchain/yuku): parsing, ESTree output, traversal and editing, printing with source maps, semantic analysis within and across files, and npm and WASM entry points, with Yuku as the performance target too. It matches capabilities, not behavior: ECMA-262 and tsc decide what is accepted or rejected, and ESTree and TypeScript-ESTree decide the shape of the tree. See [TODO.md](TODO.md) (in Chinese) for the order of work.
 
-Implemented so far are parsing, single-file scope and name-binding analysis, a binary wire format that lets JavaScript read the tree, and ESTree output. The other capabilities are not implemented yet, and the AST and wire layout may still change.
+Implemented so far are parsing, read-only tree traversal, single-file scope and name-binding analysis, a binary wire format that lets JavaScript read the tree, and ESTree output. The other capabilities are not implemented yet, and the AST and wire layout may still change.
 
 - **JavaScript:** covers all ES2026 lexical rules, grammar, and early errors, including Annex B, and passes every applicable case of the pinned Test262 commit.
 - **TypeScript, JSX/TSX, and declaration files:** supports the syntax listed below. tsc's syntax diagnostics decide what is accepted or rejected, and every counted source file in the official TypeScript cases passes. Parse JSX with `Language::Jsx` or `Language::Tsx`, and declaration files (`.d.ts`) with `Language::TypeScriptDeclaration`. The few known differences are listed in [TODO.md](TODO.md).
@@ -25,7 +25,7 @@ js/estree.mjs   # Builds ESTree objects from wire data
 js/read.mjs     # Prints the tree read by wire.mjs
 ```
 
-`unos-parser` exposes the `ast` module and re-exports `parse`, `parse_with_options`, `Language`, `ParseOptions`, `Proposals`, `SourceType`, `ParseError`, `ParseErrorKind`, `UnsupportedSyntax`, `TokenKind`, `LineIndex`, `Location`, `DEFAULT_MAX_NESTING_DEPTH`, and `DEFAULT_TREE_DEPTH` at the crate root. For example, the `unos` package can use the library like this:
+`unos-parser` exposes the `ast`, `estree`, `position`, `semantic`, `syntax`, and `traverse` modules and re-exports `parse`, `parse_with_options`, `Language`, `ParseOptions`, `Proposals`, `SourceType`, `ParseError`, `ParseErrorKind`, `UnsupportedSyntax`, `TokenKind`, `LineIndex`, `Location`, `DEFAULT_MAX_NESTING_DEPTH`, and `DEFAULT_TREE_DEPTH` at the crate root. For example, the `unos` package can use the library like this:
 
 ```rust
 use bumpalo::Bump;
@@ -58,6 +58,41 @@ Use `syntax::parse(source, &arena, options)` when you need an AST. The returned 
 | `semantic::analyze(&parsed, AnalyzeOptions::default().with_check(check))` | File-local scopes and name bindings. Enabling `check` also reports the deferred diagnostics during the same AST walk |
 
 `Semantic::name(node)` resolves a name to the `SymbolId` of its binding, to no binding in the file, or to a dynamic lookup through `with`. Equal ids mean the same binding. `Semantic::symbol(id)` gives the binding's scope, representative node and origin: an explicit declaration, implicit function `arguments`, or a separate Annex B `var` binding. `Name::access` tells reads, writes and read-writes apart, and `Semantic::unresolved()` lists references with no binding in the file. To go from a binding to all its declarations and references, build an index with `SymbolIndex::new(&model)`; `analyze` does not build it. `var arguments` in a function is the implicit binding itself, unless a parameter or function declaration has the same name or the parameters contain expressions. In non-strict JavaScript, a reference outside the block to a function declared in a block resolves to its separate Annex B `var` binding (`SymbolKind::HoistedFunction`). `Semantic::implicit_writes()` lists the writes to that binding when the block function is evaluated, and the writes to a catch parameter by a `var` of the same name in the catch block. Type and value names are separate. Static property names and labels do not create variable references. Run `cargo run --release --locked -p unos --example bench_parse -- --stages` to measure each stage on a prebuilt tree and each path from source. The output includes retained AST arena and model capacities. CodSpeed tracks stage instruction counts independently.
+
+### Traversing the tree
+
+`traverse::traverse(&ast, start, &mut visitor)` visits the node `start` (pass `ast.root()` for the whole tree) and everything under it, depth-first in source order. It calls the `enter` and `exit` methods of a `Visitor` around each node; both are optional:
+
+```rust
+use bumpalo::Bump;
+use unos_parser::ast::{NodeData, NodeId};
+use unos_parser::parse;
+use unos_parser::traverse::{Action, Context, Visitor, traverse};
+
+#[derive(Default)]
+struct Calls(usize);
+
+impl Visitor for Calls {
+  fn enter(&mut self, _: NodeId, data: NodeData, _: &Context<'_, '_, '_>) -> Action {
+    self.0 += usize::from(matches!(data, NodeData::CallExpression { .. }));
+    Action::Proceed
+  }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arena = Bump::new();
+    let ast = parse("f(g(1));", &arena)?;
+    let mut calls = Calls::default();
+    traverse(&ast, ast.root(), &mut calls);
+    assert_eq!(calls.0, 2);
+    Ok(())
+}
+```
+
+- When `enter` returns `Action::Proceed`, the children are visited; `Skip` passes over them, and `Stop` ends the traversal. Every node that was entered is also exited, whichever is returned.
+- `Context` provides the tree, the parent (`parent`), all ancestors (`ancestors`, `ancestor(n)`), and the depth (`depth`).
+- Every node is visited exactly once. The name in `{ a }`, `import { a }`, or `export { a }` is a single node in the tree, so it is visited once, whereas ESTree has two objects.
+- The traversal does not recurse, so a very deep tree cannot exhaust the thread stack. The tree cannot be modified during a traversal.
 
 ### ESTree output
 

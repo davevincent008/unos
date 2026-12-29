@@ -6,6 +6,7 @@
 //! Use [`ParseOptions::with_source_type`] with [`SourceType::Module`] for Module code.
 //! [`syntax::parse_checked`] runs the same one-pass check and returns [`syntax::Parsed`], which
 //! [`semantic::analyze`] accepts.
+//! [`traverse::traverse`] visits the nodes of an AST in source order.
 //! Input whose validity the parser cannot decide reports [`ParseErrorKind::Unsupported`]; see
 //! [`ParseErrorKind::is_syntax_error`].
 //! The source and the arena must both outlive the AST.
@@ -30,6 +31,7 @@ mod parser;
 pub mod position;
 pub mod semantic;
 pub mod syntax;
+pub mod traverse;
 mod wire;
 
 pub use parser::{

@@ -776,83 +776,96 @@ fn javascript_reads_every_assignment_operator() {
   }
 }
 
+/// Every node kind and every operator, keyword type and text origin in one AST, so a new
+/// WireTag cannot be added without extending this fixture and the JavaScript reader.
+pub(super) const EVERY_TAG_TYPESCRIPT: &str = concat!(
+  "interface Shape { name: string; sides: number; filled: boolean }\n",
+  "interface Types { t: | A.B<this>[] & (-1) | [a: A, b?: B] | [A?] | [...A] }\n",
+  r"var empty, nothing = null, yes = true, no = false, text = 'plain', escaped = '\u0041',",
+  r" lone = 'a\uD800b\uDE00\uD83D', cooked = `\uDC00`;",
+  "\nfunction area(width, height) {\n",
+  "  var scaled = +width * -height / 2 ** 3 + (width);\n",
+  "  var call = width!.max(height[0], 1);\n",
+  "  { call(); ; }\n",
+  "  scaled = width ? height : 0, call += 1;\n",
+  "  if (width) debugger; else throw height;\n",
+  "  loop: while (width) { if (height) break loop; continue; }\n",
+  "  do call(); while (width)\n",
+  "  switch (width) { case 1: case 2: break; default: call(); }\n",
+  "  try { call(); } catch (error) {} finally { try {} catch {} }\n",
+  "  for (;;) for (var i = 0; i; i++) for (width in height) for (height of width) break;\n",
+  "  return ++width + width++ + --height + height--;\n",
+  "}\n",
+  "import.meta;\n",
+  "import d, * as ns from 'm' with { type: 'json' };\n",
+  "import { a as b, c, 'd' as e } from 'n';\n",
+  "import source wasm from 'm'; import defer * as lazy from 'n';\n",
+  "import.source('m'); import.defer('n', b); import.defer?.('o');\n",
+  "export * as all from 'm' with { type: 'json' };\n",
+  "export * from 'n';\n",
+  "export { b as alias, c } from 'n';\n",
+  "export { e };\n",
+  "export var exported = 1;\n",
+  "export default function () {}\n",
+  "function typed<const T>(a?, b: A = 1): void { let x!: B; }\n",
+  "@d @(d) class Decorated { @d.x() static accessor y = 1; @d m() {} }\n",
+  "type Alias<in out T extends A = B> = intrinsic;\n",
+  "const enum Kind { A, 'b' = 1 }\n",
+  "declare namespace Space { function f(): void; }\n",
+  "declare module '*.css' with { type: 'css' };\n",
+  "import type * as types from 'm'; import { type T as U } from 'n';\n",
+  "import req = require('m'); export import member = Space.f;\n",
+  "export type { U }; export = req;\n",
+  "interface Members extends Shape, Space.T<A> { readonly [k: string]: A; m?<T>(a): T;\n",
+  "  (): void; new (a: A): B; get g(): A; set s(v); }\n",
+  "let literal: { a?: { b: A }; [c]: B };\n",
+  "type F = (a: A) => a is B; type N = abstract new <T>() => T;\n",
+  "type M = { -readonly [K in keyof A as `x${K}`]+?: A[K] };\n",
+  "type P = { readonly [K in A]?: (readonly B[]) };\n",
+  "type X = A extends (infer U extends B)[] ? typeof a.b<U> : import('m', { with: {} }).C<D>;\n",
+  "declare const unique: unique symbol;\n",
+  "abstract class Full<T> extends Decorated<T> implements Shape { constructor(@d private readonly a) {}\n",
+  "  static [k: string]: A; protected abstract m?(): B; declare x; }\n",
+  "var asserted = shape as const satisfies Shape;\n",
+  "var cast = <Shape>shape;\n",
+  "interface Derived extends Space.f(cast), Shape { private static get g(); }\n",
+);
+
+/// `with` is a syntax error in strict code, so it lives in a separate sloppy JavaScript Script,
+/// together with function expressions and arrow functions (both bodies and both flag values),
+/// object and array literals, assignment patterns, `this`, `new` and `new.target`, and an
+/// async function declaration with `for await` and `await`, a generator with `yield`, and class
+/// declarations and expressions with methods and fields, plus tagged templates (cooked from the
+/// pool, the same as raw, and absent), a regular expression literal, an optional chain, and
+/// `import()` with and without options. `import.meta` is in the TypeScript fixture, which
+/// accepts it in a Script.
+pub(super) const EVERY_TAG_JAVASCRIPT: &str = concat!(
+  "with (shape) area();\n",
+  "var f = function named(a) { return async x => x; }, g = async function () {}, h = () => {};\n",
+  "var o = { a: 1, b, [c]: 2, m() {}, get p() { return 1; }, set p(v) {}, ...o }, l = [1, , ...l];\n",
+  "[o.a, ...o.b] = l; ({ a = 1, ...o.c } = o);\n",
+  "function C() { this.c = new.target; new new C(this); }\n",
+  "async function A(x) { for await (x of l) await x; }\n",
+  "function* G() { yield; yield* G(); }\n",
+  "class K extends C { constructor(a) { super(a); } static *m() {} get [p]() { return super.p; } x = 1; static y; static { this; } #p; m() { return #p in this.#p; } }\n",
+  "var k = class {};\nvar oc = o?.a.b?.[0]?.(1);\n",
+  r"tag`a${b}\u{41}`; new tag`x`; var r = /[/]x/gu, t = tag`\unicode`, i = 0x1_Fn;",
+  "\nimport('m', o); import('n');",
+);
+
+/// `export as namespace` is only valid in a declaration file.
+pub(super) const EVERY_TAG_DECLARATION: &str = "export {}; export as namespace Lib;";
+
+/// JSX 节点只在 JSX 与 TSX 中出现。文本与属性字符串中的字符引用解码后在池中，`&#xD800;` 是孤立代理项。
+pub(super) const EVERY_TAG_TSX: &str =
+  "<C.D x y=\"1&lt;\" n:s={a} {...b}>t&#xD800;{c}{...d}{}<p-q /><></></C.D>;";
+
 #[test]
 fn javascript_reads_every_wire_tag() {
-  // Every node kind and every operator, keyword type and text origin in one AST, so a new
-  // WireTag cannot be added without extending this fixture and the JavaScript reader.
-  let source = concat!(
-    "interface Shape { name: string; sides: number; filled: boolean }\n",
-    "interface Types { t: | A.B<this>[] & (-1) | [a: A, b?: B] | [A?] | [...A] }\n",
-    r"var empty, nothing = null, yes = true, no = false, text = 'plain', escaped = '\u0041',",
-    r" lone = 'a\uD800b\uDE00\uD83D', cooked = `\uDC00`;",
-    "\nfunction area(width, height) {\n",
-    "  var scaled = +width * -height / 2 ** 3 + (width);\n",
-    "  var call = width!.max(height[0], 1);\n",
-    "  { call(); ; }\n",
-    "  scaled = width ? height : 0, call += 1;\n",
-    "  if (width) debugger; else throw height;\n",
-    "  loop: while (width) { if (height) break loop; continue; }\n",
-    "  do call(); while (width)\n",
-    "  switch (width) { case 1: case 2: break; default: call(); }\n",
-    "  try { call(); } catch (error) {} finally { try {} catch {} }\n",
-    "  for (;;) for (var i = 0; i; i++) for (width in height) for (height of width) break;\n",
-    "  return ++width + width++ + --height + height--;\n",
-    "}\n",
-    "import.meta;\n",
-    "import d, * as ns from 'm' with { type: 'json' };\n",
-    "import { a as b, c, 'd' as e } from 'n';\n",
-    "import source wasm from 'm'; import defer * as lazy from 'n';\n",
-    "import.source('m'); import.defer('n', b); import.defer?.('o');\n",
-    "export * as all from 'm' with { type: 'json' };\n",
-    "export * from 'n';\n",
-    "export { b as alias, c } from 'n';\n",
-    "export { e };\n",
-    "export var exported = 1;\n",
-    "export default function () {}\n",
-    "function typed<const T>(a?, b: A = 1): void { let x!: B; }\n",
-    "@d @(d) class Decorated { @d.x() static accessor y = 1; @d m() {} }\n",
-    "type Alias<in out T extends A = B> = intrinsic;\n",
-    "const enum Kind { A, 'b' = 1 }\n",
-    "declare namespace Space { function f(): void; }\n",
-    "declare module '*.css' with { type: 'css' };\n",
-    "import type * as types from 'm'; import { type T as U } from 'n';\n",
-    "import req = require('m'); export import member = Space.f;\n",
-    "export type { U }; export = req;\n",
-    "interface Members extends Shape, Space.T<A> { readonly [k: string]: A; m?<T>(a): T;\n",
-    "  (): void; new (a: A): B; get g(): A; set s(v); }\n",
-    "let literal: { a?: { b: A }; [c]: B };\n",
-    "type F = (a: A) => a is B; type N = abstract new <T>() => T;\n",
-    "type M = { -readonly [K in keyof A as `x${K}`]+?: A[K] };\n",
-    "type P = { readonly [K in A]?: (readonly B[]) };\n",
-    "type X = A extends (infer U extends B)[] ? typeof a.b<U> : import('m', { with: {} }).C<D>;\n",
-    "declare const unique: unique symbol;\n",
-    "abstract class Full<T> extends Decorated<T> implements Shape { constructor(@d private readonly a) {}\n",
-    "  static [k: string]: A; protected abstract m?(): B; declare x; }\n",
-    "var asserted = shape as const satisfies Shape;\n",
-    "var cast = <Shape>shape;\n",
-    "interface Derived extends Space.f(cast), Shape { private static get g(); }\n",
-  );
-  // `with` is a syntax error in strict code, so it lives in a separate sloppy JavaScript Script,
-  // together with function expressions and arrow functions (both bodies and both flag values),
-  // object and array literals, assignment patterns, `this`, `new` and `new.target`, and an
-  // async function declaration with `for await` and `await`, a generator with `yield`, and class
-  // declarations and expressions with methods and fields, plus tagged templates (cooked from the
-  // pool, the same as raw, and absent), a regular expression literal, an optional chain, and
-  // `import()` with and without options. `import.meta` is in the TypeScript fixture, which
-  // accepts it in a Script.
-  let sloppy_source = concat!(
-    "with (shape) area();\n",
-    "var f = function named(a) { return async x => x; }, g = async function () {}, h = () => {};\n",
-    "var o = { a: 1, b, [c]: 2, m() {}, get p() { return 1; }, set p(v) {}, ...o }, l = [1, , ...l];\n",
-    "[o.a, ...o.b] = l; ({ a = 1, ...o.c } = o);\n",
-    "function C() { this.c = new.target; new new C(this); }\n",
-    "async function A(x) { for await (x of l) await x; }\n",
-    "function* G() { yield; yield* G(); }\n",
-    "class K extends C { constructor(a) { super(a); } static *m() {} get [p]() { return super.p; } x = 1; static y; static { this; } #p; m() { return #p in this.#p; } }\n",
-    "var k = class {};\nvar oc = o?.a.b?.[0]?.(1);\n",
-    r"tag`a${b}\u{41}`; new tag`x`; var r = /[/]x/gu, t = tag`\unicode`, i = 0x1_Fn;",
-    "\nimport('m', o); import('n');",
-  );
+  let source = EVERY_TAG_TYPESCRIPT;
+  let sloppy_source = EVERY_TAG_JAVASCRIPT;
+  let declaration_source = EVERY_TAG_DECLARATION;
+  let jsx_source = EVERY_TAG_TSX;
   let arena = Bump::new();
   let ast = parse(source, &arena).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
@@ -865,16 +878,12 @@ fn javascript_reads_every_wire_tag() {
     .to_wire_bytes()
     .unwrap();
 
-  // `export as namespace` is only valid in a declaration file.
-  let declaration_source = "export {}; export as namespace Lib;";
   let declaration_file = ParseOptions::default().with_language(Language::TypeScriptDeclaration);
   let declaration_bytes = parse_with_options(declaration_source, &arena, declaration_file)
     .unwrap()
     .to_wire_bytes()
     .unwrap();
 
-  // JSX 节点只在 JSX 与 TSX 中出现。文本与属性字符串中的字符引用解码后在池中，`&#xD800;` 是孤立代理项。
-  let jsx_source = "<C.D x y=\"1&lt;\" n:s={a} {...b}>t&#xD800;{c}{...d}{}<p-q /><></></C.D>;";
   let jsx_bytes = parse_with_options(
     jsx_source,
     &arena,
