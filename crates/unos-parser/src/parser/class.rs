@@ -833,7 +833,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     };
     let value = if self.state.current_token.kind == TokenKind::Equal {
       self.advance()?;
-      let value = self.class_field_initializer()?;
+      let value = self.class_field_initializer(element_flags)?;
       // ambient class 的字段与 `declare` 字段（checker.go `checkAmbientInitializer`）。
       if self.state.context.contains(Context::AMBIENT)
         || element_flags.contains(ClassElementFlags::DECLARE)
@@ -903,13 +903,18 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// [`Context::AWAIT`] 之外的前瞻，见 `Parser::ts_await_expression`。外层 static 块的
   /// [`Context::STATIC_BLOCK`] 保留：grammarchecks.go `checkGrammarAwaitOrAwaitUsing` 按
   /// `getContainingFunctionOrClassStaticBlock` 找容器，它不停在 class，报 TS18037。
-  fn class_field_initializer(&mut self) -> Result<NodeId, Failed> {
+  ///
+  /// `declare` 字段的初始值在 ambient 上下文中（parser.go `parseClassElement`），可以引用名称是保留词的
+  /// 枚举，如 `let.a`。
+  fn class_field_initializer(&mut self, element: ClassElementFlags) -> Result<NodeId, Failed> {
     let outer = self.state.context.without(
       Context::SUPER_CALL
         .with(Context::YIELD)
         .with(Context::AWAIT),
     );
-    let base = if self.is_ts() {
+    let base = if element.contains(ClassElementFlags::DECLARE) {
+      outer.with(Context::AMBIENT)
+    } else if self.is_ts() {
       outer
     } else {
       outer
