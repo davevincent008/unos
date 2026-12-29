@@ -103,7 +103,7 @@ fn arrow_functions() {
 #[test]
 fn async_arrow_functions() {
   // ES2026 §15.9：`async [no LineTerminator here]` §15.9 AsyncArrowBindingIdentifier 与
-  // CoverCallExpressionAndAsyncArrowHead 覆盖的 §15.9 AsyncArrowHead。不是 `=>` 时 `async (…)` 仍是调用，`async` 仍是标识符。
+  // §15.9 CoverCallExpressionAndAsyncArrowHead 覆盖的 §15.9 AsyncArrowHead。不是 `=>` 时 `async (…)` 仍是调用，`async` 仍是标识符。
   for language in BOTH {
     assert_shapes_with_options(
       &[

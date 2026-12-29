@@ -148,22 +148,16 @@
 
 ## 持续进行
 
-不属于某个阶段，穿插完成；前两项应尽早做。
+不属于某个阶段，穿插完成；模糊测试应尽早做。
 
-- [ ] **恢复 JavaScript 规则覆盖。** 现为 604/605，而且 `rule_coverage` 以失败退出。
-  - `aaf4e83` 删掉了 `§15.9 CoverCallExpressionAndAsyncArrowHead` 的唯一一处精确标签。
-  - `tests/jsx.rs` 引用 JSX 草案的 4 处 `§1.5.x` 被当成 ES2026 的节号，`rule_coverage` 应能区分。
 - [ ] **模糊测试。** 用 Rust 变异官方用例与真实语料，各语言模式都不能 panic 或耗尽线程栈，失败时输出最小复现。
 - [ ] **真实项目回归。** 选若干固定提交的开源项目，tsc 接受的源文件必须全部接受。
-- [ ] **统计接入 CI。** CI 目前只守 Test262，上面的覆盖回退因此没有被发现。
+- [ ] **统计接入 CI。** CI 目前只守 Test262，规则覆盖曾经回退而没有被发现。
   - 接入 `ts_cases`、`rule_coverage` 与 `ts_rule_coverage`；`ts_cases` 要像 `test262` 那样提供 `--require-all`。
-  - 先归类 `ts_cases` 的 JavaScript 线，现为 1351/1366。15 个文件已逐个核对，都是 tsc 与 ECMA-262 的分歧（10 个误拒，5 个误收）；JavaScript 模式只以 ECMA-262 为准，应列入 `ts_cases/differences.rs`。
+  - 各条线与规则覆盖目前都是 100%，可以直接设为门禁。
   - 待定：TypeScript 跟随 `main`，CI 用哪个提交、何时更新。
 - [ ] **核对产生位置不明的文件。** 195 个源文件（TypeScript 174、声明文件 6、JavaScript 15）的诊断既可能是语法类，也可能不是，目前不计入，多数是 TS2300。用 tsc 逐个判定，之后要么计入，要么写明不计入的原因。
 - [ ] **语法树阶段的性能追平 Yuku。** 先把固定的 `22cd8216` 更新到 0.31.0 之后（`f70d8cc1` 改了解析与传输），核对 `driver.zig` 并重测，再由 1.08 降到 1.00 以下。上次提速前，TS 与 TSX 语料的首要热点是 `Lexer::next_into`，占解析 Ir 的 44%～49%；动手前重新剖析。
-- [ ] **清理过时的代码注释。**
-  - `unos-parser` 的 `lib.rs` 模块说明仍只提到顶层接口与基本类型的属性。
-  - 以下注释仍称已实现的语法“尚未支持”：`parser/statement/mod.rs`、`ast.rs` 的 `UnaryOp`、`ts_cases.rs` 的模块说明，以及 `tests/` 下的 `switch.rs`、`for_statement.rs`、`assignments.rs`、`unary.rs`。
 
 ## 已知的边角差异
 

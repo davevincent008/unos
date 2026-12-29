@@ -286,7 +286,7 @@ fn invalid_character_references_stay_as_written() {
     // 只有小写 `x` 表示十六进制。
     "&#X7D;",
     "&#+1;",
-    // §1.5.2：but only if MV ≤ 0x10FFFF。tsc 对不超过 `int32` 的值输出 U+FFFD，这里按草案保持原文。
+    // 草案 §1.5.2：but only if MV ≤ 0x10FFFF。tsc 对不超过 `int32` 的值输出 U+FFFD，这里保持原文。
     "&#x110000;",
     "&#99999999999999999999;",
   ] {
