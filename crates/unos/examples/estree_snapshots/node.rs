@@ -7,7 +7,7 @@ use unos_parser::{Language, ParseOptions, SourceType, syntax::Parsed};
 
 /// 从标准输入读请求，向标准输出写结果，直到输入结束。
 ///
-/// 请求是四个 u32（wire 与源码的字节数、是否 Module、是否 JSX）加两段内容；结果是是否成功（u32）、字节数与
+/// 请求是四个 u32（wire 与源码的字节数、是否 Module、语言在 `LANGUAGES` 中的序号）加两段内容；结果是是否成功（u32）、字节数与
 /// JSON 或错误信息。JSON 表示不了的值按快照的写法写成带前缀的字符串。
 const SERVER: &str = r#"
 import { readSync, writeSync } from "node:fs";
@@ -31,15 +31,16 @@ const plain = (key, value) => {
   if (value === Infinity) return "(Number) Infinity";
   return value;
 };
+const LANGUAGES = ["js", "jsx", "ts", "tsx", "dts"];
 for (;;) {
-  const [wireSize, sourceSize, isModule, isJsx] = new Uint32Array(read(16).buffer);
+  const [wireSize, sourceSize, isModule, language] = new Uint32Array(read(16).buffer);
   const wire = read(wireSize);
   const source = new TextDecoder("utf-8", { ignoreBOM: true }).decode(read(sourceSize));
   let ok = 1;
   let text;
   try {
     const options = {
-      language: isJsx ? "jsx" : "js",
+      language: LANGUAGES[language],
       sourceType: isModule ? "module" : "script",
     };
     text = JSON.stringify(toEstree(wire, source, options), plain);
@@ -105,8 +106,14 @@ impl NodeProcess {
     self.stdin.write_all(&size(source.len())?.to_ne_bytes())?;
     let is_module = u32::from(options.source_type == SourceType::Module);
     self.stdin.write_all(&is_module.to_ne_bytes())?;
-    let is_jsx = u32::from(options.language == Language::Jsx);
-    self.stdin.write_all(&is_jsx.to_ne_bytes())?;
+    let language: u32 = match options.language {
+      Language::JavaScript => 0,
+      Language::Jsx => 1,
+      Language::TypeScript => 2,
+      Language::Tsx => 3,
+      Language::TypeScriptDeclaration => 4,
+    };
+    self.stdin.write_all(&language.to_ne_bytes())?;
     self.stdin.write_all(wire)?;
     self.stdin.write_all(source.as_bytes())?;
     self.stdin.flush()?;

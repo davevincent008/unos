@@ -1,7 +1,17 @@
 //! 逐字段比较快照与输出，报告首个不一致之处。对象的键不计顺序。
 
+use super::differences::MISSING_FIELDS;
 use super::json::Json;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
+
+/// 比较的结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Comparison {
+  /// 一致。参数是快照缺少、已列入 [`MISSING_FIELDS`] 的各项的序号。
+  Same(BTreeSet<usize>),
+  Differs(Mismatch),
+}
 
 /// 首个不一致之处。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,8 +40,11 @@ struct Found<'a> {
 }
 
 /// `expected` 来自快照，`root` 是路径的开头。
-pub fn compare(root: &str, expected: &Json<'_>, actual: &Json<'_>) -> Option<Mismatch> {
-  let found = walk(expected, actual)?;
+pub fn compare(root: &str, expected: &Json<'_>, actual: &Json<'_>) -> Comparison {
+  let mut missing = BTreeSet::new();
+  let Some(found) = walk(expected, actual, &mut missing) else {
+    return Comparison::Same(missing);
+  };
   let mut path = root.to_owned();
   let mut last = root;
   for segment in found.path.iter().rev() {
@@ -46,7 +59,7 @@ pub fn compare(root: &str, expected: &Json<'_>, actual: &Json<'_>) -> Option<Mis
     }
   }
   let node = found.node.unwrap_or_default();
-  Some(Mismatch {
+  Comparison::Differs(Mismatch {
     field: format!("{node}.{last}"),
     path,
     expected: found.expected,
@@ -54,7 +67,11 @@ pub fn compare(root: &str, expected: &Json<'_>, actual: &Json<'_>) -> Option<Mis
   })
 }
 
-fn walk<'a>(expected: &'a Json<'_>, actual: &'a Json<'_>) -> Option<Found<'a>> {
+fn walk<'a>(
+  expected: &'a Json<'_>,
+  actual: &'a Json<'_>,
+  missing: &mut BTreeSet<usize>,
+) -> Option<Found<'a>> {
   let differs = |expected: String, actual: String| {
     Some(Found {
       path: Vec::new(),
@@ -67,7 +84,7 @@ fn walk<'a>(expected: &'a Json<'_>, actual: &'a Json<'_>) -> Option<Found<'a>> {
     (Json::Array(left), Json::Array(right)) => {
       let items = left.iter().zip(right).enumerate();
       for (index, (left, right)) in items {
-        if let Some(mut found) = walk(left, right) {
+        if let Some(mut found) = walk(left, right, missing) {
           found.path.push(Segment::Index(index));
           return Some(found);
         }
@@ -83,7 +100,7 @@ fn walk<'a>(expected: &'a Json<'_>, actual: &'a Json<'_>) -> Option<Found<'a>> {
       for (key, left) in types.into_iter().chain(others) {
         let found = match actual.get(key) {
           Some(right) if *key == "value" && same_literal_value(expected, left, right) => None,
-          Some(right) => walk(left, right),
+          Some(right) => walk(left, right, missing),
           None => differs(describe(left), "没有这个字段".to_owned()),
         };
         if let Some(found) = found {
@@ -93,13 +110,20 @@ fn walk<'a>(expected: &'a Json<'_>, actual: &'a Json<'_>) -> Option<Found<'a>> {
       let Json::Object(right) = actual else {
         unreachable!()
       };
-      right
-        .iter()
-        .find(|(key, _)| expected.get(key).is_none())
-        .and_then(|(key, right)| {
-          let found = differs("没有这个字段".to_owned(), describe(right))?;
-          Some(locate(found, expected, key))
-        })
+      let ty = expected.get("type").and_then(Json::as_str);
+      for (key, right) in right {
+        if expected.get(key).is_some() {
+          continue;
+        }
+        let mut listed = MISSING_FIELDS.iter();
+        if let Some(index) = listed.position(|&(of, field, _)| ty == Some(of) && *key == field) {
+          missing.insert(index);
+          continue;
+        }
+        let found = differs("没有这个字段".to_owned(), describe(right))?;
+        return Some(locate(found, expected, key));
+      }
+      None
     }
     _ if expected == actual => None,
     _ => differs(describe(expected), describe(actual)),

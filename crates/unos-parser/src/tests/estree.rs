@@ -2,15 +2,17 @@
 //!
 //! 完整的形状由 `estree_snapshots` 示例与快照逐字段对照；这里覆盖映射表的每类写法、要在输出时扫描的
 //! 位置，以及快照中少见的输入。形状依据 [ESTree](https://github.com/estree/estree)，JSX 节点依据
-//! [TypeScript-ESTree](https://typescript-eslint.io/packages/typescript-estree/)。
+//! [TypeScript-ESTree](https://typescript-eslint.io/packages/typescript-estree/)。TypeScript 在 [`typescript`]。
 
 use super::js_wire::TempDir;
-use crate::estree::{EstreeError, to_json};
+use crate::estree::to_json;
 use crate::{Language, ParseOptions, Proposals, SourceType, syntax};
 use bumpalo::Bump;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+
+mod typescript;
 
 fn script() -> ParseOptions {
   ParseOptions::default()
@@ -24,6 +26,18 @@ fn module() -> ParseOptions {
 
 fn jsx() -> ParseOptions {
   script().with_language(Language::Jsx)
+}
+
+fn ts() -> ParseOptions {
+  script().with_language(Language::TypeScript)
+}
+
+fn tsx() -> ParseOptions {
+  script().with_language(Language::Tsx)
+}
+
+fn dts() -> ParseOptions {
+  script().with_language(Language::TypeScriptDeclaration)
 }
 
 fn json(source: &str, options: ParseOptions) -> String {
@@ -456,39 +470,40 @@ fn jsx_text_values() {
   }
 }
 
-#[test]
-fn unsupported_input_is_an_error() {
-  let arena = Bump::new();
-  for language in [
-    Language::TypeScript,
-    Language::Tsx,
-    Language::TypeScriptDeclaration,
-  ] {
-    let options = ParseOptions::default().with_language(language);
-    let parsed = syntax::parse("", &arena, options).unwrap();
-    let error = to_json(&parsed).unwrap_err();
-    assert!(matches!(error, EstreeError::Language(found) if found == language));
-    assert_eq!(
-      error.to_string(),
-      format!("ESTree output does not support {language:?} yet")
-    );
-  }
+const LONG: usize = 100_000;
+
+/// 不受嵌套深度限制的长链：源码、选项，以及输出中重复 [`LONG`] 次的节点类型。
+fn long_chains() -> [(String, ParseOptions, &'static str); 5] {
+  let names = ".b".repeat(LONG);
+  [
+    (
+      format!("a{};", " + a".repeat(LONG)),
+      script(),
+      "BinaryExpression",
+    ),
+    (format!("<A{names} />;"), jsx(), "JSXMemberExpression"),
+    (
+      format!("type A = typeof this{names};"),
+      ts(),
+      "TSQualifiedName",
+    ),
+    (
+      format!("class A implements a{names} {{}}"),
+      ts(),
+      "MemberExpression",
+    ),
+    (format!("namespace a{names} {{}}"), ts(), "TSQualifiedName"),
+  ]
 }
 
-/// 左结合长链不受嵌套深度限制，输出不能递归。
+/// 输出长链不能递归。
 #[test]
 fn long_chains_do_not_recurse() {
-  let source = format!("a{};", " + a".repeat(100_000));
-  let json = json(&source, script());
-  assert_eq!(json.matches("BinaryExpression").count(), 100_000);
-
-  let json = self::json(&long_jsx_name(), jsx());
-  assert_eq!(json.matches("JSXMemberExpression").count(), 100_000);
-}
-
-/// 标签名是 100 000 层的成员链。
-fn long_jsx_name() -> String {
-  format!("<A{} />;", ".b".repeat(100_000))
+  for (source, options, ty) in long_chains() {
+    let json = json(&source, options);
+    let node = format!(r#""type":"{ty}""#);
+    assert_eq!(json.matches(&node).count(), LONG, "{ty}");
+  }
 }
 
 /// `js/estree.mjs` 与 `to_json` 的结果一致；JSON 表示不了的值在 JavaScript 中是真正的值。
@@ -536,6 +551,62 @@ fn javascript_builds_the_same_tree() {
     ),
     ("(<this.a b=<this /> />) < /* > */ x;", jsx()),
     ("< /* > */ >😀<></>{ }<a:b></a:b></ >;", jsx()),
+    // TypeScript
+    (
+      "'use strict'; \"b\"; function f<T>(this: A, { b }: C = d, ...[e]: F): { g: h } { 'i'; } a = { b };",
+      ts(),
+    ),
+    (
+      "declare function f(a?: B): asserts a is C; let a!: B; try {} catch (e: any) {}",
+      ts(),
+    ),
+    (
+      "class A<B> extends c.d<E> implements F.G<H>, I, j(), k[l], m?.n<O> { constructor(@a private b?, \
+       @c ...d: E) {} static [f]: G; o!: p; get h(): I { } j?(); k?: l; declare readonly 'm': N }",
+      ts(),
+    ),
+    (
+      "@a abstract class A { abstract b(); protected abstract accessor c: D; abstract e; }",
+      ts(),
+    ),
+    (
+      "a<b>(); a<b>?.(); a?.<b>(); new a<b>; a<b>`c${d}e`; a?.b<c>; f<g>; <a>b!; c as d satisfies e;",
+      ts(),
+    ),
+    (
+      "namespace A.global.B { 'c'; export import d = e.f; } declare module '*.g' with { h: 'i' };",
+      ts(),
+    ),
+    (
+      "declare module 'a' { export = b; } declare global { } enum C { d = 1, 'e' }",
+      ts(),
+    ),
+    (
+      "interface A<in out B, C extends D = E> extends F.G<H>, I { j?: K; get l(): M; n<O>(p): q; \
+       (): r; new (): s; readonly [t: string]: u }",
+      dts(),
+    ),
+    (
+      "type A = { -readonly [B in C as D]+?: E } | [f?: G, ...h: I[]] & [J?, ...K] | (new () => L) | M[N];",
+      ts(),
+    ),
+    (
+      "type A = typeof this.b<C> | typeof import('d', { with: { e: 'f' } }).g.h<I> | `j${K}l` | null | 1;",
+      ts(),
+    ),
+    (
+      "type A<B> = B extends (infer C extends D)[] ? keyof (readonly H[]) : <const E>(this: F) => this is G;",
+      ts(),
+    ),
+    (
+      "import type A from 'a'; import { type B, c } from 'd'; import type e = require('f'); \
+       export { type B, c }; export type { B as D }; export type * as g from 'h'; export declare const i;",
+      module().with_language(Language::TypeScript),
+    ),
+    ("export as namespace A; export default A;", {
+      module().with_language(Language::TypeScriptDeclaration)
+    }),
+    ("<A.b<C> d>{e as f}</A.b>; <T,>(a: T) => a;", tsx()),
   ];
   let directory = TempDir::new();
   for (index, (source, options)) in cases.iter().enumerate() {
@@ -554,22 +625,31 @@ fn javascript_builds_the_same_tree() {
     };
     write("type", source_type.as_bytes());
     let language = match options.language {
+      Language::JavaScript => "js",
       Language::Jsx => "jsx",
-      _ => "js",
+      Language::TypeScript => "ts",
+      Language::Tsx => "tsx",
+      Language::TypeScriptDeclaration => "dts",
     };
     write("language", language.as_bytes());
   }
-  // 长链只检查能够完成，并沿 `left` 或 `object` 走到底。
-  let binary = format!("a{};", " + a".repeat(100_000));
-  for (name, source, options) in [
-    ("chain", binary, script()),
-    ("name", long_jsx_name(), jsx()),
-  ] {
+  // 长链只检查能够完成与节点的数量。
+  for (index, (source, options, ty)) in long_chains().into_iter().enumerate() {
     let arena = Bump::new();
     let parsed = syntax::parse(&source, &arena, options).unwrap();
     let wire = parsed.ast().to_wire_bytes().unwrap();
-    fs::write(directory.path().join(format!("{name}.bin")), wire).unwrap();
-    fs::write(directory.path().join(format!("{name}.js")), source).unwrap();
+    let write = |name: &str, bytes: &[u8]| {
+      fs::write(directory.path().join(format!("long{index}.{name}")), bytes).unwrap();
+    };
+    write("bin", &wire);
+    write("js", source.as_bytes());
+    write("node", ty.as_bytes());
+    let language = match options.language {
+      Language::JavaScript => "js",
+      Language::Jsx => "jsx",
+      _ => "ts",
+    };
+    write("language", language.as_bytes());
   }
 
   let check = r#"
@@ -612,28 +692,33 @@ for (let i = 0; i < count; i++) {
 assert.equal(shared, 0);
 assert.deepStrictEqual(values, [255n, /e/giu, Infinity]);
 
-const options = { language: "js", sourceType: "script" };
-let node = toEstree(readFileSync("chain.bin"), text("chain.js"), options).body[0].expression;
-let depth = 0;
-for (; node.type === "BinaryExpression"; node = node.left) depth++;
-assert.equal(depth, 100_000);
-const jsx = { language: "jsx", sourceType: "script" };
-const element = toEstree(readFileSync("name.bin"), text("name.js"), jsx).body[0].expression;
-depth = 0;
-for (node = element.openingElement.name; node.type === "JSXMemberExpression"; node = node.object)
-    depth++;
-assert.equal(depth, 100_000);
-assert.equal(node.type, "JSXIdentifier");
-assert.throws(
-    () => toEstree(readFileSync("0.bin"), text("0.js"), { ...options, language: "ts" }),
-    /does not support ts/,
-);
+for (let i = 0; i < Number(process.argv[3]); i++) {
+    const options = { language: text(`long${i}.language`), sourceType: "script" };
+    const type = text(`long${i}.node`);
+    let count = 0;
+    const rest = [toEstree(readFileSync(`long${i}.bin`), text(`long${i}.js`), options)];
+    for (let value; (value = rest.pop()) !== undefined; ) {
+        if (value === null || typeof value !== "object") continue;
+        if (value.type === type) count++;
+        for (const item of Object.values(value)) rest.push(item);
+    }
+    assert.equal(count, 100_000, type);
+}
+const wire = readFileSync("0.bin");
+for (const options of [
+    { language: "flow", sourceType: "script" },
+    { language: "toString", sourceType: "script" },
+    { sourceType: "script" },
+    { language: "ts", sourceType: "commonjs" },
+])
+    assert.throws(() => toEstree(wire, text("0.js"), options), /unknown/);
 "#;
   let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../js/estree.mjs");
   let output = Command::new("node")
     .args(["--input-type=module", "--eval", check, "--"])
     .arg(module)
     .arg(cases.len().to_string())
+    .arg(long_chains().len().to_string())
     .current_dir(directory.path())
     .output()
     .expect("Node.js must be installed and available as 'node'");

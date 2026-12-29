@@ -626,6 +626,12 @@ export class WireReader {
         return out + utf8.decode(bytes.subarray(run, end));
     }
 
+    /** extras 段的第 `at` 个字。 */
+    extra(at) {
+        if (at < 0 || at >= this.#extraCount) throw new RangeError("invalid extra index");
+        return this.#words[this.#extraStart + at];
+    }
+
     /** 依次用 `list` 字段中的节点编号调用 `visit`。 */
     forEachInList(id, at, visit) {
         const offset = this.field(id, at),

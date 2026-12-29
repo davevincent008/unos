@@ -6,7 +6,7 @@
 
 用 Rust 实现的 JavaScript 与 TypeScript 工具链。总目标是复刻 [Yuku](https://github.com/yuku-toolchain/yuku) 的能力：解析、ESTree 输出、遍历与修改、打印与 source map、含跨文件的语义分析，以及 npm 与 WASM 入口；性能同样以 Yuku 为标杆。复刻的是能力，不是行为：接受与拒绝以 ECMA-262 和 tsc 为准，树的形状以 ESTree 与 TypeScript-ESTree 为准。推进顺序见 [TODO.md](TODO.md)。
 
-目前已实现解析、单文件的作用域与名称绑定分析、供 JavaScript 读取语法树的二进制 wire 格式，以及 JavaScript 与 JSX 的 ESTree 输出。其余能力尚未实现，AST 与 wire 布局仍可能调整。
+目前已实现解析、单文件的作用域与名称绑定分析、供 JavaScript 读取语法树的二进制 wire 格式，以及 ESTree 输出。其余能力尚未实现，AST 与 wire 布局仍可能调整。
 
 - **JavaScript：** 覆盖 ES2026 的全部词法、语法与早期错误（含 Annex B），通过固定提交的 Test262 中全部适用用例。
 - **TypeScript、JSX/TSX 与声明文件：** 支持下文列出的语法，接受与拒绝以 tsc 的语法类诊断为准，TypeScript 官方用例中计入统计的源文件全部通过。JSX 用 `Language::Jsx`、`Language::Tsx` 解析，声明文件（`.d.ts`）用 `Language::TypeScriptDeclaration` 解析。少数已知差异见 [TODO.md](TODO.md)。
@@ -61,12 +61,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### ESTree 输出
 
-`estree::to_json(&parsed)` 把 `syntax::parse` 或 `syntax::parse_checked` 的结果写成 [ESTree](https://github.com/estree/estree) 的 JSON，根是 `Program`。在 JavaScript 中，`js/estree.mjs` 的 `toEstree(bytes, source, { language, sourceType })` 由 wire 数据直接创建相同形状的对象，其中 `language` 是 `"js"` 或 `"jsx"`，`sourceType` 是 `"script"` 或 `"module"`。
+`estree::to_json(&parsed)` 把 `syntax::parse` 或 `syntax::parse_checked` 的结果写成 [ESTree](https://github.com/estree/estree) 的 JSON，根是 `Program`。在 JavaScript 中，`js/estree.mjs` 的 `toEstree(bytes, source, { language, sourceType })` 由 wire 数据直接创建相同形状的对象，其中 `language` 是 `"js"`、`"jsx"`、`"ts"`、`"tsx"` 或 `"dts"`（声明文件），`sourceType` 是 `"script"` 或 `"module"`。
 
-目前支持 JavaScript（包括上述提案）与 JSX。TypeScript（包括 TSX 与声明文件）尚未映射，返回错误。JSX 节点的形状按 [TypeScript-ESTree](https://typescript-eslint.io/packages/typescript-estree/)。输出遵循以下约定：
+支持上述全部语言与提案。JSX 与 TypeScript 节点的形状按 [TypeScript-ESTree](https://typescript-eslint.io/packages/typescript-estree/)。输出遵循以下约定：
 
 - `start`、`end` 是源码字符串中的 UTF-16 偏移；不输出 `loc` 与 `range`。
-- 括号输出为 `ParenthesizedExpression`。赋值目标外层的括号除外：ESTree 的 Pattern 不含该节点，`(a) = 1` 的 `left` 是 `Identifier`。
+- 括号输出为 `ParenthesizedExpression`。赋值目标外层的括号除外：ESTree 的 Pattern 不含该节点，`(a) = 1` 的 `left` 是 `Identifier`。类型外层的括号输出为 `TSParenthesizedType`。
+- TypeScript 中的共用节点另有 TypeScript-ESTree 的字段，例如 `Identifier` 的 `optional` 与 `typeAnnotation`；JavaScript 与 JSX 没有这些字段。TypeScript-ESTree 中为 `undefined` 的字段写成 `null`，已弃用的别名字段不输出。
 - 不含注释。
 - JSON 表示不了的值：正则与 BigInt 的 `value` 为 `null`，内容见 `regex` 与 `bigint`；超出双精度范围的数写成 `1e400`；孤立代理项写成 `\ud800` 形式的转义。`toEstree` 直接给出 `RegExp`（引擎不支持时为 `null`）、`bigint` 与 `Infinity`。
 

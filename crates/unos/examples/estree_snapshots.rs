@@ -15,16 +15,19 @@
 //!   计入任何文件（使用 `--filter` 时是全部各行）时，以非零状态退出。
 //!
 //! 统计规则：
-//! - 按目录分行统计：`js/pass` 是 JavaScript，`jsx/pass` 是 JSX。TypeScript 与 TSX 的节点映射后再加入。
+//! - 按目录与扩展名分行统计：`js/pass` 是 JavaScript，`jsx/pass` 是 JSX，`ts/pass` 含 TypeScript、TSX 与
+//!   声明文件。
+//! - 快照的位置不计源文件开头的 BOM，解析前先去掉；少数源文件是 UTF-16，先解码。
 //! - 没有快照的源文件不计入。
 //! - 含非法正则的文件不计入：Oxc 默认不检查正则的内容，ES2026 §13.2.7.1 要求拒绝。只有快照中也有
 //!   `value` 为 `null` 的正则，即生成快照的 JavaScript 引擎同样不接受时，才归入此类。
 //! - 快照不是规范。确认是 Oxc 的缺陷或接受范围不同的文件列入 `estree_snapshots/differences.rs` 并写明
-//!   理由，不计入通过率；名单中的文件与快照一致时视为名单过时，以失败退出。
+//!   理由，不计入通过率；名单中的文件与快照一致时视为名单过时，以失败退出。Oxc 缺少的字段也列在那里，
+//!   文件照常计入。
 
 use bumpalo::Bump;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -49,15 +52,26 @@ mod node;
 #[path = "estree_snapshots/tests.rs"]
 mod tests;
 
-use compare::{Mismatch, compare};
+use compare::{Comparison, Mismatch, compare};
 use conformance::{Tally, catch_panic, checkout_commit, run_all, sorted_desc};
 use json::Json;
 use node::NodeProcess;
 
 /// `AGENTS.md` 固定的 parser-test-suite 基准提交。
 const SUITE_COMMIT: &str = "6be67a6d6ca54e98b7e97ce574713ea8f0b8816a";
-/// 分行统计的 `(目录, 名称)`。
-const LINES: [(&str, &str); 2] = [("js/pass", "JavaScript"), ("jsx/pass", "JSX")];
+/// 分行统计的目录、语言与名称。
+const LINES: [(&str, Language, &str); 5] = [
+  ("js/pass", Language::JavaScript, "JavaScript"),
+  ("jsx/pass", Language::Jsx, "JSX"),
+  ("ts/pass", Language::TypeScript, "TypeScript"),
+  ("ts/pass", Language::Tsx, "TSX"),
+  ("ts/pass", Language::TypeScriptDeclaration, "声明文件"),
+];
+
+/// [`LINES`] 中的各个目录。
+fn directories() -> BTreeSet<&'static str> {
+  LINES.iter().map(|&(dir, ..)| dir).collect()
+}
 
 struct Args {
   dir: PathBuf,
@@ -99,7 +113,8 @@ fn parse_args() -> Result<Args, String> {
 /// 一个源文件的处理结果。
 #[derive(Debug, PartialEq, Eq)]
 enum Record {
-  Pass,
+  /// 一致。参数是用到的 [`differences::MISSING_FIELDS`] 各项的序号。
+  Pass(BTreeSet<usize>),
   /// 没有快照，不计入。
   NoSnapshot,
   Mismatch(Mismatch),
@@ -120,8 +135,8 @@ fn main() -> ExitCode {
     }
   };
   let mut cases = Vec::new();
-  for (line, _) in LINES {
-    let Ok(entries) = fs::read_dir(args.dir.join(line)) else {
+  for directory in directories() {
+    let Ok(entries) = fs::read_dir(args.dir.join(directory)) else {
       eprintln!(
         "找不到 {}。获取命令：\n  \
          git init -q {dir} && git -C {dir} config core.autocrlf false\n  \
@@ -129,11 +144,11 @@ fn main() -> ExitCode {
          git -C {dir} sparse-checkout set --no-cone {patterns}\n  \
          git -C {dir} fetch -q --depth 1 --filter=blob:none origin {SUITE_COMMIT}\n  \
          git -C {dir} checkout -q FETCH_HEAD",
-        args.dir.join(line).display(),
+        args.dir.join(directory).display(),
         dir = args.dir.display(),
-        patterns = LINES
+        patterns = directories()
           .iter()
-          .map(|(line, _)| format!("/{line}/"))
+          .map(|directory| format!("/{directory}/"))
           .collect::<Vec<_>>()
           .join(" "),
       );
@@ -142,7 +157,7 @@ fn main() -> ExitCode {
     let names = entries
       .flatten()
       .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-      .map(|entry| format!("{line}/{}", entry.file_name().to_string_lossy()));
+      .map(|entry| format!("{directory}/{}", entry.file_name().to_string_lossy()));
     cases.extend(names.filter(|case| case.starts_with(&args.filter)));
   }
   cases.sort();
@@ -160,7 +175,7 @@ fn main() -> ExitCode {
   let report = Report::build(&cases, &records);
   print!("{}", report.render(args.javascript));
   let commit = checkout_commit(&args.dir);
-  let mut unmet = report.stale();
+  let mut unmet = report.stale(&args.filter);
   if args.require_all {
     unmet.extend(report.gate(&args.filter));
     if commit.as_deref() != Some(SUITE_COMMIT) {
@@ -188,7 +203,7 @@ fn main() -> ExitCode {
 
 fn describe(record: &Record) -> String {
   match record {
-    Record::Pass => "一致".to_owned(),
+    Record::Pass(_) => "一致".to_owned(),
     Record::NoSnapshot => "没有快照".to_owned(),
     Record::Mismatch(found) => format!(
       "{} 快照 {}，实际 {}",
@@ -210,31 +225,59 @@ fn snapshot_path(dir: &Path, case: &str) -> PathBuf {
     .join(format!("{hash}.snapshot.json"))
 }
 
-/// 语言由扩展名决定；文件名含 `.module.` 的按 Module 解析，其余按 Script。
-fn options(case: &str) -> ParseOptions {
-  let language = if case.ends_with(".jsx") {
+/// 由扩展名决定。
+fn language(case: &str) -> Language {
+  if case.ends_with(".d.ts") {
+    Language::TypeScriptDeclaration
+  } else if case.ends_with(".tsx") {
+    Language::Tsx
+  } else if case.ends_with(".ts") {
+    Language::TypeScript
+  } else if case.ends_with(".jsx") {
     Language::Jsx
   } else {
     Language::JavaScript
-  };
+  }
+}
+
+/// 文件名含 `.module.` 的按 Module 解析，其余按 Script。
+fn options(case: &str) -> ParseOptions {
   let source_type = if case.contains(".module.") {
     SourceType::Module
   } else {
     SourceType::Script
   };
   ParseOptions::default()
-    .with_language(language)
+    .with_language(language(case))
     .with_source_type(source_type)
     .with_proposals(Proposals::ALL)
+}
+
+/// 源文件的内容，不含 BOM。语料只有 UTF-8 与带 BOM 的 UTF-16LE。
+fn decode(bytes: Vec<u8>) -> Result<String, String> {
+  if let Some(units) = bytes.strip_prefix(b"\xFF\xFE") {
+    let (units, rest) = units.as_chunks::<2>();
+    if !rest.is_empty() {
+      return Err("UTF-16 的字节数是奇数".to_owned());
+    }
+    let units: Vec<u16> = units.iter().copied().map(u16::from_le_bytes).collect();
+    return String::from_utf16(&units).map_err(|error| error.to_string());
+  }
+  let source = String::from_utf8(bytes).map_err(|error| error.to_string())?;
+  Ok(match source.strip_prefix('\u{FEFF}') {
+    Some(rest) => rest.to_owned(),
+    None => source,
+  })
 }
 
 fn run_case(dir: &Path, case: &str, javascript: bool, arena: &mut Bump) -> Record {
   let Ok(snapshot) = fs::read_to_string(snapshot_path(dir, case)) else {
     return Record::NoSnapshot;
   };
-  let source = match fs::read_to_string(dir.join(case)) {
+  let bytes = fs::read(dir.join(case)).map_err(|error| error.to_string());
+  let source = match bytes.and_then(decode) {
     Ok(source) => source,
-    Err(error) => return Record::Failed(error.to_string()),
+    Err(error) => return Record::Failed(error),
   };
   arena.reset();
   catch_panic(|| check(&source, &snapshot, options(case), javascript, arena))
@@ -272,8 +315,8 @@ fn check(
     Ok(compare("program", expected, &actual))
   });
   match compared {
-    Ok(None) => Record::Pass,
-    Ok(Some(found)) => Record::Mismatch(found),
+    Ok(Comparison::Same(missing)) => Record::Pass(missing),
+    Ok(Comparison::Differs(found)) => Record::Mismatch(found),
     Err(reason) => Record::Failed(reason),
   }
 }
@@ -315,6 +358,8 @@ struct Report<'a> {
   listed: usize,
   /// 名单中已与快照一致的文件。
   outdated: Vec<&'a str>,
+  /// 用到的 [`differences::MISSING_FIELDS`] 各项的序号。
+  missing_fields: BTreeSet<usize>,
   /// 按“节点类型.字段”或失败种类计数。
   reasons: BTreeMap<String, usize>,
   failures: Vec<(&'a str, &'a Record)>,
@@ -328,6 +373,7 @@ impl<'a> Report<'a> {
       invalid_regexp: 0,
       listed: 0,
       outdated: Vec::new(),
+      missing_fields: BTreeSet::new(),
       reasons: BTreeMap::new(),
       failures: Vec::new(),
     };
@@ -336,14 +382,19 @@ impl<'a> Report<'a> {
         report.listed += 1;
         // 输出失败不是与快照的差异，名单不能掩盖它。
         match record {
-          Record::Pass | Record::NoSnapshot | Record::InvalidRegExp => report.outdated.push(case),
+          Record::Pass(_) | Record::NoSnapshot | Record::InvalidRegExp => {
+            report.outdated.push(case);
+          }
           Record::Mismatch(_) | Record::Rejected(_) => {}
           Record::Failed(_) => report.fail(case, record),
         }
         continue;
       }
       match record {
-        Record::Pass => report.count(case, true),
+        Record::Pass(missing) => {
+          report.missing_fields.extend(missing);
+          report.count(case, true);
+        }
         Record::NoSnapshot => report.no_snapshot += 1,
         Record::InvalidRegExp => report.invalid_regexp += 1,
         _ => report.fail(case, record),
@@ -352,11 +403,13 @@ impl<'a> Report<'a> {
     report
   }
 
-  /// 计入 `case` 所在目录的一行。
+  /// 计入 `case` 所属的一行。
   fn count(&mut self, case: &str, passed: bool) {
     let line = LINES
       .iter()
-      .position(|(dir, _)| Path::new(case).parent() == Some(Path::new(dir)))
+      .position(|&(dir, of, _)| {
+        Path::new(case).parent() == Some(Path::new(dir)) && of == language(case)
+      })
       .expect("cases are listed from LINES");
     self.tallies[line].add(passed);
   }
@@ -379,7 +432,7 @@ impl<'a> Report<'a> {
     } else {
       "estree::to_json"
     };
-    for ((_, name), tally) in LINES.iter().zip(self.tallies) {
+    for ((_, _, name), tally) in LINES.iter().zip(self.tallies) {
       tally.write_row(&mut out, &format!("{name}（`{output}`）"));
     }
     out.push_str(&format!(
@@ -395,11 +448,16 @@ impl<'a> Report<'a> {
     out
   }
 
-  /// 名单过时之处。
-  fn stale(&self) -> Vec<String> {
-    let outdated = self.outdated.iter();
-    outdated
-      .map(|case| format!("{case} 不再是差异，应从差异名单中删除"))
+  /// 名单过时之处。缺少的字段只在运行全部文件，即 `filter` 为空时检查。
+  fn stale(&self, filter: &str) -> Vec<String> {
+    let files = self.outdated.iter().map(ToString::to_string);
+    let fields = differences::MISSING_FIELDS.iter().enumerate();
+    let fields = fields
+      .filter(|(index, _)| filter.is_empty() && !self.missing_fields.contains(index))
+      .map(|(_, (ty, field, _))| format!("{ty}.{field}"));
+    files
+      .chain(fields)
+      .map(|name| format!("{name} 不再是差异，应从差异名单中删除"))
       .collect()
   }
 
@@ -410,7 +468,7 @@ impl<'a> Report<'a> {
       unmet.push("没有计入任何文件".to_owned());
       return unmet;
     }
-    for ((_, name), tally) in LINES.iter().zip(self.tallies) {
+    for ((_, _, name), tally) in LINES.iter().zip(self.tallies) {
       if tally.passed < tally.total {
         unmet.push(format!(
           "{name} 通过 {}/{}，未达 100%",
