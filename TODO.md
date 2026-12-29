@@ -101,19 +101,22 @@
 
 其余能力都建立在语法树的形状上，所以先做这一项，把 AST 缺少的信息一次找全。快照取自 parser-test-suite `6be67a6d`（见 `AGENTS.md`“基准”），检出到 `target/`；`pass` 用例约为 JavaScript 39000、JSX 88、TypeScript 与声明文件 8700。
 
-- [ ] **定方案。** ESTree 最终有两个使用方：Rust 端的对照工具与 npm 包。形状映射只写一份，由 `nodes!` 清单或同一张表生成两边的代码，不各写一遍。
-- [ ] **对照工具。** 用 Rust 示例逐字段比较输出与快照，报告每条线的通过率和首个不一致的字段路径；不一致的用例要么修复，要么写明理由后列入差异名单。这一阶段先不比较注释。
-- [ ] **补齐缺少的信息。** 已知的缺口如下，其余由对照工具找出：
+- [x] **定方案。** 形状映射只写一份，在 `crates/unos-parser/src/estree/table.rs`：Rust 端解释它输出 JSON，`js/estree.mjs` 由它生成。约定见 README 的“ESTree 输出”与 `estree` 模块注释。
+- [x] **对照工具。** `cargo run --release --locked -p unos --example estree_snapshots -- [--js] [--filter <前缀>] [--list-failures]`，按首个不一致的字段汇总；差异名单在 `estree_snapshots/differences.rs`。这一阶段先不比较注释。
+- [ ] **补齐缺少的信息。** JavaScript 所需的都能在输出时得到，没有改动 AST。TypeScript 已知的缺口如下，其余由对照工具找出：
 
   | ESTree 需要 | 现状 |
   |---|---|
-  | `BlockStatement`（函数体）、`ClassBody`、`TSInterfaceBody`、`TSEnumBody` 的起点 | 只存成员列表，没有 `{` 的位置 |
+  | `TSInterfaceBody`、`TSEnumBody` 的起点 | 只存成员列表，没有 `{` 的位置；做法同函数体与 `ClassBody` |
   | `TSTypeAnnotation` 的起点 | 只存类型节点，没有 `:` 的位置 |
-  | 带类型注解、装饰器、修饰符的参数与字段 | 由 `AnnotatedBinding`、`ModifiedParameter`、`DecoratorList` 包装，要还原成节点自身的字段与范围 |
-  | `directive`、`raw`、`bigint`、`hashbang` 与 UTF-16 位置 | 没有直接存储，可以从 AST 与源码推出 |
+  | 带类型注解、修饰符的参数与字段 | 由 `AnnotatedBinding`、`ModifiedParameter` 包装，要还原成节点自身的字段与范围 |
 
   缺少的位置优先在输出时从相邻节点的末尾重新扫描，不增加解析开销；行不通再存入 AST，并按 `AGENTS.md` 核对 Ir。
-- [ ] **逐条线对齐。** 依次为 JavaScript、JSX、TypeScript、声明文件，都达到 100%（差异名单除外）。
+- [ ] **逐条线对齐。** 都达到 100%（差异名单除外）。
+  - [x] JavaScript：38450/38450，Rust 与 JS 两端相同。
+  - [ ] JSX
+  - [ ] TypeScript
+  - [ ] 声明文件
 - [ ] **发布 0.1.0。** 形状对齐之后 wire 布局才算稳定，所以排在本阶段最后。PR #41 已备好包信息与更新日志，合并前更新其中的通过率，README 开头改用现在的写法，并改掉“三个包都禁止发布”一句；何时发布由仓库所有者决定。
 
 ## 阶段七：遍历、注释与错误恢复

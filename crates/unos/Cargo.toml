@@ -23,6 +23,10 @@ name = "ts_cases"
 test = true
 
 [[example]]
+name = "estree_snapshots"
+test = true
+
+[[example]]
 name = "rule_coverage"
 test = true
 

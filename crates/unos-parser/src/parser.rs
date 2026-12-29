@@ -318,17 +318,45 @@ pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
   Ok((parser.ast, parser.state.facts))
 }
 
+/// 解析之后从任意 token 边界起查找下一个 token：[`crate::estree`] 由此得到 AST 没有记录的位置。
+pub(crate) struct TokenFinder<'src> {
+  lexer: Lexer<'src>,
+  source_len: usize,
+}
+
+impl<'src> TokenFinder<'src> {
+  /// `source` 与 `options` 须与解析时相同。
+  pub(crate) fn new(source: &'src str, options: ParseOptions) -> Self {
+    Self {
+      lexer: source_lexer(source, options),
+      source_len: source.len(),
+    }
+  }
+
+  /// `offset` 之后第一个 token 的范围，跳过空白与注释；没有时是源码末尾的空范围。
+  pub(crate) fn next(&self, offset: u32) -> Span {
+    match self.lexer.at_offset(offset as usize).next() {
+      Ok(token) => token.span,
+      Err(_) => Span::from_source_offsets(self.source_len, self.source_len),
+    }
+  }
+}
+
+fn source_lexer(source: &str, options: ParseOptions) -> Lexer<'_> {
+  Lexer::new(source)
+    .with_html_comments(
+      options.language == Language::JavaScript && options.source_type == SourceType::Script,
+    )
+    .with_decorators(
+      options.language.is_typescript() || options.proposals.contains(Proposals::DECORATORS),
+    )
+}
+
 impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   /// 位于源码开头、尚未读入首个 token 的解析器。调用方已检查源码长度不超过 `u32::MAX`。
   fn new(source: &'src str, arena: &'arena Bump, options: ParseOptions) -> Self {
     Self {
-      lexer: Lexer::new(source)
-        .with_html_comments(
-          options.language == Language::JavaScript && options.source_type == SourceType::Script,
-        )
-        .with_decorators(
-          options.language.is_typescript() || options.proposals.contains(Proposals::DECORATORS),
-        ),
+      lexer: source_lexer(source, options),
       state: State::initial(options),
       ast: Ast::new(source, arena),
       scratch: Scratch::default(),

@@ -16,6 +16,7 @@ mod decorators;
 mod destructuring;
 mod diagnostics;
 mod early_errors;
+mod estree;
 mod expressions;
 mod for_statement;
 mod function_signature;

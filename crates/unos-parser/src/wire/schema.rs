@@ -1,5 +1,5 @@
-//! 由 [`crate::nodes`] 的清单生成的 wire 布局表，只在测试中使用：README wire 表的 payload 字名
-//! 和 `js/wire.mjs` 的生成段都由它渲染，测试据此核对两者。
+//! 由 [`crate::nodes`] 的清单生成的 wire 布局表。[`crate::estree`] 按字段名在其中查找 payload 字；
+//! README wire 表的 payload 字名和 `js/wire.mjs` 的生成段也由它渲染，测试据此核对两者。
 
 use super::{WireField, WireTag};
 use crate::ast::{
@@ -8,10 +8,15 @@ use crate::ast::{
   PropertyKind, RegExpFlags, StringRef, TextRef, TypeMemberFlags, TypeOperatorKind,
   TypeParameterFlags, UnaryOp, UpdateOp, VariableKind,
 };
+#[cfg(test)]
 use std::fmt::Write;
 
 /// 字段在 payload 中的写法，与 `WireField` 的实现一一对应。
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(
+  not(test),
+  allow(dead_code, reason = "枚举与位标志的名称只在生成 JavaScript 时用到")
+)]
 pub(crate) enum FieldKind {
   /// 一个子节点编号。
   Node,
@@ -38,6 +43,17 @@ pub(crate) enum FieldKind {
     name: &'static str,
     codes: &'static [(u32, &'static str)],
   },
+}
+
+impl FieldKind {
+  /// 占用的 payload 字数。
+  pub(crate) const fn words(self) -> usize {
+    match self {
+      Self::Node | Self::OptionalNode | Self::Bool | Self::Flags { .. } | Self::Enum { .. } => 1,
+      Self::List | Self::F64 => 2,
+      Self::Text | Self::OptionalText => 3,
+    }
+  }
 }
 
 pub(crate) struct NodeLayout {
@@ -67,7 +83,31 @@ macro_rules! define_layout {
 crate::nodes::for_each_node!(define_layout);
 
 impl NodeLayout {
+  /// tag 编号对应的布局；编号从 1 开始连续，与清单顺序一致。
+  pub(crate) fn of(tag: u32) -> &'static Self {
+    let layout = &LAYOUT[tag as usize - 1];
+    debug_assert_eq!(layout.tag as u32, tag);
+    layout
+  }
+
+  /// 字段的起始 payload 字与写法。
+  ///
+  /// # Panics
+  ///
+  /// 没有这个字段时 panic：字段名只来自 ESTree 映射表，由测试逐项核对。
+  pub(crate) fn field(&self, name: &str) -> (usize, FieldKind) {
+    let mut at = 0;
+    for &(field, kind) in self.fields {
+      if field == name {
+        return (at, kind);
+      }
+      at += kind.words();
+    }
+    panic!("{} has no field {name}", self.tag.name())
+  }
+
   /// README wire 表里的 payload 字名，例如 `[left_id, right_id, operator]`。
+  #[cfg(test)]
   pub(crate) fn readme_words(&self) -> String {
     let mut words = Vec::new();
     for &(name, kind) in self.fields {
@@ -97,6 +137,7 @@ impl NodeLayout {
 }
 
 /// `js/wire.mjs` 生成段的内容（不含首尾标记行）：枚举编码表 `ENUMS` 和按 tag 索引的布局表 `LAYOUT`。
+#[cfg(test)]
 pub(crate) fn javascript_tables() -> String {
   let mut out = String::new();
 

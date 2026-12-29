@@ -5,17 +5,17 @@ use crate::{Language, ParseOptions};
 use bumpalo::Bump;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const SOURCE: &str = "var x = +2 + (-3) * 8 / 2 ** 3 ** 2;";
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
-struct TempDir(PathBuf);
+pub(super) struct TempDir(PathBuf);
 
 impl TempDir {
-  fn new() -> Self {
+  pub(super) fn new() -> Self {
     for _ in 0..1000 {
       let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
       let path =
@@ -31,6 +31,10 @@ impl TempDir {
       }
     }
     panic!("could not reserve a unique temporary directory");
+  }
+
+  pub(super) fn path(&self) -> &Path {
+    &self.0
   }
 
   fn run_reader(&self, bytes: &[u8]) -> Output {
@@ -1950,22 +1954,33 @@ fn javascript_positions_are_utf16_offsets() {
 
 #[test]
 fn generated_javascript_tables_match_the_node_list() {
-  // `js/wire.mjs` 的 ENUMS 和 LAYOUT 表由 `crate::nodes` 的清单生成。设置 UNOS_BLESS=1
-  // 运行测试时把生成结果写回文件；否则要求文件与生成结果一致。
+  // `js/wire.mjs` 的 ENUMS 和 LAYOUT 表由 `crate::nodes` 的清单生成。
+  assert_generated("wire.mjs", &crate::wire::schema::javascript_tables());
+}
+
+#[test]
+fn generated_javascript_builders_match_the_table() {
+  // `js/estree.mjs` 的构造函数由 `crate::estree` 的映射表生成。
+  assert_generated("estree.mjs", &crate::estree::javascript::builders());
+}
+
+/// `js/<file>` 的生成段须与 `generated` 一致。设置 UNOS_BLESS=1 运行测试时把生成结果写回文件。
+fn assert_generated(file: &str, generated: &str) {
   const BEGIN: &str = "// BEGIN GENERATED\n";
   const END: &str = "// END GENERATED\n";
-  let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../js/wire.mjs");
+  let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    .join("../../js")
+    .join(file);
   // Windows 检出时 Git 可能把换行转成 CRLF；统一成 LF 再比较，写回时也用 LF。
   let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
   let start = text
     .find(BEGIN)
-    .expect("wire.mjs must contain the BEGIN GENERATED marker")
+    .expect("the file must contain the BEGIN GENERATED marker")
     + BEGIN.len();
   let end = start
     + text[start..]
       .find(END)
-      .expect("wire.mjs must contain the END GENERATED marker");
-  let generated = crate::wire::schema::javascript_tables();
+      .expect("the file must contain the END GENERATED marker");
   if std::env::var_os("UNOS_BLESS").is_some() {
     let updated = format!("{}{generated}{}", &text[..start], &text[end..]);
     if updated != text {
@@ -1974,7 +1989,7 @@ fn generated_javascript_tables_match_the_node_list() {
     return;
   }
   assert!(
-    text[start..end] == generated,
-    "js/wire.mjs is out of date with the node list; rerun the tests with UNOS_BLESS=1"
+    text[start..end] == *generated,
+    "js/{file} is out of date; rerun the tests with UNOS_BLESS=1"
   );
 }

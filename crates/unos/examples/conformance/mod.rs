@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use unos_parser::{ParseError, ParseErrorKind, ParseOptions, parse_with_options, semantic, syntax};
 
 thread_local! {
-  /// 当前线程是否正在 [`Pipeline::judge`] 中解析。
+  /// 当前线程是否正在 [`catch_panic`] 中。
   static JUDGING: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -38,11 +38,8 @@ impl Pipeline {
 
   /// 解析一次并与预期比较；`negative` 表示应当以语法错误拒绝。
   pub fn judge(self, text: &str, negative: bool, options: ParseOptions, arena: &Bump) -> Outcome {
-    JUDGING.set(true);
-    let result = panic::catch_unwind(AssertUnwindSafe(|| self.parse(text, arena, options)));
-    JUDGING.set(false);
-    match result {
-      Err(payload) => Outcome::Panic(panic_message(payload.as_ref())),
+    match catch_panic(|| self.parse(text, arena, options)) {
+      Err(message) => Outcome::Panic(message),
       Ok(Ok(())) if negative => Outcome::WrongAccept,
       Ok(Ok(())) => Outcome::Pass,
       Ok(Err(error)) if error.kind.is_syntax_error() => {
@@ -58,6 +55,14 @@ impl Pipeline {
       },
     }
   }
+}
+
+/// 运行 `run`，panic 时返回其信息，不打印。
+pub fn catch_panic<T>(run: impl FnOnce() -> T) -> Result<T, String> {
+  JUDGING.set(true);
+  let result = panic::catch_unwind(AssertUnwindSafe(run));
+  JUDGING.set(false);
+  result.map_err(|payload| panic_message(payload.as_ref()))
 }
 
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {

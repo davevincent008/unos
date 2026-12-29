@@ -8,10 +8,9 @@
 //! Unused payload words are zero.
 //!
 //! `crate::nodes` is the single source of tags and payload layouts: `WireTag`, the encoder
-//! below and the test-only layout table in `schema` are all generated from it. The README's
+//! below and the layout table in `schema` are all generated from it. The README's
 //! "Wire format" section lists every tag with its payload words, and `js/wire.mjs` decodes a
 //! table generated from the same layout; the wire tests check both.
-#[cfg(test)]
 pub(crate) mod schema;
 mod wire_tag;
 
@@ -34,9 +33,9 @@ const MAGIC: [u8; 4] = *b"RYA1";
 /// Wire format version; readers reject any other value.
 /// 发布到 crates.io 之前固定为 1：不兼容修改直接改布局，不递增版本。
 const VERSION: u32 = 1;
-const HEADER_SIZE: usize = 24;
+pub(crate) const HEADER_SIZE: usize = 24;
 const PAYLOAD_WORDS: usize = 6;
-const RECORD_WORDS: usize = 3 + PAYLOAD_WORDS;
+pub(crate) const RECORD_WORDS: usize = 3 + PAYLOAD_WORDS;
 const RECORD_SIZE: usize = RECORD_WORDS * size_of::<u32>();
 /// [`Ast::to_wire_bytes`] 每次补零并写入的字节数上限。
 ///
@@ -72,7 +71,7 @@ impl Payload<'_> {
 }
 /// Marks an absent optional child. [`WireLayout`] requires the node count to fit
 /// `u32`, so the largest node ID is `u32::MAX - 1` and never equals this value.
-const NO_NODE: u32 = u32::MAX;
+pub(crate) const NO_NODE: u32 = u32::MAX;
 
 /// An AST could not be represented or allocated in the wire format.
 #[derive(Debug)]
@@ -147,8 +146,7 @@ fn allocate_output(byte_len: usize) -> Result<Vec<u8>, WireError> {
 pub(crate) trait WireField: Copy {
   /// 占用的 payload 字数。
   const WORDS: usize;
-  /// 供测试生成 README 与 JavaScript 布局表。
-  #[cfg(test)]
+  /// 供 `schema` 生成布局表。
   const KIND: schema::FieldKind;
   /// 从 `payload[at]` 起写入 `WORDS` 个字。
   fn encode(self, payload: &mut Payload<'_>, at: usize);
@@ -156,7 +154,6 @@ pub(crate) trait WireField: Copy {
 
 impl WireField for NodeId {
   const WORDS: usize = 1;
-  #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::Node;
   #[inline]
   fn encode(self, payload: &mut Payload<'_>, at: usize) {
@@ -167,7 +164,6 @@ impl WireField for NodeId {
 /// 缺省的子节点写作 [`NO_NODE`]。
 impl WireField for Option<NodeId> {
   const WORDS: usize = 1;
-  #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::OptionalNode;
   #[inline]
   fn encode(self, payload: &mut Payload<'_>, at: usize) {
@@ -178,7 +174,6 @@ impl WireField for Option<NodeId> {
 /// `[start, count]`，指向 extras 中的一段。
 impl WireField for NodeRange {
   const WORDS: usize = 2;
-  #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::List;
   #[inline]
   fn encode(self, payload: &mut Payload<'_>, at: usize) {
@@ -190,7 +185,6 @@ impl WireField for NodeRange {
 /// `[origin, start, byte_length]`：origin 为 0 时引用源码，为 1 时引用池段中的 UTF-8 文本。
 impl WireField for TextRef {
   const WORDS: usize = 3;
-  #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::Text;
   #[inline(always)]
   fn encode(self, payload: &mut Payload<'_>, at: usize) {
@@ -210,7 +204,6 @@ impl WireField for TextRef {
 /// 输入中非空，每个节点的编码因此不必多带一个参数。
 impl WireField for StringRef {
   const WORDS: usize = 3;
-  #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::Text;
   #[inline(always)]
   fn encode(self, payload: &mut Payload<'_>, at: usize) {
@@ -226,7 +219,7 @@ impl WireField for StringRef {
 }
 
 /// [`StringRef::Wtf8`] 的 `origin` 字。
-const WTF8_ORIGIN: u32 = 3;
+pub(crate) const WTF8_ORIGIN: u32 = 3;
 
 /// 与 [`StringRef`] 同形的 `[origin, start, byte_length]`，`origin` 为 2 表示缺省。
 ///
@@ -234,7 +227,6 @@ const WTF8_ORIGIN: u32 = 3;
 /// raw 的三个字已写在它前面。
 impl WireField for CookedText {
   const WORDS: usize = 3;
-  #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::OptionalText;
   #[inline]
   fn encode(self, payload: &mut Payload<'_>, at: usize) {
@@ -247,12 +239,11 @@ impl WireField for CookedText {
 }
 
 /// [`CookedText`] 缺省时 `origin` 字的值；0、1、3 见 [`StringRef`]。
-const COOKED_ABSENT: u32 = 2;
+pub(crate) const COOKED_ABSENT: u32 = 2;
 
 /// `f64` 的位模式拆成两个字，低 32 位在前，高 32 位在后。
 impl WireField for f64 {
   const WORDS: usize = 2;
-  #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::F64;
   #[inline]
   fn encode(self, payload: &mut Payload<'_>, at: usize) {
@@ -262,7 +253,6 @@ impl WireField for f64 {
 
 impl WireField for bool {
   const WORDS: usize = 1;
-  #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::Bool;
   #[inline]
   fn encode(self, payload: &mut Payload<'_>, at: usize) {
@@ -276,7 +266,6 @@ macro_rules! flags_wire_fields {
     $(
       impl WireField for $name {
         const WORDS: usize = 1;
-        #[cfg(test)]
         const KIND: schema::FieldKind = schema::FieldKind::Flags {
           name: stringify!($name),
           bits: $name::WIRE_BITS,
@@ -306,7 +295,6 @@ macro_rules! enum_wire_fields {
     $(
       impl WireField for $name {
         const WORDS: usize = 1;
-        #[cfg(test)]
         const KIND: schema::FieldKind = schema::FieldKind::Enum {
           name: stringify!($name),
           codes: $name::WIRE_CODES,

@@ -6,7 +6,7 @@
 
 用 Rust 实现的 JavaScript 与 TypeScript 工具链。总目标是复刻 [Yuku](https://github.com/yuku-toolchain/yuku) 的能力：解析、ESTree 输出、遍历与修改、打印与 source map、含跨文件的语义分析，以及 npm 与 WASM 入口；性能同样以 Yuku 为标杆。复刻的是能力，不是行为：接受与拒绝以 ECMA-262 和 tsc 为准，树的形状以 ESTree 与 TypeScript-ESTree 为准。推进顺序见 [TODO.md](TODO.md)。
 
-目前已实现解析、单文件的作用域与名称绑定分析，以及供 JavaScript 读取语法树的二进制 wire 格式。其余能力尚未实现，AST 与 wire 布局仍可能调整。
+目前已实现解析、单文件的作用域与名称绑定分析、供 JavaScript 读取语法树的二进制 wire 格式，以及 JavaScript 的 ESTree 输出。其余能力尚未实现，AST 与 wire 布局仍可能调整。
 
 - **JavaScript：** 覆盖 ES2026 的全部词法、语法与早期错误（含 Annex B），通过固定提交的 Test262 中全部适用用例。
 - **TypeScript、JSX/TSX 与声明文件：** 支持下文列出的语法，接受与拒绝以 tsc 的语法类诊断为准，TypeScript 官方用例中计入统计的源文件全部通过。JSX 用 `Language::Jsx`、`Language::Tsx` 解析，声明文件（`.d.ts`）用 `Language::TypeScriptDeclaration` 解析。少数已知差异见 [TODO.md](TODO.md)。
@@ -21,6 +21,7 @@ crates/
   unos/         # 演示程序、AST 打印器和共用的基准测试输入
   unos-bench/   # CodSpeed 基准（只有 bench 目标）
 js/wire.mjs     # JavaScript wire 读取器
+js/estree.mjs   # 由 wire 数据创建 ESTree 对象
 js/read.mjs     # 打印 wire.mjs 读出的树
 ```
 
@@ -58,6 +59,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 用 `Semantic::name(node)` 查询名称，结果是绑定的编号 `SymbolId`、未绑定，或受 `with` 影响的动态查找；编号相同就是同一个绑定。`Semantic::symbol(id)` 给出绑定的作用域、代表节点和来源：显式声明、函数隐式的 `arguments`，或 Annex B 另建的 var 绑定。`Name::access` 区分读取、写入和又读又写，`Semantic::unresolved()` 列出文件内没有绑定的引用。需要从绑定查询全部声明与引用时，用 `SymbolIndex::new(&model)` 建立索引，`analyze` 本身不建立它。函数中的 `var arguments` 就是隐式绑定本身，除非有同名的形参或函数声明，或者形参中含表达式。非严格 JavaScript 中，块外对块级函数声明的引用解析为 Annex B 另建的 var 绑定（`SymbolKind::HoistedFunction`）；块级函数求值时对它的写入，以及 catch 块中同名 `var` 对 catch 参数的写入，由 `Semantic::implicit_writes()` 列出。类型名与值名分开。静态属性名和标签不计作变量引用。运行 `cargo run --release --locked -p unos --example bench_parse -- --stages` 可分别测量预建树上的各阶段和从源码开始的各条路径，并查看 AST arena 和模型的保留容量。CodSpeed 单独跟踪各阶段指令数。
 
+### ESTree 输出
+
+`estree::to_json(&parsed)` 把 `syntax::parse` 或 `syntax::parse_checked` 的结果写成 [ESTree](https://github.com/estree/estree) 的 JSON，根是 `Program`。在 JavaScript 中，`js/estree.mjs` 的 `toEstree(bytes, source, { language, sourceType })` 由 wire 数据直接创建相同形状的对象，其中 `language` 是 `"js"` 或 `"jsx"`，`sourceType` 是 `"script"` 或 `"module"`。
+
+目前支持 JavaScript，包括上述提案。TypeScript 与 JSX 节点尚未映射，遇到时返回错误。形状遵循以下约定：
+
+- `start`、`end` 是源码字符串中的 UTF-16 偏移；不输出 `loc` 与 `range`。
+- 括号输出为 `ParenthesizedExpression`。赋值目标外层的括号除外：ESTree 的 Pattern 不含该节点，`(a) = 1` 的 `left` 是 `Identifier`。
+- 不含注释。
+- JSON 表示不了的值：正则与 BigInt 的 `value` 为 `null`，内容见 `regex` 与 `bigint`；超出双精度范围的数写成 `1e400`；孤立代理项写成 `\ud800` 形式的转义。`toEstree` 直接给出 `RegExp`（引擎不支持时为 `null`）、`bigint` 与 `Infinity`。
+
 ## 运行示例和测试
 
 需要通过 rustup 安装 Rust，并安装 Node.js 26，确保 `PATH` 中存在 `node`。`rust-toolchain.toml` 将 Rust 固定为 1.100.0，并包含 rustfmt、Clippy、rust-src 和 rust-analyzer，用于格式化、静态检查和编辑器支持。JavaScript 读取器以及调用该读取器的 Rust 测试都依赖 Node.js。在仓库根目录运行：
@@ -80,7 +92,7 @@ cargo nextest run --workspace --locked --no-tests fail -E 'test(tests::strings::
 cargo nextest run --workspace --locked --no-tests fail -E 'test(parser::lexer::tests::)'
 ```
 
-Nextest 不运行文档测试，需另行执行 `cargo test --workspace --doc --locked`。安装 Bacon 后，`bacon run` 运行演示程序，`bacon test` 调用仓库配置的 nextest 任务，在编辑时自动重跑 workspace 测试。修改热路径前后运行 `cargo run --release --locked -p unos --example bench_parse`，它在固定输入上报告解析耗时、wire 编码耗时和 arena 用量。`cargo run --release --locked -p unos --example bench_ci -- --base HEAD --format commit` 只用确定性指标（Callgrind 指令数和 arena 字节数）对比工作区与基线提交，需要 Valgrind，输出可直接写进提交说明。`cargo run --release --locked -p unos --example yuku_compare` 与固定提交的 Yuku 对比：同一份真实代码，两边从源码分别跑到语法树、检查、模型，比较指令数与保留的内存；wire 编码与 JavaScript 读取分别另计。需要 Valgrind、Zig 0.17.0、Node.js 22.18 或更高版本，以及 `target/yuku` 检出（不存在时打印获取命令），`--zig` 指定 Zig 路径，`--timing` 另给出仅供参考的耗时。`cargo run --release --locked -p unos --example test262` 用 JavaScript 模式跑 `target/test262` 下固定提交的 Test262（不存在时打印获取命令），按目录、feature、模式和失败原因汇总通过率；`--filter <目录前缀>` 缩小范围，`--list-failures` 列出未通过用例。`--proposals <feature 列表>`（逗号分隔的 Test262 feature 名，或 `all`）开启这些提案，只计用到它们的用例，与 ES2026 通过率分开报告。解析 panic 或超时时以非零状态退出；加 `--require-all` 后，计入的用例未全部通过或检出不是固定提交时也以非零状态退出，CI 的 `test262` job 用它对一遍检查和 `--staged` 两条管线守住 100%。`cargo run --release --locked -p unos --example rule_coverage` 统计 ECMA-262 每个产生式和每条早期错误有没有带出处的本地测试，并与 Test262 用例的 `esid` 交叉对照；规范页面用 `curl` 下载到 `target/ecma262-2026` 缓存，不进入仓库。`--filter <节号>` 缩小范围，`--list-uncovered` 列出缺少精确标签的单元；测试注释引用了不存在的节号或越界的条目时以非零状态退出。`cargo run --release --locked -p unos --example ts_rule_coverage` 按同样的方式统计 `target/typescript` 检出中的语法类诊断与语法节点，TypeScript、JSX/TSX、声明文件分开报告；`--filter <诊断码、节点种类或函数名>` 缩小范围。
+Nextest 不运行文档测试，需另行执行 `cargo test --workspace --doc --locked`。安装 Bacon 后，`bacon run` 运行演示程序，`bacon test` 调用仓库配置的 nextest 任务，在编辑时自动重跑 workspace 测试。修改热路径前后运行 `cargo run --release --locked -p unos --example bench_parse`，它在固定输入上报告解析耗时、wire 编码耗时和 arena 用量。`cargo run --release --locked -p unos --example bench_ci -- --base HEAD --format commit` 只用确定性指标（Callgrind 指令数和 arena 字节数）对比工作区与基线提交，需要 Valgrind，输出可直接写进提交说明。`cargo run --release --locked -p unos --example yuku_compare` 与固定提交的 Yuku 对比：同一份真实代码，两边从源码分别跑到语法树、检查、模型，比较指令数与保留的内存；wire 编码与 JavaScript 读取分别另计。需要 Valgrind、Zig 0.17.0、Node.js 22.18 或更高版本，以及 `target/yuku` 检出（不存在时打印获取命令），`--zig` 指定 Zig 路径，`--timing` 另给出仅供参考的耗时。`cargo run --release --locked -p unos --example test262` 用 JavaScript 模式跑 `target/test262` 下固定提交的 Test262（不存在时打印获取命令），按目录、feature、模式和失败原因汇总通过率；`--filter <目录前缀>` 缩小范围，`--list-failures` 列出未通过用例。`--proposals <feature 列表>`（逗号分隔的 Test262 feature 名，或 `all`）开启这些提案，只计用到它们的用例，与 ES2026 通过率分开报告。解析 panic 或超时时以非零状态退出；加 `--require-all` 后，计入的用例未全部通过或检出不是固定提交时也以非零状态退出，CI 的 `test262` job 用它对一遍检查和 `--staged` 两条管线守住 100%。`cargo run --release --locked -p unos --example rule_coverage` 统计 ECMA-262 每个产生式和每条早期错误有没有带出处的本地测试，并与 Test262 用例的 `esid` 交叉对照；规范页面用 `curl` 下载到 `target/ecma262-2026` 缓存，不进入仓库。`--filter <节号>` 缩小范围，`--list-uncovered` 列出缺少精确标签的单元；测试注释引用了不存在的节号或越界的条目时以非零状态退出。`cargo run --release --locked -p unos --example ts_rule_coverage` 按同样的方式统计 `target/typescript` 检出中的语法类诊断与语法节点，TypeScript、JSX/TSX、声明文件分开报告；`--filter <诊断码、节点种类或函数名>` 缩小范围。`cargo run --release --locked -p unos --example estree_snapshots` 逐字段比较 ESTree 输出与 `target/parser-test-suite` 中固定提交的快照（不存在时打印获取命令），按首个不一致的字段汇总；加 `--js` 改为核对 `js/estree.mjs`。
 
 ## 开发检查和 CI
 
@@ -92,7 +104,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 ```
 
-GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发时运行。它使用 Node.js 26，在 Linux 和 Windows 上运行 workspace 测试，包括 Rust/JavaScript wire 验证。还会检查格式、将 Clippy 和 rustdoc 警告视为错误，依次运行 demo、JavaScript 读取器和 TypeScript 接口示例，并运行固定提交的 Test262 与 TypeScript 官方用例、统计规则覆盖，适用用例未全部通过或有规则未覆盖即失败。工作流缓存 Cargo 构建结果，并取消同一分支上已被新运行取代的任务。目前没有配置自动发布。另有 CodSpeed 工作流，触发条件相同，以 simulation 模式（Valgrind 指令计数）按 workload 分别测量解析与 wire 编码；历史记录和 PR 评论由 CodSpeed 提供。
+GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发时运行。它使用 Node.js 26，在 Linux 和 Windows 上运行 workspace 测试，包括 Rust/JavaScript wire 验证。还会检查格式、将 Clippy 和 rustdoc 警告视为错误，依次运行 demo、JavaScript 读取器和 TypeScript 接口示例，并运行固定提交的 Test262 与 TypeScript 官方用例、统计规则覆盖，再把 Rust 与 JavaScript 两端的 ESTree 输出与固定提交的快照比较；适用用例未全部通过、有规则未覆盖或有快照不一致即失败。工作流缓存 Cargo 构建结果，并取消同一分支上已被新运行取代的任务。目前没有配置自动发布。另有 CodSpeed 工作流，触发条件相同，以 simulation 模式（Valgrind 指令计数）按 workload 分别测量解析与 wire 编码；历史记录和 PR 评论由 CodSpeed 提供。
 
 ## 当前支持的语法
 
@@ -339,7 +351,7 @@ extras_count 个 u32 子节点 ID
 | 142 | `JsxIdentifier` | `[origin, start, byte_length]`；JSX 中不作引用的名称：属性名、命名空间名的两部分，以及小写字母开头或含 `-` 的标签名；可以含 `-` |
 | 143 | `JsxNamespacedName` | `[namespace_id, name_id]`；`namespace:name`，两部分都是 `JsxIdentifier` |
 
-tag 编号和 payload 布局以 `crates/unos-parser/src/nodes.rs` 中的节点清单为唯一来源。测试会核对本表每行开头的 payload 字名与清单生成的一致，以及 `js/wire.mjs` 中的布局表和编码表与清单一致；设置 `UNOS_BLESS=1` 运行测试可重新生成读取器的表。JavaScript 读取器按这些表通过 `DataView` 遍历记录，遇到未知节点 tag 或枚举编码会报错。
+tag 编号和 payload 布局以 `crates/unos-parser/src/nodes.rs` 中的节点清单为唯一来源。测试会核对本表每行开头的 payload 字名与清单生成的一致，以及 `js/wire.mjs` 中的布局表和编码表与清单一致；设置 `UNOS_BLESS=1` 运行测试可重新生成读取器的表。JavaScript 读取器按这些表通过 `DataView` 遍历记录，遇到未知节点 tag 或枚举编码会报错。`js/estree.mjs` 的构造函数由 `crates/unos-parser/src/estree/table.rs` 的映射表按同样的方式生成与核对。
 
 ## 许可证
 
@@ -359,6 +371,6 @@ JavaScript 用 ECMA-262 确定预期，用 Test262 补充用例。本地 Rust �
 
 TypeScript 与 JSX/TSX 从 `main` 上的官方 [TypeScript 编译器测试](https://github.com/microsoft/TypeScript/tree/main/tsc/testdata/tests/cases)中筛选解析相关用例，包括声明文件用例。初期提取测试意图，手写最小 Rust 用例；不把纯类型检查诊断作为解析失败预期。
 
-Test262 由 `test262` 示例直接读取固定提交的原始 fixture 统计通过率，fixture 不进入仓库；判定规则见该示例的模块注释。ES2026 范围内的用例目前全部通过。JavaScript 的规则覆盖由 `rule_coverage` 示例统计，TypeScript、JSX/TSX 与声明文件的由 `ts_rule_coverage` 统计。TypeScript 官方用例由 `ts_cases` 示例读取 TypeScript `main` 固定提交的检出，与 `.errors.txt` 基线中的语法类诊断比较，按验收线分别统计通过率；结论取决于类型信息或编译选项，以及 JavaScript 用例中 tsc 与 ECMA-262 不同、已逐个核实的用例，列在 `ts_cases/differences.rs`，不计入通过率。判定规则与获取用例的命令见该示例。需要在仓库中保留上游用例时，应逐批引入上游 fixture（Test262 按固定提交，TypeScript 记录来源 `main` 的提交号），保留上游路径、原文和许可，并按 fixture 元数据选择语言模式及相关解析上下文。分别跟踪 JavaScript、TypeScript、JSX/TSX 和声明文件的适用规则覆盖、适用用例通过率和待支持项。Test262 与 TypeScript 官方用例的结果分开统计，Test262 通过率不代表 TypeScript 覆盖。各项最终规范验收均要求适用规则有验证、适用用例全部通过、待支持项清零；上游测试的覆盖缺口用本地用例补齐。
+Test262 由 `test262` 示例直接读取固定提交的原始 fixture 统计通过率，fixture 不进入仓库；判定规则见该示例的模块注释。ES2026 范围内的用例目前全部通过。JavaScript 的规则覆盖由 `rule_coverage` 示例统计，TypeScript、JSX/TSX 与声明文件的由 `ts_rule_coverage` 统计。TypeScript 官方用例由 `ts_cases` 示例读取 TypeScript `main` 固定提交的检出，与 `.errors.txt` 基线中的语法类诊断比较，按验收线分别统计通过率；结论取决于类型信息或编译选项，以及 JavaScript 用例中 tsc 与 ECMA-262 不同、已逐个核实的用例，列在 `ts_cases/differences.rs`，不计入通过率。判定规则与获取用例的命令见该示例。ESTree 的形状由 `estree_snapshots` 示例与 [parser-test-suite `6be67a6d`](https://github.com/yuku-toolchain/parser-test-suite/tree/6be67a6d6ca54e98b7e97ce574713ea8f0b8816a) 中由 Oxc 生成的快照对照；快照不是规范，经核实不以快照为准的文件列在 `estree_snapshots/differences.rs`。需要在仓库中保留上游用例时，应逐批引入上游 fixture（Test262 按固定提交，TypeScript 记录来源 `main` 的提交号），保留上游路径、原文和许可，并按 fixture 元数据选择语言模式及相关解析上下文。分别跟踪 JavaScript、TypeScript、JSX/TSX 和声明文件的适用规则覆盖、适用用例通过率和待支持项。Test262 与 TypeScript 官方用例的结果分开统计，Test262 通过率不代表 TypeScript 覆盖。各项最终规范验收均要求适用规则有验证、适用用例全部通过、待支持项清零；上游测试的覆盖缺口用本地用例补齐。
 
 与 Yuku 对比性能时，输入与实际工作量须一致，两边产物相同才能比较。原生解析与 AST 构建，应与 wire 序列化、传输及可能的 JavaScript 对象构建分别衡量；一条路径的成绩不能代替另一条路径的速度。
