@@ -168,6 +168,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// §14.3.3 BindingRestElement、BindingRestProperty，§15.1 FunctionRestParameter；tsc
   /// grammarchecks.go 的 `checkGrammarBindingElement`、`checkGrammarParameterList` 报 TS2462、
   /// TS1014、TS1013）。当前 token 是剩余元素之后的 token。
+  ///
+  /// 例外是 ambient 上下文中的参数列表：`checkGrammarParameterList` 在那里不检查尾逗号。这时返回后当前
+  /// token 是 `,`，由调用方消费。
   pub(super) fn check_rest_is_last(&self, rest: NodeId) -> Result<(), Failed> {
     if self.state.current_token.kind != TokenKind::Comma {
       return Ok(());
@@ -177,6 +180,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       next,
       TokenKind::RBracket | TokenKind::RBrace | TokenKind::RParen
     ) {
+      // `)` 结束参数列表；`]` 与 `}` 结束绑定模式，在 ambient 上下文中同样检查。
+      if next == TokenKind::RParen && self.state.context.contains(Context::AMBIENT) {
+        return Ok(());
+      }
       return Err(self.error(ParseErrorKind::RestElementTrailingComma));
     }
     Err(self.rest_not_last(rest))

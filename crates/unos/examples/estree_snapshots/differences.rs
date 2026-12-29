@@ -396,9 +396,4 @@ pub const DIFFERENCES: &[(&str, &[&str])] = &[
     "JSX 标签名之后的 `<<` 不拆成两个 `<`（parser.go `parseTypeArguments`）",
     &["ts/pass/fe6dd15e338803c5.tsx"],
   ),
-  (
-    "unos 的缺陷：ambient 上下文中剩余参数之后可以有尾逗号，tsc 的 `checkGrammarParameterList` \
-     （tsc/internal/checker/grammarchecks.go）在此不检查，unos 误报 TS1013",
-    &["ts/pass/1314f72c6fbfb2d0.ts"],
-  ),
 ];
