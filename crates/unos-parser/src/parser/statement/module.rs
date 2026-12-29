@@ -7,7 +7,7 @@
 //! 语言共用。
 
 use crate::ast::{ImportPhase, NodeData, NodeId, NodeRange, StringRef};
-use crate::parser::identifier::Contextual;
+use crate::parser::identifier::{Contextual, decoded_name_is};
 use crate::parser::names::first_duplicate_name;
 use crate::parser::types::EntityName;
 use crate::parser::{
@@ -100,7 +100,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }
         ImportPhase::Evaluation | ImportPhase::Type => {}
       }
-      if self.is_ts() && self.at_unescaped_word("type") && self.at_type_only_import()? {
+      if self.at_type_word() && self.at_type_only_import()? {
         type_start = self.state.current_token.span.start;
         phase = ImportPhase::Type;
         self.advance()?;
@@ -321,11 +321,31 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ))
   }
 
-  /// TypeScript：当前 token 是否为未转义的 `type`，即 [`Self::type_modifier`] 的前件。先判断语言，
-  /// JavaScript 的说明符不多付函数调用。
+  /// TypeScript：当前 token 是否为名称 `type`，即 [`Self::type_modifier`] 与
+  /// [`Self::at_type_only_import`] 的前件。先判断语言，JavaScript 的说明符不多付函数调用。
   #[inline]
   pub(super) fn at_type_word(&self) -> bool {
-    self.is_ts() && self.at_unescaped_word("type")
+    self.is_ts() && self.at_decoded_type_word()
+  }
+
+  /// [`Self::at_type_word`] 的 TypeScript 部分。`type` 可以含转义：parser.go 的
+  /// `parseImportOrExportSpecifier` 与 `parseImportDeclarationOrImportEqualsDeclaration` 先把它读作
+  /// 标识符，再比较解码后的 `Text()`。`export type { … }` 不同，那里要求 `type` 是未转义的关键字
+  /// （TS1260）。
+  ///
+  /// 内联会使 JavaScript 的说明符多保存寄存器：`exports-mjs` 解析 Ir +0.12%，不内联时 +0.004%。
+  #[inline(never)]
+  fn at_decoded_type_word(&self) -> bool {
+    let token = self.state.current_token;
+    if token.kind != TokenKind::Ident {
+      return false;
+    }
+    let text = self.ast.source_text(token.span);
+    if token.contains_escape {
+      decoded_name_is(text, "type")
+    } else {
+      text == "type"
+    }
   }
 
   /// TypeScript：import 或 export 说明符开头的 `type`（[`Self::at_type_word`]）是内联修饰符时消费它并
