@@ -160,12 +160,11 @@
 
 按 `AGENTS.md`“差异的优先级”分级。下列写法在实际代码中都几乎不出现，不占用阶段进度。
 
-**拒绝合法代码，要修，可以排后：**
-
-- [ ] async 箭头函数的参数中，嵌套的普通箭头函数以 `await` 作参数名，见 `typescript_known_await_differences` 的最后一例。
+**拒绝合法代码，要修，可以排后：** 目前没有已知的写法。
 
 **误收，只记录，改到相应代码时再修：**
 
 - 含转义的关键字类型与类型运算符：`let x: str\u0069ng`、`let x: k\u0065yof`（TS1260）。
 - 成员的 `static`、`get`、`set` 含转义且之后换行：`class C { st\u0061tic⏎x }`、`interface I { g\u0065t⏎x(): T }`（TS1260，`⏎` 表示换行）。
 - 名称就叫 `await` 的 5 种写法，见 `typescript_known_await_differences`。
+- async 箭头函数的参数中，嵌套箭头函数的第一个参数是带一个修饰符的 `await`：`async (a = (public await) => 1) => 1`（TS1005；修饰符本身另由 tsc 报 TS2369）。

@@ -523,7 +523,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - async 函数与 async 方法的参数之后（ES2026 §15.8.1、§15.4.1：FormalParameters Contains
   ///   AwaitExpression）。函数边界清空记录，参数中的记录只能来自本函数的参数。
   /// - 箭头函数改写参数时：async 箭头头在 `[+Await]` 中重新解析（§15.9.1），任何 `await`
-  ///   都是错误，包括嵌套箭头参数中的 `await` 名称；`[+Await]` 中的普通箭头参数不能含
+  ///   都是错误，包括嵌套箭头参数中的 `await` 名称（TypeScript 例外，见
+  ///   [`Self::release_arrow_await_names`]）；`[+Await]` 中的普通箭头参数不能含
   ///   AwaitExpression（§15.3.1）。cover 括号进入时保存外层记录、结束时并回，见
   ///   [`Self::with_parameter_segment`]。
   ///
