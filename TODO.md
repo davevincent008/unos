@@ -2,6 +2,17 @@
 
 本文件只做导航与排序，不是规范清单。当前支持的语法以 README 为准，待支持的具体输入以 pending 测试为准，规则出处写在测试注释里（见 `AGENTS.md`）。每完成一项就打勾（`[ ]` 改为 `[x]`），并把对应 pending 用例迁为正例；一个阶段全部完成后，把它压缩为“里程碑”中的摘要，细节留给 git 历史和测试注释。阶段编号就是推进顺序。
 
+总目标是复刻 Yuku 的能力，范围、判定依据与各项能力的验收标准见 `AGENTS.md`。JavaScript、TypeScript、JSX/TSX 与声明文件的解析已基本完成，接下来依次是：
+
+```text
+阶段六  ESTree 输出，与 Oxc 快照逐字段对照   ← 当前
+阶段七  遍历与修改、注释、错误恢复
+阶段八  npm 包与 WASM
+阶段九  打印与 source map
+阶段十  跨文件语义分析
+持续    统计与 CI、模糊测试、真实项目回归、性能
+```
+
 ## 里程碑
 
 ### 阶段一：JavaScript ES2026（2026-12-08 完成）
@@ -18,7 +29,7 @@
 - **解析核心**：`Checkpoint` 与 `Parser::try_parse` 的 O(1) 回滚；16 字节且为 `Copy` 的 `ParseError`，行列号按需换算（`position` 模块）；函数签名放在 extras 中参数列表之前；子节点遍历由 `nodes!` 清单生成；每个函数边界计一层嵌套深度；`ParseOptions` 用 `Default` 加 `with_*` 设置。
 - **语义模型**：`Symbol`、`Name::access`、`SymbolIndex`、`implicit_writes`，含 `var arguments` 与 Annex B 块级函数的 var 绑定。声明种类（`let`、`const`、import 等）尚未记录。
 - **class 字段初始值中的 `await`、`yield`**：JavaScript 按 `[~Yield, ~Await]` 解析并报语法错误，TypeScript 按 tsc 处理。规范缺陷 tc39/ecma262 #2437、#3333 尚未修正，规范若作出不同的修正再同步。
-- **性能**：`yuku_compare` 在 7 份真实代码上的 Ir 几何平均（unos ÷ Yuku `22cd8216`，小于 1 表示 unos 更少）如下。语义阶段的剩余思路都已实测为更慢，不再单列待办。
+- **性能**：`yuku_compare` 在 7 份真实代码上的 Ir 几何平均（unos ÷ Yuku `22cd8216`，小于 1 表示 unos 更少）如下。语义阶段的剩余思路都已实测为更慢，不再单列待办。JS 读取两列不是同等工作量：Yuku 生成了 ESTree 对象，unos 只读二进制视图，阶段八会重新对比。
 
   | 语法树 | 检查 | 模型 | 检查加模型 | wire 编码 | JS 首次读取 | JS 稳定后读取 | 编码加首次读取 |
   |---:|---:|---:|---:|---:|---:|---:|---:|
@@ -53,7 +64,7 @@
 以下诊断对应的源码一律接受，同 Yuku。只有这些诊断的文件不计入 `ts_cases` 通过率（`ts_cases/codes.rs` 的 `UNCHECKED`）。
 
 - **模块增强体中的 import 与 export**（TS2667、TS2666，checker.go `checkModuleAugmentationElement`）：
-  - `declare module "m"` 只在 `m` 能够解析时才检查；解析不到时源码写法完全相同，却必须接受。单文件解析器无法区分，模块解析也不在验收范围内。
+  - `declare module "m"` 只在 `m` 能够解析时才检查；解析不到时源码写法完全相同，却必须接受。单文件解析器无法区分；阶段十的跨文件分析也不解析包名。
   - `declare global` 可以由单文件判定，不检查是为了与前者一致。
 - **`.mts`、`.cts` 中的尖括号断言与泛型箭头**（TS7059，checker.go `checkAssertion`；TS7060，grammarchecks.go `checkGrammarArrowFunction`）：写法能正常解析，tsc 只因扩展名而禁止，不为此增加语言选项。
 
@@ -86,60 +97,86 @@
   - 逐个记录非 ASCII 字符再二分：中文密集的源码慢一倍。
   - 冻结字段数组：`for…of` 变慢。
 
-## 阶段六：全量验收（当前）
+## 阶段六：ESTree 输出（当前）
 
-### 6.1 与 tsc 的差异
+其余能力都建立在语法树的形状上，所以先做这一项，把 AST 缺少的信息一次找全。快照取自 parser-test-suite `6be67a6d`（见 `AGENTS.md`“基准”），检出到 `target/`；`pass` 用例约为 JavaScript 39000、JSX 88、TypeScript 与声明文件 8700。
 
-- [ ] **转义的上下文关键字（TS1260）。** 语句开头与 `for` 头部已处理，其余位置仍与 tsc 不同。下表由 `tsc_compare` 与 tsc 7.1.2 核对，TypeScript 与 TSX 结论相同；声明文件中适用的写法也相同。
+- [ ] **定方案。** ESTree 最终有两个使用方：Rust 端的对照工具与 npm 包。形状映射只写一份，由 `nodes!` 清单或同一张表生成两边的代码，不各写一遍。
+- [ ] **对照工具。** 用 Rust 示例逐字段比较输出与快照，报告每条线的通过率和首个不一致的字段路径；不一致的用例要么修复，要么写明理由后列入差异名单。这一阶段先不比较注释。
+- [ ] **补齐缺少的信息。** 已知的缺口如下，其余由对照工具找出：
 
-  | 位置 | 输入（`⏎` 表示换行） | tsc | 现状 |
-  |---|---|---|---|
-  | 关键字类型、单独的类型运算符 | `let x: str\u0069ng`、`let x: k\u0065yof` | 拒绝 | 误收 |
-  | 成员的 `static`、`get`、`set` 之后换行 | `class C { st\u0061tic⏎x }`、`interface I { g\u0065t⏎x(): T }` | 拒绝 | 误收 |
-  | import、export 的 `type` | `import typ\u0065 T from 'm'`、`export { typ\u0065 T }` | 接受 | 误拒 |
+  | ESTree 需要 | 现状 |
+  |---|---|
+  | `BlockStatement`（函数体）、`ClassBody`、`TSInterfaceBody`、`TSEnumBody` 的起点 | 只存成员列表，没有 `{` 的位置 |
+  | `TSTypeAnnotation` 的起点 | 只存类型节点，没有 `:` 的位置 |
+  | 带类型注解、装饰器、修饰符的参数与字段 | 由 `AnnotatedBinding`、`ModifiedParameter`、`DecoratorList` 包装，要还原成节点自身的字段与范围 |
+  | `directive`、`raw`、`bigint`、`hashbang` 与 UTF-16 位置 | 没有直接存储，可以从 AST 与源码推出 |
 
-  - 依据：parser.go 的 `nextToken` 越过转义的关键字时报错；`createIdentifierWithDiagnostic` 把它当名称读取，不报错。
-  - `typescript_type_only_imports` 中“含转义的 `type` 不是修饰符”的断言与 tsc 相反，要一起改正。
-- [ ] **清空 pending。** 只剩 `UnsupportedSyntax::TypeArguments` 与用例 `undecided_type_arguments_are_pending`。
-  - 触发条件：类型实参中的类型有错误，而前瞻遇到正则字面量或超出 `ERROR_LOOKAHEAD`，例如 `a < { [b in c]: d, e: /f/ }`。
-  - 做法：把仍会走到这次前瞻的错误种类，逐个归为“推迟报错”（`Parser::defer_type_error`）或“必然找不到 `>`”。
-  - 完成标准：删除 `UnsupportedSyntax::TypeArguments`，用例迁为正例。
-- [ ] **已知的 `await` 差异。** `typescript_known_await_differences` 固定了 6 种：5 种误收，1 种误拒，都要求名称就叫 `await`。逐个修复，或在“长期有效的约定”中写明保留的理由。
+  缺少的位置优先在输出时从相邻节点的末尾重新扫描，不增加解析开销；行不通再存入 AST，并按 `AGENTS.md` 核对 Ir。
+- [ ] **逐条线对齐。** 依次为 JavaScript、JSX、TypeScript、声明文件，都达到 100%（差异名单除外）。
+- [ ] **发布 0.1.0。** 形状对齐之后 wire 布局才算稳定，所以排在本阶段最后。PR #41 已备好许可证、包信息与更新日志，合并前更新其中的通过率；何时发布由仓库所有者决定。
 
-### 6.2 验收统计
+## 阶段七：遍历、注释与错误恢复
+
+这三项都会改动公开 API，要在 npm 包发布之前完成。
+
+- [ ] **公开遍历接口。** 子节点遍历现在是内部模块 `ast_children`。提供按源码顺序的进入与离开回调，能取得父节点、跳过子树、提前结束。
+- [ ] **修改语法树。** 支持替换、删除、插入与新建节点。arena 中的 AST 目前只读，先定修改后的节点存在哪里。
+- [ ] **注释与 token 流。** 收集注释、把注释附到节点上、保留全部 token，都是可选产物，关闭时零分配、零收集开销。落地后，快照对照加上注释。
+- [ ] **错误恢复与多条诊断。** 现在遇到首个错误就停止，不返回 AST；Yuku 出错后仍返回语法树与全部诊断。它牵涉整个 parser，先写方案，确定 API、恢复点以及与 `try_parse` 回滚的关系，再实现。正常输入的解析 Ir 不能上升。
+- [ ] **CommonJS 源类型。** Yuku 的 `.commonjs` 把顶层当作函数体解析，允许 `return`；unos 只有 Script 与 Module。ECMA-262 没有定义 CommonJS，先定依据，例如 Node.js 的函数包装。
+
+## 阶段八：npm 与 WASM
+
+- [ ] **最小入口。** npm 包先只提供 `parse`，返回 ESTree 与诊断；Node.js 用原生插件，其他环境用 WASM。不暴露 `max_nesting_depth`（见 `AGENTS.md`）。
+- [ ] **一致性。** 同一批输入在 Rust、原生插件与 WASM 中的语法树和诊断一致，并接入 CI。
+- [ ] **JS 端的遍历与修改。** 对应 Yuku 的 `walk` 与节点构造函数。
+- [ ] **重新对比 JS 读取。** 两边都生成 ESTree 对象后再比较，结论取代上面里程碑中的 JS 读取数据。
+
+## 阶段九：打印与 source map
+
+- [ ] **打印器。** 先做美化与紧凑两种格式，按优先级补括号，打印附着的注释；再做压缩（改写为更短的等价语法）。
+- [ ] **source map。**
+- [ ] **JS 端的 `print`。** 能打印修改过的语法树。
+
+## 阶段十：跨文件语义分析
+
+- [ ] **补全单文件模型。** 记录声明种类（`let`、`const`、import、类型等），以及 import 与 export 的模块记录。
+- [ ] **独立对照。** 用 `target/typescript` 检出中的 `.symbols` 基线核对每个引用指向的声明，只比较不依赖类型信息的名称。
+- [ ] **改名与重新分析。** 改名会改变含义时拒绝并说明原因；修改语法树后能重建模型。
+- [ ] **跨文件。** 连接多个文件的导入与导出，处理再导出与循环依赖。只解析相对路径，其他模块由调用方提供解析函数。
+
+## 持续进行
+
+不属于某个阶段，穿插完成；前两项应尽早做。
 
 - [ ] **恢复 JavaScript 规则覆盖。** 现为 604/605，而且 `rule_coverage` 以失败退出。
   - `aaf4e83` 删掉了 `§15.9 CoverCallExpressionAndAsyncArrowHead` 的唯一一处精确标签。
   - `tests/jsx.rs` 引用 JSX 草案的 4 处 `§1.5.x` 被当成 ES2026 的节号，`rule_coverage` 应能区分。
-- [ ] **归类 `ts_cases` 的 JavaScript 线。** 现为 1351/1366。15 个文件已逐个核对，都是 tsc 与 ECMA-262 的分歧；JavaScript 模式只以 ECMA-262 为准，应列入 `ts_cases/differences.rs`。
-  - 10 个误拒：重复声明、未声明的私有名称或导出、`f(this)`、`declare var v` 等，ECMA-262 不允许，tsc 对 JS 文件不报语法类诊断。
-  - 5 个误收：TS1100、TS1344 来自 TS 的严格性，TS1016（2 个）、TS1331 来自 JSDoc。
-- [ ] **核对产生位置不明的文件。** 195 个源文件（TypeScript 174、声明文件 6、JavaScript 15）的诊断既可能是语法类，也可能不是，目前不计入，多数是 TS2300。用 tsc 逐个判定，之后要么计入，要么写明不计入的原因。
-- [ ] **其余统计接入 CI。** CI 目前只守 Test262，上面的覆盖回退因此没有被发现。
-  - 接入 `ts_cases`、`rule_coverage` 与 `ts_rule_coverage`，依赖前面各项先达到 100%。
-  - `ts_cases` 的通过率目前不设门槛，要像 `test262` 那样提供 `--require-all`。
+- [ ] **模糊测试。** 用 Rust 变异官方用例与真实语料，各语言模式都不能 panic 或耗尽线程栈，失败时输出最小复现。
+- [ ] **真实项目回归。** 选若干固定提交的开源项目，tsc 接受的源文件必须全部接受。
+- [ ] **统计接入 CI。** CI 目前只守 Test262，上面的覆盖回退因此没有被发现。
+  - 接入 `ts_cases`、`rule_coverage` 与 `ts_rule_coverage`；`ts_cases` 要像 `test262` 那样提供 `--require-all`。
+  - 先归类 `ts_cases` 的 JavaScript 线，现为 1351/1366。15 个文件已逐个核对，都是 tsc 与 ECMA-262 的分歧（10 个误拒，5 个误收）；JavaScript 模式只以 ECMA-262 为准，应列入 `ts_cases/differences.rs`。
   - 待定：TypeScript 跟随 `main`，CI 用哪个提交、何时更新。
-
-### 6.3 性能对标结论
-
-- [ ] **更新 Yuku 基准。** 固定的 `22cd8216` 早于 0.31.0，后者改了解析与传输（`f70d8cc1`）。更新提交，核对 `driver.zig` 后重测全部项目。
-- [ ] **语法树阶段追平 Yuku。** 唯一仍落后的一项，1.08 要降到 1.00 以下。上次提速前，TS 与 TSX 语料的首要热点是 `Lexer::next_into`，占解析 Ir 的 44%～49%；动手前重新剖析。
-- [ ] **写出结论。** 在 README 给出与 Yuku 等工作量对比的结果，并在 CodSpeed 持续跟踪。
-
-### 6.4 文档与发布
-
+- [ ] **核对产生位置不明的文件。** 195 个源文件（TypeScript 174、声明文件 6、JavaScript 15）的诊断既可能是语法类，也可能不是，目前不计入，多数是 TS2300。用 tsc 逐个判定，之后要么计入，要么写明不计入的原因。
+- [ ] **语法树阶段的性能追平 Yuku。** 先把固定的 `22cd8216` 更新到 0.31.0 之后（`f70d8cc1` 改了解析与传输），核对 `driver.zig` 并重测，再由 1.08 降到 1.00 以下。上次提速前，TS 与 TSX 语料的首要热点是 `Lexer::next_into`，占解析 Ir 的 44%～49%；动手前重新剖析。
 - [ ] **清理过时说明。**
   - README“规范验证和待支持项”一节仍写着后续要支持更多 TypeScript 语法与声明文件的剩余部分；开头的过时说明由 PR #41 修改。
   - 注释仍称已实现的语法“尚未支持”：`parser/statement/mod.rs`、`ast.rs` 的 `UnaryOp`、`ts_cases.rs` 的模块说明，以及 `tests/` 下的 `switch.rs`、`for_statement.rs`、`assignments.rs`、`unary.rs`。
-- [ ] **发布 0.1.0。** PR #41 已备好许可证、包信息与更新日志。合并前更新其中的通过率；何时发布由仓库所有者决定。
 
-## 阶段七：与 Yuku 对等的能力
+## 已知的边角差异
 
-不计入阶段六的验收。JS 入口放在最后，避免前三项改动 API 与 wire 时反复修改已发布的包。
+按 `AGENTS.md`“差异的优先级”分级。下列写法在实际代码中都几乎不出现，不占用阶段进度。
 
-- [ ] **CommonJS 源类型。** Yuku 的 `source_type` 有 `.commonjs`，顶层按函数体解析，允许 `return`；unos 只有 Script 与 Module。ECMA-262 没有定义 CommonJS，动手前先定依据，例如 Node.js 的函数包装。
-- [ ] **注释与 token 流。** Yuku 可以收集注释、把注释附到节点上，也可以保留全部 token。这里做成可选产物，关闭时零分配、零收集开销。
-- [ ] **错误恢复与多条诊断。** 现在遇到首个错误就停止，不返回 AST；Yuku 出错后仍返回语法树与全部诊断。先定 API，再实现，正常输入的解析 Ir 不能上升。
-- [ ] **JS 入口。** 目前只有仓库内的 `js/wire.mjs`。提供 npm 包、Node.js 原生插件与 WASM，三者的接受边界一致，不暴露 `max_nesting_depth`（见 `AGENTS.md`）。
+**拒绝合法代码，要修，可以排后：**
 
-上游 fixture 可在各阶段能处理原始输入时逐批引入。不在范围内：类型检查、类型推断、模块解析、代码生成。
+- [ ] import、export 中含转义的 `type`：`import typ\u0065 T from 'm'`、`export { typ\u0065 T }`。`createIdentifierWithDiagnostic`（parser.go）把它当名称读取，不报错；`typescript_type_only_imports` 中“含转义的 `type` 不是修饰符”的断言与 tsc 相反，要一起改正。
+- [ ] `undecided_type_arguments_are_pending`：`a < { [b in c]: d, e: /f/ }` 报 `UnsupportedSyntax::TypeArguments`，这是最后一个 pending 用例。前瞻遇到正则字面量或超出 `ERROR_LOOKAHEAD` 时无法判定；把仍会走到这里的错误种类归为“推迟报错”（`Parser::defer_type_error`）或“必然找不到 `>`”，然后删除这个种类。
+- [ ] async 箭头函数的参数中，嵌套的普通箭头函数以 `await` 作参数名，见 `typescript_known_await_differences` 的最后一例。
+
+**误收，只记录，改到相应代码时再修：**
+
+- 含转义的关键字类型与类型运算符：`let x: str\u0069ng`、`let x: k\u0065yof`（TS1260）。
+- 成员的 `static`、`get`、`set` 含转义且之后换行：`class C { st\u0061tic⏎x }`、`interface I { g\u0065t⏎x(): T }`（TS1260，`⏎` 表示换行）。
+- 名称就叫 `await` 的 5 种写法，见 `typescript_known_await_differences`。
