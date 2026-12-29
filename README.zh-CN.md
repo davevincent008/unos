@@ -341,6 +341,10 @@ extras_count 个 u32 子节点 ID
 
 tag 编号和 payload 布局以 `crates/unos-parser/src/nodes.rs` 中的节点清单为唯一来源。测试会核对本表每行开头的 payload 字名与清单生成的一致，以及 `js/wire.mjs` 中的布局表和编码表与清单一致；设置 `UNOS_BLESS=1` 运行测试可重新生成读取器的表。JavaScript 读取器按这些表通过 `DataView` 遍历记录，遇到未知节点 tag 或枚举编码会报错。
 
+## 许可证
+
+以 [MIT 许可证](LICENSE) 发布。`crates/unos/examples/bench_parse/corpus/` 下的基准输入来自其他项目，沿用各自的许可证，见各目录中的 `LICENSE`。
+
 ## 规范验证和待支持项
 
 JavaScript 的首个固定规范基准是 [ECMA-262 第 17 版（ES2026）](https://tc39.es/ecma262/2026/)，标识符的 Unicode 数据基准独立固定为 Unicode 18.0.0。JavaScript 长期范围包括 parser 职责内的全部适用词法规则、Script 和 Module 语法及早期错误。严格与非严格模式分别验证，Annex B 的浏览器兼容规则单独跟踪。JavaScript 模式支持 Script 代码（非严格，或经严格模式指令成为严格）和严格 Module 代码，包括 import/export 声明与全部早期错误。ES2026 之后的提案（如 `using`、decorators、phase import）不在当前基准内：JavaScript 模式默认按语法错误拒绝，开启 `ParseOptions::proposals` 中对应的开关后接受。

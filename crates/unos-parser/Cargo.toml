@@ -3,6 +3,7 @@ name = "unos-parser"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
+license.workspace = true
 publish.workspace = true
 description = "JavaScript and TypeScript parser with an arena-backed flat AST and binary wire format"
 
