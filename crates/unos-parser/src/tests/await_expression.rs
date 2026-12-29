@@ -798,6 +798,52 @@ fn typescript_export_expressions_are_in_await_context() {
   }
 }
 
+/// 模块顶层的 `export class` 从 `extends` 起总在 await 上下文中，不论是否重新解析所在的语句（parser.go
+/// `parseClassDeclarationOrExpression`）；命名空间中的不是。预期与 TypeScript 7.1.2 的 `tsc` 输出逐条
+/// 核对。
+#[test]
+fn typescript_exported_classes_are_in_await_context() {
+  let ts = Language::TypeScript;
+  for prefix in [
+    "export",
+    "export default",
+    "export abstract",
+    "export default abstract",
+    "@d export",
+    "export @d",
+    "export @d abstract",
+  ] {
+    // `await(1)` 是 AwaitExpression，不是对 `await` 的调用
+    let source = format!("{prefix} class A {{ [await(1)]() {{}} }}");
+    assert_accepts(&source, script(ts));
+    assert_accepts(&source, module(ts));
+    for tail in [
+      "{ declare [await]: any }",
+      "{ [await]() {} }",
+      // `extends` 之后是 LeftHandSideExpression，不能是 AwaitExpression
+      "extends await(B) {}",
+      "{ [(function await() {}, 1)]() {} }",
+      "extends f((await) => 1) {}",
+      "extends f(class { declare [await]: any }) {}",
+    ] {
+      let source = format!("{prefix} class A {tail}");
+      for options in [script(ts), module(ts)] {
+        let arena = Bump::new();
+        let error = parse_with_options(&source, &arena, options).unwrap_err();
+        assert!(error.kind.is_syntax_error(), "{source}: {error:?}");
+      }
+    }
+  }
+  for source in [
+    // 字段的类型与初始值、方法的参数与函数体不沿用
+    "export class A { a: await; b(await: any): await { await; } }",
+    "namespace N { export class A { [await]() {} } } export {};",
+  ] {
+    assert_accepts(source, script(ts));
+    assert_accepts(source, module(ts));
+  }
+}
+
 /// 后面不是同一行的标识符、关键字或字面量时，TypeScript `[~Await]` 中的 `await` 仍是标识符
 /// （`isAwaitExpression`），不是模块的文件照常接受。
 #[test]

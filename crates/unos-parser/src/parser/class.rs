@@ -28,13 +28,25 @@ use crate::ast::{
 
 /// [`Parser::class`] 解析的形式：类名是否可以省略、是否声明到所在作用域、生成哪种节点。
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ClassForm {
+pub(super) enum ClassForm {
   /// 语句列表中的 ClassDeclaration：必须有类名，类名是所在作用域的词法名。
   Declaration,
+  /// `export` 之后的 ClassDeclaration，规则同 [`Self::Declaration`]。
+  Exported,
   /// `export default` 之后的 `ClassDeclaration[+Default]`：类名可以省略，有类名时同样是词法名。
   DefaultExport,
   /// ClassExpression：类名可以省略，只在 class 内绑定。
   Expression,
+}
+
+impl ClassForm {
+  fn requires_name(self) -> bool {
+    matches!(self, Self::Declaration | Self::Exported)
+  }
+
+  fn is_exported(self) -> bool {
+    matches!(self, Self::Exported | Self::DefaultExport)
+  }
 }
 
 /// 解析一个类体时跨元素保留的状态。
@@ -79,6 +91,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.class(ClassForm::Declaration, decorators, None)
   }
 
+  /// `export` 之后的 ClassDeclaration（ES2026 §16.2.3），当前 token 是 `class`。
+  pub(super) fn exported_class(&mut self, decorators: Option<NodeId>) -> Result<NodeId, Failed> {
+    self.class(ClassForm::Exported, decorators, None)
+  }
+
   /// `export default` 之后的 ClassDeclaration（ES2026 §16.2.3 `ClassDeclaration[+Default]`），
   /// 类名可以省略。
   pub(super) fn default_export_class(
@@ -94,18 +111,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 带 `abstract`、`declare` 修饰符的 TypeScript class 声明，修饰符已消费，当前 token 是 `class`。
-  /// `default_export` 为真时位于 `export default` 之后。`declare class` 由调用方进入 ambient 上下文。
+  /// `declare class` 由调用方进入 ambient 上下文，`export declare class` 的 await 上下文也由它决定。
   pub(super) fn modified_class(
     &mut self,
     decorators: Option<NodeId>,
     modifiers: ClassModifiers,
-    default_export: bool,
+    form: ClassForm,
   ) -> Result<NodeId, Failed> {
-    let form = if default_export {
-      ClassForm::DefaultExport
-    } else {
-      ClassForm::Declaration
-    };
     self.class(form, decorators, Some(modifiers))
   }
 
@@ -146,7 +158,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         if parser.is_ts() {
           signature.type_parameters = parser.optional_type_parameters(TypeParameterOwner::Class)?;
         }
-        parser.state.context = context;
+        // tsc 的 `parseClassDeclarationOrExpression` 从这里起总在 await 上下文中解析模块顶层的
+        // `export class`，不论是否重新解析所在的语句。JavaScript 的 export 只能出现在 `[+Await]` 中。
+        parser.state.context = if form.is_exported() && !context.contains(Context::NAMESPACE) {
+          context.with(Context::AWAIT)
+        } else {
+          context
+        };
         // ClassHeritage：`extends LeftHandSideExpression`。
         let super_class = if parser.state.current_token.kind == TokenKind::Extends {
           parser.advance()?;
@@ -175,13 +193,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         Ok(parser.finish(
           start,
           match form {
-            ClassForm::Declaration | ClassForm::DefaultExport => NodeData::ClassDeclaration {
-              decorators,
-              name,
-              super_class,
-              body,
-              flags,
-            },
+            ClassForm::Declaration | ClassForm::Exported | ClassForm::DefaultExport => {
+              NodeData::ClassDeclaration {
+                decorators,
+                name,
+                super_class,
+                body,
+                flags,
+              }
+            }
             ClassForm::Expression => NodeData::ClassExpression {
               decorators,
               name,
@@ -240,7 +260,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       && is_name_token(self.peek_token()?.kind)
     {
       // 声明没有类名时是 checker.go `checkClassDeclaration` 的 TS1211。
-      return if form == ClassForm::Declaration {
+      return if form.requires_name() {
         Err(self.error(ParseErrorKind::UnexpectedToken {
           expected: TokenKind::Ident,
           found: self.state.current_token.kind,
@@ -249,7 +269,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         Ok(None)
       };
     }
-    if form != ClassForm::Declaration && (!is_name_token(kind) || kind == TokenKind::Extends) {
+    if !form.requires_name() && (!is_name_token(kind) || kind == TokenKind::Extends) {
       return Ok(None);
     }
     let name = self.identifier(NameRole::Binding)?;
@@ -421,6 +441,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let private = self.state.current_token.kind == TokenKind::PrivateName;
     let (key, computed) = if private {
       (self.private_identifier()?, false)
+    } else if element_flags.contains(ClassElementFlags::DECLARE) {
+      self.declare_field_key()?
     } else {
       self.property_key()?
     };
@@ -520,6 +542,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         flags: element_flags,
       }),
     }
+  }
+
+  /// `declare` 字段的名称，在 ambient 上下文中（parser.go `parseClassElement`）：计算属性名可以是
+  /// `[let]`、`[await.a]` 之类。`declare` 用在其他成员上时随后由 [`Self::check_modifiers`] 拒绝，它要看
+  /// class 自身是否在 ambient 上下文中，所以不能给整个成员置位。
+  #[cold]
+  #[inline(never)]
+  fn declare_field_key(&mut self) -> Result<(NodeId, bool), Failed> {
+    let context = self.state.context.with(Context::AMBIENT);
+    self.with_context(context, Self::property_key)
   }
 
   /// ClassStaticBlock `static { ClassStaticBlockStatementList }`（ES2026 §15.7），当前 token 是

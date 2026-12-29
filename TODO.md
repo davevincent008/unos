@@ -156,8 +156,7 @@
 
 **拒绝合法代码，要修，可以排后：**
 
-- generator 中 `declare` 字段的类型名是 `yield`：`function* f() { class A { declare b: yield } }`。
-- 模块中 `declare` 字段的计算属性名是 `await`：`class A { declare [await]: any }`。
+- `declare` 字段的初始值引用名称是保留词的枚举：`declare enum let { c } class A { declare readonly b = let.c }`。
 
 **误收，只记录，改到相应代码时再修：**
 
@@ -167,3 +166,5 @@
 - async 箭头函数的参数中，嵌套箭头函数的第一个参数是带一个修饰符的 `await`：`async (a = (public await) => 1) => 1`（TS1005；修饰符本身另由 tsc 报 TS2369）。
 - `declare` 字段上的装饰器：`class A { @d declare b: any }`（TS1206）。
 - ambient class 的 `extends` 表达式中，带函数体的函数表达式与 async 箭头函数：`declare class A extends f(async () => 1) {}`（TS1183、TS1040）。
+- 以 `SourceType::Module` 解析时，不带 `export` 的 class 或对象字面量的计算属性名中的 `await(1)`：`class A { [await(1)]() {} }`（TS1262）；由语法判定为模块的文件照常拒绝。
+- `export` 之后有装饰器的 `declare class` 中的 `[await]`：`export @d declare class A { [await]: any }`（TS1109）。

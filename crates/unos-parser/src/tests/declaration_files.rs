@@ -255,6 +255,15 @@ fn await_is_always_a_name() {
       error_kind("export default await a;", options),
       Some(ParseErrorKind::AmbientExportExpression)
     );
+    // `parseClassDeclarationOrExpression` 同样总在 await 上下文中解析 `export class` 的类体。
+    for source in [
+      "export class A { [await]: any; }",
+      "export default class { [await]: any; }",
+      "export class A implements await {}",
+    ] {
+      let kind = error_kind(source, options).unwrap();
+      assert!(kind.is_syntax_error(), "{source:?}: {kind:?}");
+    }
   }
   // 对照：`.ts` 模块中接口名按 `parseIdentifier` 解析，重新解析时 `await` 不是标识符。
   let source = "declare interface await {}";

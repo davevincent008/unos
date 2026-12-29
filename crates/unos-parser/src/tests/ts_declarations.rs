@@ -1230,8 +1230,9 @@ fn rest_parameter_trailing_comma_in_ambient_contexts() {
   assert_js_rejects("function f(...a,) {}");
 }
 
-/// `declare` 字段的类型在 ambient 上下文中（parser.go `parseClassElement`），binder.go
+/// `declare` 字段的名称与类型在 ambient 上下文中（parser.go `parseClassElement`），binder.go
 /// `checkContextualIdentifier` 不检查其中的名称；没有 `declare` 的字段照常检查（TS1212、TS1100）。
+/// 类型也不沿用外层 generator 的 `[Yield]`（`parseType`），计算属性名沿用（`parseComputedPropertyName`）。
 #[test]
 fn reserved_names_in_declare_fields() {
   use ParseErrorKind::{ReservedWordAsIdentifier, RestrictedBindingIdentifier};
@@ -1240,9 +1241,17 @@ fn reserved_names_in_declare_fields() {
     "class A { declare b: (yield: string, let: any) => void; }",
     "class A { declare b: typeof yield; }",
     "class A { declare b: (arguments: any, eval: any) => void; }",
+    "class A { declare [let]: any; declare static readonly [static.b]?: any; }",
+    "class A { declare [yield]: any; declare [yield.b]: any; }",
+    "function* f() { class A { declare b: yield; } }",
+    "function* f() { class A { declare b: typeof yield; } }",
+    "function* f() { class A { declare b: yield.c<yield>[]; } }",
+    "function* f() { class A { declare b: { c: yield; [yield]: (yield: any) => yield }; } }",
+    "function* f() { class A { declare [let]: yield; } }",
   ] {
     let result = parse_with_options(source, &arena, options(Language::TypeScript));
     assert!(result.is_ok(), "{source}: {result:?}");
+    assert_js_rejects(source);
   }
   assert_ts_error(
     "class A { b: (yield: string) => void; }",
@@ -1254,6 +1263,90 @@ fn reserved_names_in_declare_fields() {
     "eval",
     RestrictedBindingIdentifier,
   );
+  for (source, needle) in [
+    ("class A { [let]: any; }", "let"),
+    ("class A { declare a: any; [let]: any; }", "let"),
+    ("function* f() { class A { b: yield; } }", "yield"),
+    ("function* f() { class A { b: typeof yield; } }", "yield"),
+    (
+      "function* f() { class A { declare a: any; b: yield; } }",
+      "yield",
+    ),
+  ] {
+    assert_ts_error(source, needle, ReservedWordAsIdentifier);
+  }
+  // generator 中 `[yield]` 是 YieldExpression，不能作字段的计算属性名（TS1166）
+  assert_ts_error(
+    "function* f() { class A { declare [yield]: any; } }",
+    "[yield]",
+    ParseErrorKind::DynamicClassFieldName,
+  );
+}
+
+/// ambient 上下文中计算属性名 `[await]` 在模块中也合法：binder 不检查它，parser.go `parsePropertyName`
+/// 又恢复 `statementHasAwaitIdentifier`，不使 tsc 重新解析所在的语句。语句在 await 上下文中解析时，
+/// `await` 之后缺少操作数（TS1109）。预期与 TypeScript 7.1.2 的 `tsc` 输出逐条核对。
+#[test]
+fn computed_await_names_in_ambient_contexts() {
+  let arena = Bump::new();
+  let script = options(Language::TypeScript);
+  let module = script.with_source_type(SourceType::Module);
+  let parse = |source: &str, options: ParseOptions| {
+    parse_with_options(source, &arena, options)
+      .map(|_| ())
+      .map_err(|error| error.kind)
+  };
+  for source in [
+    "class A { declare [await]: any; }",
+    "class A { declare static readonly [await.b]?: any; }",
+    "x = class { declare [await]: any; };",
+    "{ class A { declare [await]: any; } }",
+    "await(1); class A { declare [await]: any; }",
+    "class A { b = class { declare [await]: any; }; }",
+    "(a = class { declare [await]: any; }) => 1;",
+    "namespace N { export class A { declare [await]: any; } }",
+    "declare let { [await]: a }: any;",
+    "declare function f({ [await]: a }: any): await;",
+  ] {
+    assert_eq!(parse(source, script), Ok(()), "{source}");
+    assert_eq!(parse(source, module), Ok(()), "{source}");
+    let detected = format!("{source} export {{}};");
+    assert_eq!(parse(&detected, script), Ok(()), "{source}");
+  }
+  let exported = "export const a = class { declare [await]: any; };";
+  assert_eq!(parse(exported, script), Ok(()));
+
+  // 文件是模块时才是错误
+  for source in [
+    "class A { [await]: any; }",
+    "class A { declare b: any; [await]: any; }",
+    // 同一条语句的其他 `await` 使它重新解析，包括合法的类型名
+    "class A { declare [await]: any; b = await(1); }",
+    "class A { declare [await]: await; }",
+    "class A { declare b: await; declare [await]: any; }",
+    "class A extends f(function await() {}) { declare b: await; }",
+    "declare let { [await]: a }: await;",
+  ] {
+    assert_eq!(parse(source, script), Ok(()), "{source}");
+    for (source, options) in [
+      (source.to_owned(), module),
+      (format!("{source} export {{}};"), script),
+    ] {
+      let error = parse(&source, options).unwrap_err();
+      assert!(error.is_syntax_error(), "{source}: {error:?}");
+    }
+  }
+  // 总在 await 上下文中
+  for source in [
+    "async function f() { class A { declare [await]: any; } }",
+    "class A { static { class B { declare [await]: any; } } }",
+    "async () => class { declare [await]: any; };",
+  ] {
+    for options in [script, module] {
+      let error = parse(source, options).unwrap_err();
+      assert!(error.is_syntax_error(), "{source}: {error:?}");
+    }
+  }
 }
 
 /// `declare` 声明中作名称的 `await`。binder.go `checkContextualIdentifier` 跳过 ambient 上下文；parser.go
