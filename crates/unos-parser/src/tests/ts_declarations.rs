@@ -1091,6 +1091,70 @@ fn ambient_enum_references() {
   }
 }
 
+/// `declare` 字段的初始值也在 ambient 上下文中（parser.go `parseClassElement`），binder.go
+/// `checkContextualIdentifier` 不检查其中的名称，所以可以引用名称是保留词的枚举。没有 `declare` 的字段照常
+/// 检查（TS1212）。预期与 TypeScript 7.1.2 的 `tsc` 输出逐条核对。
+#[test]
+fn declare_field_initializers_are_ambient() {
+  use ParseErrorKind::{
+    AmbientConstInitializer, AmbientInitializer, ImplementationInAmbientContext,
+    ReservedWordAsIdentifier,
+  };
+  let arena = Bump::new();
+  let script = options(Language::TypeScript);
+  let module = script.with_source_type(SourceType::Module);
+  for source in [
+    "class A { declare readonly b = let.c; }",
+    "class A { declare static readonly b = let['c']; declare readonly d = static?.e; }",
+    "class A { declare readonly b = public.E.c; }",
+    "class A { declare readonly b = yield.c; }",
+    "function* f() { class A { declare readonly b = yield.c; } }",
+    "class A { declare readonly b = await.c; }",
+    "async function f() { class A { declare readonly b = await.c; } }",
+    "x = class { declare readonly b = interface.c; };",
+    // 剩余参数之后的逗号同样只在 ambient 上下文之外检查（TS1013）
+    "class A { declare readonly b = f((...a,) => let).c; }",
+  ] {
+    for (source, options) in [
+      (source.to_owned(), script),
+      (source.to_owned(), module),
+      (format!("{source} export {{}};"), script),
+    ] {
+      let result = parse_with_options(&source, &arena, options);
+      assert!(result.is_ok(), "{source}: {result:?}");
+    }
+    assert_js_rejects(source);
+  }
+  for (source, needle, kind) in [
+    (
+      "class A { readonly b = let.c; }",
+      "let",
+      ReservedWordAsIdentifier,
+    ),
+    // `declare` 只影响它修饰的字段
+    (
+      "class A { declare readonly a = B.c; readonly b = let.c; }",
+      "let",
+      ReservedWordAsIdentifier,
+    ),
+    // 初始值的形式照常检查（TS1254、TS1039）
+    (
+      "class A { declare readonly b = let; }",
+      "let",
+      AmbientConstInitializer,
+    ),
+    ("class A { declare b = let.c; }", "let", AmbientInitializer),
+    // 其中的方法不能有方法体（TS1183）
+    (
+      "class A { declare readonly b = f(class { m() {} }).c; }",
+      "{} })",
+      ImplementationInAmbientContext,
+    ),
+  ] {
+    assert_ts_error(source, needle, kind);
+  }
+}
+
 /// ambient 上下文中剩余参数之后可以有尾逗号：grammarchecks.go `checkGrammarParameterList` 只在
 /// `NodeFlagsAmbient` 没有置位时才检查它（TS1013）。JavaScript 总是不允许（ES2026 §15.1）。
 #[test]
