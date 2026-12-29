@@ -429,7 +429,7 @@ wire_enum! {
 }
 
 wire_enum! {
-  /// 一元运算符（ES2026 §13.5 UnaryExpression）。`await` 需要 `[Await]` 上下文，尚未支持。
+  /// 一元运算符（ES2026 §13.5 UnaryExpression）。`await` 不在其中，它是单独的 AwaitExpression 节点。
   pub enum UnaryOp {
     Plus = 1 => "+",
     Minus = 2 => "-",

@@ -278,8 +278,8 @@ fn precedes(member: ParseError, attribute: ParseError) -> bool {
     || (member.offset == attribute.offset && member.kind != ParseErrorKind::MappedTypeMember)
 }
 
-/// 成员中的错误 `kind` 是否由 tsc 的 checker 报告；其余按解析错误处理，优先于 attribute 错误。尚未
-/// 支持的写法不确定有没有错误，而 attribute 错误是确定的，因此也算在内。
+/// 成员中的错误 `kind` 是否由 tsc 的 checker 报告；其余按解析错误处理，优先于 attribute 错误。
+/// `Unsupported` 不确定有没有错误，而 attribute 错误是确定的，因此也算在内。
 fn is_checker_error(kind: ParseErrorKind) -> bool {
   use ParseErrorKind::{
     DuplicateParameter, DynamicTypeMemberName, EmptyTypeParameterList,
