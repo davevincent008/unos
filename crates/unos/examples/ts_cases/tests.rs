@@ -2,10 +2,10 @@ use super::case::{
   Case, Diagnostic, Unit, baseline_names, decode, in_comment, looks_like_module, mask,
   parse_errors, parse_types, same_file, split,
 };
-use super::codes::{Class, Codes};
+use super::codes::{Class, Codes, TYPESCRIPT_COMMIT};
 use super::{
-  Baseline, Expected, Line, Outcome, Record, Report, Skip, Source, combine, differences, excuse,
-  stale_differences,
+  Baseline, Expected, Line, LineReport, Outcome, Record, Report, Skip, Source, Tally, combine,
+  differences, excuse, gate, stale_differences,
 };
 
 fn codes(sources: &[(&str, &str)]) -> Codes {
@@ -414,6 +414,40 @@ fn report_counts_lines_separately() {
   assert_eq!(report.skipped[&Skip::Ambiguous][&Line::TypeScript], 1);
   assert_eq!(report.undecided[&2300], 1);
   assert_eq!(report.panics.len(), 1);
+}
+
+#[test]
+fn gate_requires_every_line_at_the_pinned_commit() {
+  let line = |passed, total| LineReport {
+    overall: Tally { passed, total },
+    ..LineReport::default()
+  };
+  let report = |lines: &[Line], passed| Report {
+    lines: lines.iter().map(|&l| (l, line(passed, 3))).collect(),
+    ..Report::default()
+  };
+  let pinned = Some(TYPESCRIPT_COMMIT);
+  let full = report(&Line::ALL, 3);
+  assert_eq!(gate(&full, pinned, ""), [""; 0]);
+
+  let failed = gate(&report(&[Line::Jsx], 2), pinned, "conformance/jsx");
+  assert_eq!(failed, ["JSX/TSX 通过 2/3，未达 100%"]);
+
+  // 某条线没有用例：全量运行时失败，用 `--filter` 缩小范围时允许
+  let partial = report(&[Line::TypeScript, Line::Jsx, Line::Declaration], 3);
+  assert_eq!(gate(&partial, pinned, ""), ["JavaScript 没有计入任何用例"]);
+  assert_eq!(gate(&partial, pinned, "compiler"), [""; 0]);
+  for filter in ["", "compiler"] {
+    assert_eq!(
+      gate(&Report::default(), pinned, filter),
+      ["没有计入任何用例"]
+    );
+  }
+
+  let unmet = gate(&full, Some("0000000"), "");
+  assert_eq!(unmet.len(), 1);
+  assert!(unmet[0].contains("0000000"), "{unmet:?}");
+  assert_eq!(gate(&full, None, "").len(), 1);
 }
 
 #[test]

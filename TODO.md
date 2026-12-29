@@ -44,7 +44,7 @@
 ### 阶段四：TypeScript（2026-12-28 完成）
 
 - **范围**：类型注解与全部类型语法、类型参数与类型实参、三种断言、接口、class 扩展、类型别名、枚举、命名空间、`declare`、TS 模块语法，以及模块顶层 `await` 的重新解析。支持子集以 README 为准，规则出处见 `crates/unos-parser/src/tests/` 的各模块。
-- **官方用例**（`main` `b7dbe4cb`）：13571/13571。运行命令：`cargo run --release --locked -p unos --example ts_cases -- [--filter <目录>] [--list-failures] [--staged]`。
+- **官方用例**（`main` `89f33179`）：13573/13573。运行命令：`cargo run --release --locked -p unos --example ts_cases -- [--filter <目录>] [--list-failures] [--staged]`。
 - **规则覆盖**（`ts_rule_coverage`）：487/487。
 - **核对工具**：`tsc_compare` 用本机的 tsc 逐段比较接受与拒绝，只列出不一致的输入。
 
@@ -152,10 +152,7 @@
 
 - [ ] **模糊测试。** 用 Rust 变异官方用例与真实语料，各语言模式都不能 panic 或耗尽线程栈，失败时输出最小复现。
 - [ ] **真实项目回归。** 选若干固定提交的开源项目，tsc 接受的源文件必须全部接受。
-- [ ] **统计接入 CI。** CI 目前只守 Test262，规则覆盖曾经回退而没有被发现。
-  - 接入 `ts_cases`、`rule_coverage` 与 `ts_rule_coverage`；`ts_cases` 要像 `test262` 那样提供 `--require-all`。
-  - 各条线与规则覆盖目前都是 100%，可以直接设为门禁。
-  - 待定：TypeScript 跟随 `main`，CI 用哪个提交、何时更新。
+- [x] **统计接入 CI。** `ts_cases`、`rule_coverage` 与 `ts_rule_coverage` 都以 `--require-all` 作门禁。TypeScript 固定在 `ts_cases/codes.rs` 的 `TYPESCRIPT_COMMIT`，每月更新一次，做法见 `AGENTS.md`“基准”。
 - [ ] **核对产生位置不明的文件。** 195 个源文件（TypeScript 174、声明文件 6、JavaScript 15）的诊断既可能是语法类，也可能不是，目前不计入，多数是 TS2300。用 tsc 逐个判定，之后要么计入，要么写明不计入的原因。
 - [ ] **语法树阶段的性能追平 Yuku。** 先把固定的 `22cd8216` 更新到 0.31.0 之后（`f70d8cc1` 改了解析与传输），核对 `driver.zig` 并重测，再由 1.08 降到 1.00 以下。上次提速前，TS 与 TSX 语料的首要热点是 `Lexer::next_into`，占解析 Ir 的 44%～49%；动手前重新剖析。
 

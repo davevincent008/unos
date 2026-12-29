@@ -1,7 +1,7 @@
 use super::cite::Citations;
-use super::codes::Codes;
+use super::codes::{Codes, TYPESCRIPT_COMMIT};
 use super::units::{Line, Rule, Unit, Units};
-use super::{Row, problems, render_uncovered};
+use super::{Row, gate, problems, render_uncovered};
 
 const MESSAGES: &str = r#"
 var A = &Message{code: 1001, category: CategoryError, key: "A", text: "A"}
@@ -178,6 +178,27 @@ fn only_test_comments_and_the_diagnostic_table_count() {
   assert_eq!(kinds("tests/a.rs"), []);
   let expected = ("KindFoo".to_owned(), "tests/ts_nodes.rs:1".to_owned());
   assert_eq!(kinds("tests/ts_nodes.rs"), [expected]);
+}
+
+#[test]
+fn gate_requires_every_unit_at_the_pinned_commit() {
+  let units = units();
+  let citations = citations("TS1001");
+  let rows = |filter: &str| -> Vec<Row<'_>> {
+    let matching = units.units.iter().filter(|unit| unit.matches(filter));
+    matching
+      .map(|unit| Row::new(unit, &units, &citations))
+      .collect()
+  };
+  let pinned = Some(TYPESCRIPT_COMMIT);
+  assert_eq!(gate(&rows("TS1001"), pinned), [""; 0]);
+  let total = rows("").len();
+  assert_eq!(
+    gate(&rows(""), pinned),
+    [format!("规则级覆盖 1/{total}，未达 100%")]
+  );
+  assert_eq!(gate(&rows("没有这样的单元"), pinned).len(), 1);
+  assert_eq!(gate(&rows("TS1001"), Some("0000000")).len(), 1);
 }
 
 #[test]
