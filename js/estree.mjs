@@ -1,4 +1,4 @@
-// 由 `Ast::to_wire_bytes()` 的输出创建 ESTree 对象。目前支持 JavaScript。
+// 由 `Ast::to_wire_bytes()` 的输出创建 ESTree 对象。目前支持 JavaScript 与 JSX。
 //
 // 生成段来自 crates/unos-parser/src/estree/table.rs 的映射表，每种节点一个构造函数；同一张表在 Rust 端
 // 用于输出 JSON。Rust 测试 `generated_javascript_builders_match_the_table` 检查它是否过期，用
@@ -743,6 +743,127 @@ BUILD[86] = (b, id) => ({
     end: b.end(id),
     expression: b.child(id, 0),
 });
+// JsxElement
+BUILD[133] = (b, id) => ({
+    type: "JSXElement",
+    start: b.start(id),
+    end: b.end(id),
+    openingElement: b.child(id, 0),
+    children: b.list(id, 1),
+    closingElement: b.optional(id, 3),
+});
+// JsxOpeningElement
+BUILD[134] = (b, id) => ({
+    type: "JSXOpeningElement",
+    start: b.start(id),
+    end: b.end(id),
+    name: b.jsxName(id, 0),
+    attributes: b.list(id, 3),
+    selfClosing: b.field(id, 5) === 1,
+});
+// JsxClosingElement
+BUILD[135] = (b, id) => ({
+    type: "JSXClosingElement",
+    start: b.start(id),
+    end: b.end(id),
+    name: b.jsxName(id, 0),
+});
+// JsxFragment
+BUILD[136] = (b, id) => ({
+    type: "JSXFragment",
+    start: b.start(id),
+    end: b.end(id),
+    openingFragment: {
+        type: "JSXOpeningFragment",
+        start: b.start(id),
+        end: b.find((b.start(id)), ">") + 1,
+    },
+    children: b.list(id, 0),
+    closingFragment: {
+        type: "JSXClosingFragment",
+        start: (b.field(id, 1) !== 0 ? (b.endOfList(id, 0) ?? b.start(id)) : b.find((b.start(id)), ">") + 1),
+        end: b.end(id),
+    },
+});
+// JsxAttribute
+BUILD[137] = (b, id) => ({
+    type: "JSXAttribute",
+    start: b.start(id),
+    end: b.end(id),
+    name: b.child(id, 0),
+    value: b.optional(id, 1),
+});
+// JsxSpreadAttribute
+BUILD[138] = (b, id) => ({
+    type: "JSXSpreadAttribute",
+    start: b.start(id),
+    end: b.end(id),
+    argument: b.child(id, 0),
+});
+// JsxExpressionContainer
+BUILD[139] = (b, id) => ({
+    type: "JSXExpressionContainer",
+    start: b.start(id),
+    end: b.end(id),
+    expression: (b.field(id, 0) !== NO_NODE ? b.optional(id, 0) : {
+        type: "JSXEmptyExpression",
+        start: b.start(id) + 1,
+        end: b.end(id) - 1,
+    }),
+});
+// JsxSpreadChild
+BUILD[140] = (b, id) => ({
+    type: "JSXSpreadChild",
+    start: b.start(id),
+    end: b.end(id),
+    expression: b.child(id, 0),
+});
+// JsxText
+BUILD[141] = (b, id) => ({
+    type: "JSXText",
+    start: b.start(id),
+    end: b.end(id),
+    value: b.text(id, 0),
+    raw: b.raw(id),
+});
+// JsxIdentifier
+BUILD[142] = (b, id) => ({
+    type: "JSXIdentifier",
+    start: b.start(id),
+    end: b.end(id),
+    name: b.text(id, 0),
+});
+// JsxNamespacedName
+BUILD[143] = (b, id) => ({
+    type: "JSXNamespacedName",
+    start: b.start(id),
+    end: b.end(id),
+    namespace: b.child(id, 0),
+    name: b.child(id, 1),
+});
+const JSX_NAME = [];
+// Identifier
+JSX_NAME[3] = (b, id) => ({
+    type: "JSXIdentifier",
+    start: b.start(id),
+    end: b.end(id),
+    name: b.text(id, 0),
+});
+// StaticMemberExpression
+JSX_NAME[18] = (b, id) => ({
+    type: "JSXMemberExpression",
+    start: b.start(id),
+    end: b.end(id),
+    object: b.jsxName(id, 0),
+    property: b.jsxName(id, 1),
+});
+// ThisExpression
+JSX_NAME[54] = (b, id) => ({
+    type: "JSXIdentifier",
+    start: b.start(id),
+    end: b.end(id),
+    name: "this",
+});
 // END GENERATED
 
 // 赋值目标外层的括号在 ESTree 中没有对应的节点；对象模式的各项是 Property，目标在其 `value` 中。
@@ -810,6 +931,20 @@ class Builder extends WireReader {
         const out = [];
         this.forEachInList(id, at, (child) => out.push(this.#nodes[child]));
         return out;
+    }
+
+    // JSX 标签名。表达式的节点改按 JSX_NAME 重建；`A.B.C` 可以很长，所以沿 `object`（payload 字 0）走到
+    // 最左的名称，再按编号从小到大重建，轮到外层时它的各部分已经是 JSX 节点，不会逐层递归。
+    jsxName(id, at) {
+        const name = this.field(id, at);
+        let part = name;
+        while (this.#nodes[part].type === "MemberExpression") part = this.field(part, 0);
+        for (; part <= name; part++) {
+            const build = JSX_NAME[this.tag(part)];
+            if (build !== undefined && !this.#nodes[part].type.startsWith("JSX"))
+                this.#nodes[part] = build(this, part);
+        }
+        return this.#nodes[name];
     }
 
     // 语句列表。开头连续的字符串字面量语句是指令（ES2026 §11.2.1），带括号的不是；`directive` 是引号内的

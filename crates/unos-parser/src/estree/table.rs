@@ -1,8 +1,9 @@
 //! ESTree 的形状：每种 unos 节点一项。
 //!
-//! 依据是 [ESTree](https://github.com/estree/estree)，用 parser-test-suite 中 Oxc 的快照逐字段对照
-//! （`estree_snapshots` 示例）。ESTree 没有定义的部分按快照：`ParenthesizedExpression`、
-//! `AccessorProperty`、`hashbang`、`phase`。
+//! 依据是 [ESTree](https://github.com/estree/estree)，JSX 节点按
+//! [TypeScript-ESTree](https://typescript-eslint.io/packages/typescript-estree/)，用 parser-test-suite 中
+//! Oxc 的快照逐字段对照（`estree_snapshots` 示例）。两者都没有定义的部分按快照：
+//! `ParenthesizedExpression`、`AccessorProperty`、`hashbang`、`phase`。
 
 use super::shape::{
   Cond::{At, Flag, Has, Is, Kind, Same},
@@ -90,6 +91,16 @@ const EXPORT_START: Pos = Pos::If(
   &Pos::Start,
 );
 
+/// `<>` 的末尾，两个字符之间可以有空白与注释。
+const OPENING_FRAGMENT_END: Pos = Pos::Plus(&Pos::Find(&[], '>'), 1);
+
+/// `</>` 的起点：紧接最后一个子节点或 `<>`，JSX 文本含全部空白。
+const CLOSING_FRAGMENT_START: Pos = Pos::If(
+  Has("children"),
+  &Pos::EndOf("children"),
+  &OPENING_FRAGMENT_END,
+);
+
 /// unos 中没有装饰器时不产生 DecoratorList。
 const DECORATORS: Value = If(Has("decorators"), &Field("decorators"), &Empty);
 /// unos 中没有 `with` 时不产生 WithClause。
@@ -99,6 +110,24 @@ const ASYNC: Value = Test(Flag("flags", "async"));
 const GENERATOR: Value = Test(Flag("flags", "generator"));
 const STATIC: Value = Test(Flag("flags", "static"));
 const COMPUTED: Value = Test(Flag("flags", "computed"));
+
+/// 标签名中的节点。unos 沿用表达式的节点，ESTree 用 JSX 自己的；未列出的种类同 [`SHAPES`]。
+pub(super) static JSX_NAMES: &[(T, Value)] = &[
+  (
+    T::Identifier,
+    node! { JSXIdentifier { name: Field("text") } },
+  ),
+  (
+    T::StaticMemberExpression,
+    node! {
+      JSXMemberExpression { object: JsxName("object"), property: JsxName("property") }
+    },
+  ),
+  (
+    T::ThisExpression,
+    node! { JSXIdentifier { name: Str("this") } },
+  ),
+];
 
 pub(super) static SHAPES: &[(T, Value)] = &[
   (
@@ -440,9 +469,69 @@ pub(super) static SHAPES: &[(T, Value)] = &[
   ),
   (T::DecoratorList, Field("decorators")),
   (T::Decorator, node! { Decorator { expression } }),
+  (
+    T::JsxElement,
+    node! {
+      JSXElement { openingElement: Field("opening"), children, closingElement: Field("closing") }
+    },
+  ),
+  // `type_arguments` 只在 TSX 中出现，随 TypeScript 映射。
+  (
+    T::JsxOpeningElement,
+    node! {
+      JSXOpeningElement { name: JsxName("name"), attributes, selfClosing: Field("self_closing") }
+    },
+  ),
+  (
+    T::JsxClosingElement,
+    node! { JSXClosingElement { name: JsxName("name") } },
+  ),
+  (
+    T::JsxFragment,
+    node! {
+      JSXFragment {
+        openingFragment: node! { JSXOpeningFragment [Pos::Start, OPENING_FRAGMENT_END] {} },
+        children,
+        closingFragment: node! { JSXClosingFragment [CLOSING_FRAGMENT_START, Pos::End] {} },
+      }
+    },
+  ),
+  (T::JsxAttribute, node! { JSXAttribute { name, value } }),
+  (
+    T::JsxSpreadAttribute,
+    node! { JSXSpreadAttribute { argument } },
+  ),
+  (
+    T::JsxExpressionContainer,
+    node! {
+      JSXExpressionContainer {
+        // `{}` 与 `{/* 注释 */}`：范围在两个括号之间。
+        expression: If(
+          Has("expression"),
+          &Field("expression"),
+          &node! {
+            JSXEmptyExpression [Pos::Plus(&Pos::Start, 1), Pos::Plus(&Pos::End, -1)] {}
+          },
+        ),
+      }
+    },
+  ),
+  (T::JsxSpreadChild, node! { JSXSpreadChild { expression } }),
+  (
+    T::JsxText,
+    node! { JSXText { value: Field("text"), raw: Raw } },
+  ),
+  (
+    T::JsxIdentifier,
+    node! { JSXIdentifier { name: Field("text") } },
+  ),
+  (
+    T::JsxNamespacedName,
+    node! { JSXNamespacedName { namespace, name } },
+  ),
 ];
 
-/// 尚未映射的节点：只在 TypeScript 与 JSX 中出现。
+/// 尚未映射的节点：只在 TypeScript 中出现。
 #[cfg(test)]
 pub(super) const PENDING: &[T] = &[
   T::InterfaceDeclaration,
@@ -495,17 +584,6 @@ pub(super) const PENDING: &[T] = &[
   T::SatisfiesExpression,
   T::TypeAssertion,
   T::NamespaceExportDeclaration,
-  T::JsxElement,
-  T::JsxOpeningElement,
-  T::JsxClosingElement,
-  T::JsxFragment,
-  T::JsxAttribute,
-  T::JsxSpreadAttribute,
-  T::JsxExpressionContainer,
-  T::JsxSpreadChild,
-  T::JsxText,
-  T::JsxIdentifier,
-  T::JsxNamespacedName,
 ];
 
 /// 每种节点恰好在映射表或 [`PENDING`] 中出现一次：新增节点时必须二选一。

@@ -22,6 +22,9 @@ pub(super) enum Value {
   /// 同 [`Self::Field`]，但子节点或列表各项是赋值目标：ESTree 的 Pattern 不含
   /// `ParenthesizedExpression`，去掉外层的括号；对象模式中的 `Property` 去掉其 `value` 的括号。
   Target(&'static str),
+  /// 同 [`Self::Field`]，但子节点是 JSX 标签名，或标签名 `A.B` 的一部分：先按
+  /// [`JSX_NAMES`](super::table::JSX_NAMES) 取形状。
+  JsxName(&'static str),
   Null,
   /// 空列表。
   Empty,
@@ -67,7 +70,7 @@ pub(super) struct Field {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Cond {
-  /// 可选子节点存在。
+  /// 可选子节点存在，或列表不为空。
   Has(&'static str),
   /// 枚举字段的 `symbol()` 是其中之一。
   Is(&'static str, &'static [&'static str]),

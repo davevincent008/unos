@@ -11,11 +11,11 @@
 //! - `--js`：改为核对 `js/estree.mjs` 由 wire 数据生成的对象，需要 Node.js。
 //! - `--list-failures`：逐个列出未通过的文件与首个不一致之处。
 //! - `--timeout <秒>`：单个文件的用时上限，默认 60；超时立即以失败退出。
-//! - `--require-all`：门禁模式（CI 使用）。计入的文件未全部通过、检出不是基准提交或没有计入任何
-//!   文件时，以非零状态退出。
+//! - `--require-all`：门禁模式（CI 使用）。计入的文件未全部通过、检出不是基准提交，或某一行没有
+//!   计入任何文件（使用 `--filter` 时是全部各行）时，以非零状态退出。
 //!
 //! 统计规则：
-//! - 只计 `js/pass`；JSX 与 TypeScript 的节点映射后再加入。
+//! - 按目录分行统计：`js/pass` 是 JavaScript，`jsx/pass` 是 JSX。TypeScript 与 TSX 的节点映射后再加入。
 //! - 没有快照的源文件不计入。
 //! - 含非法正则的文件不计入：Oxc 默认不检查正则的内容，ES2026 §13.2.7.1 要求拒绝。只有快照中也有
 //!   `value` 为 `null` 的正则，即生成快照的 JavaScript 引擎同样不接受时，才归入此类。
@@ -56,8 +56,8 @@ use node::NodeProcess;
 
 /// `AGENTS.md` 固定的 parser-test-suite 基准提交。
 const SUITE_COMMIT: &str = "6be67a6d6ca54e98b7e97ce574713ea8f0b8816a";
-/// 计入统计的目录。
-const LINES: &[&str] = &["js/pass"];
+/// 分行统计的 `(目录, 名称)`。
+const LINES: [(&str, &str); 2] = [("js/pass", "JavaScript"), ("jsx/pass", "JSX")];
 
 struct Args {
   dir: PathBuf,
@@ -120,7 +120,7 @@ fn main() -> ExitCode {
     }
   };
   let mut cases = Vec::new();
-  for line in LINES {
+  for (line, _) in LINES {
     let Ok(entries) = fs::read_dir(args.dir.join(line)) else {
       eprintln!(
         "找不到 {}。获取命令：\n  \
@@ -133,7 +133,7 @@ fn main() -> ExitCode {
         dir = args.dir.display(),
         patterns = LINES
           .iter()
-          .map(|line| format!("/{line}/"))
+          .map(|(line, _)| format!("/{line}/"))
           .collect::<Vec<_>>()
           .join(" "),
       );
@@ -162,7 +162,7 @@ fn main() -> ExitCode {
   let commit = checkout_commit(&args.dir);
   let mut unmet = report.stale();
   if args.require_all {
-    unmet.extend(report.gate());
+    unmet.extend(report.gate(&args.filter));
     if commit.as_deref() != Some(SUITE_COMMIT) {
       unmet.push(format!(
         "检出提交是 {}，不是基准提交 {SUITE_COMMIT}",
@@ -210,15 +210,20 @@ fn snapshot_path(dir: &Path, case: &str) -> PathBuf {
     .join(format!("{hash}.snapshot.json"))
 }
 
-/// 文件名含 `.module.` 的按 Module 解析，其余按 Script。
+/// 语言由扩展名决定；文件名含 `.module.` 的按 Module 解析，其余按 Script。
 fn options(case: &str) -> ParseOptions {
+  let language = if case.ends_with(".jsx") {
+    Language::Jsx
+  } else {
+    Language::JavaScript
+  };
   let source_type = if case.contains(".module.") {
     SourceType::Module
   } else {
     SourceType::Script
   };
   ParseOptions::default()
-    .with_language(Language::JavaScript)
+    .with_language(language)
     .with_source_type(source_type)
     .with_proposals(Proposals::ALL)
 }
@@ -302,7 +307,8 @@ fn thread_node<T>(run: impl FnOnce(&mut NodeProcess) -> Result<T, String>) -> Re
 }
 
 struct Report<'a> {
-  tally: Tally,
+  /// 与 [`LINES`] 一一对应。
+  tallies: [Tally; LINES.len()],
   no_snapshot: usize,
   invalid_regexp: usize,
   /// 名单中的文件数。
@@ -317,7 +323,7 @@ struct Report<'a> {
 impl<'a> Report<'a> {
   fn build(cases: &'a [String], records: &'a [Record]) -> Self {
     let mut report = Self {
-      tally: Tally::default(),
+      tallies: Default::default(),
       no_snapshot: 0,
       invalid_regexp: 0,
       listed: 0,
@@ -337,7 +343,7 @@ impl<'a> Report<'a> {
         continue;
       }
       match record {
-        Record::Pass => report.tally.add(true),
+        Record::Pass => report.count(case, true),
         Record::NoSnapshot => report.no_snapshot += 1,
         Record::InvalidRegExp => report.invalid_regexp += 1,
         _ => report.fail(case, record),
@@ -346,8 +352,17 @@ impl<'a> Report<'a> {
     report
   }
 
+  /// 计入 `case` 所在目录的一行。
+  fn count(&mut self, case: &str, passed: bool) {
+    let line = LINES
+      .iter()
+      .position(|(dir, _)| Path::new(case).parent() == Some(Path::new(dir)))
+      .expect("cases are listed from LINES");
+    self.tallies[line].add(passed);
+  }
+
   fn fail(&mut self, case: &'a str, record: &'a Record) {
-    self.tally.add(false);
+    self.count(case, false);
     self.failures.push((case, record));
     let reason = match record {
       Record::Mismatch(found) => found.field.clone(),
@@ -359,12 +374,14 @@ impl<'a> Report<'a> {
 
   fn render(&self, javascript: bool) -> String {
     let mut out = String::from("| 输出 | 通过 | 计入 | 通过率 |\n|---|---:|---:|---:|\n");
-    let name = if javascript {
-      "JavaScript（`js/estree.mjs`）"
+    let output = if javascript {
+      "js/estree.mjs"
     } else {
-      "JavaScript（`estree::to_json`）"
+      "estree::to_json"
     };
-    self.tally.write_row(&mut out, name);
+    for ((_, name), tally) in LINES.iter().zip(self.tallies) {
+      tally.write_row(&mut out, &format!("{name}（`{output}`）"));
+    }
     out.push_str(&format!(
       "\n不计入：{} 个没有快照，{} 个含非法正则，{} 个列入差异名单\n",
       self.no_snapshot, self.invalid_regexp, self.listed
@@ -386,16 +403,22 @@ impl<'a> Report<'a> {
       .collect()
   }
 
-  /// `--require-all` 的门槛：返回全部未达成的条件。
-  fn gate(&self) -> Vec<String> {
+  /// `--require-all` 的门槛：返回全部未达成的条件。`filter` 为空时每一行都要有计入的文件。
+  fn gate(&self, filter: &str) -> Vec<String> {
     let mut unmet = Vec::new();
-    if self.tally.total == 0 {
+    if self.tallies.iter().all(|tally| tally.total == 0) {
       unmet.push("没有计入任何文件".to_owned());
-    } else if self.tally.passed < self.tally.total {
-      unmet.push(format!(
-        "通过 {}/{}，未达 100%",
-        self.tally.passed, self.tally.total
-      ));
+      return unmet;
+    }
+    for ((_, name), tally) in LINES.iter().zip(self.tallies) {
+      if tally.passed < tally.total {
+        unmet.push(format!(
+          "{name} 通过 {}/{}，未达 100%",
+          tally.passed, tally.total
+        ));
+      } else if tally.total == 0 && filter.is_empty() {
+        unmet.push(format!("{name} 没有计入任何文件"));
+      }
     }
     unmet
   }

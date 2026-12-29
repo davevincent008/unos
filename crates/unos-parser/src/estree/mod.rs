@@ -1,6 +1,6 @@
 //! 把语法树输出为 [ESTree](https://github.com/estree/estree)。
 //!
-//! 目前支持 JavaScript，JSX 与 TypeScript 的节点尚未映射。
+//! 目前支持 JavaScript 与 JSX，TypeScript 的节点尚未映射。
 //!
 //! ```
 //! use bumpalo::Bump;
@@ -92,7 +92,7 @@ impl From<WireError> for EstreeError {
 ///
 /// # Errors
 ///
-/// 语言是 TypeScript、含有 JSX 节点，或语法树超出 wire 格式的大小上限时返回 [`EstreeError`]。
+/// 语言是 TypeScript（包括 TSX 与声明文件），或语法树超出 wire 格式的大小上限时返回 [`EstreeError`]。
 pub fn to_json(parsed: &Parsed<'_, '_>) -> Result<String, EstreeError> {
   // TypeScript 的共用节点多出一些字段，不能按 JavaScript 的形状输出。
   let language = parsed.options.language;

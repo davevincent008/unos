@@ -199,7 +199,7 @@ jobs:
         with:
           path: ${{ steps.suite.outputs.dir }}
           # 检出的目录变化时改动键中的目录名。
-          key: parser-test-suite-js-${{ steps.suite.outputs.commit }}
+          key: parser-test-suite-js-jsx-${{ steps.suite.outputs.commit }}
 
       - name: Fetch parser-test-suite
         if: steps.suite-cache.outputs.cache-hit != 'true'
@@ -210,7 +210,7 @@ jobs:
         run: |
           git init "$DIR"
           git -C "$DIR" remote add origin https://github.com/yuku-toolchain/parser-test-suite
-          git -C "$DIR" sparse-checkout set --no-cone /js/pass/
+          git -C "$DIR" sparse-checkout set --no-cone /js/pass/ /jsx/pass/
           git -C "$DIR" fetch --depth 1 --filter=blob:none origin "$COMMIT"
           git -C "$DIR" checkout FETCH_HEAD
 

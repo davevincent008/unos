@@ -6,7 +6,7 @@
 
 A JavaScript and TypeScript toolchain written in Rust. The goal is to match the capabilities of [Yuku](https://github.com/yuku-toolchain/yuku): parsing, ESTree output, traversal and editing, printing with source maps, semantic analysis within and across files, and npm and WASM entry points, with Yuku as the performance target too. It matches capabilities, not behavior: ECMA-262 and tsc decide what is accepted or rejected, and ESTree and TypeScript-ESTree decide the shape of the tree. See [TODO.md](TODO.md) (in Chinese) for the order of work.
 
-Implemented so far are parsing, single-file scope and name-binding analysis, a binary wire format that lets JavaScript read the tree, and ESTree output for JavaScript. The other capabilities are not implemented yet, and the AST and wire layout may still change.
+Implemented so far are parsing, single-file scope and name-binding analysis, a binary wire format that lets JavaScript read the tree, and ESTree output for JavaScript and JSX. The other capabilities are not implemented yet, and the AST and wire layout may still change.
 
 - **JavaScript:** covers all ES2026 lexical rules, grammar, and early errors, including Annex B, and passes every applicable case of the pinned Test262 commit.
 - **TypeScript, JSX/TSX, and declaration files:** supports the syntax listed below. tsc's syntax diagnostics decide what is accepted or rejected, and every counted source file in the official TypeScript cases passes. Parse JSX with `Language::Jsx` or `Language::Tsx`, and declaration files (`.d.ts`) with `Language::TypeScriptDeclaration`. The few known differences are listed in [TODO.md](TODO.md).
@@ -63,7 +63,7 @@ Use `syntax::parse(source, &arena, options)` when you need an AST. The returned 
 
 `estree::to_json(&parsed)` writes the result of `syntax::parse` or `syntax::parse_checked` as [ESTree](https://github.com/estree/estree) JSON with a `Program` root. In JavaScript, `toEstree(bytes, source, { language, sourceType })` from `js/estree.mjs` builds objects of the same shape directly from wire data; `language` is `"js"` or `"jsx"`, and `sourceType` is `"script"` or `"module"`.
 
-JavaScript is supported, including the proposals above. TypeScript and JSX nodes are not mapped yet and return an error. The shape follows these conventions:
+JavaScript, including the proposals above, and JSX are supported. TypeScript, including TSX and declaration files, is not mapped yet and returns an error. JSX nodes have the shapes defined by [TypeScript-ESTree](https://typescript-eslint.io/packages/typescript-estree/). The output follows these conventions:
 
 - `start` and `end` are UTF-16 offsets into the source string; there is no `loc` or `range`.
 - Parentheses become `ParenthesizedExpression`, except around an assignment target: an ESTree Pattern has no such node, so the `left` of `(a) = 1` is an `Identifier`.

@@ -1,8 +1,8 @@
 //! 由映射表生成 `js/estree.mjs` 的构造函数：每种节点一个 `(b, id) => 对象`，`b` 是该文件中的
-//! `Builder`。
+//! `Builder`。`BUILD` 来自 [`SHAPES`]，`JSX_NAME` 来自 [`JSX_NAMES`]，都按 tag 编号存放。
 
 use super::shape::{Cond, Field, Node, Pos, Value};
-use super::table::SHAPES;
+use super::table::{JSX_NAMES, SHAPES};
 use crate::wire::WireTag;
 use crate::wire::schema::{FieldKind, LAYOUT, NodeLayout};
 use std::collections::BTreeMap;
@@ -10,8 +10,15 @@ use std::fmt::Write as _;
 
 /// `js/estree.mjs` 生成段的内容，不含首尾标记行。
 pub(crate) fn builders() -> String {
-  let mut out = String::from("const BUILD = [];\n");
-  for (tag, value) in SHAPES {
+  let mut out = String::new();
+  write_builders(&mut out, "BUILD", SHAPES);
+  write_builders(&mut out, "JSX_NAME", JSX_NAMES);
+  out
+}
+
+fn write_builders(out: &mut String, array: &str, shapes: &[(WireTag, Value)]) {
+  let _ = writeln!(out, "const {array} = [];");
+  for (tag, value) in shapes {
     let mut scope = Scope {
       layout: NodeLayout::of(*tag as u32),
       id: "id",
@@ -19,7 +26,7 @@ pub(crate) fn builders() -> String {
     };
     let result = scope.value(value, 1);
     let _ = writeln!(out, "// {}", tag.name());
-    let _ = write!(out, "BUILD[{}] = (b, id) => ", *tag as u32);
+    let _ = write!(out, "{array}[{}] = (b, id) => ", *tag as u32);
     if scope.children.is_empty() {
       let _ = match value {
         Value::Node(_) => writeln!(out, "({result});"),
@@ -34,7 +41,6 @@ pub(crate) fn builders() -> String {
     let result = scope_indent(&result);
     let _ = writeln!(out, "    return {result};\n}};");
   }
-  out
 }
 
 /// 函数体比单个表达式多缩进一层。
@@ -85,6 +91,7 @@ impl Scope {
         FieldKind::List => format!("targets({})", self.field(name)),
         _ => format!("target({})", self.field(name)),
       },
+      Value::JsxName(name) => format!("b.jsxName({}, {})", self.id, self.at(name)),
       Value::Null => "null".to_owned(),
       Value::Empty => "[]".to_owned(),
       Value::Str(text) => format!("{text:?}"),
@@ -156,7 +163,10 @@ impl Scope {
 
   fn cond(&mut self, cond: Cond) -> String {
     match cond {
-      Cond::Has(name) => format!("{} !== NO_NODE", self.word(name)),
+      Cond::Has(name) => match self.layout.field(name) {
+        (at, FieldKind::List) => format!("b.field({}, {}) !== 0", self.id, at + 1),
+        _ => format!("{} !== NO_NODE", self.word(name)),
+      },
       Cond::Is(name, symbols) => {
         let FieldKind::Enum { codes, .. } = self.layout.field(name).1 else {
           panic!("{name} is not an enum field")

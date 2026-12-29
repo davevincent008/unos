@@ -26,4 +26,9 @@ pub const DIFFERENCES: &[(&str, &[&str])] = &[
       "js/pass/fe6a5148e30cf688.js",
     ],
   ),
+  (
+    "JSX 不识别 Annex B 的 HTML 风格注释：tsc 的 scanner（tsc/internal/scanner/scanner.go）没有这种注释",
+    // `<!--a`
+    &["jsx/pass/2577591d02114569.jsx"],
+  ),
 ];

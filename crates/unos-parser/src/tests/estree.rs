@@ -1,7 +1,8 @@
 //! ESTree 输出（`crate::estree` 与 `js/estree.mjs`）。
 //!
 //! 完整的形状由 `estree_snapshots` 示例与快照逐字段对照；这里覆盖映射表的每类写法、要在输出时扫描的
-//! 位置，以及快照中少见的输入。形状依据 [ESTree](https://github.com/estree/estree)。
+//! 位置，以及快照中少见的输入。形状依据 [ESTree](https://github.com/estree/estree)，JSX 节点依据
+//! [TypeScript-ESTree](https://typescript-eslint.io/packages/typescript-estree/)。
 
 use super::js_wire::TempDir;
 use crate::estree::{EstreeError, to_json};
@@ -19,6 +20,10 @@ fn script() -> ParseOptions {
 
 fn module() -> ParseOptions {
   script().with_source_type(SourceType::Module)
+}
+
+fn jsx() -> ParseOptions {
+  script().with_language(Language::Jsx)
 }
 
 fn json(source: &str, options: ParseOptions) -> String {
@@ -311,20 +316,163 @@ fn literal_values() {
 }
 
 #[test]
+fn writes_a_whole_jsx_element() {
+  assert_eq!(
+    json("<a b='c'>{d}</a>", jsx()),
+    concat!(
+      r#"{"type":"Program","start":0,"end":16,"sourceType":"script","hashbang":null,"body":["#,
+      r#"{"type":"ExpressionStatement","start":0,"end":16,"expression":"#,
+      r#"{"type":"JSXElement","start":0,"end":16,"#,
+      r#""openingElement":{"type":"JSXOpeningElement","start":0,"end":9,"#,
+      r#""name":{"type":"JSXIdentifier","start":1,"end":2,"name":"a"},"#,
+      r#""attributes":[{"type":"JSXAttribute","start":3,"end":8,"#,
+      r#""name":{"type":"JSXIdentifier","start":3,"end":4,"name":"b"},"#,
+      r#""value":{"type":"Literal","start":5,"end":8,"value":"c","raw":"'c'"}}],"#,
+      r#""selfClosing":false},"#,
+      r#""children":[{"type":"JSXExpressionContainer","start":9,"end":12,"#,
+      r#""expression":{"type":"Identifier","start":10,"end":11,"name":"d"}}],"#,
+      r#""closingElement":{"type":"JSXClosingElement","start":12,"end":16,"#,
+      r#""name":{"type":"JSXIdentifier","start":14,"end":15,"name":"a"}}}}]}"#,
+    )
+  );
+}
+
+/// 标签名是 JSX 自己的节点，不是表达式的 `Identifier`、`ThisExpression` 与 `MemberExpression`；
+/// 属性与子节点中的表达式不受影响。
+#[test]
+fn jsx_tag_names() {
+  for source in ["<A />", "<a-b />", "<日本語 />", "<var></var>", "<this />"] {
+    let name = source.trim_start_matches('<').split([' ', '>']).next();
+    let name = name.unwrap();
+    let node = format!(
+      r#""name":{{"type":"JSXIdentifier",{},"name":"{name}"}}"#,
+      range(source, name)
+    );
+    assert_contains(source, jsx(), &[&node]);
+  }
+  assert_contains(
+    "<this . a.b />",
+    jsx(),
+    &[concat!(
+      r#""name":{"type":"JSXMemberExpression","start":1,"end":11,"#,
+      r#""object":{"type":"JSXMemberExpression","start":1,"end":9,"#,
+      r#""object":{"type":"JSXIdentifier","start":1,"end":5,"name":"this"},"#,
+      r#""property":{"type":"JSXIdentifier","start":8,"end":9,"name":"a"}},"#,
+      r#""property":{"type":"JSXIdentifier","start":10,"end":11,"name":"b"}}"#
+    )],
+  );
+  assert_contains(
+    "<a:b-c />",
+    jsx(),
+    &[concat!(
+      r#""name":{"type":"JSXNamespacedName","start":1,"end":6,"#,
+      r#""namespace":{"type":"JSXIdentifier","start":1,"end":2,"name":"a"},"#,
+      r#""name":{"type":"JSXIdentifier","start":3,"end":6,"name":"b-c"}}"#
+    )],
+  );
+  let source = "<A.b c={d.e}>{this}</A.b>";
+  assert_node(source, jsx(), "MemberExpression", "d.e");
+  assert_node(source, jsx(), "ThisExpression", "this");
+}
+
+#[test]
+fn jsx_attributes_and_children() {
+  for (source, ty, text) in [
+    ("<a {...b.c} />", "JSXSpreadAttribute", "{...b.c}"),
+    ("<a>{ ...b }</a>", "JSXSpreadChild", "{ ...b }"),
+    ("<a b=<c /> />", "JSXElement", "<c />"),
+    ("<a b=<></> />", "JSXFragment", "<></>"),
+    ("<a n:b={1} />", "JSXNamespacedName", "n:b"),
+    ("<a n:b={1} />", "JSXExpressionContainer", "{1}"),
+  ] {
+    assert_node(source, jsx(), ty, text);
+  }
+  for (source, fields) in [
+    ("<a b />", r#""name":"b"},"value":null}"#),
+    (
+      "<a />",
+      r#""attributes":[],"selfClosing":true},"children":[],"closingElement":null"#,
+    ),
+  ] {
+    assert_contains(source, jsx(), &[fields]);
+  }
+  // 空的表达式容器：范围在两个括号之间，含空白与注释。
+  for (source, start, end) in [("<a>{}</a>", 4, 4), ("<a>{ /* } */ }</a>", 4, 13)] {
+    let empty =
+      format!(r#""expression":{{"type":"JSXEmptyExpression","start":{start},"end":{end}}}"#);
+    assert_contains(source, jsx(), &[&empty]);
+  }
+}
+
+/// AST 没有记录 `<>` 与 `</>`：两个标签都可以含空白与注释，注释中的 `>` 不算。
+#[test]
+fn jsx_fragment_tags() {
+  for (source, opening, closing) in [
+    ("<></>", "<>", "</>"),
+    ("<> </>", "<>", "</>"),
+    ("<>=</>", "<>", "</>"),
+    ("< /* > */ ></ /* > */ >", "< /* > */ >", "</ /* > */ >"),
+    ("<// >\n>a{b}</>", "<// >\n>", "</>"),
+    ("<><a></a></ >", "<>", "</ >"),
+  ] {
+    assert_node(source, jsx(), "JSXOpeningFragment", opening);
+    let start = source.len() - closing.len();
+    let closing = format!(
+      r#""closingFragment":{{"type":"JSXClosingFragment","start":{start},"end":{}}}"#,
+      source.len()
+    );
+    assert_contains(source, jsx(), &[&closing]);
+  }
+}
+
+/// `value` 已解码字符引用，`raw` 是原文；JSX 属性字符串不解析 `\` 转义。
+#[test]
+fn jsx_text_values() {
+  for (source, fields) in [
+    (
+      "<a>&amp; &no;</a>",
+      r#"{"type":"JSXText","start":3,"end":13,"value":"& &no;","raw":"&amp; &no;"}"#,
+    ),
+    (
+      "<a>\n b\n</a>",
+      r#""value":"\u000a b\u000a","raw":"\u000a b\u000a""#,
+    ),
+    ("<a>&#xD800;</a>", r#""value":"\ud800","raw":"&#xD800;""#),
+    (
+      r#"<a b="&lt;\n" />"#,
+      r#""value":"<\u005cn","raw":"\u0022&lt;\u005cn\u0022""#,
+    ),
+  ] {
+    assert_contains(source, jsx(), &[fields]);
+  }
+  // 位置按 UTF-16 码元计
+  let source = "<é.b c='😀'>汉{a}😀</é.b>";
+  for (ty, text) in [
+    ("JSXText", "汉"),
+    ("JSXExpressionContainer", "{a}"),
+    ("JSXClosingElement", "</é.b>"),
+  ] {
+    assert_node(source, jsx(), ty, text);
+  }
+}
+
+#[test]
 fn unsupported_input_is_an_error() {
   let arena = Bump::new();
-  let options = ParseOptions::default();
-  let parsed = syntax::parse("a;", &arena, options).unwrap();
-  let error = to_json(&parsed).unwrap_err();
-  assert!(matches!(error, EstreeError::Language(Language::TypeScript)));
-  assert_eq!(
-    error.to_string(),
-    "ESTree output does not support TypeScript yet"
-  );
-
-  let parsed = syntax::parse("<a />;", &arena, options.with_language(Language::Jsx)).unwrap();
-  let error = to_json(&parsed).unwrap_err();
-  assert!(matches!(error, EstreeError::Node(_)));
+  for language in [
+    Language::TypeScript,
+    Language::Tsx,
+    Language::TypeScriptDeclaration,
+  ] {
+    let options = ParseOptions::default().with_language(language);
+    let parsed = syntax::parse("", &arena, options).unwrap();
+    let error = to_json(&parsed).unwrap_err();
+    assert!(matches!(error, EstreeError::Language(found) if found == language));
+    assert_eq!(
+      error.to_string(),
+      format!("ESTree output does not support {language:?} yet")
+    );
+  }
 }
 
 /// 左结合长链不受嵌套深度限制，输出不能递归。
@@ -333,6 +481,14 @@ fn long_chains_do_not_recurse() {
   let source = format!("a{};", " + a".repeat(100_000));
   let json = json(&source, script());
   assert_eq!(json.matches("BinaryExpression").count(), 100_000);
+
+  let json = self::json(&long_jsx_name(), jsx());
+  assert_eq!(json.matches("JSXMemberExpression").count(), 100_000);
+}
+
+/// 标签名是 100 000 层的成员链。
+fn long_jsx_name() -> String {
+  format!("<A{} />;", ".b".repeat(100_000))
 }
 
 /// `js/estree.mjs` 与 `to_json` 的结果一致；JSON 表示不了的值在 JavaScript 中是真正的值。
@@ -374,6 +530,12 @@ fn javascript_builds_the_same_tree() {
       module(),
     ),
     ("import /* a */ . meta;", module()),
+    (
+      "<A.b.c d e=\"1&lt;\" n:f={g.h} {...i}>&#xD800;{j}{...k}{/* } */}<p-q /></A.b.c>;",
+      jsx(),
+    ),
+    ("(<this.a b=<this /> />) < /* > */ x;", jsx()),
+    ("< /* > */ >😀<></>{ }<a:b></a:b></ >;", jsx()),
   ];
   let directory = TempDir::new();
   for (index, (source, options)) in cases.iter().enumerate() {
@@ -391,14 +553,24 @@ fn javascript_builds_the_same_tree() {
       SourceType::Module => "module",
     };
     write("type", source_type.as_bytes());
+    let language = match options.language {
+      Language::Jsx => "jsx",
+      _ => "js",
+    };
+    write("language", language.as_bytes());
   }
-  // 长链只检查能够完成，并沿 `left` 走到底。
-  let source = format!("a{};", " + a".repeat(100_000));
-  let arena = Bump::new();
-  let parsed = syntax::parse(&source, &arena, script()).unwrap();
-  let chain = parsed.ast().to_wire_bytes().unwrap();
-  fs::write(directory.path().join("chain.bin"), chain).unwrap();
-  fs::write(directory.path().join("chain.js"), source).unwrap();
+  // 长链只检查能够完成，并沿 `left` 或 `object` 走到底。
+  let binary = format!("a{};", " + a".repeat(100_000));
+  for (name, source, options) in [
+    ("chain", binary, script()),
+    ("name", long_jsx_name(), jsx()),
+  ] {
+    let arena = Bump::new();
+    let parsed = syntax::parse(&source, &arena, options).unwrap();
+    let wire = parsed.ast().to_wire_bytes().unwrap();
+    fs::write(directory.path().join(format!("{name}.bin")), wire).unwrap();
+    fs::write(directory.path().join(format!("{name}.js")), source).unwrap();
+  }
 
   let check = r#"
 import assert from "node:assert/strict";
@@ -418,7 +590,7 @@ const count = Number(process.argv[2]);
 const values = [];
 let shared = 0;
 for (let i = 0; i < count; i++) {
-    const options = { language: "js", sourceType: text(`${i}.type`) };
+    const options = { language: text(`${i}.language`), sourceType: text(`${i}.type`) };
     const program = toEstree(readFileSync(`${i}.bin`), text(`${i}.js`), options);
     assert.deepStrictEqual(plain(program), JSON.parse(text(`${i}.json`)), text(`${i}.js`));
     // 每个对象只属于一个父节点。
@@ -445,6 +617,13 @@ let node = toEstree(readFileSync("chain.bin"), text("chain.js"), options).body[0
 let depth = 0;
 for (; node.type === "BinaryExpression"; node = node.left) depth++;
 assert.equal(depth, 100_000);
+const jsx = { language: "jsx", sourceType: "script" };
+const element = toEstree(readFileSync("name.bin"), text("name.js"), jsx).body[0].expression;
+depth = 0;
+for (node = element.openingElement.name; node.type === "JSXMemberExpression"; node = node.object)
+    depth++;
+assert.equal(depth, 100_000);
+assert.equal(node.type, "JSXIdentifier");
 assert.throws(
     () => toEstree(readFileSync("0.bin"), text("0.js"), { ...options, language: "ts" }),
     /does not support ts/,
