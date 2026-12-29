@@ -77,6 +77,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 与 tsc 一样按解码后的拼写识别关键字；按声明解析时，`nextToken` 在第一个含转义的关键字处报
   /// TS1260。`global` 作为名称解析，不报。
   pub(super) fn scan_declaration_start(&self, start: u32) -> DeclarationStart {
+    if start == self.state.expression_statement {
+      return DeclarationStart::Expression;
+    }
     let mut escaped = None;
     match (self.scan_declaration(start, &mut escaped), escaped) {
       (DeclarationStart::Declaration { .. }, Some(offset)) => {
