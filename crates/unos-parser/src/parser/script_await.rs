@@ -395,10 +395,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.restored_await_name(role)
   }
 
-  /// `token` 是否为 `await`，含转义的写法也算。
+  /// `token` 是否为 `await`，含转义的写法也算；后者是 [`TokenKind::Ident`]。字符串等其他 token 也可能
+  /// 含转义，不能按标识符解码。
   pub(super) fn is_await_word(&self, token: Token) -> bool {
     token.kind == TokenKind::Await
-      || (token.contains_escape && decoded_name_is(self.ast.source_text(token.span), "await"))
+      || (token.kind == TokenKind::Ident
+        && token.contains_escape
+        && decoded_name_is(self.ast.source_text(token.span), "await"))
   }
 
   /// 文件结束时判断 TypeScript 文件是否为模块：[`crate::SourceType::Module`]（声明文件除外），或
