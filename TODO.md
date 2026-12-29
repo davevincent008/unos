@@ -144,7 +144,7 @@
 
 不属于某个阶段，穿插完成；模糊测试应尽早做。
 
-- [ ] **模糊测试。** 用 Rust 变异官方用例与真实语料，各语言模式都不能 panic 或耗尽线程栈，失败时输出最小复现。
+- [x] **模糊测试。** `cargo run --release --locked -p unos --example fuzz -- [--corpus <目录>] [--seed <N>] [--cases <N>]` 变异官方用例，各语言模式都不能 panic、耗尽线程栈或超时，失败时输出缩减后的输入。CI 每次用固定的种子；改动解析器较多时，另换几个种子、用 dev 与 release 两种构建在本机多跑一些。
 - [ ] **真实项目回归。** 选若干固定提交的开源项目，tsc 接受的源文件必须全部接受。
 - [x] **统计接入 CI。** `ts_cases`、`rule_coverage` 与 `ts_rule_coverage` 都以 `--require-all` 作门禁。TypeScript 固定在 `ts_cases/codes.rs` 的 `TYPESCRIPT_COMMIT`，每月更新一次，做法见 `AGENTS.md`“基准”。
 - [x] **核对产生位置不明的文件。** 195 个源文件都已判定：192 个计入，全部通过；3 个列入 `ts_cases/differences.rs`。以后更新 TypeScript 时新出现的，判定后列入 `ts_cases/verdicts.rs`。

@@ -159,6 +159,15 @@ jobs:
           SPEC_DIR: ${{ runner.temp }}/ecma262-2026
         run: cargo run --release --locked -p unos --example rule_coverage -- --spec-dir "$SPEC_DIR" --test262 "$DIR" --require-all | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Fuzz mutated Test262 cases
+        shell: bash
+        env:
+          CORPUS: ${{ steps.test262.outputs.dir }}/test
+        # 种子与用例数固定，同一提交的结果可重复。dev 构建的栈帧最大，检查栈余量；release 构建跑更多用例。
+        run: |
+          cargo run --locked -p unos --example fuzz -- --corpus "$CORPUS" --cases 10000 | tee -a "$GITHUB_STEP_SUMMARY"
+          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo run --release --locked -p unos --example fuzz -- --corpus "$CORPUS" --cases 100000 | tee -a "$GITHUB_STEP_SUMMARY"
+
   estree:
     name: ESTree snapshots
     runs-on: ubuntu-latest
@@ -291,3 +300,12 @@ jobs:
         env:
           DIR: ${{ steps.typescript.outputs.dir }}
         run: cargo run --release --locked -p unos --example ts_rule_coverage -- --dir "$DIR" --require-all | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Fuzz mutated TypeScript cases
+        shell: bash
+        env:
+          CORPUS: ${{ steps.typescript.outputs.dir }}/tsc/testdata/tests/cases
+        # 种子与用例数固定，同一提交的结果可重复。dev 构建的栈帧最大，检查栈余量；release 构建跑更多用例。
+        run: |
+          cargo run --locked -p unos --example fuzz -- --corpus "$CORPUS" --cases 10000 | tee -a "$GITHUB_STEP_SUMMARY"
+          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo run --release --locked -p unos --example fuzz -- --corpus "$CORPUS" --cases 100000 | tee -a "$GITHUB_STEP_SUMMARY"

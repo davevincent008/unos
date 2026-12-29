@@ -27,6 +27,10 @@ name = "estree_snapshots"
 test = true
 
 [[example]]
+name = "fuzz"
+test = true
+
+[[example]]
 name = "rule_coverage"
 test = true
 
