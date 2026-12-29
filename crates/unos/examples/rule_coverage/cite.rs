@@ -5,6 +5,8 @@
 //! - `§14.2 Block`：该节定义的产生式；
 //! - `§13.15.1 EE#2`：该早期错误条款的第 2 条（条款内从 1 连续编号）。
 //!
+//! 同一段注释中跟在“草案”之后的节号属于其他文档（如 JSX 草案），不计；再次写出 `ESyyyy` 后恢复。
+//!
 //! 节号后的其他单词只是说明文字。产生式名跟在定义文法的节后面时按产生式标签校验：该节没有定义
 //! 这个产生式就报错；跟在早期错误、静态语义等节后面时只是说明文字。
 
@@ -58,23 +60,29 @@ pub fn scan_comment(comment: &str) -> Vec<(u16, String, Option<Tag>)> {
     let Some(section) = section_prefix(after) else {
       continue;
     };
+    let Some(edition) = edition_before(&comment[..at]) else {
+      continue;
+    };
     let tag = after[section.len()..]
       .strip_prefix(' ')
       .and_then(tag_prefix);
-    out.push((edition_before(&comment[..at]), section.to_owned(), tag));
+    out.push((edition, section.to_owned(), tag));
   }
   out
 }
 
-/// `§` 前最近的 `ESyyyy`。
-fn edition_before(text: &str) -> u16 {
-  text
-    .rmatch_indices("ES20")
-    .find_map(|(at, _)| {
-      let digits = text.get(at + 2..at + 6)?;
-      digits.parse().ok()
-    })
-    .unwrap_or(BASE_EDITION)
+/// `§` 前最近的 `ESyyyy`，没有时为基准版本；更近处写着“草案”时节号不属于 ECMA-262，返回 `None`。
+fn edition_before(text: &str) -> Option<u16> {
+  let edition = text.rmatch_indices("ES20").find_map(|(at, _)| {
+    let digits = text.get(at + 2..at + 6)?;
+    Some((at, digits.parse().ok()?))
+  });
+  match (edition, text.rfind("草案")) {
+    (Some((at, _)), Some(draft)) if draft > at => None,
+    (Some((_, edition)), _) => Some(edition),
+    (None, Some(_)) => None,
+    (None, None) => Some(BASE_EDITION),
+  }
 }
 
 /// 节号：`13.15.1`，或附录 `B.3.2`。结尾的句点不算。

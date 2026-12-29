@@ -29,7 +29,7 @@ impl ContextualKeyword {
 /// 变体分三类：
 /// - 实现上限：[`Self::SourceTooLarge`]、[`Self::NestingTooDeep`]。
 /// - 语法错误：输入确实违反 ECMAScript 规范或 TypeScript 的语法规则，包括早期错误。
-/// - 尚未支持：[`Self::Unsupported`]，解析器没有判断输入是否合法。
+/// - 无法判定：[`Self::Unsupported`]，解析器不能确定输入是否合法。
 ///
 /// 只有第二类的 [`Self::is_syntax_error`] 返回 `true`。统计一致性测试时，其余两类的拒绝
 /// 不能算作“正确拒绝”。

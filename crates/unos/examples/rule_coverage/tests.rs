@@ -126,6 +126,14 @@ fn scans_citations_with_editions_and_tags() {
     scan_comment(" §15.7.1"),
     [(2026, "15.7.1".to_owned(), None)]
   );
+  // 其他文档的节号不计
+  assert_eq!(
+    scan_comment(" ES2026 §12.1；JSX 草案 `d614ce76` §1.5.2、§1.5.3.1；ES2026 §12.2"),
+    [
+      (2026, "12.1".to_owned(), None),
+      (2026, "12.2".to_owned(), None),
+    ]
+  );
 }
 
 #[test]

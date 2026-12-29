@@ -276,7 +276,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Ident => self.identifier_statement(None, position),
       // `yield`、`await` 后紧跟 `:` 只能是标签：AwaitExpression 和 YieldExpression 的操作数不能以
       // `:` 开始。直接按 LabelIdentifier 校验名称，Module 中的 `await: ;` 因此报保留字，而不是
-      // 由表达式解析报 top-level await 尚未支持。
+      // 由表达式解析报 `await` 缺少操作数。
       //
       // 子句与标签的体中的 `await using x` 与 `using x` 一样不能是声明，见
       // [`Self::identifier_statement`]；先看已预读的 token，普通的 `await x` 不再多扫描。
@@ -648,7 +648,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 深层嵌套的块不会耗尽线程栈。
   ///
   /// 块是词法作用域：§14.2.1 的 LexicallyDeclaredNames 早期错误在块结束时检查，块内的
-  /// var 名继续参与外层的检查（见 `scope` 模块）。`class` 和块级函数尚未支持。
+  /// var 名继续参与外层的检查（见 `scope` 模块）。
   fn block_statement(&mut self) -> Result<NodeId, Failed> {
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::LBrace)?.start;
@@ -745,8 +745,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 解析 `( Expression )`，返回其中的表达式。
   ///
-  /// 条件后的 `)` 与其他表达式后的 `)` 一样由 [`Self::expect_after_expression`] 判定：
-  /// 能延续表达式但尚未实现的 token（如 `async x => x`、TS 的 `as`）报 `Unsupported`。
+  /// 条件后的 `)` 与其他表达式后的 `)` 一样由 [`Self::expect_after_expression`] 判定。
   fn parenthesized_condition(&mut self) -> Result<NodeId, Failed> {
     self.expect(TokenKind::LParen)?;
     let test = self.expression()?;
@@ -871,8 +870,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 规则 1、2），不消费 token；插入的分号不占源码。两种情况下 [`Self::finish`] 都以最后一个
   /// 已消费 token 的结尾作为语句结尾。
   ///
-  /// 能延续表达式的 token（运算符、`?`、`,`、赋值运算符等）已经被表达式解析消费；
-  /// 尚未支持的延续由表达式解析或 lexer 报告，不会到达这里。
+  /// 能延续表达式的 token（运算符、`?`、`,`、赋值运算符等）已经被表达式解析消费，
+  /// 其余 token 不能出现在这里。
   pub(super) fn statement_semicolon(&mut self) -> Result<(), Failed> {
     let token = self.state.current_token;
     if token.kind == TokenKind::Semi {

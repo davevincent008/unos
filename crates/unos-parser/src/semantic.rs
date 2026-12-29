@@ -123,7 +123,7 @@ fn scan_heritage_expressions(parsed: &Parsed<'_, '_>) -> bool {
 /// 检查 JS 声明名的作用域冲突。TS 的语法类诊断已由语法入口处理。
 ///
 /// # Errors
-/// 返回首个作用域规则的诊断，包括尚未实现的 Annex B 情形。
+/// 返回首个作用域规则的诊断。
 pub fn check(parsed: &Parsed<'_, '_>) -> Result<(), ParseError> {
   if needs_scope_check(parsed) {
     walk::run::<true, false>(parsed)?;

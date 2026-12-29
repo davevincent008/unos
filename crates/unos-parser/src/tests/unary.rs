@@ -158,7 +158,7 @@ fn reports_missing_operands_and_misplaced_operators() {
     }
   }
   // ES2026 中 `!` 不能跟在 LeftHandSideExpression 之后；TypeScript 的非空断言 `a!` 见
-  // pending_support.rs。
+  // non_null_assertion.rs。
   assert_error_with_options(
     options(Language::JavaScript),
     "a!;",

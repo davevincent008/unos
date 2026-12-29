@@ -929,7 +929,7 @@ fn punctuator_display_matches_source_spelling() {
 
 #[test]
 fn lexes_member_access_punctuators() {
-  // ES2026 §12.8 Punctuator: `.`, `[` and `]`. `...` stays unsupported as a whole token.
+  // ES2026 §12.8 Punctuator: `.`, `[` and `]`.
   use TokenKind::{Dot, Ident, LBracket, Number, RBracket};
   let source = "a.b[0] 1 .x";
   let mut lexer = Lexer::new(source);

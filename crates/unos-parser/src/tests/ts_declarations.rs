@@ -1428,7 +1428,7 @@ fn module_attribute_error_order() {
     // 解析错误优先
     ("{ a: b c: 'd' }", "c", ExpectedMemberSeparator),
     ("{ readonly a: 'x'; b: }", "}", ExpectedType),
-    // 尚未支持的写法不掩盖确定的错误
+    // 成员的 `export` 修饰符由 checker 报告，attribute 错误优先
     ("{ a: b; export c: 'd' }", "b", ModuleAttributeTypeNotString),
   ] {
     let prefix = "declare module '*' with ";

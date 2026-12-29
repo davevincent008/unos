@@ -335,12 +335,26 @@ fn break_and_continue_inside_switch() {
         "break",
         ParseErrorKind::BreakOutsideIteration,
       ),
+      // 函数边界清空 `switch` 上下文（`in_function`），与循环相同。
+      (
+        "switch (a) { default: function f() { break; } }",
+        "break",
+        ParseErrorKind::BreakOutsideIteration,
+      ),
+      (
+        "switch (a) { default: b = function () { break; }; }",
+        "break",
+        ParseErrorKind::BreakOutsideIteration,
+      ),
+      (
+        "switch (a) { default: b = () => { break; }; }",
+        "break",
+        ParseErrorKind::BreakOutsideIteration,
+      ),
     ] {
       assert_error(source, language, at(source, needle), kind);
     }
   }
-  // 函数边界清空 `switch` 上下文（`in_function`），与循环相同；子句中的函数声明和函数表达式
-  // 尚未支持，待嵌套函数实现后补跨边界用例。
 }
 
 #[test]
