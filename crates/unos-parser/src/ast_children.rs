@@ -1,8 +1,9 @@
-//! 由节点清单生成的直接子节点遍历。
+//! 由节点清单生成的直接子节点遍历与改写。
 //!
 //! 语义遍历（`semantic/walk.rs`）只为带作用域或名称角色的节点手写分支，其余节点经
 //! [`NodeData::children_rev`] 按字段声明顺序的逆序取得子节点，新增节点不必再手写字段遍历。公开的遍历
-//! （[`crate::traverse`]）也是如此，只为字段给不出源码顺序的节点手写分支。
+//! （[`crate::traverse`]）也是如此，只为字段给不出源码顺序的节点手写分支。修改语法树时用
+//! [`NodeData::replace_child`] 与 [`NodeData::replace_range`] 改写父节点中的一个字段。
 
 use crate::ast::{
   AssignmentOp, BinaryOp, BindingFlags, ClassElementFlags, ClassFlags, CookedText, FunctionFlags,
@@ -18,15 +19,46 @@ pub(crate) trait ChildSink {
   fn list(&mut self, range: NodeRange);
 }
 
+/// [`NodeData::replace_child`] 的结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Replaced {
+  Done,
+  /// 字段不能省略，没有改动。
+  Required,
+  /// 没有字段是这个子节点。
+  Absent,
+}
+
 /// 一种字段贡献的子节点。节点清单（[`crate::nodes`]）里的字段类型都要实现它。
-trait ChildField {
+trait ChildField: Sized {
   fn visit(self, sink: &mut impl ChildSink);
+  /// 字段是 `old` 时换成 `new`，`None` 表示省略。
+  fn replace(&mut self, _old: NodeId, _new: Option<NodeId>) -> Replaced {
+    Replaced::Absent
+  }
+  /// 字段是列表 `old` 时换成 `new`，返回是否换了。
+  fn replace_range(&mut self, _old: NodeRange, _new: NodeRange) -> bool {
+    false
+  }
 }
 
 impl ChildField for NodeId {
   #[inline]
   fn visit(self, sink: &mut impl ChildSink) {
     sink.node(self);
+  }
+
+  fn replace(&mut self, old: NodeId, new: Option<NodeId>) -> Replaced {
+    if *self != old {
+      return Replaced::Absent;
+    }
+    match new {
+      Some(new) => {
+        *self = new;
+        Replaced::Done
+      }
+      None => Replaced::Required,
+    }
   }
 }
 
@@ -37,12 +69,28 @@ impl ChildField for Option<NodeId> {
       sink.node(id);
     }
   }
+
+  fn replace(&mut self, old: NodeId, new: Option<NodeId>) -> Replaced {
+    if *self != Some(old) {
+      return Replaced::Absent;
+    }
+    *self = new;
+    Replaced::Done
+  }
 }
 
 impl ChildField for NodeRange {
   #[inline]
   fn visit(self, sink: &mut impl ChildSink) {
     sink.list(self);
+  }
+
+  fn replace_range(&mut self, old: NodeRange, new: NodeRange) -> bool {
+    let found = *self == old;
+    if found {
+      *self = new;
+    }
+    found
   }
 }
 
@@ -94,7 +142,8 @@ macro_rules! visit_rev {
   };
 }
 
-/// 由 [`crate::nodes`] 的清单生成 [`NodeData::children_rev`]。
+/// 由 [`crate::nodes`] 的清单生成 [`NodeData::children_rev`]、[`NodeData::replace_child`] 与
+/// [`NodeData::replace_range`]。
 macro_rules! define_children {
   (
     $(
@@ -116,6 +165,37 @@ macro_rules! define_children {
           $(
             NodeData::$name $({ $($field),* })? => {
               $(visit_rev!(sink; $($field),*);)?
+            }
+          )*
+        }
+      }
+
+      /// 把首个是 `old` 的 `NodeId` 字段换成 `new`，`None` 表示省略。不查找 `NodeRange` 中的各项，也
+      /// 不查找签名节点。
+      pub(crate) fn replace_child(&mut self, old: NodeId, new: Option<NodeId>) -> Replaced {
+        match self {
+          $(
+            NodeData::$name $({ $($field),* })? => {
+              $($(
+                let replaced = ChildField::replace($field, old, new);
+                if replaced != Replaced::Absent {
+                  return replaced;
+                }
+              )*)?
+            }
+          )*
+        }
+        Replaced::Absent
+      }
+
+      /// 把等于 `old` 的 `NodeRange` 字段换成 `new`，返回是否找到。`old` 不能为空：两个空列表可以
+      /// 相等。
+      pub(crate) fn replace_range(&mut self, old: NodeRange, new: NodeRange) -> bool {
+        debug_assert_ne!(old.len, 0, "空列表不能区分是哪个字段");
+        match self {
+          $(
+            NodeData::$name $({ $($field),* })? => {
+              false $($(|| ChildField::replace_range($field, old, new))*)?
             }
           )*
         }

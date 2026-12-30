@@ -6,7 +6,7 @@
 
 用 Rust 实现的 JavaScript 与 TypeScript 工具链。总目标是复刻 [Yuku](https://github.com/yuku-toolchain/yuku) 的能力：解析、ESTree 输出、遍历与修改、打印与 source map、含跨文件的语义分析，以及 npm 与 WASM 入口；性能同样以 Yuku 为标杆。复刻的是能力，不是行为：接受与拒绝以 ECMA-262 和 tsc 为准，树的形状以 ESTree 与 TypeScript-ESTree 为准。推进顺序见 [TODO.md](TODO.md)。
 
-目前已实现解析、语法树的只读遍历、单文件的作用域与名称绑定分析、供 JavaScript 读取语法树的二进制 wire 格式，以及 ESTree 输出。其余能力尚未实现，AST 与 wire 布局仍可能调整。
+目前已实现解析、语法树的遍历与修改、单文件的作用域与名称绑定分析、供 JavaScript 读取语法树的二进制 wire 格式，以及 ESTree 输出。其余能力尚未实现，AST 与 wire 布局仍可能调整。
 
 - **JavaScript：** 覆盖 ES2026 的全部词法、语法与早期错误（含 Annex B），通过固定提交的 Test262 中全部适用用例。
 - **TypeScript、JSX/TSX 与声明文件：** 支持下文列出的语法，接受与拒绝以 tsc 的语法类诊断为准，TypeScript 官方用例中计入统计的源文件全部通过。JSX 用 `Language::Jsx`、`Language::Tsx` 解析，声明文件（`.d.ts`）用 `Language::TypeScriptDeclaration` 解析。少数已知差异见 [TODO.md](TODO.md)。
@@ -92,7 +92,56 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - `enter` 返回 `Action::Proceed` 时访问子节点，`Skip` 跳过子节点，`Stop` 结束遍历。不论返回哪一种，进入过的节点都会离开。
 - `Context` 给出语法树、父节点（`parent`）、全部祖先（`ancestors`、`ancestor(n)`）与深度（`depth`）。
 - 每个节点恰好访问一次。`{ a }`、`import { a }`、`export { a }` 中的名称在语法树中是一个节点，所以只访问一次，不像 ESTree 那样有两个对象。
-- 遍历不递归，很深的语法树不会耗尽线程栈。语法树在遍历时不能修改。
+- 遍历不递归，很深的语法树不会耗尽线程栈。
+
+### 修改语法树
+
+`traverse::traverse_mut(&mut ast, start, &mut visitor)` 的访问顺序与 `traverse` 相同，`VisitorMut` 的回调还可以修改语法树：
+
+```rust
+use bumpalo::Bump;
+use unos_parser::ast::{NodeData, NodeId};
+use unos_parser::parse;
+use unos_parser::traverse::{Action, ContextMut, VisitorMut, traverse_mut};
+
+struct RemoveDebugger;
+
+impl VisitorMut for RemoveDebugger {
+  fn enter(&mut self, id: NodeId, data: NodeData, ctx: &mut ContextMut<'_, '_, '_>) -> Action {
+    if data == NodeData::DebuggerStatement && ctx.remove().is_err() {
+      // `if (a) debugger;` 中的语句不能省略，改为空语句
+      let span = ctx.ast().span(id);
+      let empty = ctx.ast_mut().create_node(NodeData::EmptyStatement, span);
+      ctx.replace(empty).expect("a statement has a parent");
+    }
+    Action::Proceed
+  }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arena = Bump::new();
+    let mut ast = parse("debugger; if (a) debugger;", &arena)?;
+    let root = ast.root();
+    traverse_mut(&mut ast, root, &mut RemoveDebugger);
+    println!("{:#?}", ast.tree());
+    Ok(())
+}
+```
+
+| `ContextMut` 的方法 | 作用 |
+|---|---|
+| `replace(id)` | 在当前节点的位置换上另一个节点。在 `enter` 中替换后，接着访问新节点的子节点，不再为新节点调用 `enter` |
+| `remove()` | 从列表中去掉当前节点，或省略父节点的可选字段 |
+| `insert_before(id)`、`insert_after(id)` | 在列表中当前节点的前后插入，多次插入时按调用的顺序排列；不访问插入的节点 |
+| `ast_mut()` | 取得 `&mut Ast`，用来新建节点 |
+
+- 这些方法在当前位置不适用时返回 `EditError`，语法树不变：当前节点是遍历的起点、不能省略、不在列表中，或已被删除。
+- 给节点包一层时，在 `exit` 中做，或在 `enter` 中返回 `Action::Skip`，否则会反复遇到原来的节点。
+- `{ a }`、`import { a }`、`export { a }` 中的名称只换绑定一侧，对外的名称不变：把 `a` 换成 `b` 后分别是 `{ a: b }`、`import { a as b }`、`export { b as a }`。
+- 不遍历也可以修改：`Ast` 的 `create_node`、`create_list`、`create_text`、`create_cooked` 新建节点、列表与文本，`create_parameters`、`create_class_body` 新建带 TypeScript 签名部分的参数列表与类体，`replace_data`、`replace_span` 原地改写节点。
+- 新节点的 `Span` 用它所取代的源码范围，没有对应的源码时用 `0..0`。
+- 不检查改后的树是否合乎语法，例如删去 `var` 声明中唯一的一项。
+- 改过的树可以继续遍历与修改，但不能编码 wire，也不能输出 ESTree 或建立语义模型。
 
 ### ESTree 输出
 
@@ -219,13 +268,13 @@ ES2026 之后、有开关的提案都已支持：显式资源管理（`using`）
 
 Lexer 按字节偏移扫描 UTF-8 源码，按需提供 token。Parser 只保留当前 token，不预先收集完整 token 数组。需要试探回溯的歧义使用标量水位线快照：记下 lexer 游标、整份解析状态与各数组长度，失败时截断回去，取得与恢复都是 O(1)；试探可以嵌套，失败的位置会被记下，不重复试探。解析接口返回 `Result<Ast, ParseError>`，诊断包含结构化错误类型和 `u32` 字节偏移，体积固定为 16 字节且是 `Copy`，构造时不做堆分配。涉及名称的诊断（重复声明、保留字等）不保存名称：`ParseError::name(source)` 从诊断位置重新扫描取回解码后的名称，`display_with(source)` 给出带名称的完整文案，`Display` 本身省略名称。`ParseErrorKind::is_syntax_error()` 区分确定的语法错误与实现上限、`Unsupported(..)`：`Unsupported` 表示解析器无法判断输入是否合法，目前没有输入会报告它，保留给以后新增的语法。统计一致性测试时，这类拒绝不能计为正确拒绝。
 
-扁平 AST 使用 `NodeId` 索引 bump arena 中并行存放的 `node_data` 和 `node_spans` 数组。`NodeData` 是带类型的枚举，并不是把每种节点的所有字段都拆成独立列。可变长度的子节点列表存放在 `extras` 中，通过 `NodeRange` 定位。
+扁平 AST 使用 `NodeId` 索引 bump arena 中并行存放的 `node_data` 和 `node_spans` 数组。`NodeData` 是带类型的枚举，并不是把每种节点的所有字段都拆成独立列。可变长度的子节点列表存放在 `extras` 中，通过 `NodeRange` 定位。修改语法树时，新的节点、列表与文本追加到同样的数组中，已有节点的编号不变；被换下的节点留在数组里，仍计入 `Ast::node_count()`，只是从根到达不了。
 
 每个节点都有显式、左闭右开的 UTF-8 字节范围 `Span { start, end }`。不含转义的标识符和字符串引用原始源码，解码后的文本存入 UTF-8 字符串池，含孤立代理项的字符串值存入单独的 WTF-8 池（代理码元写成三字节 `ED A0..BF 80..BF`）。AST 借用源码和 arena，使用期间二者都必须保持有效。这些偏移是字节偏移，不是 JavaScript 的 UTF-16 字符串索引。行列号只在需要时换算：`ParseError::location(source)` 换算一条诊断的偏移，`position::LineIndex::new(source)` 扫描一遍后供多次 `location(offset)`、`span(span)` 查询。`Location` 的 `line` 从 1 开始，`column` 从 0 开始，`column` 与 `utf16_offset` 都按 UTF-16 码元计数，与 ESTree 的 `loc` 相同；行终止符与 lexer 一致，为 LF、CR、CRLF、LS 和 PS。
 
 ## Wire 格式（版本 1）
 
-`Ast::to_wire_bytes()` 写入显式的小端协议，使用 magic `RYA1` 和独立的版本字段 **1**。`js/wire.mjs` 要求版本 1，给出的位置是源码字符串中的 UTF-16 偏移。发布到 crates.io 或 npm 之前，布局做不兼容修改时版本仍保持 1，更新代码后需重新运行 Rust 示例生成 `out/`；发布后，不兼容修改会递增版本。
+`Ast::to_wire_bytes()` 写入显式的小端协议，使用 magic `RYA1` 和独立的版本字段 **1**。`js/wire.mjs` 要求版本 1，给出的位置是源码字符串中的 UTF-16 偏移。发布到 crates.io 或 npm 之前，布局做不兼容修改时版本仍保持 1，更新代码后需重新运行 Rust 示例生成 `out/`；发布后，不兼容修改会递增版本。读取端依赖“子节点的编号小于父节点”和与源码一致的 Span，修改过的语法树不保证这些，编码时返回 `WireError::Edited`。
 
 ```text
 24 字节头部：

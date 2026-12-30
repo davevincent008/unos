@@ -7,8 +7,10 @@ use bumpalo::Bump;
 use divan::{Bencher, black_box};
 use std::sync::OnceLock;
 use unos_bench_workloads::{Workload, build_workloads, stages::Pass};
+use unos_parser::ast::{NodeData, NodeId};
 use unos_parser::parse_with_options;
 use unos_parser::syntax;
+use unos_parser::traverse::{Action, ContextMut, VisitorMut};
 
 fn main() {
   divan::main();
@@ -147,4 +149,37 @@ stage_benches!(
 #[divan::bench(args = names())]
 fn traverse(bencher: Bencher, name: &str) {
   stage(bencher, name, Pass::Traverse, false);
+}
+
+/// 同 [`traverse`]，但用可以修改语法树的遍历，不做修改。
+#[divan::bench(args = names())]
+fn traverse_mut(bencher: Bencher, name: &str) {
+  /// 进入的标识符与离开的节点各计一个数。
+  #[derive(Default)]
+  struct Count {
+    identifiers: usize,
+    exits: usize,
+  }
+  impl VisitorMut for Count {
+    #[inline]
+    fn enter(&mut self, _: NodeId, data: NodeData, _: &mut ContextMut<'_, '_, '_>) -> Action {
+      self.identifiers += usize::from(matches!(data, NodeData::Identifier { .. }));
+      Action::Proceed
+    }
+
+    #[inline]
+    fn exit(&mut self, _: NodeId, _: NodeData, _: &mut ContextMut<'_, '_, '_>) {
+      self.exits += 1;
+    }
+  }
+
+  let w = find(name);
+  let arena = Bump::new();
+  let mut ast = parse_with_options(&w.source, &arena, w.options).expect("benchmark input parses");
+  let root = ast.root();
+  bencher.bench_local(|| {
+    let mut count = Count::default();
+    unos_parser::traverse::traverse_mut(black_box(&mut ast), root, &mut count);
+    black_box(count.identifiers + count.exits)
+  });
 }

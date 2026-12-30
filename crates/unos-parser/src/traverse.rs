@@ -1,6 +1,7 @@
 //! 按源码顺序遍历语法树。
 //!
 //! [`traverse`] 从给定的节点开始深度优先访问，进入与离开每个节点时调用 [`Visitor`] 的方法。
+//! [`traverse_mut`] 的顺序相同，回调（[`VisitorMut`]）还可以修改语法树。
 //!
 //! ```
 //! use bumpalo::Bump;
@@ -46,6 +47,10 @@
 //! | `{ a = 1 }` | `key` 与默认值的 `left` | `AssignmentPattern` |
 //! | `import { a } from 'm'` | `imported` 与 `local` | `ImportSpecifier` |
 //! | `export { a }` | `local` 与 `exported` | `ExportSpecifier` |
+
+mod edit;
+
+pub use self::edit::{ContextMut, EditError, VisitorMut, traverse_mut};
 
 use crate::ast::{Ast, FunctionFlags, NodeData, NodeId, NodeRange, PropertyKind};
 use crate::ast_children::ChildSink;
@@ -125,7 +130,20 @@ impl<'tree, 'src, 'arena> Context<'tree, 'src, 'arena> {
   }
 }
 
-/// 工作栈中的一项。
+/// 工作栈中的一项，由 [`Push`] 压入。
+trait Pending {
+  /// 字段中的节点，或签名节点。
+  fn node(id: NodeId) -> Self;
+  /// 模板的一个部分 `id`，存放在 extras 的 `index` 处。它在列表中，但要与另一个列表交替访问。
+  fn part(id: NodeId, index: u32) -> Self;
+  /// 非空的列表。
+  fn list(range: NodeRange) -> Self;
+  /// 其中首个要访问的节点。
+  #[cfg(debug_assertions)]
+  fn first(&self, ast: &Ast<'_, '_>) -> NodeId;
+}
+
+/// [`traverse`] 的工作栈中的一项。
 enum Event {
   Node(NodeId),
   /// 非空的列表。
@@ -133,6 +151,31 @@ enum Event {
 }
 
 const _: () = assert!(size_of::<Event>() == 12);
+
+impl Pending for Event {
+  #[inline(always)]
+  fn node(id: NodeId) -> Self {
+    Self::Node(id)
+  }
+
+  #[inline(always)]
+  fn part(id: NodeId, _index: u32) -> Self {
+    Self::Node(id)
+  }
+
+  #[inline(always)]
+  fn list(range: NodeRange) -> Self {
+    Self::List(range)
+  }
+
+  #[cfg(debug_assertions)]
+  fn first(&self, ast: &Ast<'_, '_>) -> NodeId {
+    match *self {
+      Self::Node(id) => id,
+      Self::List(range) => ast.child(range.start),
+    }
+  }
+}
 
 /// 从 `start` 开始按源码顺序深度优先遍历。遍历整棵树时，`start` 传 [`Ast::root`]。
 ///
@@ -199,26 +242,26 @@ fn next(ast: &Ast<'_, '_>, todo: &mut Vec<Event>) -> Option<NodeId> {
 }
 
 /// 把子节点压入工作栈。按源码顺序的逆序压入，出栈时就是源码顺序。
-struct Push<'a, 'src, 'arena> {
+struct Push<'a, 'src, 'arena, E> {
   ast: &'a Ast<'src, 'arena>,
-  todo: &'a mut Vec<Event>,
+  todo: &'a mut Vec<E>,
 }
 
-impl ChildSink for Push<'_, '_, '_> {
+impl<E: Pending> ChildSink for Push<'_, '_, '_, E> {
   #[inline(always)]
   fn node(&mut self, id: NodeId) {
-    self.todo.push(Event::Node(id));
+    self.todo.push(E::node(id));
   }
 
   #[inline(always)]
   fn list(&mut self, range: NodeRange) {
     if range.len != 0 {
-      self.todo.push(Event::List(range));
+      self.todo.push(E::list(range));
     }
   }
 }
 
-impl Push<'_, '_, '_> {
+impl<E: Pending> Push<'_, '_, '_, E> {
   /// 压入 `data` 的全部子节点。
   ///
   /// 多数节点的字段顺序就是源码顺序，由节点清单生成的 [`NodeData::children_rev`] 给出子节点。这里只写
@@ -320,8 +363,11 @@ impl Push<'_, '_, '_> {
       } => self.template(quasis, substitutions),
       _ => data.children_rev(self),
     }
+    // 改过的树中，新节点的 Span 不反映它的位置。
     #[cfg(debug_assertions)]
-    self.assert_source_order(data, first);
+    if !self.ast.is_edited() {
+      self.assert_source_order(data, first);
+    }
   }
 
   #[inline]
@@ -346,20 +392,20 @@ impl Push<'_, '_, '_> {
     let [head, tail @ ..] = ast.children(quasis) else {
       unreachable!("a template has at least one quasi")
     };
-    for (&quasi, &substitution) in tail.iter().zip(ast.children(substitutions)).rev() {
-      self.node(quasi);
-      self.node(substitution);
+    let pairs = tail.iter().zip(ast.children(substitutions));
+    for (at, (&quasi, &substitution)) in (0..substitutions.len).zip(pairs).rev() {
+      self.todo.push(E::part(quasi, quasis.start + 1 + at));
+      self
+        .todo
+        .push(E::part(substitution, substitutions.start + at));
     }
-    self.node(*head);
+    self.todo.push(E::part(*head, quasis.start));
   }
 
   /// 核对刚压入的 `todo[first..]`：起点应不增，否则出栈时不是源码顺序。
   #[cfg(debug_assertions)]
   fn assert_source_order(&self, data: NodeData, first: usize) {
-    let start = |event: &Event| match *event {
-      Event::Node(id) => self.ast.span(id).start,
-      Event::List(range) => self.ast.span(self.ast.child(range.start)).start,
-    };
+    let start = |event: &E| self.ast.span(event.first(self.ast)).start;
     assert!(
       self.todo[first..]
         .windows(2)

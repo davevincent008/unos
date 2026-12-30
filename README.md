@@ -6,7 +6,7 @@
 
 A JavaScript and TypeScript toolchain written in Rust. The goal is to match the capabilities of [Yuku](https://github.com/yuku-toolchain/yuku): parsing, ESTree output, traversal and editing, printing with source maps, semantic analysis within and across files, and npm and WASM entry points, with Yuku as the performance target too. It matches capabilities, not behavior: ECMA-262 and tsc decide what is accepted or rejected, and ESTree and TypeScript-ESTree decide the shape of the tree. See [TODO.md](TODO.md) (in Chinese) for the order of work.
 
-Implemented so far are parsing, read-only tree traversal, single-file scope and name-binding analysis, a binary wire format that lets JavaScript read the tree, and ESTree output. The other capabilities are not implemented yet, and the AST and wire layout may still change.
+Implemented so far are parsing, tree traversal and editing, single-file scope and name-binding analysis, a binary wire format that lets JavaScript read the tree, and ESTree output. The other capabilities are not implemented yet, and the AST and wire layout may still change.
 
 - **JavaScript:** covers all ES2026 lexical rules, grammar, and early errors, including Annex B, and passes every applicable case of the pinned Test262 commit.
 - **TypeScript, JSX/TSX, and declaration files:** supports the syntax listed below. tsc's syntax diagnostics decide what is accepted or rejected, and every counted source file in the official TypeScript cases passes. Parse JSX with `Language::Jsx` or `Language::Tsx`, and declaration files (`.d.ts`) with `Language::TypeScriptDeclaration`. The few known differences are listed in [TODO.md](TODO.md).
@@ -92,7 +92,56 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - When `enter` returns `Action::Proceed`, the children are visited; `Skip` passes over them, and `Stop` ends the traversal. Every node that was entered is also exited, whichever is returned.
 - `Context` provides the tree, the parent (`parent`), all ancestors (`ancestors`, `ancestor(n)`), and the depth (`depth`).
 - Every node is visited exactly once. The name in `{ a }`, `import { a }`, or `export { a }` is a single node in the tree, so it is visited once, whereas ESTree has two objects.
-- The traversal does not recurse, so a very deep tree cannot exhaust the thread stack. The tree cannot be modified during a traversal.
+- The traversal does not recurse, so a very deep tree cannot exhaust the thread stack.
+
+### Editing the tree
+
+`traverse::traverse_mut(&mut ast, start, &mut visitor)` visits the nodes in the same order as `traverse`, and the methods of a `VisitorMut` can also edit the tree:
+
+```rust
+use bumpalo::Bump;
+use unos_parser::ast::{NodeData, NodeId};
+use unos_parser::parse;
+use unos_parser::traverse::{Action, ContextMut, VisitorMut, traverse_mut};
+
+struct RemoveDebugger;
+
+impl VisitorMut for RemoveDebugger {
+  fn enter(&mut self, id: NodeId, data: NodeData, ctx: &mut ContextMut<'_, '_, '_>) -> Action {
+    if data == NodeData::DebuggerStatement && ctx.remove().is_err() {
+      // The statement in `if (a) debugger;` cannot be omitted: use an empty one
+      let span = ctx.ast().span(id);
+      let empty = ctx.ast_mut().create_node(NodeData::EmptyStatement, span);
+      ctx.replace(empty).expect("a statement has a parent");
+    }
+    Action::Proceed
+  }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arena = Bump::new();
+    let mut ast = parse("debugger; if (a) debugger;", &arena)?;
+    let root = ast.root();
+    traverse_mut(&mut ast, root, &mut RemoveDebugger);
+    println!("{:#?}", ast.tree());
+    Ok(())
+}
+```
+
+| `ContextMut` method | Effect |
+|---|---|
+| `replace(id)` | Puts another node in the place of the current one. After a replacement in `enter`, the children of the new node are visited, but `enter` is not called for the new node itself |
+| `remove()` | Takes the current node out of its list, or omits an optional field of its parent |
+| `insert_before(id)`, `insert_after(id)` | Inserts a node next to the current one in its list, in call order. Inserted nodes are not visited |
+| `ast_mut()` | Returns the `&mut Ast`, for creating nodes |
+
+- A method that does not apply to the current position returns an `EditError` and leaves the tree unchanged: the node is the start of the traversal, cannot be omitted, is not in a list, or has already been removed.
+- Wrap a node in `exit`, or return `Action::Skip` from `enter`; otherwise the traversal keeps finding the original node inside the new one.
+- For the name in `{ a }`, `import { a }`, or `export { a }`, only the binding side is replaced and the outer name is kept. Replacing `a` with `b` gives `{ a: b }`, `import { a as b }`, and `export { b as a }`.
+- The tree can also be edited without a traversal. On `Ast`, `create_node`, `create_list`, `create_text`, and `create_cooked` create nodes, lists, and text; `create_parameters` and `create_class_body` create a parameter list or class body along with its TypeScript signature; `replace_data` and `replace_span` rewrite a node in place.
+- Give a new node the `Span` of the source it replaces, or `0..0` if there is none.
+- The edited tree is not checked against the grammar, for example when the only declarator of a `var` declaration is removed.
+- An edited tree can be traversed and edited again, but it cannot be encoded in the wire format, written as ESTree, or analyzed.
 
 ### ESTree output
 
@@ -219,13 +268,13 @@ Local tests cover literal values, source spans, selected malformed inputs, escap
 
 The lexer scans UTF-8 source by byte offset and produces tokens on demand. The parser keeps one current token rather than collecting a complete token vector. Ambiguities that need speculative parsing use a scalar watermark snapshot: the lexer cursor, a copy of the parse state, and array lengths are recorded and truncated back on failure, both in O(1); speculation may nest, and failed positions are remembered so they are not tried again. Parsing returns `Result<Ast, ParseError>`; diagnostics contain a structured error kind and a `u32` byte offset, are a fixed 16 bytes, are `Copy`, and never allocate. Diagnostics about a name (redeclarations, reserved words, and so on) do not store it: `ParseError::name(source)` rescans the source at the diagnostic offset to recover the decoded name, `display_with(source)` renders the full message with the name, and `Display` alone omits it. `ParseErrorKind::is_syntax_error()` separates definite syntax errors from implementation limits and `Unsupported(..)`: `Unsupported` means the parser could not decide whether the input is valid; no input reports it at present, and it is kept for syntax added later. Conformance statistics must not count those rejections as correct rejections.
 
-The flat AST uses `NodeId` to index parallel `node_data` and `node_spans` arrays allocated in a bump arena. `NodeData` is a typed enum; it is not a separate column for every field of every node kind. Variable-length child lists live in `extras` and are addressed by `NodeRange`.
+The flat AST uses `NodeId` to index parallel `node_data` and `node_spans` arrays allocated in a bump arena. `NodeData` is a typed enum; it is not a separate column for every field of every node kind. Variable-length child lists live in `extras` and are addressed by `NodeRange`. Editing appends new nodes, lists, and text to the same arrays, so existing nodes keep their IDs. Replaced nodes stay in the arrays and still count towards `Ast::node_count()`; they are just unreachable from the root.
 
 Every node has an explicit half-open UTF-8 byte `Span { start, end }`. Unescaped identifiers and strings reference the original source; decoded text is stored in a UTF-8 string pool, and string values with lone surrogates in a separate WTF-8 pool (a surrogate code unit is the three bytes `ED A0..BF 80..BF`). The AST borrows both the source and the arena, which must remain alive while it is used. These offsets are byte offsets, not JavaScript UTF-16 string indices. Line and column numbers are computed only on request: `ParseError::location(source)` converts one diagnostic offset, and `position::LineIndex::new(source)` scans once for repeated `location(offset)` and `span(span)` lookups. A `Location` has a 1-based `line`, a 0-based `column`, and a `utf16_offset`, both counted in UTF-16 code units as in ESTree `loc`; LF, CR, CRLF, LS, and PS end a line, as in the lexer.
 
 ## Wire format, version 1
 
-`Ast::to_wire_bytes()` writes an explicit little-endian protocol with magic `RYA1` and a separate version field of **1**. `js/wire.mjs` requires version 1 and reports positions as UTF-16 offsets into the source string. Until the first crates.io or npm release, the version stays at 1 even when the layout changes incompatibly, so rerun the Rust demo to regenerate `out/` after updating. After the release, incompatible changes will bump the version.
+`Ast::to_wire_bytes()` writes an explicit little-endian protocol with magic `RYA1` and a separate version field of **1**. `js/wire.mjs` requires version 1 and reports positions as UTF-16 offsets into the source string. Until the first crates.io or npm release, the version stays at 1 even when the layout changes incompatibly, so rerun the Rust demo to regenerate `out/` after updating. After the release, incompatible changes will bump the version. Readers rely on children being numbered before their parents and on spans that match the source; an edited tree guarantees neither, so encoding it returns `WireError::Edited`.
 
 ```text
 24-byte header:
