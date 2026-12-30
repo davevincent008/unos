@@ -116,10 +116,10 @@
 
 - [x] **公开遍历接口。** `traverse` 模块提供按源码顺序的进入与离开回调，能取得祖先、跳过子树、提前结束；约定见 README 的“遍历语法树”。
 - [x] **修改语法树。** 新节点追加到原来的数组中；`traverse::traverse_mut` 在遍历时替换、删除与插入，`Ast` 的 `create_*`、`replace_*` 新建与原地改写节点。约定见 README 的“修改语法树”。改过的树尚不能重新建立语义模型（阶段十）。
-- [ ] **注释与 token 流。** 收集注释、把注释附到节点上、保留全部 token，都是可选产物，关闭时零分配、零收集开销。
+- [x] **注释与 token 流。** 收集注释、把注释附到节点上、保留全部 token，都是可选产物，关闭时零分配、零收集开销。
   - [x] 收集注释（`ParseOptions::comments`），随 wire 与 ESTree 输出，快照对照已包含注释。约定见 README 的“收集注释”。
   - [x] 把注释附到节点上（`CommentMode::Attach`），修改语法树时可以增加、移动与删除。规则见 README 的“把注释附到节点上”。
-  - [ ] 保留全部 token。
+  - [x] 保留全部 token（`ParseOptions::tokens`）。约定见 README 的“保留 token”；不进 wire，JS 端的 token 列表见阶段八。
 - [ ] **错误恢复与多条诊断。** 现在遇到首个错误就停止，不返回 AST；Yuku 出错后仍返回语法树与全部诊断。它牵涉整个 parser，先写方案，确定 API、恢复点以及与 `try_parse` 回滚的关系，再实现。正常输入的解析 Ir 不能上升。
 - [ ] **CommonJS 源类型。** Yuku 的 `.commonjs` 把顶层当作函数体解析，允许 `return`；unos 只有 Script 与 Module。ECMA-262 没有定义 CommonJS，先定依据，例如 Node.js 的函数包装。
 
@@ -128,6 +128,7 @@
 - [ ] **最小入口。** npm 包先只提供 `parse`，返回 ESTree 与诊断；Node.js 用原生插件，其他环境用 WASM。不暴露 `max_nesting_depth`（见 `AGENTS.md`）。
 - [ ] **一致性。** 同一批输入在 Rust、原生插件与 WASM 中的语法树和诊断一致，并接入 CI。
 - [ ] **JS 端的遍历与修改。** 对应 Yuku 的 `walk` 与节点构造函数。
+- [ ] **JS 端的 token 列表。** 对应 Yuku 的 `tokens` 选项；先定 wire 中的布局，不保留时不增加体积。
 - [ ] **重新对比 JS 读取。** 两边都生成 ESTree 对象后再比较，结论取代上面里程碑中的 JS 读取数据。
 
 ## 阶段九：打印与 source map

@@ -86,7 +86,7 @@ impl BodyKind {
   }
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 逐条解析语句并压入 `scratch.list`，遇到 `body_kind` 对应的结束 token 时停在该 token 上。
   ///
   /// 调用方记录 `top` 并负责 [`Self::flush_list`]。

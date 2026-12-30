@@ -10,7 +10,7 @@ use super::identifier::Contextual;
 use super::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind};
 use crate::ast::{ModuleKeyword, NodeData, NodeId, NodeRange, TypeMemberFlags};
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// `module "m"` 之后的 `with { … }`，当前 token 是 `with`，可以在换行之后，返回其中的 TypeLiteral。
   ///
   /// 名称是否符合要求见 [`Self::module_name_error`]；模块增强上的 attributes（TS1551）是普通诊断。

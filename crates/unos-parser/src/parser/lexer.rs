@@ -5,8 +5,7 @@ use super::identifier::{
 use super::string_literal::read_string_escape;
 use super::token_kind::TokenKind;
 use super::{ParseError, ParseErrorKind};
-use crate::ast::source_offset;
-use crate::ast::{Comment, CommentKind, Span};
+use crate::ast::{self, Comment, CommentKind, Span, TokenFlags, source_offset};
 use crate::parser::identifier::can_start_identifier;
 use bumpalo::collections::Vec as ArenaVec;
 use std::cell::RefCell;
@@ -48,6 +47,24 @@ impl Token {
     contains_escape: false,
     contextual: Contextual::None,
   };
+}
+
+impl From<Token> for ast::Token {
+  #[inline]
+  fn from(token: Token) -> Self {
+    let mut flags = TokenFlags::NONE;
+    if token.line_break_before {
+      flags = flags.with(TokenFlags::LINE_BREAK_BEFORE);
+    }
+    if token.contains_escape {
+      flags = flags.with(TokenFlags::CONTAINS_ESCAPE);
+    }
+    Self {
+      kind: token.kind,
+      flags,
+      span: token.span,
+    }
+  }
 }
 
 // 每个 token 都会按值传递与暂存，保持紧凑的 Copy 布局，不要往 Token 里塞字面量值或堆类型。

@@ -1,4 +1,6 @@
-use super::check::{Failure, Setup, check, check_attachment, check_comments, check_spans};
+use super::check::{
+  Failure, Setup, check, check_attachment, check_comments, check_spans, check_tokens,
+};
 use super::corpus::Corpus;
 use super::minimize::{Budget, minimize};
 use super::mutate::{MAX_LEN, Rng, mutate, tokenize};
@@ -6,7 +8,8 @@ use super::parse_args;
 use bumpalo::Bump;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use unos_parser::ast::NodeData;
+use unos_parser::ast::{NodeData, NodeId, Span};
+use unos_parser::traverse::{ContextMut, VisitorMut, traverse_mut};
 use unos_parser::{CommentMode, Language, ParseOptions, parse, parse_with_options};
 
 const SOURCE: &str = "function f(a, b) { return <A.b>{a[0] + `x${b}`}</A.b>; }\n// 注释 é\n";
@@ -199,6 +202,56 @@ fn attached_comments_must_have_one_owner() {
   ast.move_comments(second, first);
   let error = check_attachment(ast.source(), &ast).unwrap_err();
   assert!(error.contains("不一致"), "{error}");
+}
+
+#[test]
+fn tokens_must_cover_the_source() {
+  /// 把标识符换成范围是 `0..1` 的副本。
+  struct Shrink;
+  impl VisitorMut for Shrink {
+    fn exit(&mut self, _: NodeId, data: NodeData, ctx: &mut ContextMut<'_, '_, '_>) {
+      if matches!(data, NodeData::Identifier { .. }) {
+        let copy = ctx.ast_mut().create_node(data, Span { start: 0, end: 1 });
+        ctx.replace(copy).unwrap();
+      }
+    }
+  }
+
+  let options = ParseOptions::default()
+    .with_language(Language::Jsx)
+    .with_comments(CommentMode::Collect);
+  let keep = options.with_tokens(true);
+  let arena = Bump::new();
+  for source in [
+    "",
+    "#! a\n",
+    "\u{FEFF}/* é\n */ a >>= b\u{2028}/* c */ + /d/ // e",
+    "<a b = 'c\n'> d {`e${f}g`}</a>",
+  ] {
+    let ast = parse_with_options(source, &arena, keep).unwrap();
+    assert_eq!(check_tokens(source, &ast), Ok(()), "{source:?}");
+  }
+
+  let mut ast = parse_with_options("ab +\ncd /* e */;", &arena, keep).unwrap();
+  // 位置属于另一份源码
+  for (source, message) in [
+    ("ab +\ncd /* e */;f", "最后一个 token 在 16"),
+    ("abc+\ncd /* e */;", "2 处的内容不属于任何 token"),
+    ("ab + cd /* e */;", "换行标记不对"),
+    ("ab -\ncd /* e */;", "种类与原文不一致"),
+    ("ab +", "重叠"),
+  ] {
+    let error = check_tokens(source, &ast).unwrap_err();
+    assert!(error.contains(message), "{source:?}: {error}");
+  }
+  let root = ast.root();
+  traverse_mut(&mut ast, root, &mut Shrink);
+  let error = check_tokens(ast.source(), &ast).unwrap_err();
+  assert!(error.contains("边界"), "{error}");
+
+  // 没有保留 token
+  let ast = parse_with_options("a", &arena, options).unwrap();
+  assert!(check_tokens("a", &ast).is_err());
 }
 
 fn budget(attempts: usize) -> Budget {

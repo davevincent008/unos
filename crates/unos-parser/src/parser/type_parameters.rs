@@ -18,7 +18,7 @@ pub(super) enum TypeParameterOwner {
   Class,
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 当前 token 是 `<` 时解析类型参数列表，否则返回 `None`。
   #[inline]
   pub(super) fn optional_type_parameters(

@@ -85,7 +85,7 @@ pub(super) enum PrivateUse {
   In,
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 当前 token 是私有名称，读成 PrivateIdentifier 节点。名称不含 `#`，含转义时解码进字符串池；
   /// IdentifierName 可以是保留字（`#if`）。
   pub(super) fn private_identifier(&mut self) -> Result<NodeId, Failed> {

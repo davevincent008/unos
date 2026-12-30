@@ -58,6 +58,7 @@ mod strings;
 mod super_expression;
 mod switch;
 mod templates;
+mod tokens;
 mod traverse;
 mod try_statement;
 mod ts_declarations;

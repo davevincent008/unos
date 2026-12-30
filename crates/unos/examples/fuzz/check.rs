@@ -5,13 +5,13 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt::{self, Write as _};
 use std::panic::{self, AssertUnwindSafe};
-use unos_parser::ast::{Ast, Comment, CommentPosition, NodeData, NodeId, Span};
+use unos_parser::ast::{Ast, Comment, CommentPosition, NodeData, NodeId, Span, TokenFlags};
 use unos_parser::semantic::{self, AnalyzeOptions};
 use unos_parser::traverse::{
   Action, Context, ContextMut, Visitor, VisitorMut, traverse, traverse_mut,
 };
 use unos_parser::{
-  CommentMode, Language, ParseError, ParseOptions, Proposals, SourceType, estree,
+  CommentMode, Language, ParseError, ParseOptions, Proposals, SourceType, TokenKind, estree,
   parse_with_options, syntax,
 };
 
@@ -22,6 +22,9 @@ const LANGUAGES: [Language; 5] = [
   Language::Tsx,
   Language::TypeScriptDeclaration,
 ];
+
+/// 行终止符（ES2026 §12.3）。
+const LINE_BREAKS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
 
 /// 语言之外的解析选项，由种子决定。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -146,8 +149,8 @@ fn check_language(
 
   arena.reset();
   enter("只解析语法");
-  // 只在这里收集并附着注释，上面不收集：结论相同说明收集不影响解析。
-  let options = options.with_comments(CommentMode::Attach);
+  // 只在这里附着注释并保留 token，上面不做：结论相同说明它们不影响解析。
+  let options = options.with_comments(CommentMode::Attach).with_tokens(true);
   let parsed = match syntax::parse(source, arena, options) {
     Ok(parsed) => parsed,
     Err(error) => {
@@ -202,6 +205,9 @@ fn check_language(
   enter("核对附着的注释");
   check_attachment(source, parsed.ast())
     .map_err(|detail| Failure::new("注释附着错误", format!("{language:?}：{detail}")))?;
+  enter("核对 token");
+  check_tokens(source, parsed.ast())
+    .map_err(|detail| Failure::new("token 错误", format!("{language:?}：{detail}")))?;
   enter("修改");
   check_editing(&mut parsed.into_ast(), &tree)
     .map_err(|detail| Failure::new("修改错误", format!("{language:?}：{detail}")))?;
@@ -307,10 +313,7 @@ pub fn check_comments(
   }
   let mut literals = Literals::default();
   traverse(ast, ast.root(), &mut literals);
-  if blank.starts_with("#!") {
-    let end = blank.find(['\n', '\r', '\u{2028}', '\u{2029}']);
-    literals.0.push((0, end.unwrap_or(blank.len())));
-  }
+  literals.0.push((0, hashbang_end(&blank)));
   literals.0.sort_unstable();
   found.retain(|&at| {
     let after = literals.0.partition_point(|&(start, _)| start <= at);
@@ -335,7 +338,7 @@ fn blank_comments(source: &str, ast: &Ast<'_, '_>) -> Result<String, String> {
     blank.push_str(between);
     for ch in text.chars() {
       match ch {
-        '\n' | '\r' | '\u{2028}' | '\u{2029}' => blank.push(ch),
+        _ if LINE_BREAKS.contains(&ch) => blank.push(ch),
         _ => blank.extend(std::iter::repeat_n(' ', ch.len_utf8())),
       }
     }
@@ -375,7 +378,7 @@ pub fn check_attachment(source: &str, ast: &Ast<'_, '_>) -> Result<(), String> {
   let blank = blank_comments(source, ast)?;
   let positions = |chars: &[char]| blank.match_indices(chars).map(|(at, _)| at).collect();
   let mut owners = Owners {
-    line_breaks: positions(&['\n', '\r', '\u{2028}', '\u{2029}']),
+    line_breaks: positions(&LINE_BREAKS),
     braces: positions(&['{', '}']),
     found: Vec::new(),
     error: None,
@@ -469,6 +472,114 @@ impl Visitor for Owners {
       self.found.push(comment);
     }
     Action::Proceed
+  }
+}
+
+/// 核对保留的 token：
+///
+/// - 以唯一的 `Eof` 结尾，只有它是空的。
+/// - 与注释、空白、开头的 hashbang 恰好铺满源码，互不重叠：没有漏记，也没有重复。
+/// - 换行标记与它和前一个 token（或源码开头）之间有没有换行一致。
+/// - 关键字与标点的原文就是种类的拼写。
+/// - 节点从某个 token 的起点开始，到某个 token 的终点结束；根节点、模板的文本与空节点除外。
+pub fn check_tokens(source: &str, ast: &Ast<'_, '_>) -> Result<(), String> {
+  let mut trivia = ast.comments().iter().map(|comment| comment.span).peekable();
+  let mut end = hashbang_end(source);
+  let mut name = String::new();
+  for (index, token) in ast.tokens().iter().enumerate() {
+    let is_last = index + 1 == ast.tokens().len();
+    let Span { start, .. } = token.span;
+    if (token.kind == TokenKind::Eof) != is_last || (token.span.end == start) != is_last {
+      return Err(format!("第 {index} 个 token 为空或种类不对：{token:?}"));
+    }
+    let mut line_break = false;
+    while let Some(span) = trivia.next_if(|span| span.start < start) {
+      line_break |= blank_between(source, end, span.start)?;
+      line_break |= has_line_break(text_of(source, span)?);
+      end = span.end as usize;
+    }
+    line_break |= blank_between(source, end, start)?;
+    end = token.span.end as usize;
+    if line_break != token.flags.contains(TokenFlags::LINE_BREAK_BEFORE) {
+      return Err(format!("换行标记不对：{token:?}"));
+    }
+    name.clear();
+    write!(name, "{}", token.kind).map_err(|error| error.to_string())?;
+    if let Some(spelling) = name
+      .strip_prefix('`')
+      .and_then(|name| name.strip_suffix('`'))
+      && !token.flags.contains(TokenFlags::CONTAINS_ESCAPE)
+      && spelling != text_of(source, token.span)?
+    {
+      return Err(format!("种类与原文不一致：{token:?}"));
+    }
+  }
+  if end != source.len() {
+    return Err(format!("最后一个 token 在 {end}，源码长 {}", source.len()));
+  }
+
+  let mut boundaries = Boundaries::default();
+  traverse(ast, ast.root(), &mut boundaries);
+  match boundaries.error {
+    Some(error) => Err(error),
+    None => Ok(()),
+  }
+}
+
+/// 开头的 `#!` 行的终点，不含换行；没有时为 0。
+fn hashbang_end(source: &str) -> usize {
+  if !source.starts_with("#!") {
+    return 0;
+  }
+  source.find(LINE_BREAKS).unwrap_or(source.len())
+}
+
+fn has_line_break(text: &str) -> bool {
+  text.contains(LINE_BREAKS)
+}
+
+fn text_of(source: &str, span: Span) -> Result<&str, String> {
+  source
+    .get(span.start as usize..span.end as usize)
+    .ok_or_else(|| format!("{span:?} 不是源码中的范围"))
+}
+
+/// `start..end` 只能是空白（ES2026 §12.2、§12.3），返回其中有没有换行。
+fn blank_between(source: &str, start: usize, end: u32) -> Result<bool, String> {
+  let text = source
+    .get(start..end as usize)
+    .ok_or_else(|| format!("{end} 处的 token 或注释与前一个重叠"))?;
+  // `char::is_whitespace` 比 ECMAScript 多一个 U+0085，少一个 U+FEFF
+  match text.find(|ch: char| ch != '\u{FEFF}' && (ch == '\u{85}' || !ch.is_whitespace())) {
+    Some(at) => Err(format!("{} 处的内容不属于任何 token", start + at)),
+    None => Ok(has_line_break(text)),
+  }
+}
+
+/// 核对各节点的起止都在 token 的边界上。
+#[derive(Default)]
+struct Boundaries {
+  error: Option<String>,
+}
+
+impl Visitor for Boundaries {
+  fn enter(&mut self, id: NodeId, data: NodeData, ctx: &Context<'_, '_, '_>) -> Action {
+    let ast = ctx.ast();
+    let span = ast.span(id);
+    if id == ast.root()
+      || span.start == span.end
+      || matches!(data, NodeData::TemplateElement { .. })
+    {
+      return Action::Proceed;
+    }
+    let tokens = ast.tokens();
+    let starts = tokens.binary_search_by_key(&span.start, |token| token.span.start);
+    let ends = tokens.binary_search_by_key(&span.end, |token| token.span.end);
+    if starts.is_ok() && ends.is_ok() {
+      return Action::Proceed;
+    }
+    self.error = Some(format!("{data:?} 的 {span:?} 不在 token 的边界上"));
+    Action::Stop
   }
 }
 

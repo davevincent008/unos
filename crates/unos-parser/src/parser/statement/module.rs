@@ -23,7 +23,7 @@ enum ImportHead {
   Equals(NodeId),
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// ES2026 §16.2.2 ImportDeclaration，当前 token 是 `import`，之后不是 `(` 或 `.`。
   ///
   /// - `import ModuleSpecifier WithClause? ;`

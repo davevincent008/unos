@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 源码和 arena 必须在 AST 使用期间保持有效。`Ast::node_count()` 返回节点总数；即使源码为空，解析结果也包含一个 `Program` 根节点。目前三个包都禁止发布到 crates.io。
 
-`parse` 和 `ParseOptions::default()` 默认选择 TypeScript 模式和 Script 目标符号。`ParseOptions` 以后会增加字段，请从 `Default` 开始用 `with_*` 方法设置：向 `parse_with_options` 传入 `ParseOptions::default().with_language(Language::JavaScript)` 使用 JavaScript 模式（`Language::Jsx`、`Language::Tsx` 在 JavaScript、TypeScript 之上解析 JSX），再加 `.with_source_type(SourceType::Module)` 按 Module 代码解析。`.with_proposals(Proposals::DECORATORS)`（或 `EXPLICIT_RESOURCE_MANAGEMENT`、`DECORATORS`、`SOURCE_PHASE_IMPORTS`、`IMPORT_DEFER` 的任意并集，或 `Proposals::ALL`）在 JavaScript 模式开启 ES2026 之后的提案；TypeScript 模式不看开关，因为 tsc 总是解析这些语法。`.with_comments(CommentMode::Collect)` 收集注释，默认不收集，见“收集注释”。
+`parse` 和 `ParseOptions::default()` 默认选择 TypeScript 模式和 Script 目标符号。`ParseOptions` 以后会增加字段，请从 `Default` 开始用 `with_*` 方法设置：向 `parse_with_options` 传入 `ParseOptions::default().with_language(Language::JavaScript)` 使用 JavaScript 模式（`Language::Jsx`、`Language::Tsx` 在 JavaScript、TypeScript 之上解析 JSX），再加 `.with_source_type(SourceType::Module)` 按 Module 代码解析。`.with_proposals(Proposals::DECORATORS)`（或 `EXPLICIT_RESOURCE_MANAGEMENT`、`DECORATORS`、`SOURCE_PHASE_IMPORTS`、`IMPORT_DEFER` 的任意并集，或 `Proposals::ALL`）在 JavaScript 模式开启 ES2026 之后的提案；TypeScript 模式不看开关，因为 tsc 总是解析这些语法。`.with_comments(CommentMode::Collect)` 收集注释，默认不收集，见“收集注释”。`.with_tokens(true)` 保留全部 token，见“保留 token”。
 
 ### 解析与语义分析
 
@@ -205,6 +205,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - 附着的对象是 `Ast` 的节点，不是 ESTree 的节点，例如带类型注解的参数是 `AnnotatedBinding`。数组的空位、模板的文本与 JSX 文本没有注释；Fragment 标签中的注释在 Fragment 之内。
 - 修改语法树时，注释留在原来的节点上。换掉或删除节点时，用 `Ast::move_comments(from, to)` 移走要保留的注释；`Ast::add_comment(id, comment)` 加入新的注释，由 `Comment::new` 创建；`Ast::remove_comments(id)` 去掉一个节点的全部注释。`Ast::comments()` 始终是源码中的注释，不受影响。
 - wire 与 ESTree 输出中没有注释属于哪个节点的信息。
+
+### 保留 token
+
+以 `ParseOptions::with_tokens(true)` 解析后，`Ast::tokens()` 按源码顺序给出全部 token，`Ast::tokens_in(span)` 给出整个都在 `span` 之内的 token；传入节点的 Span，得到的就是这个节点的 token。
+
+```rust
+use bumpalo::Bump;
+use unos_parser::{ParseOptions, parse_with_options};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arena = Bump::new();
+    let options = ParseOptions::default().with_tokens(true);
+    let ast = parse_with_options("let x: A<B<C>> = y >> 1;", &arena, options)?;
+    for token in ast.tokens() {
+        println!("{:?} {:?}", token.kind, ast.source_text(token.span));
+    }
+    Ok(())
+}
+```
+
+- 切分由文法决定：`y >> 1` 中的 `>>` 是一个 token，`A<B<C>>` 末尾的是两个。正则、模板的每一段、JSX 文本与带连字符的 JSX 名称也各是一个。
+- 最后一个 token 是空的 `TokenKind::Eof`。自动插入的分号没有 token。
+- token、注释、空白与 hashbang 合起来恰好铺满源码。
+- `flags` 表示 token 之前有没有换行（`LINE_BREAK_BEFORE`），以及原文是否需要解码（`CONTAINS_ESCAPE`）：含转义、数字分隔符，或 JSX 中的 `&`。
+- `interface`、`type` 等上下文关键字是 `TokenKind::Ident`。
+- 修改语法树不影响这个列表。wire 与 ESTree 输出不含 token。
+- 不保留时，token 不占用内存。
 
 ### ESTree 输出
 

@@ -91,7 +91,7 @@ enum Open {
   Template,
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 当前的 `<` 或 `<<` 能否开始类型实参列表的快速判断；返回 [`Lookahead::No`] 时它一定是二元运算符。
   ///
   /// 对应 TypeScript main（核对时为 `e0fce98e`）`tsc/internal/parser/parser.go` 的

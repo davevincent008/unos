@@ -57,7 +57,7 @@ fn keyword_type(name: &str) -> Option<KeywordTypeKind> {
   })
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 解析一个类型（parser.go `parseType`）。每层计一层嵌套深度，数组后缀、联合的各项与条件类型
   /// `:` 分支的长链不另计。
   pub(super) fn ts_type(&mut self) -> Result<NodeId, Failed> {

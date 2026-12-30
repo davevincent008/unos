@@ -366,7 +366,7 @@ fn first_conflict(group: &[Binding]) -> Option<Binding> {
   })
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   #[inline]
   pub(super) fn checks_redeclaration(&self) -> bool {
     CHECK && !self.is_ts()

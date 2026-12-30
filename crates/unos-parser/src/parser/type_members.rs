@@ -36,7 +36,7 @@ mod key_union {
   pub(super) const UNKNOWN: u8 = 16;
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// `{ members }`（parser.go `parseObjectTypeMembers`），当前 token 是 `{`。
   ///
   /// 成员不在表达式上下文中（parser.go：“Method signatures don't exist in expression contexts”），

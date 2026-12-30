@@ -9,7 +9,7 @@
 //! [`traverse::traverse`] visits the nodes of an AST in source order, and
 //! [`traverse::traverse_mut`] can edit them on the way.
 //! [`ParseOptions::with_comments`] keeps the comments, and [`CommentMode::Attach`] gives each one to
-//! a node.
+//! a node. [`ParseOptions::with_tokens`] keeps the tokens.
 //! Input whose validity the parser cannot decide reports [`ParseErrorKind::Unsupported`]; see
 //! [`ParseErrorKind::is_syntax_error`].
 //! The source and the arena must both outlive the AST.

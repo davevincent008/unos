@@ -13,7 +13,7 @@ use crate::parser::string_literal::{
 };
 use crate::parser::{Failed, ParseError, ParseErrorKind, Parser, TokenKind, regexp};
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 模板字面量，当前 token 是 NoSubstitutionTemplate 或 TemplateHead。`tagged` 表示它是带标签
   /// 模板的 `quasi`（文法参数 `[Tagged]`）：NotEscapeSequence 此时合法，cooked 缺省。
   ///

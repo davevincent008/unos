@@ -29,7 +29,7 @@ pub(super) enum MethodShape {
   Setter,
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 方法、getter 或 setter 的 `( 参数 ) { 函数体 }`，当前 token 应为 `(`，TypeScript 中也可以是
   /// 类型参数的 `<`（ES2026 §15.4 MethodDefinition、§15.8 AsyncMethod）。返回没有名称的
   /// FunctionExpression，Span 从 `(` 或 `<` 开始。对象字面量与 class 共用。

@@ -74,7 +74,7 @@ struct GenericArrowHead {
   context: Context,
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 赋值层的第一个操作数：`(` 与未转义的 `async` 可能开始箭头函数，其余返回
   /// [`Operand::NotCover`]，由调用方交给 [`Self::prefix`]。成功路径上只多一次 token 种类比较；
   /// `async` 先比较长度再比较原文。

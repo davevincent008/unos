@@ -12,7 +12,7 @@ use crate::ast::{
 };
 use crate::parser::lexer::Lexer;
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 当前 token 是否开始函数类型或构造类型（parser.go `isStartOfFunctionTypeOrConstructorType`）。
   pub(super) fn at_function_type(&self) -> Result<bool, Failed> {
     Ok(match self.state.current_token.kind {
