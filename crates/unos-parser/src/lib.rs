@@ -6,7 +6,8 @@
 //! Use [`ParseOptions::with_source_type`] with [`SourceType::Module`] for Module code.
 //! [`syntax::parse_checked`] runs the same one-pass check and returns [`syntax::Parsed`], which
 //! [`semantic::analyze`] accepts.
-//! [`traverse::traverse`] visits the nodes of an AST in source order.
+//! [`traverse::traverse`] visits the nodes of an AST in source order, and
+//! [`traverse::traverse_mut`] can edit them on the way.
 //! Input whose validity the parser cannot decide reports [`ParseErrorKind::Unsupported`]; see
 //! [`ParseErrorKind::is_syntax_error`].
 //! The source and the arena must both outlive the AST.
@@ -24,6 +25,7 @@
 
 pub mod ast;
 mod ast_children;
+mod ast_edit;
 mod ast_tree;
 pub mod estree;
 mod nodes;

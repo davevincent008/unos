@@ -80,6 +80,9 @@ pub enum WireError {
   SizeOverflow { field: &'static str },
   /// Reserving the complete output buffer failed.
   AllocationFailed(TryReserveError),
+  /// The AST was edited after parsing. Readers rely on children being numbered before their
+  /// parents and on spans that match the source, which an edited AST does not guarantee.
+  Edited,
 }
 
 impl fmt::Display for WireError {
@@ -87,6 +90,7 @@ impl fmt::Display for WireError {
     match self {
       Self::SizeOverflow { field } => write!(f, "wire {field} exceeds its size limit"),
       Self::AllocationFailed(error) => write!(f, "could not allocate wire output: {error}"),
+      Self::Edited => f.write_str("an edited AST cannot be encoded in the wire format"),
     }
   }
 }
@@ -95,7 +99,7 @@ impl Error for WireError {
   fn source(&self) -> Option<&(dyn Error + 'static)> {
     match self {
       Self::AllocationFailed(error) => Some(error),
-      Self::SizeOverflow { .. } => None,
+      Self::SizeOverflow { .. } | Self::Edited => None,
     }
   }
 }
@@ -394,10 +398,13 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   /// # Errors
   ///
   /// Returns [`WireError`] if a count or the output length exceeds its size
-  /// limit, or reserving the output buffer fails. This method relies on the
-  /// AST invariants established by [`crate::parse`]; it is not a general AST
-  /// validator.
+  /// limit, reserving the output buffer fails, or the AST was edited. This method
+  /// relies on the AST invariants established by [`crate::parse`]; it is not a
+  /// general AST validator.
   pub fn to_wire_bytes(&self) -> Result<Vec<u8>, WireError> {
+    if self.is_edited() {
+      return Err(WireError::Edited);
+    }
     let pool_bytes = self.pool().len() + self.wtf8_pool().len();
     let layout = WireLayout::new(self.node_count(), self.extras().len(), pool_bytes)?;
     let mut out = allocate_output(layout.byte_len)?;

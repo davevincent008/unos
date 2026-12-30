@@ -5,9 +5,11 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt::{self, Write as _};
 use std::panic::{self, AssertUnwindSafe};
-use unos_parser::ast::{Ast, NodeData, NodeId};
+use unos_parser::ast::{Ast, NodeData, NodeId, Span};
 use unos_parser::semantic::{self, AnalyzeOptions};
-use unos_parser::traverse::{Action, Context, Visitor, traverse};
+use unos_parser::traverse::{
+  Action, Context, ContextMut, Visitor, VisitorMut, traverse, traverse_mut,
+};
 use unos_parser::{
   Language, ParseError, ParseOptions, Proposals, SourceType, estree, parse_with_options, syntax,
 };
@@ -188,8 +190,12 @@ fn check_language(
   estree::to_json(&parsed)
     .map_err(|error| Failure::new("输出 ESTree 失败", format!("{language:?}：{error}")))?;
   enter("输出调试树");
-  write!(Discard, "{:?}", parsed.ast().tree())
+  let mut tree = String::new();
+  write!(tree, "{:?}", parsed.ast().tree())
     .map_err(|_| Failure::new("输出调试树失败", format!("{language:?}")))?;
+  enter("修改");
+  check_editing(&mut parsed.into_ast(), &tree)
+    .map_err(|detail| Failure::new("修改错误", format!("{language:?}：{detail}")))?;
   Ok(accepted)
 }
 
@@ -308,6 +314,105 @@ impl Visitor for Order {
     if self.open.pop().map(|(open, _)| open) != Some(id) && self.error.is_none() {
       self.error = Some(format!("离开的不是最后进入的节点：{data:?}"));
     }
+  }
+}
+
+/// 核对 [`traverse_mut`]：做两种互相抵消的修改，语法树都应与原来的 `tree` 相同。
+fn check_editing(ast: &mut Ast<'_, '_>, tree: &str) -> Result<(), String> {
+  let count = ast.node_count();
+  let root = ast.root();
+  let same = |ast: &Ast<'_, '_>, edit: &str| {
+    if format!("{:?}", ast.tree()) != tree {
+      return Err(format!("{edit}后语法树变了"));
+    }
+    let mut reachable = Reachable(0);
+    traverse(ast, root, &mut reachable);
+    if reachable.0 != count {
+      return Err(format!(
+        "{edit}后能到达 {} 个节点，原有 {count} 个",
+        reachable.0
+      ));
+    }
+    Ok(())
+  };
+  traverse_mut(ast, root, &mut Copy { root });
+  same(ast, "每个节点换成副本")?;
+  let mut markers = Markers::default();
+  traverse_mut(ast, root, &mut markers);
+  markers.remove = true;
+  traverse_mut(ast, root, &mut markers);
+  same(ast, "每个列表增加又删除各项")
+}
+
+/// 每个节点换成副本，列表的各项用插入加删除。
+struct Copy {
+  root: NodeId,
+}
+
+impl VisitorMut for Copy {
+  fn exit(&mut self, id: NodeId, data: NodeData, ctx: &mut ContextMut<'_, '_, '_>) {
+    if id == self.root || is_shared(ctx, id) {
+      return;
+    }
+    let span = ctx.ast().span(id);
+    let copy = ctx.ast_mut().create_node(data, span);
+    let edited = if ctx.insert_before(copy).is_ok() {
+      ctx.remove()
+    } else {
+      ctx.replace(copy)
+    };
+    edited.expect("every node but the root can be replaced");
+  }
+}
+
+/// `id` 是否由省略写法（`{ a }`、`{ a = 1 }`、`import { a }`、`export { a }`）中的两个字段共用。换掉它会
+/// 展开成完整的写法。
+fn is_shared(ctx: &ContextMut<'_, '_, '_>, id: NodeId) -> bool {
+  let shares = |level| match ctx.ancestor(level).map(|parent| ctx.ast().data(parent)) {
+    Some(NodeData::Property { key, .. }) => key == id,
+    Some(NodeData::ImportSpecifier { imported, .. }) => imported == id,
+    Some(NodeData::ExportSpecifier { exported, .. }) => exported == id,
+    _ => false,
+  };
+  let is_default_target = matches!(
+    ctx.parent().map(|parent| ctx.ast().data(parent)),
+    Some(NodeData::AssignmentPattern { left, .. }) if left == id
+  );
+  shares(1) || is_default_target && shares(2)
+}
+
+/// 先在列表的每一项之后加一个标记，`remove` 为真时再删除全部标记。
+#[derive(Default)]
+struct Markers {
+  added: HashSet<NodeId>,
+  remove: bool,
+}
+
+impl VisitorMut for Markers {
+  fn enter(&mut self, id: NodeId, _: NodeData, ctx: &mut ContextMut<'_, '_, '_>) -> Action {
+    if self.remove {
+      if self.added.contains(&id) {
+        ctx.remove().expect("a marker is in a list");
+      }
+      return Action::Proceed;
+    }
+    let marker = ctx
+      .ast_mut()
+      .create_node(NodeData::Elision, Span { start: 0, end: 0 });
+    if ctx.insert_after(marker).is_ok() {
+      self.added.insert(marker);
+    }
+    Action::Proceed
+  }
+}
+
+/// 能到达的节点数。
+struct Reachable(usize);
+
+impl Visitor for Reachable {
+  fn enter(&mut self, _: NodeId, _: NodeData, _: &Context<'_, '_, '_>) -> Action {
+    self.0 += 1;
+    Action::Proceed
   }
 }
 

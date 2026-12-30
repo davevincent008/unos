@@ -293,12 +293,12 @@ pub struct CookedText {
 
 impl CookedText {
   /// cooked 与 raw 相同：没有转义的模板元素，包括只因 CR 规范化而使 raw 进入字符串池的元素。
-  pub(crate) const SAME_AS_RAW: Self = Self {
+  pub const SAME_AS_RAW: Self = Self {
     start: u32::MAX,
     len: 0,
   };
   /// cooked 缺省：带标签模板中的 NotEscapeSequence，TV 为 undefined（ES2026 §12.9.6.1、§13.2.8.2）。
-  pub(crate) const ABSENT: Self = Self {
+  pub const ABSENT: Self = Self {
     start: u32::MAX,
     len: u32::MAX,
   };
@@ -632,6 +632,13 @@ macro_rules! bit_flags {
         Self(self.0 | other.0)
       }
 
+      /// 去掉 `other` 中的位。
+      #[inline]
+      #[must_use]
+      pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+      }
+
       #[inline]
       #[must_use]
       pub const fn contains(self, other: Self) -> bool {
@@ -697,6 +704,9 @@ pub struct FunctionSignature {
 }
 
 impl FunctionFlags {
+  /// 标出签名节点的位。
+  pub(crate) const SIGNATURE: Self = Self::TYPE_PARAMETERS.with(Self::RETURN_TYPE);
+
   /// 函数是否为 `async`。
   #[inline]
   #[must_use]
@@ -765,6 +775,11 @@ bit_flags! {
     /// `declare class`。
     DECLARE = 8 => "declare",
   }
+}
+
+impl ClassFlags {
+  /// 标出签名节点的位。
+  pub(crate) const SIGNATURE: Self = Self::TYPE_PARAMETERS.with(Self::IMPLEMENTS);
 }
 
 /// class 的 TypeScript 签名部分，由 [`Ast::class_signature`] 取回。
@@ -944,6 +959,45 @@ macro_rules! define_node_data {
 
 crate::nodes::for_each_node!(define_node_data);
 
+impl NodeData {
+  /// 带签名的节点（见 [`Ast::function_signature`]）的参数列表与 `flags`。
+  #[inline]
+  pub(crate) fn function_parts(&mut self) -> Option<(&mut NodeRange, &mut FunctionFlags)> {
+    match self {
+      Self::FunctionDeclaration {
+        parameters, flags, ..
+      }
+      | Self::FunctionExpression {
+        parameters, flags, ..
+      }
+      | Self::ArrowFunctionExpression {
+        parameters, flags, ..
+      }
+      | Self::MethodSignature {
+        parameters, flags, ..
+      }
+      | Self::CallSignature { parameters, flags }
+      | Self::ConstructSignature { parameters, flags }
+      | Self::FunctionType { parameters, flags }
+      | Self::ConstructorType {
+        parameters, flags, ..
+      } => Some((parameters, flags)),
+      _ => None,
+    }
+  }
+
+  /// class 的类体与 `flags`。
+  #[inline]
+  pub(crate) fn class_parts(&mut self) -> Option<(&mut NodeRange, &mut ClassFlags)> {
+    match self {
+      Self::ClassDeclaration { body, flags, .. } | Self::ClassExpression { body, flags, .. } => {
+        Some((body, flags))
+      }
+      _ => None,
+    }
+  }
+}
+
 // 扁平 AST 的每个节点都存一份 NodeData，最大的变体决定所有节点的大小。
 // 新字段放不下时改用子节点或 extras 保存，不要放宽这条断言。
 const _: () = assert!(std::mem::size_of::<NodeData>() <= 24);
@@ -974,6 +1028,8 @@ pub struct Ast<'src, 'arena> {
   wtf8_pool: ArenaVec<'arena, u8>,
   /// 记录整棵树的根节点。解析完成前可以是 None；完成后设为根节点的 ID
   root: Option<NodeId>,
+  /// 解析完成后是否改过，见 [`Self::is_edited`]。
+  edited: bool,
 }
 
 /// 源码是否像压缩过的代码：正中间的 1 KB 里没有换行，空格不到 1/16。取中间是为了避开文件头的
@@ -1017,6 +1073,7 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       string_pool: ArenaString::new_in(arena),
       wtf8_pool: ArenaVec::new_in(arena),
       root: None,
+      edited: false,
     }
   }
   pub fn source(&self) -> &'src str {
@@ -1062,7 +1119,20 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   pub(crate) fn set_root(&mut self, id: NodeId) {
     self.root = Some(id);
   }
+  /// 解析完成后是否改过，见 [`crate::ast_edit`]。
+  ///
+  /// 解析得到的树中，子节点的编号都小于父节点，同级节点的 Span 按源码顺序排列，每个节点都能从根到达；
+  /// 改过的树不再保证这些。
+  #[inline]
+  pub(crate) fn is_edited(&self) -> bool {
+    self.edited
+  }
+  pub(crate) fn mark_edited(&mut self) {
+    self.edited = true;
+  }
   /// 节点总数。即使源码为空，解析结果也至少包含 `Program` 根节点。
+  ///
+  /// 修改语法树时被换下或删除的节点仍计算在内。
   pub fn node_count(&self) -> usize {
     self.node_data.len()
   }
@@ -1211,27 +1281,8 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   /// `id` 不属于这棵 AST 时 panic。
   #[must_use]
   pub fn function_signature(&self, id: NodeId) -> Option<FunctionSignature> {
-    let (parameters, flags) = match self.data(id) {
-      NodeData::FunctionDeclaration {
-        parameters, flags, ..
-      }
-      | NodeData::FunctionExpression {
-        parameters, flags, ..
-      }
-      | NodeData::ArrowFunctionExpression {
-        parameters, flags, ..
-      }
-      | NodeData::MethodSignature {
-        parameters, flags, ..
-      }
-      | NodeData::CallSignature { parameters, flags }
-      | NodeData::ConstructSignature { parameters, flags }
-      | NodeData::FunctionType { parameters, flags }
-      | NodeData::ConstructorType {
-        parameters, flags, ..
-      } => (parameters, flags),
-      _ => return None,
-    };
+    let mut data = self.data(id);
+    let (&mut parameters, &mut flags) = data.function_parts()?;
     Some(self.signature_before(parameters, flags))
   }
 
@@ -1287,13 +1338,9 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   /// `id` 不属于这棵 AST 时 panic。
   #[must_use]
   pub fn class_signature(&self, id: NodeId) -> Option<ClassSignature> {
-    match self.data(id) {
-      NodeData::ClassDeclaration { body, flags, .. }
-      | NodeData::ClassExpression { body, flags, .. } => {
-        Some(self.class_signature_before(body, flags))
-      }
-      _ => None,
-    }
+    let mut data = self.data(id);
+    let (&mut body, &mut flags) = data.class_parts()?;
+    Some(self.class_signature_before(body, flags))
   }
 
   /// 读取类体 `body` 之前、由 `flags` 标出的签名节点。
@@ -1376,6 +1423,13 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   /// 原地改写节点的内容，Span 不变。cover grammar 把字面量改写为解构模式时使用。
   pub(crate) fn set_data(&mut self, id: NodeId, data: NodeData) {
     self.node_data[id.index() as usize] = data;
+  }
+  pub(crate) fn set_span(&mut self, id: NodeId, span: Span) {
+    self.node_spans[id.index() as usize] = span;
+  }
+  /// 改写列表中的一个子节点，`index` 同 [`Self::child`]。
+  pub(crate) fn set_child(&mut self, index: u32, id: NodeId) {
+    self.extras[index as usize] = id;
   }
   /// Append a finished child list contiguously; never interleave nested lists.
   ///
