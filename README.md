@@ -79,10 +79,11 @@ fn main() {
 }
 ```
 
-- A statement or `switch` clause that cannot be parsed is dropped as a whole, and parsing continues with the next one. There are no placeholder nodes, so everything in the tree comes from the source, and the tree can be traversed, encoded, written as ESTree, and analyzed like any other.
+- An item that cannot be parsed is dropped as a whole, and parsing continues with the next one. An item is a statement, a `switch` clause, or a member of a class, interface, type literal, or enum. There are no placeholder nodes, so everything in the tree comes from the source, and the tree can be traversed, encoded, written as ESTree, and analyzed like any other.
 - Errors that leave the structure clear are reported without dropping the statement: a missing semicolon, a duplicate declaration, `return` outside a function, an invalid assignment target, a misplaced modifier. The tree can therefore hold combinations that valid sources never have, such as a `try` with neither `catch` nor `finally`. Parts that the tree has no place for, such as a second `extends` clause, are left out.
+- When a `}` is still missing at the end of the source, the block, function body, or member list ends there, and so do the `)`, `]`, and `}` around it. This is reported once. An unclosed node ends at the last token.
 - Diagnostics are sorted by position, and each position keeps only the first one found. Errors that depend on the whole file, such as top-level `await` in a script, are reported once per kind, at the earliest place.
-- A name that is declared only in a dropped statement is unresolved in the semantic model. The parser itself does not report undeclared exports when it has dropped a statement outside functions.
+- A name that is declared only in a dropped part is unresolved in the semantic model. The parser itself does not report undeclared exports or private names when declarations may be missing: for exports, when it has dropped a statement outside functions; for private names, when it has dropped a member of the same outermost class; and for both, when a `}` is missing.
 - When the source exceeds an implementation limit (`NestingTooDeep` or `SourceTooLarge`), the tree is an empty `Program`; the diagnostics found so far are kept, and the limit is added.
 - Valid sources take the same time as `syntax::parse_checked`. Sources with errors are parsed again from the start.
 

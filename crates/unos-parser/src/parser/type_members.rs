@@ -8,6 +8,7 @@
 use super::class_modifiers::Modifiers;
 use super::function::MethodShape;
 use super::identifier::{Contextual, NameRole, is_name_token};
+use super::recovery::{ItemList, Settled};
 use super::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind};
 use crate::ast::{
   BinaryOp, BindingFlags, FunctionFlags, KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange,
@@ -56,16 +57,28 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     self.with_context(context, |parser| {
       let top = parser.scratch.list.len();
       let mut first = None;
+      let recovering = parser.recovering();
       while !matches!(
         parser.state.current_token.kind,
         TokenKind::RBrace | TokenKind::Eof
       ) {
         let start = parser.state.current_token.span.start;
         let first = *first.get_or_insert(start);
-        let member = parser.type_member(key_context, first)?;
+        if recovering {
+          parser.begin_item();
+        }
+        let member = parser.type_member(key_context, first);
+        let member = if recovering {
+          let Settled::Item(member) = parser.settle(member, ItemList::TypeMembers)? else {
+            continue;
+          };
+          member
+        } else {
+          member?
+        };
         parser.scratch.list.push(member);
       }
-      parser.expect(TokenKind::RBrace)?;
+      parser.close_brace()?;
       Ok(parser.flush_list(top))
     })
   }
@@ -509,10 +522,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   fn type_member_separator(&mut self) -> Result<(), Failed> {
     let token = self.state.current_token;
     match token.kind {
-      TokenKind::Comma | TokenKind::Semi => self.advance(),
+      TokenKind::Comma | TokenKind::Semi => self.advance_past_separator(),
       TokenKind::RBrace | TokenKind::Eof => Ok(()),
       _ if token.line_break_before => Ok(()),
-      _ => Err(self.error(ParseErrorKind::ExpectedMemberSeparator)),
+      _ => self.report_here(ParseErrorKind::ExpectedMemberSeparator),
     }
   }
 }
@@ -527,7 +540,7 @@ pub(super) fn can_follow_modifier(token: Token) -> bool {
 
 /// parser.go `isLiteralPropertyName`：标识符或关键字、字符串、数字与 BigInt。私有名称在 tsc 中同样算
 /// 标识符（`tokenIsIdentifierOrKeyword`）。
-fn is_literal_property_name(kind: TokenKind) -> bool {
+pub(super) fn is_literal_property_name(kind: TokenKind) -> bool {
   matches!(
     kind,
     TokenKind::String | TokenKind::Number | TokenKind::BigInt | TokenKind::PrivateName

@@ -8,6 +8,7 @@
 //! 开始，只在 TypeScript 模式中由 [`Parser::ts_declaration`] 识别，JavaScript 的热路径不经过这里。
 
 use super::class::{ClassForm, ClassModifiers};
+use super::recovery::{ItemList, Settled};
 use super::type_parameters::TypeParameterOwner;
 use super::{
   Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, Token, TokenKind, is_name_token,
@@ -376,16 +377,29 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       .with(Context::FUNCTION);
     let members = self.with_context(context, |parser| {
       let top = parser.scratch.list.len();
+      let recovering = parser.recovering();
       while parser.state.current_token.kind != TokenKind::RBrace {
-        let member = parser.enum_member()?;
+        if recovering {
+          parser.begin_item();
+        }
+        let member = parser.enum_member();
+        let member = if recovering {
+          match parser.settle(member, ItemList::EnumMembers)? {
+            Settled::Item(member) => member,
+            Settled::Dropped => continue,
+            Settled::Unclosed => break,
+          }
+        } else {
+          member?
+        };
         parser.scratch.list.push(member);
         match parser.state.current_token.kind {
-          TokenKind::Comma => parser.advance()?,
+          TokenKind::Comma => parser.advance_past_separator()?,
           TokenKind::RBrace => break,
-          _ => return Err(parser.error(ParseErrorKind::EnumMemberSeparator)),
+          _ => parser.missing_enum_separator()?,
         }
       }
-      parser.expect(TokenKind::RBrace)?;
+      parser.close_brace()?;
       Ok(parser.flush_list(top))
     })?;
     Ok(self.finish(
@@ -397,6 +411,16 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         declare,
       },
     ))
+  }
+
+  /// 枚举成员之后没有 `,`。带恢复时报告后继续下一个成员，写成 `;` 的当作 `,`。
+  #[cold]
+  fn missing_enum_separator(&mut self) -> Result<(), Failed> {
+    self.report_here(ParseErrorKind::EnumMemberSeparator)?;
+    if self.state.current_token.kind == TokenKind::Semi {
+      self.advance_past_separator()?;
+    }
+    Ok(())
   }
 
   /// 枚举成员（parser.go `parseEnumMember`）：`parsePropertyName` 与可选的初始值。私有名称由 checker.go
@@ -621,7 +645,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
           parser.check_ambient_statement(parser.scratch.list[i], ambient_module)?;
         }
       }
-      parser.expect(TokenKind::RBrace)?;
+      parser.close_brace()?;
       let body = parser.flush_list(top);
       Ok(parser.finish(start, NodeData::ModuleBlock { body }))
     })

@@ -1,6 +1,6 @@
 use super::BodyKind;
 use crate::ast::{NodeData, NodeId, NodeRange};
-use crate::parser::recovery::ItemList;
+use crate::parser::recovery::{ItemList, Settled};
 use crate::parser::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind};
 
 impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
@@ -25,7 +25,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       parser.expect(TokenKind::LBrace)?;
       let cases =
         parser.with_context(parser.state.context.with(Context::SWITCH), Self::case_block)?;
-      parser.expect(TokenKind::RBrace)?;
+      parser.close_brace()?;
       Ok(parser.finish(
         start,
         NodeData::SwitchStatement {
@@ -48,10 +48,11 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       }
       let clause = self.switch_clause(&mut has_default);
       let clause = if recovering {
-        let Some(clause) = self.settle(clause, ItemList::Clauses)? else {
-          continue;
-        };
-        clause
+        match self.settle(clause, ItemList::Clauses)? {
+          Settled::Item(clause) => clause,
+          Settled::Dropped => continue,
+          Settled::Unclosed => break,
+        }
       } else {
         clause?
       };

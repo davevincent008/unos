@@ -2070,6 +2070,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 期望表达式之后紧跟 `kind`，返回它的 Span 并前进。
   pub(super) fn expect_after_expression(&mut self, kind: TokenKind) -> Result<Span, Failed> {
     if self.state.current_token.kind != kind {
+      if TOKENS && self.closes_unclosed_list(kind) {
+        return Ok(self.state.current_token.span);
+      }
       return Err(self.unexpected_after_expression(kind));
     }
     let span = self.state.current_token.span;

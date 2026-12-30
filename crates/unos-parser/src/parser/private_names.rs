@@ -128,6 +128,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
 
   /// 进入类体：之后的私有名称声明属于这个 class。
   pub(super) fn enter_private_scope(&mut self) -> PrivateScope {
+    if self.state.class_depth == 0 {
+      self.begin_private_names();
+    }
     self.state.class_depth += 1;
     PrivateScope {
       declarations: self.scratch.private_names.declarations.len(),
@@ -268,8 +271,15 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       if !self.recovering() {
         return Err(self.error_at(key.id, ParseErrorKind::UndeclaredPrivateName));
       }
-      for key in &self.scratch.private_names.references {
-        self.report_at(key.id, ParseErrorKind::UndeclaredPrivateName)?;
+      // 声明可能就在丢弃的成员中
+      if self
+        .recovery
+        .as_ref()
+        .is_some_and(|recovery| !recovery.dropped_private())
+      {
+        for key in &self.scratch.private_names.references {
+          self.report_at(key.id, ParseErrorKind::UndeclaredPrivateName)?;
+        }
       }
       self.scratch.private_names.references.clear();
     }

@@ -5,7 +5,7 @@ use crate::ast::{FunctionFlags, NodeData, NodeId, VariableKind};
 use crate::parser::checkpoint::Checkpoint;
 use crate::parser::expression::legacy_escape_error;
 use crate::parser::identifier::{Contextual, decoded_name_is};
-use crate::parser::recovery::ItemList;
+use crate::parser::recovery::{ItemList, Settled};
 use crate::parser::statement_modifiers::DeclarationStart;
 use crate::parser::string_literal::first_legacy_escape;
 
@@ -112,11 +112,14 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       #[cfg(test)]
       let statement = self.speculative_statement_list_item(body_kind);
       let statement = if recovering {
-        let Some(statement) = self.settle(statement, ItemList::Statements(body_kind))? else {
-          prologue = false;
-          continue;
-        };
-        statement
+        match self.settle(statement, ItemList::Statements(body_kind))? {
+          Settled::Item(statement) => statement,
+          Settled::Dropped => {
+            prologue = false;
+            continue;
+          }
+          Settled::Unclosed => break,
+        }
       } else {
         statement?
       };
@@ -764,7 +767,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       let scope = parser.enter_scope();
       parser.statement_list(BodyKind::Block)?;
       parser.exit_block_scope(scope)?;
-      parser.expect(TokenKind::RBrace)?;
+      parser.close_brace()?;
       let body = parser.flush_list(top);
       Ok(parser.finish(start, NodeData::BlockStatement { body }))
     })
@@ -990,7 +993,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   fn semicolon(&mut self) -> Result<(), Failed> {
     let token = self.state.current_token;
     if token.kind == TokenKind::Semi {
-      return self.advance_past_semicolon();
+      return self.advance_past_separator();
     }
     if matches!(token.kind, TokenKind::RBrace | TokenKind::Eof) || token.line_break_before {
       return Ok(());

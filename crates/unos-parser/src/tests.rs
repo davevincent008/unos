@@ -34,6 +34,7 @@ mod labels;
 mod legacy_octal;
 mod lexical_declarations;
 mod literals;
+mod member_recovery;
 mod members_and_calls;
 mod mode_isolation;
 mod module_declarations;

@@ -1,0 +1,280 @@
+//! 出错后按成员恢复，以及到源码末尾仍缺少的 `}`。
+//!
+//! 标记的含义与预期的来源同 `recovery`：这些是本解析器自己的约定。
+
+use super::recovery::{assert_recovers, assert_statements, module, script};
+use crate::ParseErrorKind::{
+  self, EnumMemberSeparator, ExpectedExpression, ExpectedMemberSeparator, ExpectedPropertyName,
+  ExpectedType, InvalidCharacter, UndeclaredExport, UndeclaredPrivateName,
+  UnterminatedFunctionBody,
+};
+use crate::{Language, ParseError, ParseOptions, TokenKind, semantic, syntax};
+use bumpalo::Bump;
+
+const fn unexpected(expected: TokenKind, found: TokenKind) -> ParseErrorKind {
+  ParseErrorKind::UnexpectedToken { expected, found }
+}
+
+const MISSING_BRACE: ParseErrorKind = unexpected(TokenKind::RBrace, TokenKind::Eof);
+
+/// 源码末尾缺少 `closers`：只有 `kind` 一条诊断，位于源码末尾；语法树与补上 `closers` 后照常解析的
+/// 相同，只是没有闭合的节点结束于源码末尾。
+fn assert_closes(source: &str, closers: &str, options: ParseOptions, kind: ParseErrorKind) {
+  let arena = Bump::new();
+  let recovered = syntax::parse_recovering(source, &arena, options);
+  let offset = u32::try_from(source.len()).unwrap();
+  assert_eq!(
+    recovered.diagnostics,
+    [ParseError { kind, offset }],
+    "{source:?}"
+  );
+  let closed = format!("{source}{closers}");
+  let reference = syntax::parse(&closed, &arena, options)
+    .unwrap_or_else(|error| panic!("{closed:?}: {}", error.display_with(&closed)));
+  assert_eq!(
+    format!("{:#?}", recovered.parsed.ast().tree()),
+    clamp_ends(&format!("{:#?}", reference.ast().tree()), source.len()),
+    "{source:?}"
+  );
+  semantic::analyze(&recovered.parsed, semantic::AnalyzeOptions::default())
+    .unwrap_or_else(|error| panic!("{source:?}: {}", error.display_with(source)));
+}
+
+/// 调试树 `tree` 中超过 `end` 的节点终点换成 `end`。
+fn clamp_ends(tree: &str, end: usize) -> String {
+  tree
+    .lines()
+    .map(|line| match line.split_once("span: ") {
+      Some((indent, span)) => {
+        let (start, node_end) = span.trim_end_matches(',').split_once("..").unwrap();
+        let node_end = end.min(node_end.parse().unwrap());
+        format!("{indent}span: {start}..{node_end},")
+      }
+      None => line.to_owned(),
+    })
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+#[test]
+fn class_members_recover_separately() {
+  let js = script(Language::JavaScript);
+  for (marked, kinds) in [
+    // 到成员末尾的 `;` 为止，没有闭合的括号也不越过它
+    ("class A { a; «b = ‸;» c() {} }", &[ExpectedExpression][..]),
+    (
+      "class A { «a = [1, 2‸;» b() {} }",
+      &[unexpected(TokenKind::RBracket, TokenKind::Semi)],
+    ),
+    // 方法体的 `}` 之后不必换行
+    (
+      "class A { «a(b ‸c) { d; }» e() {} «[‸]() {}» static f = 1 }",
+      &[
+        unexpected(TokenKind::RParen, TokenKind::Ident),
+        ExpectedExpression,
+      ],
+    ),
+    // 没有 `;` 时到能开始成员的下一行
+    (
+      "class A {\n  «a = {b: 1, c: ‸}»\n  static d\n}",
+      &[ExpectedExpression],
+    ),
+    // class 表达式，以及 class 之后的语句
+    ("a = class { «b = ‸;» c }; d;", &[ExpectedExpression]),
+  ] {
+    assert_recovers(marked, js, kinds);
+  }
+  // 能延续上一行初始值的 token 不开始成员
+  assert_recovers(
+    "class A {\n  «a = ‸;»\n  b\n  «c = ()\n  ‸[d]\n  * e»\n  f\n}",
+    js,
+    &[
+      ExpectedExpression,
+      unexpected(TokenKind::Arrow, TokenKind::LBracket),
+    ],
+  );
+}
+
+#[test]
+fn a_dropped_class_member_leaves_no_trace() {
+  let js = script(Language::JavaScript);
+  // 丢弃的 constructor 不算
+  assert_recovers(
+    "class A { «constructor(a ‸b) {}» constructor() {} }",
+    js,
+    &[unexpected(TokenKind::RParen, TokenKind::Ident)],
+  );
+  // 私有名称的声明可能就在丢弃的成员中，不报告没有声明；下一个 class 不受影响
+  assert_statements(
+    "class A { #a = ‸; b() { this.#a } }\nclass B { c() { this.‸#a } }",
+    js,
+    &[ExpectedExpression, UndeclaredPrivateName],
+    &[
+      "class A { #a = ; b() { this.#a } }",
+      "class B { c() { this.#a } }",
+    ],
+  );
+  // 内层 class 丢弃的成员同样可能是外层引用的声明
+  assert_statements(
+    "class A { a() { class B { #b = ‸; } this.#b } }",
+    js,
+    &[ExpectedExpression],
+    &["class A { a() { class B { #b = ; } this.#b } }"],
+  );
+  // 成员与顶层的声明无关
+  assert_statements(
+    "class A { a = ‸; }\nexport { ‸b };",
+    module(Language::JavaScript),
+    &[ExpectedExpression, UndeclaredExport],
+    &["class A { a = ; }", "export { b };"],
+  );
+}
+
+#[test]
+fn type_members_recover_separately() {
+  let ts = script(Language::TypeScript);
+  for (marked, kinds) in [
+    ("interface A { «a: »‸}\nb;", &[ExpectedType][..]),
+    ("interface A { a: b; «c: ‸;» d(): e }", &[ExpectedType]),
+    // `,` 只在括号与类型实参之外分隔成员，`;` 总是
+    ("type A = { «a(b: ‸, c): d,» e: f };", &[ExpectedType]),
+    ("type A = { «a: B<‸, c>,» d: e };", &[ExpectedType]),
+    ("type A = { «a: B<c, ‸;» d: e };", &[ExpectedType]),
+    // 没有分隔符时到能开始成员的下一行
+    (
+      "interface A {\n  «a: ‸= 1»\n  [b: string]: c\n  «d: ‸= 1»\n  (): e\n}",
+      &[ExpectedType, ExpectedType],
+    ),
+    // 类型字面量中的成员，外层的声明留下
+    ("let a: { «b: ‸;» c: d } = e;", &[ExpectedType]),
+  ] {
+    assert_recovers(marked, ts, kinds);
+  }
+  // 只缺少分隔符时成员都留下
+  assert_statements(
+    "type A = { a: b ‸c: d };\ne;",
+    ts,
+    &[ExpectedMemberSeparator],
+    &["type A = { a: b c: d };", "e;"],
+  );
+}
+
+#[test]
+fn enum_members_recover_separately() {
+  let ts = script(Language::TypeScript);
+  for (marked, kinds) in [
+    ("enum A { a, «b = ‸,» c = 1 }", &[ExpectedExpression][..]),
+    ("enum A { «‸= 1,» b }", &[ExpectedPropertyName]),
+    (
+      "enum A {\n  «a = (1 ‸2)»\n  b,\n}",
+      &[unexpected(TokenKind::RParen, TokenKind::Number)],
+    ),
+  ] {
+    assert_recovers(marked, ts, kinds);
+  }
+  // 只缺少 `,` 时成员都留下，写成 `;` 的只报告一次
+  assert_statements(
+    "enum A { a‸; b ‸c }\nd;",
+    ts,
+    &[EnumMemberSeparator; 2],
+    &["enum A { a; b c }", "d;"],
+  );
+}
+
+#[test]
+fn missing_braces_close_at_the_end() {
+  let js = script(Language::JavaScript);
+  let ts = script(Language::TypeScript);
+  for (source, closers, options, kind) in [
+    ("{ a;", "}", js, MISSING_BRACE),
+    ("{ { a; } b;", "}", js, MISSING_BRACE),
+    ("function f() { a;", "}", js, UnterminatedFunctionBody),
+    ("function f() {", "}", js, UnterminatedFunctionBody),
+    ("class A { a;", "}", js, MISSING_BRACE),
+    ("class A { static { a;", "}}", js, MISSING_BRACE),
+    ("switch (a) { case 1: b;", "}", js, MISSING_BRACE),
+    (
+      "switch (a) {",
+      "}",
+      js,
+      unexpected(TokenKind::Case, TokenKind::Eof),
+    ),
+    ("try { a; } finally { b;", "}", js, MISSING_BRACE),
+    ("namespace N { a;", "}", ts, MISSING_BRACE),
+    ("interface A { a: b;", "}", ts, MISSING_BRACE),
+    ("let a: { b: c", "}", ts, MISSING_BRACE),
+    ("enum A { a,", "}", ts, ExpectedPropertyName),
+    // 各层都缺少时只报告一次
+    ("class A { b() { if (c) { d;", "}}}", js, MISSING_BRACE),
+  ] {
+    assert_closes(source, closers, options, kind);
+  }
+}
+
+/// 列表缺少 `}` 时，包住它的 `)`、`]` 与对象的 `}` 也不会出现。整个文件包在一个函数表达式中很常见，
+/// 不能因此丢弃整个文件。
+#[test]
+fn enclosing_brackets_close_with_the_list() {
+  let js = script(Language::JavaScript);
+  for (source, closers) in [
+    ("(function () { a;", "})"),
+    ("a(1, () => { b;", "})"),
+    ("a = [b, class { c;", "}]"),
+    ("a = { b() { c;", "}}"),
+    ("a[function () { b;", "}]"),
+  ] {
+    let kind = if source.contains("class") {
+      MISSING_BRACE
+    } else {
+      UnterminatedFunctionBody
+    };
+    assert_closes(source, closers, js, kind);
+  }
+  // 只缺少 `)` 时仍丢弃语句
+  assert_recovers(
+    "a; «b(c‸»",
+    js,
+    &[unexpected(TokenKind::RParen, TokenKind::Eof)],
+  );
+}
+
+#[test]
+fn an_unclosed_list_hides_later_declarations() {
+  // 之后的声明算进了没有闭合的列表，不报告没有声明
+  assert_statements(
+    "export { a };\nfunction f() { b;\nlet a;\n‸",
+    module(Language::JavaScript),
+    &[UnterminatedFunctionBody],
+    &["export { a };", "function f() { b;\nlet a;"],
+  );
+  assert_statements(
+    "class A { a() { this.#b;\n‸#b;\n‸",
+    script(Language::JavaScript),
+    &[
+      ParseErrorKind::UnexpectedPrivateName,
+      UnterminatedFunctionBody,
+    ],
+    &["class A { a() { this.#b;\n#b;"],
+  );
+}
+
+/// `}`、`;` 之后的词法错误属于下一项。
+#[test]
+fn a_lexical_error_after_a_brace_keeps_the_list() {
+  let js = script(Language::JavaScript);
+  let hash = InvalidCharacter { character: '#' };
+  for (marked, kind) in [
+    ("function f() { a; } «‸#»\nb;", hash),
+    ("{ a; } «‸#»\nb;", hash),
+    ("class A { a() {} «‸#;» b; }", hash),
+    ("class A { a; «‸#;» b }", hash),
+    ("switch (a) { case 1: b } «‸#»\nc;", hash),
+  ] {
+    assert_recovers(marked, js, &[kind]);
+  }
+  assert_recovers(
+    "interface A { a; } «‸#»\nb;",
+    script(Language::TypeScript),
+    &[hash],
+  );
+}
