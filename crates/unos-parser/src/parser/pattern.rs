@@ -89,9 +89,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
 
   /// 有从 `start` 开始的部分留下的记录时报告它：那部分已确定是表达式。
   #[inline]
-  pub(super) fn check_cover_errors_from(&self, start: u32) -> Result<(), Failed> {
+  pub(super) fn check_cover_errors_from(&mut self, start: u32) -> Result<(), Failed> {
     if self.state.cover_error.is_some() && self.state.cover_error.offset >= start {
-      return Err(self.cover_error_unresolved());
+      return self.report_cover_error();
     }
     Ok(())
   }
@@ -100,16 +100,17 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   #[cold]
   #[inline(never)]
   pub(super) fn cover_error_at_exit(
-    &self,
+    &mut self,
     result: Result<NodeId, Failed>,
   ) -> Result<NodeId, Failed> {
-    result?;
-    Err(self.cover_error_unresolved())
+    let expression = result?;
+    self.report_cover_error()?;
+    Ok(expression)
   }
 
-  /// 记录的 cover 早期错误已确定成立。
+  /// 记录的 cover 早期错误已确定成立：报告它，带恢复时清除记录并继续。
   #[cold]
-  pub(super) fn cover_error_unresolved(&self) -> Failed {
+  pub(super) fn report_cover_error(&mut self) -> Result<(), Failed> {
     let kind = match self.state.cover_error.kind {
       CoverErrorKind::InitializedName => ParseErrorKind::CoverInitializedName,
       CoverErrorKind::DuplicateProto => ParseErrorKind::DuplicateProto,
@@ -118,8 +119,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       CoverErrorKind::DuplicateAccessor => ParseErrorKind::DuplicateObjectAccessor,
       CoverErrorKind::PropertyAndAccessor => ParseErrorKind::ObjectPropertyAndAccessor,
     };
-    self.fail(ParseError {
-      offset: self.state.cover_error.offset,
+    let error = self.take_cover_error();
+    self.report(ParseError {
+      offset: error.offset,
       kind,
     })
   }
@@ -170,7 +172,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// TS1014、TS1013）。当前 token 是剩余元素之后的 token。
   ///
   /// 例外是 ambient 上下文中的参数列表：`checkGrammarParameterList` 在那里不检查尾逗号。这时返回后当前
-  /// token 是 `,`，由调用方消费。
+  /// token 是 `,`，由调用方消费；带恢复时总是如此，之后还可能有别的项。
   pub(super) fn check_rest_is_last(&self, rest: NodeId) -> Result<(), Failed> {
     if self.state.current_token.kind != TokenKind::Comma {
       return Ok(());
@@ -184,30 +186,24 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       if next == TokenKind::RParen && self.state.context.contains(Context::AMBIENT) {
         return Ok(());
       }
-      return Err(self.error(ParseErrorKind::RestElementTrailingComma));
+      return self.report_here(ParseErrorKind::RestElementTrailingComma);
     }
-    Err(self.rest_not_last(rest))
-  }
-
-  #[cold]
-  fn rest_not_last(&self, rest: NodeId) -> Failed {
-    self.fail(ParseError {
-      offset: self.ast.span(rest).start,
-      kind: ParseErrorKind::RestElementNotLast,
-    })
+    self.report_at(rest, ParseErrorKind::RestElementNotLast)
   }
 
   /// `...` BindingIdentifier 或 BindingPattern：当前 token 是 `...`。剩余元素不能带默认值。
   /// `object` 为真时位于对象模式中，只能是 BindingIdentifier（§14.3.3 BindingRestProperty）。
   pub(super) fn binding_rest_element(&mut self, object: bool) -> Result<NodeId, Failed> {
     let start = self.expect(TokenKind::DotDotDot)?.start;
-    let argument = if object {
+    let argument_start = self.state.current_token.span.start;
+    let mut argument = if object {
       self.identifier(NameRole::Binding)?
     } else {
       self.binding_target()?
     };
     if self.state.current_token.kind == TokenKind::Equal {
-      return Err(self.error(ParseErrorKind::RestElementInitializer));
+      self.report_here(ParseErrorKind::RestElementInitializer)?;
+      argument = self.binding_initializer(argument_start, argument)?;
     }
     Ok(self.finish(start, NodeData::RestElement { argument }))
   }
@@ -283,10 +279,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     {
       let name = self.ast.text(text);
       let is_await = name == "await";
-      validate_name(name, NameRole::Binding, self.state.context)
-        .map_err(|kind| self.error_at(key, kind))?;
-      if is_await {
-        self.record_await_role(NameRole::Binding, start);
+      match validate_name(name, NameRole::Binding, self.state.context) {
+        Ok(()) if is_await => self.record_await_role(NameRole::Binding, start),
+        Ok(()) => {}
+        Err(kind) => self.report_at(key, kind)?,
       }
       let value = self.binding_initializer(start, key)?;
       return Ok(self.finish(
@@ -351,7 +347,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
               if !self.is_ts()
                 && let NodeData::AssignmentExpression { left, .. } = self.ast.data(argument)
               {
-                return Err(self.rest_initializer(left));
+                self.report_rest_initializer(left)?;
               }
               self.rewrite_assignment_element(argument)?;
               self
@@ -380,9 +376,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
                 self.ast.data(target),
                 NodeData::ArrayExpression { .. } | NodeData::ObjectExpression { .. }
               ) {
-                return Err(self.error_at(argument, ParseErrorKind::ObjectRestPattern));
+                self.report_at(argument, ParseErrorKind::ObjectRestPattern)?;
+              } else {
+                self.rewrite_simple_assignment_target(argument)?;
               }
-              self.rewrite_simple_assignment_target(argument)?;
               self
                 .ast
                 .set_data(property, NodeData::RestElement { argument });
@@ -394,15 +391,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
               // ES2026 §13.15.5.1 AssignmentProperty : IdentifierReference Initializer?
               PropertyKind::Shorthand => {
                 self.rewrite_simple_assignment_target(key)?;
-                if let NodeData::AssignmentExpression { left, right, .. } = self.ast.data(value) {
-                  self
-                    .ast
-                    .set_data(value, NodeData::AssignmentPattern { left, right });
-                }
               }
               PropertyKind::Method | PropertyKind::Get | PropertyKind::Set => {
                 if !self.is_ts() {
-                  return Err(self.error_at(property, ParseErrorKind::InvalidDestructuringTarget));
+                  self.report_at(property, ParseErrorKind::InvalidDestructuringTarget)?;
                 }
               }
             },
@@ -422,27 +414,32 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       return if self.is_ts() {
         Ok(())
       } else {
-        Err(self.rest_not_last(spread))
+        self.report_at(spread, ParseErrorKind::RestElementNotLast)
       };
     }
-    match self.comma_follows(spread)? {
-      Some(offset) => Err(self.fail(ParseError {
+    self.check_no_trailing_comma(spread)
+  }
+
+  /// 剩余元素 `rest` 之后不能有逗号。
+  fn check_no_trailing_comma(&self, rest: NodeId) -> Result<(), Failed> {
+    match self.comma_follows(rest)? {
+      Some(offset) => self.report(ParseError {
         offset,
         kind: ParseErrorKind::RestElementTrailingComma,
-      })),
+      }),
       None => Ok(()),
     }
   }
 
   /// 剩余元素带默认值：位置是 `=`，即 `left` 之后的 token。
   #[cold]
-  fn rest_initializer(&self, left: NodeId) -> Failed {
+  fn report_rest_initializer(&self, left: NodeId) -> Result<(), Failed> {
     let offset = self
       .lexer
       .at_offset(self.ast.span(left).end as usize)
       .next()
       .map_or(self.ast.span(left).end, |token| token.span.start);
-    self.fail(ParseError {
+    self.report(ParseError {
       offset,
       kind: ParseErrorKind::RestElementInitializer,
     })
@@ -493,9 +490,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     match self.assignment_target_type(target) {
       super::expression::AssignmentTargetType::Simple => Ok(()),
       super::expression::AssignmentTargetType::RestrictedIdentifier(id) => {
-        Err(self.error_at(id, ParseErrorKind::RestrictedAssignmentIdentifier))
+        self.report_at(id, ParseErrorKind::RestrictedAssignmentIdentifier)
       }
-      _ => Err(self.error_at(target, ParseErrorKind::InvalidDestructuringTarget)),
+      _ => self.report_at(target, ParseErrorKind::InvalidDestructuringTarget),
     }
   }
 
@@ -511,19 +508,15 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     match self.ast.data(item) {
       // `async (…)` 的实参中的展开
       NodeData::SpreadElement { argument } => {
-        if !last {
-          return Err(self.rest_not_last(item));
-        }
-        if let Some(offset) = self.comma_follows(item)? {
-          return Err(self.fail(ParseError {
-            offset,
-            kind: ParseErrorKind::RestElementTrailingComma,
-          }));
+        if last {
+          self.check_no_trailing_comma(item)?;
+        } else {
+          self.report_at(item, ParseErrorKind::RestElementNotLast)?;
         }
         self.rewrite_binding_rest(item, argument, context)
       }
-      // `( … , ...rest )`：cover 中已按绑定模式解析
-      NodeData::RestElement { argument } => self.rewrite_binding_target(argument, context),
+      // `( … , ...rest )`：cover 中已按绑定模式解析，带默认值的已经报告过
+      NodeData::RestElement { argument } => self.rewrite_binding_element(argument, context),
       // TypeScript 中带修饰符的参数：cover 中已按参数解析，不会是剩余参数
       NodeData::ModifiedParameter { parameter, .. } => {
         self.rewrite_binding_element(parameter, context)
@@ -542,9 +535,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     if let NodeData::AssignmentExpression { left, .. } | NodeData::AssignmentPattern { left, .. } =
       self.ast.data(argument)
     {
-      return Err(self.rest_initializer(left));
+      self.report_rest_initializer(left)?;
     }
-    self.rewrite_binding_target(argument, context)?;
+    self.rewrite_binding_element(argument, context)?;
     self.ast.set_data(rest, NodeData::RestElement { argument });
     Ok(())
   }
@@ -584,8 +577,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         _ => self.rewrite_binding_target(binding, context),
       },
       NodeData::Identifier { text } => {
-        validate_name(self.ast.text(text), NameRole::Binding, context)
-          .map_err(|kind| self.error_at(target, kind))
+        match validate_name(self.ast.text(text), NameRole::Binding, context) {
+          Ok(()) => Ok(()),
+          Err(kind) => self.report_at(target, kind),
+        }
       }
       NodeData::ArrayExpression { elements } | NodeData::ArrayPattern { elements } => {
         self
@@ -598,15 +593,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
             NodeData::Elision => {}
             NodeData::SpreadElement { argument } | NodeData::RestElement { argument } => {
               if i + 1 != len {
-                return Err(self.rest_not_last(element));
-              }
-              if matches!(self.ast.data(element), NodeData::SpreadElement { .. })
-                && let Some(offset) = self.comma_follows(element)?
-              {
-                return Err(self.fail(ParseError {
-                  offset,
-                  kind: ParseErrorKind::RestElementTrailingComma,
-                }));
+                self.report_at(element, ParseErrorKind::RestElementNotLast)?;
+              } else if matches!(self.ast.data(element), NodeData::SpreadElement { .. }) {
+                self.check_no_trailing_comma(element)?;
               }
               self.rewrite_binding_rest(element, argument, context)?;
             }
@@ -625,19 +614,20 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
           match self.ast.data(property) {
             NodeData::SpreadElement { argument } | NodeData::RestElement { argument } => {
               if i + 1 != len {
-                return Err(self.rest_not_last(property));
+                self.report_at(property, ParseErrorKind::RestElementNotLast)?;
+              } else if matches!(self.ast.data(property), NodeData::SpreadElement { .. }) {
+                self.check_no_trailing_comma(property)?;
               }
-              if matches!(self.ast.data(property), NodeData::SpreadElement { .. })
-                && let Some(offset) = self.comma_follows(property)?
-              {
-                return Err(self.fail(ParseError {
-                  offset,
-                  kind: ParseErrorKind::RestElementTrailingComma,
-                }));
-              }
-              // BindingRestProperty : `...` BindingIdentifier
-              if !matches!(self.ast.data(argument), NodeData::Identifier { .. }) {
-                return Err(self.error_at(argument, ParseErrorKind::InvalidArrowParameter));
+              // BindingRestProperty : `...` BindingIdentifier。嵌套的模式可以留在语法树中
+              match self.ast.data(argument) {
+                NodeData::Identifier { .. } => {}
+                NodeData::ArrayExpression { .. }
+                | NodeData::ArrayPattern { .. }
+                | NodeData::ObjectExpression { .. }
+                | NodeData::ObjectPattern { .. } => {
+                  self.report_at(argument, ParseErrorKind::InvalidArrowParameter)?;
+                }
+                _ => return Err(self.error_at(argument, ParseErrorKind::InvalidArrowParameter)),
               }
               self.rewrite_binding_rest(property, argument, context)?;
             }
@@ -647,11 +637,6 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
               PropertyKind::Init => self.rewrite_binding_element(value, context)?,
               PropertyKind::Shorthand => {
                 self.rewrite_binding_target(key, context)?;
-                if let NodeData::AssignmentExpression { left, right, .. } = self.ast.data(value) {
-                  self
-                    .ast
-                    .set_data(value, NodeData::AssignmentPattern { left, right });
-                }
               }
               PropertyKind::Method | PropertyKind::Get | PropertyKind::Set => {
                 return Err(self.error_at(property, ParseErrorKind::InvalidArrowParameter));

@@ -1173,8 +1173,8 @@ impl<'src, 'arena, const CHECK: bool, const TOKENS: bool> Parser<'src, 'arena, C
 
   /// 校验当前 token 能否作 `role` 的名称，返回名称的文本；不消费 token。
   ///
-  /// 不含转义的名称直接引用源码；含转义的名称先解码进字符串池，再按解码值校验。校验失败时整次
-  /// 解析中止，池里多出的文本不会被使用。
+  /// 不含转义的名称直接引用源码；含转义的名称先解码进字符串池，再按解码值校验。含转义的名称与关键字
+  /// 校验失败时不能继续，池里多出的文本不会被使用；其余的（如严格模式的 `let`）带恢复时只报告。
   #[inline(never)]
   fn unusual_name(&mut self, role: NameRole) -> Result<TextRef, Failed> {
     let token = self.state.current_token;
@@ -1194,12 +1194,19 @@ impl<'src, 'arena, const CHECK: bool, const TOKENS: bool> Parser<'src, 'arena, C
       TextRef::Source(token.span)
     };
     let name = self.ast.text(text);
-    validate_name(name, role, self.state.context).map_err(|kind| {
-      self.fail(ParseError {
-        offset: token.span.start,
-        kind,
-      })
-    })?;
+    if let Err(kind) = validate_name(name, role, self.state.context) {
+      // 关键字更可能开始了下一条语句（如 `var` 之后的 `if (a) {}`），不能当作名称。
+      if token.contains_escape
+        || !matches!(
+          token.kind,
+          TokenKind::Ident | TokenKind::Yield | TokenKind::Await
+        )
+      {
+        return Err(self.error(kind));
+      }
+      self.report_here(kind)?;
+      return Ok(text);
+    }
     if name == "await" {
       self.record_await_role(role, token.span.start);
     }

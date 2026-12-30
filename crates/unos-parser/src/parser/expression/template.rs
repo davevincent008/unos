@@ -211,32 +211,33 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     let flags_start = span.start as usize + close + 1;
     let mut flags = RegExpFlags::NONE;
     for (offset, ch) in text[close + 1..].char_indices() {
-      let error = |kind| {
-        self.fail(ParseError {
-          offset: source_offset(flags_start + offset),
-          kind,
-        })
+      let invalid = match RegExpFlags::from_char(ch) {
+        None => ParseErrorKind::InvalidRegExpFlag { flag: ch },
+        Some(flag) if flags.contains(flag) => ParseErrorKind::DuplicateRegExpFlag { flag: ch },
+        Some(flag) => {
+          let combined = flags.with(flag);
+          if !combined.contains(RegExpFlags::UNICODE.with(RegExpFlags::UNICODE_SETS)) {
+            flags = combined;
+            continue;
+          }
+          ParseErrorKind::ConflictingRegExpFlags
+        }
       };
-      let Some(flag) = RegExpFlags::from_char(ch) else {
-        return Err(error(ParseErrorKind::InvalidRegExpFlag { flag: ch }));
-      };
-      if flags.contains(flag) {
-        return Err(error(ParseErrorKind::DuplicateRegExpFlag { flag: ch }));
-      }
-      flags = flags.with(flag);
-      if flags.contains(RegExpFlags::UNICODE.with(RegExpFlags::UNICODE_SETS)) {
-        return Err(error(ParseErrorKind::ConflictingRegExpFlags));
-      }
+      self.report(ParseError {
+        offset: source_offset(flags_start + offset),
+        kind: invalid,
+      })?;
     }
     let start = span.start as usize;
-    regexp::validate_pattern(
+    if let Err(error) = regexp::validate_pattern(
       &text[1..close],
       start + 1,
       flags,
       self.is_ts(),
       &mut self.scratch.regexp,
-    )
-    .map_err(|error| self.fail(error))?;
+    ) {
+      self.report(error)?;
+    }
     let pattern = TextRef::Source(Span::from_source_offsets(start + 1, start + close));
     self.advance()?;
     Ok(

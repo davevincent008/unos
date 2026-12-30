@@ -42,12 +42,13 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     body_kind: BodyKind,
   ) -> Result<NodeId, Failed> {
     match body_kind {
-      BodyKind::CaseClause => Err(self.error(ParseErrorKind::UsingInCaseClause)),
+      BodyKind::CaseClause => self.report_here(ParseErrorKind::UsingInCaseClause)?,
       BodyKind::Program if !self.is_ts() && self.options.source_type == SourceType::Script => {
-        Err(self.error(ParseErrorKind::UsingAtScriptTopLevel))
+        self.report_here(ParseErrorKind::UsingAtScriptTopLevel)?;
       }
-      _ => self.variable_declaration(kind),
+      _ => {}
     }
+    self.variable_declaration(kind)
   }
 
   /// 当前未转义的 `using` 是否开始声明（[`Proposals::EXPLICIT_RESOURCE_MANAGEMENT`]）。
@@ -212,13 +213,13 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     );
     let binding = if pattern {
       if matches!(kind, VariableKind::Using | VariableKind::AwaitUsing) {
-        return Err(self.error(ParseErrorKind::UsingBindingPattern));
+        self.report_here(ParseErrorKind::UsingBindingPattern)?;
       }
       self.declared_binding_pattern(lexical)?
     } else {
       let binding = self.identifier(NameRole::Binding)?;
       if lexical && self.binding_is_let(binding) {
-        return Err(self.lexical_binding_error(binding, ParseErrorKind::LetInLexicalBinding));
+        self.report_at(binding, ParseErrorKind::LetInLexicalBinding)?;
       }
       self.declare(binding, lexical);
       binding
@@ -241,14 +242,12 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       // tsc grammarchecks.go 的 `checkGrammarVariableDeclaration` 报 TS1182。ambient 上下文中的
       // 声明不需要初始值，绑定模式与 `const` 也一样（tsc 只在非 ambient 时报 TS1182、TS1155）。
       if !self.state.context.contains(Context::AMBIENT) {
-        return Err(
-          self.lexical_binding_error(binding, ParseErrorKind::MissingDestructuringInitializer),
-        );
+        self.report_at(binding, ParseErrorKind::MissingDestructuringInitializer)?;
       }
       None
     } else if let Some(missing) = missing_initializer(kind) {
       if !self.state.context.contains(Context::AMBIENT) {
-        return Err(self.lexical_binding_error(binding, missing));
+        self.report_at(binding, missing)?;
       }
       None
     } else {
@@ -276,7 +275,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     for i in top..self.scratch.list.len() {
       let name = self.scratch.list[i];
       if lexical && self.binding_is_let(name) {
-        return Err(self.lexical_binding_error(name, ParseErrorKind::LetInLexicalBinding));
+        self.report_at(name, ParseErrorKind::LetInLexicalBinding)?;
       }
       self.declare(name, lexical);
     }
@@ -286,15 +285,6 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
 
   fn binding_is_let(&self, binding: NodeId) -> bool {
     self.ast.identifier_name(binding) == "let"
-  }
-
-  /// 指向绑定名的 `let`/`const` 早期错误。
-  #[cold]
-  pub(super) fn lexical_binding_error(&self, binding: NodeId, kind: ParseErrorKind) -> Failed {
-    self.fail(ParseError {
-      offset: self.ast.span(binding).start,
-      kind,
-    })
   }
 }
 

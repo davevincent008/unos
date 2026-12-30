@@ -432,7 +432,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
             | NodeData::TypeAssertion { .. }
         )
       {
-        return Err(self.error(ParseErrorKind::UnaryBeforeExponentiation));
+        self.report_here(ParseErrorKind::UnaryBeforeExponentiation)?;
       }
 
       self.advance()?;
@@ -508,7 +508,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       | NodeData::TypeAssertion { .. }
         if next == BinaryOp::Exponentiate =>
       {
-        return Err(self.error(ParseErrorKind::UnaryBeforeExponentiation));
+        self.report_here(ParseErrorKind::UnaryBeforeExponentiation)?;
+        false
       }
       _ => false,
     };
@@ -705,10 +706,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       None
     };
     match conflict {
-      Some(id) => Err(self.fail(ParseError {
-        offset: self.ast.span(id).start,
-        kind: ParseErrorKind::MixedNullishCoalescing,
-      })),
+      Some(id) => self.report_at(id, ParseErrorKind::MixedNullishCoalescing),
       None => Ok(()),
     }
   }
@@ -774,7 +772,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       || self.state.context.contains(Context::DISALLOW_IN)
       || self.peek_token()?.kind != TokenKind::In
     {
-      return Err(self.error(ParseErrorKind::UnexpectedPrivateName));
+      self.report_here(ParseErrorKind::UnexpectedPrivateName)?;
+      let name = self.private_identifier()?;
+      return self.postfix(name);
     }
     let name = self.private_identifier()?;
     self.reference_private(name, PrivateUse::In)?;
@@ -833,14 +833,28 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 只在 `[+Await]` 中调用：async 函数与 async 箭头函数的参数和函数体，以及 Module 顶层
   /// （§16.2.1）。参数中的 AwaitExpression 由 [`Self::record_await`] 的记录报错。
   fn await_expression(&mut self) -> Result<NodeId, Failed> {
-    if self.state.context.contains(Context::STATIC_BLOCK) {
-      return Err(self.error(ParseErrorKind::AwaitInStaticBlock));
+    if self.state.context.contains(Context::STATIC_BLOCK)
+      && let Some(name) = self.await_in_static_block()?
+    {
+      return Ok(name);
     }
     let start = self.state.current_token.span.start;
     self.record_await(start);
     self.advance()?;
     let argument = self.expression_bp(PREFIX_BINDING_POWER, ExpressionFlags::NONE)?;
     Ok(self.finish(start, NodeData::AwaitExpression { argument }))
+  }
+
+  /// static 块中的 `await`，无论作运算符还是名称都不允许（ES2026 §15.7.1、§13.1.1）。报告后若没有
+  /// 操作数，按名称解析并返回；否则返回 `None`，按 AwaitExpression 解析。
+  #[cold]
+  fn await_in_static_block(&mut self) -> Result<Option<NodeId>, Failed> {
+    self.report_here(ParseErrorKind::AwaitInStaticBlock)?;
+    if self.starts_expression(self.peek_token()?.kind) {
+      return Ok(None);
+    }
+    let argument = self.left_hand_side()?;
+    self.postfix_update(argument).map(Some)
   }
 
   /// `[~Await]` 中的 `await`：TypeScript 按前瞻可能是 AwaitExpression（见
@@ -856,7 +870,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     // parser.go `isUpdateExpression` 不看上下文，以 `await` 开头的总按一元表达式解析，所以作名称的
     // `await(1) ** 2` 也由 `reportInvalidExponentiationLeftOperand` 报 TS17006。
     if self.is_ts() && self.state.current_token.kind == TokenKind::StarStar {
-      return Err(self.error(ParseErrorKind::UnaryBeforeExponentiation));
+      self.report_here(ParseErrorKind::UnaryBeforeExponentiation)?;
     }
     Ok(operand)
   }
@@ -872,16 +886,17 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   fn ts_await_expression(&mut self) -> Result<NodeId, Failed> {
     let context = self.state.context;
     if context.contains(Context::CLASS_FIELD) {
-      return Err(self.error(if context.contains(Context::STATIC_BLOCK) {
+      self.report_here(if context.contains(Context::STATIC_BLOCK) {
         ParseErrorKind::AwaitInStaticBlock
       } else {
         ParseErrorKind::AwaitExpressionOutsideAsyncFunction
-      }));
+      })?;
+    } else {
+      self.script_await(
+        ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
+        ParseErrorKind::AwaitExpressionAtScriptTopLevel,
+      )?;
     }
-    self.script_await(
-      ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
-      ParseErrorKind::AwaitExpressionAtScriptTopLevel,
-    )?;
     // 不调用 `await_expression`：它只有 `prefix` 一个调用方，才能内联进二元运算链（多一个调用方
     // 时不再内联，解析全部场景 Ir 多约 0.1%）。static 块在 `[+Await]` 中，不会到这里。
     let start = self.state.current_token.span.start;
@@ -986,16 +1001,14 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       target = self.ast.data(expression);
     }
     match target {
-      NodeData::Identifier { .. } => {
-        Err(self.restricted_target(operand, ParseErrorKind::DeleteOfIdentifier))
-      }
+      NodeData::Identifier { .. } => self.report_at(operand, ParseErrorKind::DeleteOfIdentifier),
       // ES2026 §13.5.1.1：`delete o.#x` 同样是早期错误（括号内亦然）。tsc 的 TS18011 来自 checker，
       // TypeScript 接受。
       NodeData::StaticMemberExpression { property, .. }
         if !self.is_ts()
           && matches!(self.ast.data(property), NodeData::PrivateIdentifier { .. }) =>
       {
-        Err(self.restricted_target(operand, ParseErrorKind::DeletePrivateName))
+        self.report_at(operand, ParseErrorKind::DeletePrivateName)
       }
       _ => Ok(()),
     }
@@ -1047,7 +1060,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       // 调用、字面量等操作数的 TS2357 由 checker 的类型检查报告，不是语法诊断。作目标的
       // `object.#name` 记下，见 `Parser::record_private_write`。
       return if self.is_restricted_identifier(argument) {
-        Err(self.restricted_target(argument, ParseErrorKind::RestrictedUpdateIdentifier))
+        self.report_at(argument, ParseErrorKind::RestrictedUpdateIdentifier)
       } else {
         self.record_private_write(argument);
         Ok(())
@@ -1060,12 +1073,12 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       // 要求非严格代码接受。
       AssignmentTargetType::Simple | AssignmentTargetType::WebCompat => Ok(()),
       AssignmentTargetType::RestrictedIdentifier(id) => {
-        Err(self.restricted_target(id, ParseErrorKind::RestrictedUpdateIdentifier))
+        self.report_at(id, ParseErrorKind::RestrictedUpdateIdentifier)
       }
-      AssignmentTargetType::Invalid => Err(self.fail(ParseError {
+      AssignmentTargetType::Invalid => self.report(ParseError {
         offset: source_offset(offset),
         kind: ParseErrorKind::InvalidUpdateTarget,
-      })),
+      }),
     }
   }
 
@@ -1091,12 +1104,6 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     operator: AssignmentOp,
     left: NodeId,
   ) -> Result<(), Failed> {
-    let invalid = || {
-      self.fail(ParseError {
-        offset: self.ast.span(left).start,
-        kind: ParseErrorKind::InvalidAssignmentTarget,
-      })
-    };
     if matches!(
       self.ast.data(left),
       NodeData::UnaryExpression { .. }
@@ -1110,11 +1117,11 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         | NodeData::SatisfiesExpression { .. }
         | NodeData::TypeAssertion { .. }
     ) {
-      return Err(invalid());
+      return self.report_at(left, ParseErrorKind::InvalidAssignmentTarget);
     }
     if self.is_ts() {
       return if self.is_restricted_identifier(left) {
-        Err(self.restricted_target(left, ParseErrorKind::RestrictedAssignmentIdentifier))
+        self.report_at(left, ParseErrorKind::RestrictedAssignmentIdentifier)
       } else {
         self.record_private_write(left);
         Ok(())
@@ -1124,9 +1131,11 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       AssignmentTargetType::Simple => Ok(()),
       AssignmentTargetType::WebCompat if !operator.is_logical() => Ok(()),
       AssignmentTargetType::RestrictedIdentifier(id) => {
-        Err(self.restricted_target(id, ParseErrorKind::RestrictedAssignmentIdentifier))
+        self.report_at(id, ParseErrorKind::RestrictedAssignmentIdentifier)
       }
-      AssignmentTargetType::WebCompat | AssignmentTargetType::Invalid => Err(invalid()),
+      AssignmentTargetType::WebCompat | AssignmentTargetType::Invalid => {
+        self.report_at(left, ParseErrorKind::InvalidAssignmentTarget)
+      }
     }
   }
 
@@ -1163,14 +1172,6 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       NodeData::Identifier { text } => matches!(self.ast.text(text), "eval" | "arguments"),
       _ => false,
     }
-  }
-
-  #[cold]
-  fn restricted_target(&self, id: NodeId, kind: ParseErrorKind) -> Failed {
-    self.fail(ParseError {
-      offset: self.ast.span(id).start,
-      kind,
-    })
   }
 
   /// ES2026 §13.3 LeftHandSideExpression 中已支持的部分：基本表达式之后的 `.name`、`[expr]`
@@ -1243,7 +1244,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
           let dot = self.expect(TokenKind::Dot)?;
           // tsc 的 TS18030：可选链中的任何一环都不能是私有名称。
           if self.is_ts() && self.state.current_token.kind == TokenKind::PrivateName {
-            return Err(self.error(ParseErrorKind::PrivateNameInOptionalChain));
+            self.report_here(ParseErrorKind::PrivateNameInOptionalChain)?;
           }
           self.member_name(expression, dot.end, false)?
         }
@@ -1251,7 +1252,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         TokenKind::LParen => self.call(expression, false)?,
         // ES2026 §13.3.1.1：`OptionalChain TemplateLiteral` 是早期错误；模板前有换行同样如此。
         TokenKind::NoSubstitutionTemplate | TokenKind::TemplateHead => {
-          return Err(self.error(ParseErrorKind::OptionalChainTemplate));
+          self.report_here(ParseErrorKind::OptionalChainTemplate)?;
+          self.tagged_template(expression)?
         }
         TokenKind::Less | TokenKind::LessLess if self.is_ts() => {
           match self.instantiation(expression)? {
@@ -1284,7 +1286,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       // tsc 的 `isStartOfOptionalPropertyOrElementAccessChain` 不认私有名称，`parseCallExpressionRest`
       // 在 `?.` 之后报 TS1003 Identifier expected。
       TokenKind::PrivateName if self.is_ts() => {
-        Err(self.error(ParseErrorKind::ExpectedPropertyName))
+        self.report_here(ParseErrorKind::ExpectedPropertyName)?;
+        self.private_member(object, true)
       }
       // `a?.<T>()`：parser.go 的 `parseCallExpressionRest` 在 `?.` 之后试探
       // `tryParseTypeArgumentsInExpression`，得到类型实参时之后必须是实参列表（模板见上）。
@@ -1336,10 +1339,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       _ => false,
     };
     if property_access {
-      return Err(self.fail(ParseError {
+      return self.report(ParseError {
         offset: less,
         kind: ParseErrorKind::InstantiationExpressionPropertyAccess,
-      }));
+      });
     }
     Ok(())
   }
@@ -1451,7 +1454,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   #[cold]
   fn private_member(&mut self, object: NodeId, optional: bool) -> Result<NodeId, Failed> {
     if !self.is_ts() && matches!(self.ast.data(object), NodeData::Super) {
-      return Err(self.error(ParseErrorKind::ExpectedPropertyName));
+      self.report_here(ParseErrorKind::ExpectedPropertyName)?;
     }
     let property = self.private_identifier()?;
     self.reference_private(property, PrivateUse::Member)?;
@@ -1553,7 +1556,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     // `new a?.b()`、`new a?.()`：OptionalExpression 的左侧只能是 MemberExpression 或
     // CallExpression，不能是没有实参的 `new a`。`new a()?.b` 中 `?.` 在实参之后，合法。
     if self.state.current_token.kind == TokenKind::QuestionDot {
-      return Err(self.error(ParseErrorKind::OptionalChainInNewCallee));
+      self.report_here(ParseErrorKind::OptionalChainInNewCallee)?;
     }
     let top = self.scratch.list.len();
     if self.state.current_token.kind == TokenKind::LParen {
@@ -1615,10 +1618,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       return Err(self.error(ParseErrorKind::InvalidMetaProperty));
     }
     if !self.is_ts() && !self.state.context.contains(Context::NEW_TARGET) {
-      return Err(self.fail(ParseError {
+      self.report(ParseError {
         offset: start,
         kind: ParseErrorKind::NewTargetOutsideFunction,
-      }));
+      })?;
     }
     self.advance()?;
     Ok(self.finish(start, NodeData::NewTarget))
@@ -1732,10 +1735,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       return self.import_phase_call(span.start, phase);
     }
     if !self.is_ts() && !self.state.context.contains(Context::MODULE) {
-      return Err(self.fail(ParseError {
+      self.report(ParseError {
         offset: span.start,
         kind: ParseErrorKind::ImportMetaOutsideModule,
-      }));
+      })?;
     }
     self.advance()?;
     Ok(self.finish(span.start, NodeData::ImportMeta))
@@ -1786,14 +1789,14 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       _ => return Err(self.super_without_access()),
     };
     if !self.is_ts() && !self.state.context.contains(allowed) {
-      return Err(self.fail(ParseError {
+      self.report(ParseError {
         offset: span.start,
         kind: if allowed == Context::SUPER_CALL {
           ParseErrorKind::SuperCallNotAllowed
         } else {
           ParseErrorKind::SuperPropertyNotAllowed
         },
-      }));
+      })?;
     }
     Ok(self.ast.add_node(NodeData::Super, span))
   }
@@ -1965,7 +1968,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         && self.strict()
       {
         let error = legacy_escape_error(content.start as usize + backslash, digit);
-        return Err(self.fail(error));
+        self.report(error)?;
       }
       text
     } else {
@@ -1989,7 +1992,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     if let [b'0', b'0'..=b'9', ..] = self.ast.source_text(span).as_bytes()
       && self.strict()
     {
-      return Err(self.fail(legacy_numeric_error(span.start as usize)));
+      self.report(legacy_numeric_error(span.start as usize))?;
     }
     let value = numeric_value(
       self.ast.source_text(span),

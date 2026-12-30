@@ -42,10 +42,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   ) -> Result<NodeId, Failed> {
     let start = self.expect(TokenKind::Less)?.start;
     if self.state.current_token.kind == TokenKind::Greater {
-      return Err(self.fail(ParseError {
+      self.report(ParseError {
         offset: start,
         kind: ParseErrorKind::EmptyTypeParameterList,
-      }));
+      })?;
     }
     let top = self.scratch.list.len();
     while self.state.current_token.kind != TokenKind::Greater {
@@ -81,10 +81,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         }
       };
       if invalid {
-        return Err(self.fail(ParseError {
+        self.report(ParseError {
           offset,
           kind: ParseErrorKind::InvalidTypeParameterModifier,
-        }));
+        })?;
       }
       if let Some(modifier) = modifier {
         flags = flags.with(modifier);

@@ -98,7 +98,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   ) -> Result<(), Failed> {
     let context = self.state.context;
     if context.contains(Context::FUNCTION) {
-      return Err(self.error(in_function));
+      return self.report_here(in_function);
     }
     let (slot, kind) = if context.contains(Context::NAMESPACE) {
       (&mut self.state.namespace_await, in_function)
@@ -123,10 +123,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     if offset == u32::MAX || offset < start {
       return Ok(());
     }
-    Err(self.fail(ParseError {
+    self.report(ParseError {
       offset,
       kind: ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
-    }))
+    })
   }
 
   /// 记录一处已通过校验、作 `role` 的 `await`（含转义写法）。
@@ -365,7 +365,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         continue;
       }
       if self.state.context.contains(Context::AWAIT) {
-        return Err(self.error_at(name, ParseErrorKind::ReservedWordAsIdentifier));
+        self.report_at(name, ParseErrorKind::ReservedWordAsIdentifier)?;
+        continue;
       }
       let offset = self.ast.span(name).start;
       self.record_await(offset);
@@ -388,10 +389,11 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     let context = self.state.context;
     if !context.contains(Context::NAMESPACE.with(Context::AMBIENT)) {
       if self.options.source_type == SourceType::Module {
-        return Err(self.error(ParseErrorKind::ReservedWordAsIdentifier));
+        self.report_here(ParseErrorKind::ReservedWordAsIdentifier)?;
+      } else {
+        let offset = &mut self.state.module_await_name;
+        *offset = token.span.start.min(*offset);
       }
-      let offset = &mut self.state.module_await_name;
-      *offset = token.span.start.min(*offset);
     }
     self.restored_await_name(role)
   }

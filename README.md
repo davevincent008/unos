@@ -80,7 +80,7 @@ fn main() {
 ```
 
 - A statement or `switch` clause that cannot be parsed is dropped as a whole, and parsing continues with the next one. There are no placeholder nodes, so everything in the tree comes from the source, and the tree can be traversed, encoded, written as ESTree, and analyzed like any other.
-- Errors that leave the structure clear, such as a missing semicolon or a duplicate declaration, are reported without dropping the statement.
+- Errors that leave the structure clear are reported without dropping the statement: a missing semicolon, a duplicate declaration, `return` outside a function, an invalid assignment target, a misplaced modifier. The tree can therefore hold combinations that valid sources never have, such as a `try` with neither `catch` nor `finally`. Parts that the tree has no place for, such as a second `extends` clause, are left out.
 - Diagnostics are sorted by position, and each position keeps only the first one found. Errors that depend on the whole file, such as top-level `await` in a script, are reported once per kind, at the earliest place.
 - A name that is declared only in a dropped statement is unresolved in the semantic model. The parser itself does not report undeclared exports when it has dropped a statement outside functions.
 - When the source exceeds an implementation limit (`NestingTooDeep` or `SourceTooLarge`), the tree is an empty `Program`; the diagnostics found so far are kept, and the limit is added.

@@ -2,6 +2,7 @@ use super::{
   Context, Failed, Language, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, is_name_token,
 };
 use crate::ast::{FunctionFlags, NodeData, NodeId, VariableKind};
+use crate::parser::checkpoint::Checkpoint;
 use crate::parser::expression::legacy_escape_error;
 use crate::parser::identifier::{Contextual, decoded_name_is};
 use crate::parser::recovery::ItemList;
@@ -263,18 +264,49 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// （提案 decorators 的 ExportDeclaration），TypeScript 中还有 `@d abstract class` 等。
   #[inline(never)]
   fn decorated_declaration(&mut self, body_kind: BodyKind) -> Result<NodeId, Failed> {
+    let checkpoint = TOKENS.then(|| self.checkpoint());
     let decorators = self.decorators()?;
     match self.state.current_token.kind {
       TokenKind::Class => self.class_declaration(Some(decorators)),
-      TokenKind::Export if body_kind == BodyKind::Program => {
+      TokenKind::Export => {
+        if body_kind != BodyKind::Program {
+          self.report_here(ParseErrorKind::ModuleDeclarationNotAtTopLevel)?;
+        }
         self.export_declaration(Some(decorators))
       }
-      TokenKind::Export => Err(self.module_declaration_not_at_top_level()),
       _ => match self.decorated_modified_class(decorators, body_kind)? {
         Some(class) => Ok(class),
-        None => Err(self.decorator_not_allowed(decorators)),
+        None => {
+          let failed = self.decorator_not_allowed(decorators);
+          match checkpoint {
+            Some(checkpoint) => self.undecorated_declaration(failed, &checkpoint, body_kind),
+            None => Err(failed),
+          }
+        }
       },
     }
+  }
+
+  /// 装饰器之后不是 class：带恢复时报告 `failed`，丢弃装饰器的节点（AST 没有位置存放），照常解析之后的
+  /// 语句。`checkpoint` 是装饰器之前的位置。
+  #[cold]
+  fn undecorated_declaration(
+    &mut self,
+    failed: Failed,
+    checkpoint: &Checkpoint,
+    body_kind: BodyKind,
+  ) -> Result<NodeId, Failed> {
+    if !TOKENS
+      || matches!(
+        self.state.current_token.kind,
+        TokenKind::RBrace | TokenKind::Eof
+      )
+    {
+      return Err(failed);
+    }
+    self.tolerate(failed)?;
+    self.abandon(checkpoint);
+    self.statement_list_item(body_kind)
   }
 
   /// ES2026 §14 Statement：语句列表中的语句，以及 `if`、循环的子句。
@@ -288,10 +320,12 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   fn statement(&mut self, position: StatementPosition) -> Result<NodeId, Failed> {
     match self.state.current_token.kind {
       TokenKind::Var => self.variable_declaration(VariableKind::Var),
-      TokenKind::Return if self.state.context.contains(Context::FUNCTION) => {
+      TokenKind::Return => {
+        if !self.state.context.contains(Context::FUNCTION) {
+          self.report_here(ParseErrorKind::ReturnOutsideFunction)?;
+        }
         self.return_statement()
       }
-      TokenKind::Return => Err(self.error(ParseErrorKind::ReturnOutsideFunction)),
       TokenKind::Ident => self.identifier_statement(None, position),
       // `yield`、`await` 后紧跟 `:` 只能是标签：AwaitExpression 和 YieldExpression 的操作数不能以
       // `:` 开始。直接按 LabelIdentifier 校验名称，Module 中的 `await: ;` 因此报保留字，而不是
@@ -309,7 +343,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         if (next.contextual == Contextual::Using || next.contains_escape)
           && self.at_await_using_declaration()?
         {
-          return Err(self.error(ParseErrorKind::DeclarationInStatementPosition));
+          return self.misplaced_declaration(position);
         }
         self.expression_statement(position)
       }
@@ -327,19 +361,14 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       TokenKind::Switch => self.switch_statement(),
       TokenKind::Try => self.try_statement(),
       TokenKind::With => self.with_statement(),
-      TokenKind::Function => {
-        self.function_in_statement_position(position == StatementPosition::IfClause)
-      }
-      TokenKind::Class | TokenKind::At => {
-        Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
-      }
-      TokenKind::Const => self.const_in_statement_position(),
+      TokenKind::Function => self.function_in_statement_position(position),
+      TokenKind::Class | TokenKind::At => self.misplaced_declaration(position),
+      TokenKind::Const => self.const_in_statement_position(position),
       TokenKind::For => self.for_statement(),
       // `import(…)`、`import.meta` 开始的表达式语句（ES2026 §14.5 的前瞻限制不含 `import`）；
       // 其余是顶层之外的 import 声明。
       TokenKind::Import if self.at_import_expression()? => self.expression_statement(position),
-      TokenKind::Import => Err(self.module_declaration_not_at_top_level()),
-      TokenKind::Export => Err(self.module_declaration_not_at_top_level()),
+      TokenKind::Import | TokenKind::Export => self.nested_module_declaration(),
       // JavaScript 中 `enum` 总是保留字，按表达式解析时报保留字错误。
       TokenKind::Enum if self.is_ts() => self.enum_in_statement_position(),
       _ => self.expression_statement(position),
@@ -356,15 +385,66 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   ///   函数声明，binder 中针对块内函数的 `getStrictModeBlockScopeFunctionDeclarationMessage`
   ///   没有调用方，没有语法诊断。名称属于外层作用域，见 [`Self::clause_function`]。
   #[cold]
-  fn function_in_statement_position(&mut self, if_clause: bool) -> Result<NodeId, Failed> {
+  fn function_in_statement_position(
+    &mut self,
+    position: StatementPosition,
+  ) -> Result<NodeId, Failed> {
     if self.is_ts() {
       let start = self.state.current_token.span.start;
       return self.clause_function(start, FunctionFlags::NONE);
     }
-    if if_clause && !self.strict() && self.peek_token()?.kind != TokenKind::Star {
+    if position == StatementPosition::IfClause
+      && !self.strict()
+      && self.peek_token()?.kind != TokenKind::Star
+    {
       return self.if_clause_function();
     }
-    Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
+    self.misplaced_declaration(position)
+  }
+
+  /// 子句或标签的体中不允许出现的声明（[`ParseErrorKind::DeclarationInStatementPosition`]），当前
+  /// token 是它的开头。带恢复时照常解析，见 [`Self::scoped_declaration`]。
+  #[cold]
+  pub(in crate::parser) fn misplaced_declaration(
+    &mut self,
+    position: StatementPosition,
+  ) -> Result<NodeId, Failed> {
+    let failed = self.error(ParseErrorKind::DeclarationInStatementPosition);
+    if !TOKENS {
+      return Err(failed);
+    }
+    self.tolerate(failed)?;
+    self.scoped_declaration(position)
+  }
+
+  /// 顶层之外的 import 与 export 声明，当前 token 是它的关键字。带恢复时照常解析；常见的原因是前面缺少
+  /// `}`。导出的名称只在顶层语句中收集，这里的不参与检查。
+  #[cold]
+  fn nested_module_declaration(&mut self) -> Result<NodeId, Failed> {
+    let failed = self.error(ParseErrorKind::ModuleDeclarationNotAtTopLevel);
+    if !TOKENS {
+      return Err(failed);
+    }
+    self.tolerate(failed)?;
+    if self.state.current_token.kind == TokenKind::Import {
+      self.import_declaration()
+    } else {
+      self.export_declaration(None)
+    }
+  }
+
+  /// 已报告过的声明。它有自己的作用域，名称不会与外层或另一个子句的声明冲突，误报重复声明。标签的体
+  /// 按标签所在的列表解析，子句如同一个块。
+  #[cold]
+  fn scoped_declaration(&mut self, position: StatementPosition) -> Result<NodeId, Failed> {
+    let body_kind = match position {
+      StatementPosition::ListItem(body_kind) => body_kind,
+      StatementPosition::IfClause | StatementPosition::Body => BodyKind::Block,
+    };
+    let scope = self.enter_scope();
+    let declaration = self.statement_list_item(body_kind)?;
+    self.exit_function_scope(scope)?;
+    Ok(declaration)
   }
 
   /// TypeScript 子句位置的函数声明，当前 token 是 `function`。binder 的 `bindFunctionDeclaration`
@@ -390,13 +470,13 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// checker 的 `checkGrammarForDisallowedBlockScopedVariableStatement` 报 TS1156。TypeScript 的
   /// `const enum` 不经过这条检查，照常解析。
   #[cold]
-  fn const_in_statement_position(&mut self) -> Result<NodeId, Failed> {
+  fn const_in_statement_position(&mut self, position: StatementPosition) -> Result<NodeId, Failed> {
     if self.is_ts() && self.peek_token()?.kind == TokenKind::Enum {
       let start = self.state.current_token.span.start;
       self.advance()?;
       return self.enum_declaration(start, true, false, true);
     }
-    Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
+    self.misplaced_declaration(position)
   }
 
   /// TypeScript 子句位置的 `enum`，tsc 没有语法诊断。
@@ -420,7 +500,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       // （parser.go `parseStatement` 经 `isStartOfDeclaration` 进入 `parseDeclaration`）。子句中的
       // 由 checker.go `checkInterfaceDeclaration` 报 TS1156，与类型别名、class 相同。
       if body_kind.is_none() {
-        return Err(self.error(ParseErrorKind::DeclarationInStatementPosition));
+        return self.misplaced_declaration(position);
       }
       let start = self.state.current_token.span.start;
       return self.interface_declaration(start, false);
@@ -453,9 +533,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       // 提案 explicit-resource-management §14.3 的 Statement 不含 LexicalDeclaration。tsc 的
       // `parseStatement` 在子句中也先按 `isUsingDeclaration` 前瞻，`using as any` 因此是名为 `as`
       // 的声明，不是类型断言；完整的声明由 checker 报 TS1156。
-      return Err(self.error(ParseErrorKind::DeclarationInStatementPosition));
+      return self.misplaced_declaration(position);
     } else if self.at_async_function()? {
-      return self.async_function_in_statement_position();
+      return self.async_function_in_statement_position(position);
     }
     // class 初始值与 static 块中，`arguments:` 是标签而不是 IdentifierReference，不受
     // ContainsArguments 限制；表达式会把它按引用拒绝，所以先按标签解析。
@@ -510,16 +590,17 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// - TypeScript：`parseStatement` 照常解析 async 函数声明，与 `function` 相同（见
   ///   [`Self::function_in_statement_position`]）。
   #[cold]
-  fn async_function_in_statement_position(&mut self) -> Result<NodeId, Failed> {
+  fn async_function_in_statement_position(
+    &mut self,
+    position: StatementPosition,
+  ) -> Result<NodeId, Failed> {
     match self.options.language {
       Language::TypeScript | Language::TypeScriptDeclaration | Language::Tsx => {
         let start = self.state.current_token.span.start;
         self.advance()?;
         self.clause_function(start, FunctionFlags::ASYNC)
       }
-      Language::JavaScript | Language::Jsx => {
-        Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
-      }
+      Language::JavaScript | Language::Jsx => self.misplaced_declaration(position),
     }
   }
 
@@ -737,7 +818,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// TypeScript main `tsc/internal/parser/parser.go` 的 `parseWithStatement`。
   fn with_statement(&mut self) -> Result<NodeId, Failed> {
     if self.strict() {
-      return Err(self.with_in_strict_mode());
+      self.report_here(ParseErrorKind::WithInStrictMode)?;
     }
     self.with_nesting_depth(|parser| {
       let start = parser.expect(TokenKind::With)?.start;
@@ -745,11 +826,6 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       let body = parser.statement(StatementPosition::Body)?;
       Ok(parser.finish(start, NodeData::WithStatement { object, body }))
     })
-  }
-
-  #[cold]
-  fn with_in_strict_mode(&self) -> Failed {
-    self.error(ParseErrorKind::WithInStrictMode)
   }
 
   /// ES2026 §14.7.2 DoWhileStatement：`do Statement while ( Expression ) ;`。
@@ -855,7 +931,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       }
     };
     if !valid {
-      return Err(self.fail(ParseError {
+      self.report(ParseError {
         offset: keyword.span.start,
         kind: match (is_break, label.is_some()) {
           (true, false) => ParseErrorKind::BreakOutsideIteration,
@@ -863,7 +939,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
           (true, true) => ParseErrorKind::UndefinedBreakTarget,
           (false, true) => ParseErrorKind::UndefinedContinueTarget,
         },
-      }));
+      })?;
     }
     self.statement_semicolon()?;
     let data = if is_break {

@@ -6,7 +6,9 @@
 //!
 //! 诊断分两种：
 //!
-//! - 语法完整，只违反早期错误：[`Parser::report`] 记下诊断，解析照常继续。
+//! - 不用猜测就能继续，例如语法完整、只违反早期错误：[`Parser::report`] 记下诊断，解析照常继续。留下
+//!   的节点因此可以是合法源码中没有的组合。节点中没有位置存放的部分照常解析后丢弃
+//!   （[`Parser::discard`]）。
 //! - 无法继续：仍返回 [`Failed`]，由最近的列表接住（[`Parser::settle`]）。出错的那一项整个丢弃，再
 //!   跳到能继续的位置（[`Parser::skip_to_next_item`]）。
 //!
@@ -18,6 +20,7 @@
 
 use super::checkpoint::Checkpoint;
 use super::lexer::Rescan;
+use super::names::duplicate_names;
 use super::statement::BodyKind;
 use super::{AwaitPass, Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind};
 use crate::ast::{NodeId, source_offset};
@@ -255,6 +258,46 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       return Ok(());
     }
     Err(self.error_at(id, kind))
+  }
+
+  /// [`Self::report`]，位置是当前 token 的起点。
+  #[inline]
+  pub(super) fn report_here(&self, kind: ParseErrorKind) -> Result<(), Failed> {
+    if self.recovering() {
+      let offset = self.state.current_token.span.start;
+      self.record(ParseError { kind, offset });
+      return Ok(());
+    }
+    Err(self.error(kind))
+  }
+
+  /// 报告 `ids`（按源码顺序）中的重复名称，`first` 是其中最早的一个。带恢复时报告全部重复项，名称的
+  /// 字节由 `name` 取得。
+  #[cold]
+  pub(super) fn report_duplicate_names<'n>(
+    &self,
+    first: NodeId,
+    ids: &[NodeId],
+    kind: ParseErrorKind,
+    name: impl Fn(NodeId) -> &'n [u8],
+  ) -> Result<(), Failed> {
+    self.report_at(first, kind)?;
+    for id in duplicate_names(ids, name) {
+      self.report_at(id, kind)?;
+    }
+    Ok(())
+  }
+
+  /// 解析一段已报告过、语法树中没有位置存放的代码，丢弃其中的节点。token 与注释仍然保留。
+  #[cold]
+  pub(super) fn discard<T>(
+    &mut self,
+    parse: impl FnOnce(&mut Self) -> Result<T, Failed>,
+  ) -> Result<(), Failed> {
+    let checkpoint = self.checkpoint();
+    parse(self)?;
+    self.abandon(&checkpoint);
+    Ok(())
   }
 
   /// 失败之后其实可以继续：带恢复时记下 `failed` 的诊断并返回 `Ok`，否则原样返回。

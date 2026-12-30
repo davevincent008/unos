@@ -67,6 +67,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       }
       parser.expect(TokenKind::RBrace)?;
       match attribute_error {
+        // 成员在 ESTree 中写成 ImportAttribute，不合规则的没有对应的形状，所以不留下
         Some(error) => Err(parser.fail(error)),
         None => Ok(parser.flush_list(top)),
       }

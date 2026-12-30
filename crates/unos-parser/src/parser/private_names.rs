@@ -139,7 +139,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// PrivateIdentifier 报 TS18012。
   pub(super) fn check_private_constructor(&self, name: NodeId) -> Result<(), Failed> {
     if self.private_name(name) == "constructor" {
-      return Err(self.error_at(name, ParseErrorKind::PrivateConstructorName));
+      return self.report_at(name, ParseErrorKind::PrivateConstructorName);
     }
     Ok(())
   }
@@ -187,7 +187,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       return if self.is_ts() && usage == PrivateUse::Member {
         Ok(())
       } else {
-        Err(self.error_at(name, ParseErrorKind::PrivateNameOutsideClass))
+        self.report_at(name, ParseErrorKind::PrivateNameOutsideClass)
       };
     }
     if self.records_private_names() {

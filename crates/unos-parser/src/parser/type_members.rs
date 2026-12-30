@@ -109,7 +109,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     }
     if token.kind == TokenKind::LBracket && self.at_index_signature()? {
       if let Some(offset) = self.invalid_type_member_modifier(modifiers) {
-        return Err(self.type_member_modifier_error(offset));
+        self.report_type_member_modifier(offset)?;
       }
       let mut flags = TypeMemberFlags::NONE;
       if modifiers.is_readonly() {
@@ -200,10 +200,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     }
     self.check_no_type_parameters(parameters, flags)?;
     if !self.accessor_parameters_are_valid(shape, parameters) {
-      return Err(self.fail(ParseError {
+      self.report(ParseError {
         offset: signature_start,
         kind: ParseErrorKind::InvalidAccessorParameters,
-      }));
+      })?;
     }
     if shape == MethodShape::Setter {
       self.check_no_return_type(parameters, flags)?;
@@ -259,7 +259,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       if let Some(offset) = modifiers.first()
         && self.state.current_token.kind != TokenKind::LBrace
       {
-        return Err(self.type_member_modifier_error(offset));
+        self.report_type_member_modifier(offset)?;
       }
       if let Some(bracket) = computed {
         self.check_type_member_name(key, bracket)?;
@@ -284,7 +284,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       self.allow_unique_symbol(ty);
     }
     if let Some(offset) = self.invalid_type_member_modifier(modifiers) {
-      return Err(self.type_member_modifier_error(offset));
+      self.report_type_member_modifier(offset)?;
     }
     if let Some(bracket) = computed {
       if matches!(
@@ -294,16 +294,19 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
           ..
         }
       ) {
-        return Err(self.fail(ParseError {
+        self.report(ParseError {
           offset: first,
           kind: ParseErrorKind::MappedTypeMember,
-        }));
+        })?;
+      } else {
+        self.check_type_member_name(key, bracket)?;
       }
-      self.check_type_member_name(key, bracket)?;
     }
     if self.state.current_token.kind == TokenKind::Equal {
       self.advance()?;
-      return Err(self.error(ParseErrorKind::PropertySignatureInitializer));
+      self.report_here(ParseErrorKind::PropertySignatureInitializer)?;
+      // AST 没有位置存放初始值
+      self.discard(Self::assignment_expression)?;
     }
     self.type_member_separator()?;
     Ok(self.finish(
@@ -322,7 +325,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     if self.is_static_field_name(key) {
       return Ok(());
     }
-    self.defer_type_error(bracket, ParseErrorKind::DynamicTypeMemberName)
+    self.report_type_error(bracket, ParseErrorKind::DynamicTypeMemberName)
   }
 
   /// 当前的 `[` 是否开始索引签名（parser.go `isIndexSignature` 与
@@ -393,12 +396,13 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     };
     self.scratch.list.truncate(top);
     if let Some(comma) = trailing_comma {
-      return Err(self.invalid_index_parameter(comma));
+      self.tolerate(self.invalid_index_parameter(comma))?;
     }
     let (binding, ty) = match self.ast.data(parameter) {
-      NodeData::AnnotatedBinding { binding, ty, flags }
-        if !modifier && !flags.contains(BindingFlags::OPTIONAL) =>
-      {
+      NodeData::AnnotatedBinding { binding, ty, flags } => {
+        if modifier || flags.contains(BindingFlags::OPTIONAL) {
+          self.tolerate(self.invalid_index_parameter(offset))?;
+        }
         (binding, ty)
       }
       // 剩余参数、修饰符、`?`、初始值（AssignmentPattern）与缺少类型注解的参数。
@@ -408,10 +412,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       return Err(self.invalid_index_parameter(offset));
     };
     if !self.may_be_index_key(ty) {
-      return Err(self.fail(ParseError {
-        offset: self.ast.span(binding).start,
-        kind: ParseErrorKind::InvalidIndexSignatureParameterType,
-      }));
+      self.report_at(binding, ParseErrorKind::InvalidIndexSignatureParameterType)?;
     }
     let value = self.type_annotation()?;
     self.type_member_separator()?;

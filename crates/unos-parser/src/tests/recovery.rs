@@ -5,7 +5,7 @@
 //!
 //! 怎样继续解析不在 ECMA-262 的范围内，tsc 与 Yuku 的做法也不同：tsc 用缺失节点占位，Yuku 只在语句列表
 //! 与 `switch` 子句处恢复。这里的预期是本解析器自己的约定，见 `parser::recovery`。诊断是否成立仍以各
-//! 语法功能的测试为准。
+//! 语法功能的测试为准。只违反早期错误、因此不丢弃的语句见 `early_error_recovery`。
 
 use crate::ParseErrorKind::{
   self, AmbientInitializer, AwaitExpressionAtScriptTopLevel, AwaitExpressionOutsideAsyncFunction,
@@ -23,11 +23,11 @@ use crate::{
 };
 use bumpalo::Bump;
 
-fn script(language: Language) -> ParseOptions {
+pub(super) fn script(language: Language) -> ParseOptions {
   ParseOptions::default().with_language(language)
 }
 
-fn module(language: Language) -> ParseOptions {
+pub(super) fn module(language: Language) -> ParseOptions {
   script(language).with_source_type(SourceType::Module)
 }
 
@@ -36,15 +36,15 @@ const fn unexpected(expected: TokenKind, found: TokenKind) -> ParseErrorKind {
 }
 
 /// 带标记的用例。
-struct Fixture {
-  source: String,
+pub(super) struct Fixture {
+  pub(super) source: String,
   /// 丢弃的部分换成空白。
   kept: String,
-  offsets: Vec<u32>,
+  pub(super) offsets: Vec<u32>,
 }
 
 impl Fixture {
-  fn new(marked: &str) -> Self {
+  pub(super) fn new(marked: &str) -> Self {
     let mut fixture = Self {
       source: String::new(),
       kept: String::new(),
@@ -73,7 +73,7 @@ impl Fixture {
 }
 
 /// 检查诊断；`marked` 中的 `«…»` 之外就是留下的语法树。
-fn assert_recovers(marked: &str, options: ParseOptions, kinds: &[ParseErrorKind]) {
+pub(super) fn assert_recovers(marked: &str, options: ParseOptions, kinds: &[ParseErrorKind]) {
   let Fixture {
     source,
     kept,
@@ -99,7 +99,7 @@ fn assert_recovers(marked: &str, options: ParseOptions, kinds: &[ParseErrorKind]
 }
 
 /// 检查诊断与留下的顶层语句的原文，用于留下的部分照常解析也有错误时。
-fn assert_statements(
+pub(super) fn assert_statements(
   marked: &str,
   options: ParseOptions,
   kinds: &[ParseErrorKind],
@@ -313,6 +313,7 @@ fn a_dropped_statement_leaves_no_trace() {
     &[ExpectedExpression, ReturnOutsideFunction],
     &[
       "function f() { \"use strict\"; while (a) { b = ; } }",
+      "return;",
       "with (c) d;",
     ],
   );

@@ -98,8 +98,8 @@ pub fn parse_checked<'src, 'arena>(
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Recovered<'src, 'arena> {
-  /// 语法树。有错误时不含无法解析的语句，其余部分与合法源码的树遵守相同的约定，可以照常遍历、编码、
-  /// 输出 ESTree 或建立模型。
+  /// 语法树。有错误时不含无法解析的语句，其余部分可以照常遍历、编码、输出 ESTree 或建立模型，但可能有
+  /// 合法源码中没有的组合，例如既没有 `catch` 也没有 `finally` 的 `try`。
   pub parsed: Parsed<'src, 'arena>,
   /// 全部诊断，按位置排序；为空就表示源码合法。同一位置只有最先发现的一条。
   pub diagnostics: Vec<ParseError>,
@@ -109,7 +109,8 @@ pub struct Recovered<'src, 'arena> {
 /// 语法树与 [`parse_checked`] 的相同，用时也相同；有错误时从头再解析一遍。
 ///
 /// - 无法解析的语句或 `switch` 子句整个不在树中，从它之后的语句继续。
-/// - 缺少分号、重复声明等不影响语法结构的错误只记下诊断，语句留在树中。
+/// - 不影响语法结构的错误只记下诊断，语句留在树中，例如缺少分号、重复声明、函数外的 `return`、无效的
+///   赋值目标。树中没有位置存放的部分（例如第二个 `extends` 子句）不在树中。
 /// - 顶层 `await` 等要看完整个文件才能判定的错误，每种只报告最早的一处。
 /// - 超出实现上限（[`ParseErrorKind::NestingTooDeep`](crate::ParseErrorKind::NestingTooDeep)、
 ///   [`ParseErrorKind::SourceTooLarge`](crate::ParseErrorKind::SourceTooLarge)）时不再继续，
