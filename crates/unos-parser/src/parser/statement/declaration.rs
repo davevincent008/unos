@@ -6,7 +6,7 @@ use crate::parser::{
 };
 use crate::{Proposals, SourceType};
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// ES2026 §14.3.1 LexicalDeclaration 与 §14.3.2 VariableStatement：`var`、`let` 或 `const`
   /// 之后是逗号分隔的声明符，以分号结束。
   ///

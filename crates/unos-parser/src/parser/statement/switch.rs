@@ -2,7 +2,7 @@ use super::BodyKind;
 use crate::ast::{NodeData, NodeId, NodeRange};
 use crate::parser::{Context, Failed, ParseErrorKind, Parser, TokenKind};
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// ES2026 §14.12 SwitchStatement：`switch ( Expression ) CaseBlock`，CaseBlock 为
   /// `{ CaseClauses? DefaultClause? CaseClauses? }`。
   ///

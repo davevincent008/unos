@@ -5,6 +5,7 @@ use bumpalo::{
   collections::{String as ArenaString, Vec as ArenaVec},
 };
 
+use crate::TokenKind;
 pub use crate::ast_tree::NodeTree;
 use crate::comments::NodeComments;
 
@@ -1026,6 +1027,32 @@ impl Comment {
   }
 }
 
+bit_flags! {
+  /// [`Token`] 的标记。不写入 wire。
+  pub struct TokenFlags: u8 {
+    /// 与前一个 token（第一个 token 则是源码开头）之间有换行，包括块注释中的。JSX 子节点位置的 token
+    /// 紧接前一个，总是没有；[`TokenKind::JsxText`] 自身可以含换行。
+    LINE_BREAK_BEFORE = 1 => "line break before",
+    /// 名称与字符串的原文含转义；数字的原文含分隔符 `_`；模板含 `\` 或回车；
+    /// [`TokenKind::JsxText`] 与 JSX 属性字符串含 `&`，可能有字符引用。
+    CONTAINS_ESCAPE = 2 => "contains escape",
+  }
+}
+
+/// 一个 token，由 [`Ast::tokens`] 取得。原文用 [`Ast::source_text`] 取。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Token {
+  /// 种类。TypeScript 的上下文关键字（`interface`、`type` 等）是 [`TokenKind::Ident`]。
+  pub kind: TokenKind,
+  /// 布尔标记。
+  pub flags: TokenFlags,
+  /// 在源码中的范围，不含前后的空白与注释。
+  pub span: Span,
+}
+
+const _: () = assert!(size_of::<Token>() == 12);
+
 /// 由 [`crate::nodes`] 的清单生成 [`NodeData`]。
 macro_rules! define_node_data {
   (
@@ -1118,6 +1145,8 @@ pub struct Ast<'src, 'arena> {
   comments: ArenaVec<'arena, Comment>,
   /// 附到各节点上的注释，见 [`Self::comments_of`]。没有附着时不分配。
   node_comments: NodeComments<'arena>,
+  /// 源码中的 token，见 [`Self::tokens`]。没有保留时不分配。
+  tokens: ArenaVec<'arena, Token>,
   /// 记录整棵树的根节点。解析完成前可以是 None；完成后设为根节点的 ID
   root: Option<NodeId>,
   /// 解析完成后是否改过，见 [`Self::is_edited`]。
@@ -1127,7 +1156,7 @@ pub struct Ast<'src, 'arena> {
 /// 源码是否像压缩过的代码：正中间的 1 KB 里没有换行，空格不到 1/16。取中间是为了避开文件头的
 /// 许可注释；看空格是为了排除写在一行里的普通代码。
 ///
-/// 只影响 [`Ast::new`] 的预留容量，误判不影响结果。
+/// 只影响 [`Ast::new`] 与 [`Ast::reserve_tokens`] 的预留容量，误判不影响结果。
 fn is_probably_minified(source: &[u8]) -> bool {
   let middle = source.len() / 2;
   source.get(middle..middle + 1024).is_some_and(|sample| {
@@ -1166,6 +1195,7 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       wtf8_pool: ArenaVec::new_in(arena),
       comments: ArenaVec::new_in(arena),
       node_comments: NodeComments::new_in(arena),
+      tokens: ArenaVec::new_in(arena),
       root: None,
       edited: false,
     }
@@ -1221,6 +1251,49 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   }
   pub(crate) fn node_comments_mut(&mut self) -> &mut NodeComments<'arena> {
     &mut self.node_comments
+  }
+  /// 按源码长度预留 [`Self::tokens`] 的容量，理由同 [`Self::new`]。
+  ///
+  /// `bench_parse` 的真实代码每字节有 0.11～0.21 个 token，压缩代码 `d3.min.js` 是 0.52。
+  pub(crate) fn reserve_tokens(&mut self) {
+    let len = self.source.len();
+    let tokens = if is_probably_minified(self.source.as_bytes()) {
+      len / 16 * 9
+    } else {
+      len / 4
+    };
+    self.tokens.reserve_exact(tokens);
+  }
+  /// 在末尾加入一个 token。
+  #[inline]
+  pub(crate) fn push_token(&mut self, token: Token) {
+    debug_assert!(
+      self
+        .tokens
+        .last()
+        .is_none_or(|last| last.span.end <= token.span.start),
+      "each token is kept once, in source order"
+    );
+    if self.tokens.len() == self.tokens.capacity() {
+      return self.grow_and_push_token(token.kind, token.flags, token.span);
+    }
+    self.tokens.push(token);
+  }
+  /// 容量用完时的 [`Self::push_token`]。
+  ///
+  /// 单独成函数、并把各字段分开传（走寄存器，不落栈），`Parser::advance` 就不必为扩容保存寄存器：
+  /// 保留 token 时 `checker.ts` 的解析 Ir 由 79.0M 降到 78.1M。
+  #[cold]
+  #[inline(never)]
+  fn grow_and_push_token(&mut self, kind: TokenKind, flags: TokenFlags, span: Span) {
+    self.tokens.push(Token { kind, flags, span });
+  }
+  /// 丢弃从 `offset` 起的 token。
+  pub(crate) fn discard_tokens_from(&mut self, offset: u32) {
+    let kept = self
+      .tokens
+      .partition_point(|token| token.span.start < offset);
+    self.tokens.truncate(kept);
   }
   /// 解析完成后是否改过，见 [`crate::ast_edit`]。
   ///
@@ -1331,6 +1404,60 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       .partition_point(|comment| comment.span.start < span.start);
     let rest = &self.comments[first..];
     &rest[..rest.partition_point(|comment| comment.span.end <= span.end)]
+  }
+
+  /// 源码中的全部 token，按源码顺序，以 [`TokenKind::Eof`] 结尾。它们与注释、空白、源码开头的 `#!` 行
+  /// 恰好铺满源码。
+  ///
+  /// [`ParseOptions::tokens`](crate::ParseOptions::tokens) 为 `false` 时不保留，为空。修改语法树不影响
+  /// 这个列表。
+  ///
+  /// 切分由文法决定：`a >> b` 中的 `>>` 是一个 token，`A<B<C>>` 末尾的是两个；`/` 开始的正则、模板的各段、
+  /// JSX 文本与带连字符的 JSX 名称也各是一个。
+  ///
+  /// ```
+  /// use bumpalo::Bump;
+  /// use unos_parser::{ParseOptions, TokenKind, parse_with_options};
+  ///
+  /// let arena = Bump::new();
+  /// let options = ParseOptions::default().with_tokens(true);
+  /// let ast = parse_with_options("let x: A<B<C>>;", &arena, options)?;
+  /// let texts: Vec<_> = ast.tokens().iter().map(|token| ast.source_text(token.span)).collect();
+  /// assert_eq!(texts, ["let", "x", ":", "A", "<", "B", "<", "C", ">", ">", ";", ""]);
+  /// assert_eq!(ast.tokens().last().map(|token| token.kind), Some(TokenKind::Eof));
+  /// # Ok::<(), unos_parser::ParseError>(())
+  /// ```
+  #[must_use]
+  pub fn tokens(&self) -> &[Token] {
+    &self.tokens
+  }
+
+  /// 整个都在 `span` 之内的 token，按源码顺序。
+  ///
+  /// 除 `Program`、[`NodeData::TemplateElement`] 与 Span 为空的节点外，节点总是从某个 token 的起点到某个
+  /// token 的终点，所以传入节点的 Span 得到的就是它的 token。
+  ///
+  /// ```
+  /// use bumpalo::Bump;
+  /// use unos_parser::ast::Span;
+  /// use unos_parser::{ParseOptions, parse_with_options};
+  ///
+  /// let arena = Bump::new();
+  /// let options = ParseOptions::default().with_tokens(true);
+  /// let ast = parse_with_options("let x = f(a);", &arena, options)?;
+  /// let call = ast.tokens_in(Span { start: 8, end: 12 });
+  /// let texts: Vec<_> = call.iter().map(|token| ast.source_text(token.span)).collect();
+  /// assert_eq!(texts, ["f", "(", "a", ")"]);
+  /// # Ok::<(), unos_parser::ParseError>(())
+  /// ```
+  #[must_use]
+  pub fn tokens_in(&self, span: Span) -> &[Token] {
+    // token 互不重叠，终点与起点同序。
+    let first = self
+      .tokens
+      .partition_point(|token| token.span.start < span.start);
+    let rest = &self.tokens[first..];
+    &rest[..rest.partition_point(|token| token.span.end <= span.end)]
   }
 
   /// `id` 的注释：先是源码中的，按源码顺序；然后是 [`Self::add_comment`] 加入的，按加入的顺序。

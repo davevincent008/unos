@@ -70,7 +70,7 @@ pub(super) enum DeclarationStart {
   Invalid(ParseError),
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 从语句开头 `start`（token 边界）按 tsc parser.go `scanStartOfDeclaration` 扫描。只用于冷路径：
   /// 克隆 lexer 逐个预读，修饰符记在堆上。
   ///

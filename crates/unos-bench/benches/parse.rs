@@ -86,8 +86,8 @@ fn parse(bencher: Bencher, name: &str) {
   });
 }
 
-/// 注释密集的场景与真实代码，用于测量注释的开销。
-const COMMENTED: [&str; 7] = [
+/// 注释密集的场景与真实代码，用于测量收集、附着注释与保留 token 的开销。
+const OPTIONAL_OUTPUTS: [&str; 7] = [
   "comments-js",
   "three-webgl-renderer-mjs",
   "react-dom-development-js",
@@ -98,15 +98,28 @@ const COMMENTED: [&str; 7] = [
 ];
 
 /// 同 [`parse`]，另外收集注释。
-#[divan::bench(args = COMMENTED)]
+#[divan::bench(args = OPTIONAL_OUTPUTS)]
 fn collect_comments(bencher: Bencher, name: &str) {
   with_comments(bencher, name, CommentMode::Collect);
 }
 
 /// 同 [`collect_comments`]，另外把注释附到节点上。
-#[divan::bench(args = COMMENTED)]
+#[divan::bench(args = OPTIONAL_OUTPUTS)]
 fn attach_comments(bencher: Bencher, name: &str) {
   with_comments(bencher, name, CommentMode::Attach);
+}
+
+/// 同 [`parse`]，另外保留全部 token。
+#[divan::bench(args = OPTIONAL_OUTPUTS)]
+fn keep_tokens(bencher: Bencher, name: &str) {
+  let workload = find(name);
+  let options = workload.options.with_tokens(true);
+  bencher.bench(|| {
+    let arena = Bump::new();
+    let ast = parse_with_options(black_box(&workload.source), &arena, options)
+      .expect("benchmark input parses");
+    black_box(ast.tokens().len())
+  });
 }
 
 fn with_comments(bencher: Bencher, name: &str, mode: CommentMode) {

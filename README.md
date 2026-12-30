@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 The source and arena must outlive the AST. `Ast::node_count()` returns the number of AST nodes; even an empty source produces a `Program` root node. All three packages currently disable publishing to crates.io.
 
-`parse` and `ParseOptions::default()` select TypeScript mode and the Script goal. `ParseOptions` gains fields over time, so build it from `Default` with the `with_*` methods: pass `ParseOptions::default().with_language(Language::JavaScript)` to `parse_with_options` to use JavaScript mode (`Language::Jsx` and `Language::Tsx` add JSX to JavaScript and TypeScript), and add `.with_source_type(SourceType::Module)` to parse Module code. `.with_proposals(Proposals::DECORATORS)` (or any union of `EXPLICIT_RESOURCE_MANAGEMENT`, `DECORATORS`, `SOURCE_PHASE_IMPORTS`, and `IMPORT_DEFER`, or `Proposals::ALL`) enables proposals after ES2026 in JavaScript mode; TypeScript mode ignores the switch, because tsc always parses that syntax. `.with_comments(CommentMode::Collect)` collects comments, which is off by default; see [Collecting comments](#collecting-comments).
+`parse` and `ParseOptions::default()` select TypeScript mode and the Script goal. `ParseOptions` gains fields over time, so build it from `Default` with the `with_*` methods: pass `ParseOptions::default().with_language(Language::JavaScript)` to `parse_with_options` to use JavaScript mode (`Language::Jsx` and `Language::Tsx` add JSX to JavaScript and TypeScript), and add `.with_source_type(SourceType::Module)` to parse Module code. `.with_proposals(Proposals::DECORATORS)` (or any union of `EXPLICIT_RESOURCE_MANAGEMENT`, `DECORATORS`, `SOURCE_PHASE_IMPORTS`, and `IMPORT_DEFER`, or `Proposals::ALL`) enables proposals after ES2026 in JavaScript mode; TypeScript mode ignores the switch, because tsc always parses that syntax. `.with_comments(CommentMode::Collect)` collects comments, which is off by default; see [Collecting comments](#collecting-comments). `.with_tokens(true)` keeps every token; see [Keeping tokens](#keeping-tokens).
 
 ### Parsing and semantic analysis
 
@@ -205,6 +205,33 @@ For a comment inside a node, between two adjacent children of that node, the fir
 - Comments belong to nodes of the `Ast`, not of ESTree; a parameter with a type annotation, for example, is an `AnnotatedBinding`. Array holes, template text, and JSX text have no comments, and a comment in a fragment tag is inside the fragment.
 - When the tree is edited, comments stay with their original node. Before replacing or removing a node, move the comments you want to keep with `Ast::move_comments(from, to)`. `Ast::add_comment(id, comment)` adds a comment created with `Comment::new`, and `Ast::remove_comments(id)` drops all comments of a node. `Ast::comments()` always lists the comments of the source and is not affected.
 - Neither the wire format nor the ESTree output says which node a comment belongs to.
+
+### Keeping tokens
+
+After parsing with `ParseOptions::with_tokens(true)`, `Ast::tokens()` returns every token in source order, and `Ast::tokens_in(span)` returns the tokens that lie entirely within `span`; the span of a node gives the tokens of that node.
+
+```rust
+use bumpalo::Bump;
+use unos_parser::{ParseOptions, parse_with_options};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arena = Bump::new();
+    let options = ParseOptions::default().with_tokens(true);
+    let ast = parse_with_options("let x: A<B<C>> = y >> 1;", &arena, options)?;
+    for token in ast.tokens() {
+        println!("{:?} {:?}", token.kind, ast.source_text(token.span));
+    }
+    Ok(())
+}
+```
+
+- The grammar decides where tokens end: the `>>` in `y >> 1` is one token, and the `>>` that closes `A<B<C>>` is two. A regular expression, each part of a template, JSX text, and a JSX name with hyphens are one token each.
+- The last token is `TokenKind::Eof`, which is empty. Semicolons inserted automatically have no token.
+- Tokens, comments, whitespace, and the hashbang together cover the source exactly.
+- `flags` tells whether a line break comes before the token (`LINE_BREAK_BEFORE`) and whether its text needs decoding (`CONTAINS_ESCAPE`): it contains an escape, a numeric separator, or, in JSX, an `&`.
+- Contextual keywords such as `interface` and `type` are `TokenKind::Ident`.
+- Editing the tree does not change the list. Neither the wire format nor the ESTree output includes tokens.
+- Tokens take no memory when they are not kept.
 
 ### ESTree output
 

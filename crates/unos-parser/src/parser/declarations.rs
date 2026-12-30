@@ -109,7 +109,7 @@ fn is_tsc_contextual_keyword(name: &str) -> bool {
   )
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// `global` 之后的 `next` 是否使它开始模块声明（parser.go `scanStartOfDeclaration`）：`{`、
   /// `export` 或 `KindIdentifier`，不论是否换行。上下文关键字不是 `KindIdentifier`，所以
   /// `global as T` 是表达式，`global` 换行 `type T = 1` 是两条语句。

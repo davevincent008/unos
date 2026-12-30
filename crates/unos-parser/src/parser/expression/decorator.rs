@@ -15,7 +15,7 @@ use crate::parser::{
   Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, is_name_token,
 };
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// DecoratorList，当前 token 是 `@`。返回 DecoratorList 节点。
   #[inline(never)]
   pub(in crate::parser) fn decorators(&mut self) -> Result<NodeId, Failed> {

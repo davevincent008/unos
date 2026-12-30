@@ -63,7 +63,7 @@ impl FailureSlot {
   }
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 记下诊断 `error`，返回供 `Err` 携带的标记。
   #[cold]
   #[inline(never)]
@@ -100,7 +100,7 @@ mod tests {
   #[test]
   fn later_failure_replaces_a_discarded_one() {
     let arena = Bump::new();
-    let mut parser = Parser::<true>::new("a \u{1} )", &arena, ParseOptions::default());
+    let mut parser = Parser::<true, false>::new("a \u{1} )", &arena, ParseOptions::default());
     parser.advance().unwrap();
     assert!(parser.peek_token().is_err());
     let failed = parser.error(ParseErrorKind::ExpectedExpression);

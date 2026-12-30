@@ -144,7 +144,7 @@ pub(super) enum ModifierTarget {
   Parameter,
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 当前 token 是否可能是成员的修饰符，用来让多数成员不进入 [`Self::class_modifiers`]。`declare`、
   /// `accessor`、`out` 不在 lexer 的词表中，先比较长度。
   #[inline]

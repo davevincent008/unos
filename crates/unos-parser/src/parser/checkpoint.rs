@@ -12,7 +12,8 @@
 //!   不低于快照时的长度；作用域退出时的原地压缩（声明名表、私有名称引用）只作用于起点之上。
 //!   散落在栈外的标量（声明名表的词法计数与 `exports`）随快照一起保存。
 //! - 正则校验与数字解码的缓冲每次使用前清空，不需要保存。
-//! - 收集的注释按源码顺序排列，由 `Lexer::reset_to` 按位置截断，快照不记它的长度。
+//! - 收集的注释与保留的 token 按源码顺序排列，分别由 `Lexer::reset_to` 与 `Ast::discard_tokens_from`
+//!   按位置截断，快照不记它们的长度。
 //!
 //! 失败路径不做堆分配：[`Failed`] 是 16 字节的 `Copy` 值，丢弃它没有开销。
 //!
@@ -49,7 +50,7 @@ impl Checkpoint {
   }
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 记下当前解析位置，见模块文档。
   pub(super) fn checkpoint(&self) -> Checkpoint {
     Checkpoint {
@@ -81,6 +82,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.lexer.reset_to(checkpoint.cursor);
     self.state = checkpoint.state;
     self.ast.truncate(checkpoint.ast);
+    if TOKENS {
+      // 快照时的当前 token 尚未消费
+      self
+        .ast
+        .discard_tokens_from(self.state.current_token.span.start);
+    }
     self.scratch.list.truncate(checkpoint.list);
     self.scratch.names.truncate(checkpoint.names);
     self.scratch.labels.truncate(checkpoint.labels);
@@ -137,7 +144,7 @@ pub(super) struct Hooks {
 }
 
 #[cfg(test)]
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 按 [`Hooks::speculation`] 包装一次 `statement_list_item`。
   pub(super) fn speculative_statement_list_item(
     &mut self,

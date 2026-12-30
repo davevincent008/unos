@@ -4,7 +4,7 @@ use crate::ast::{AssignmentOp, NodeData, NodeId, VariableKind};
 use crate::parser::identifier::Contextual;
 use crate::parser::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind};
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// ES2026 §14.7.4 ForStatement 与 §14.7.5 ForInOfStatement。
   ///
   /// 头部第一项是 `var`、`let`、`const`、`using`、`await using` 声明或 `[~In]` 表达式，之后的

@@ -234,6 +234,9 @@ pub struct ParseOptions {
 
   /// 怎样处理注释，默认 [`CommentMode::None`]。
   pub comments: CommentMode,
+
+  /// 是否保留全部 token，默认 `false`。保留时由 [`Ast::tokens`] 取得。
+  pub tokens: bool,
 }
 
 impl Default for ParseOptions {
@@ -244,6 +247,7 @@ impl Default for ParseOptions {
       source_type: SourceType::default(),
       proposals: Proposals::NONE,
       comments: CommentMode::None,
+      tokens: false,
     }
   }
 }
@@ -281,6 +285,13 @@ impl ParseOptions {
   #[must_use]
   pub const fn with_comments(mut self, comments: CommentMode) -> Self {
     self.comments = comments;
+    self
+  }
+
+  /// 设置 [`Self::tokens`]。
+  #[must_use]
+  pub const fn with_tokens(mut self, tokens: bool) -> Self {
+    self.tokens = tokens;
     self
   }
 }
@@ -349,7 +360,20 @@ pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
       kind: ParseErrorKind::SourceTooLarge,
     });
   }
-  let mut parser = Parser::<CHECK>::new(source, arena, options);
+  if options.tokens {
+    parse_source_as::<CHECK, true>(source, arena, options)
+  } else {
+    parse_source_as::<CHECK, false>(source, arena, options)
+  }
+}
+
+/// [`parse_source`] 按 [`ParseOptions::tokens`] 分派之后的部分，`source` 的长度已检查。
+fn parse_source_as<'src, 'arena, const CHECK: bool, const TOKENS: bool>(
+  source: &'src str,
+  arena: &'arena Bump,
+  options: ParseOptions,
+) -> Result<(Ast<'src, 'arena>, SemanticFacts), ParseError> {
+  let mut parser = Parser::<CHECK, TOKENS>::new(source, arena, options);
   let start = parser.checkpoint();
   // 因为初始化的token是eof，所以这里先前进一步
   let mut result = parser.advance().and_then(|()| parser.program());
@@ -364,6 +388,10 @@ pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
       parser.ast.set_node_comments(attached);
     }
     parser.ast.set_comments(comments);
+  }
+  if TOKENS {
+    // `Eof` 不会被消费
+    parser.ast.push_token(parser.state.current_token.into());
   }
   Ok((parser.ast, parser.state.facts))
 }
@@ -408,7 +436,7 @@ fn source_lexer<'src, 'arena>(
     )
 }
 
-impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
+impl<'src, 'arena, const CHECK: bool, const TOKENS: bool> Parser<'src, 'arena, CHECK, TOKENS> {
   /// 位于源码开头、尚未读入首个 token 的解析器。调用方已检查源码长度不超过 `u32::MAX`。
   fn new(source: &'src str, arena: &'arena Bump, options: ParseOptions) -> Self {
     let comments = match options.comments {
@@ -417,10 +445,14 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
         Some(&*arena.alloc(CommentSink::new(ArenaVec::new_in(arena))))
       }
     };
+    let mut ast = Ast::new(source, arena);
+    if TOKENS {
+      ast.reserve_tokens();
+    }
     Self {
       lexer: source_lexer(source, options, comments),
       state: State::initial(options),
-      ast: Ast::new(source, arena),
+      ast,
       scratch: Scratch::default(),
       options,
       failure: FailureSlot::default(),
@@ -769,7 +801,9 @@ impl FailedArrows {
   }
 }
 
-struct Parser<'src, 'arena, const CHECK: bool> {
+/// `CHECK` 是否检查重复声明，见 [`scope`]；`TOKENS` 即 [`ParseOptions::tokens`]。两者都在编译期选定，
+/// 关闭时不留下判断。
+struct Parser<'src, 'arena, const CHECK: bool, const TOKENS: bool> {
   lexer: Lexer<'src, 'arena>,
   /// 解析位置上的标量状态，见 [`State`]。
   state: State,
@@ -786,10 +820,23 @@ struct Parser<'src, 'arena, const CHECK: bool> {
   hooks: checkpoint::Hooks,
 }
 
-impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
+impl<'src, 'arena, const CHECK: bool, const TOKENS: bool> Parser<'src, 'arena, CHECK, TOKENS> {
+  /// 消费当前 token，记下它的结尾；`TOKENS` 为真时另存入 [`Ast::tokens`]。调用方随后换入下一个。
+  ///
+  /// `>` 的合并、`<<` 的拆分、正则、模板与 JSX 名称都在消费之前改写当前 token，存入的就是最终的写法。
+  /// 读第一个 token 之前的占位值是空的，不存入。
+  #[inline]
+  fn commit_token(&mut self) {
+    let token = &self.state.current_token;
+    self.state.prev_token_end = token.span.end;
+    if TOKENS && token.kind != TokenKind::Eof {
+      self.ast.push_token((*token).into());
+    }
+  }
+
   /// 前进到下一个词法token
   fn advance(&mut self) -> Result<(), Failed> {
-    self.state.prev_token_end = self.state.current_token.span.end;
+    self.commit_token();
     self
       .lexer
       .next_into(&mut self.state.current_token)

@@ -29,7 +29,7 @@ const TS_EXPORT_WORDS: [&str; 6] = [
   "global",
 ];
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// ES2026 §16.2.3 ExportDeclaration，当前 token 是 `export`：
   ///
   /// - `export * from …`、`export * as name from …`，后接可选的 WithClause；

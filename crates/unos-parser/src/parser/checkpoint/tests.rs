@@ -2,7 +2,7 @@
 //!
 //! 钩子 [`Speculation`] 在每个语句列表项前试探一次：`Discard` 试探整条语句后人为失败并回退，
 //! `Keep` 保留试探结果。两者都要与不试探的解析得到逐字节相同的 AST（节点、Span、extras、
-//! 两个字符串池与根节点）、注释和首个错误；回退发生在每一层语句列表中，`Scratch` 各栈此时都
+//! 两个字符串池与根节点）、token、注释和首个错误；回退发生在每一层语句列表中，`Scratch` 各栈此时都
 //! 处在非零的中间状态。
 
 use super::super::{
@@ -23,7 +23,7 @@ fn typescript() -> ParseOptions {
   ParseOptions::default().with_language(Language::TypeScript)
 }
 
-/// 一次解析的结果：AST 的完整调试输出与注释，或首个错误；arena 用量与试探计数。
+/// 一次解析的结果：AST 的完整调试输出（含 token）与注释，或首个错误；arena 用量与试探计数。
 #[derive(Debug, PartialEq, Eq)]
 struct Run {
   result: Result<String, ParseError>,
@@ -35,7 +35,7 @@ struct Run {
 fn run<const CHECK: bool>(source: &str, options: ParseOptions, mode: Speculation) -> Run {
   let arena = Bump::new();
   let options = options.with_comments(CommentMode::Collect);
-  let mut parser = Parser::<CHECK>::new(source, &arena, options);
+  let mut parser = Parser::<CHECK, true>::new(source, &arena, options);
   parser.hooks.speculation = mode;
   let result = parser
     .advance()
@@ -179,7 +179,7 @@ fn failed_speculation_restores_every_length() {
   // 试探在深处出错：出错路径不截断各栈，由回退统一恢复
   for &(source, options) in INVALID {
     let arena = Bump::new();
-    let mut parser = Parser::<true>::new(source, &arena, options());
+    let mut parser = Parser::<true, true>::new(source, &arena, options());
     parser.advance().unwrap();
     let before = parser.checkpoint();
     let result = parser.try_parse(|parser| parser.program());
@@ -187,6 +187,7 @@ fn failed_speculation_restores_every_length() {
     let after = parser.checkpoint();
     assert_eq!(after.cursor, before.cursor, "{source:?}");
     assert_eq!(after.ast, before.ast, "{source:?}");
+    assert_eq!(parser.ast.tokens(), [], "{source:?}");
     assert_eq!(
       (after.list, after.names, after.labels),
       (before.list, before.names, before.labels),
@@ -212,7 +213,7 @@ fn failed_speculation_restores_every_length() {
 fn successful_speculation_keeps_the_result() {
   let source = "a = 1; b;";
   let arena = Bump::new();
-  let mut parser = Parser::<true>::new(source, &arena, script());
+  let mut parser = Parser::<true, false>::new(source, &arena, script());
   parser.advance().unwrap();
   let expression = parser.try_parse(|parser| parser.expression()).unwrap();
   assert_eq!(parser.ast.span(expression).end, 5);
@@ -222,7 +223,7 @@ fn successful_speculation_keeps_the_result() {
 #[test]
 fn nested_speculation_rewinds_to_its_own_checkpoint() {
   let arena = Bump::new();
-  let mut parser = Parser::<true>::new("a; b; c;", &arena, script());
+  let mut parser = Parser::<true, false>::new("a; b; c;", &arena, script());
   parser.advance().unwrap();
   let before = parser.checkpoint();
   let outer: Option<()> = parser.try_parse(|parser| {
@@ -275,7 +276,7 @@ fn rewind_discards_errors_without_allocating() {
   // 失败路径的诊断是 `Copy` 值；回退前后 arena 不因试探增长
   let source = "let a; let a;";
   let arena = Bump::new();
-  let mut parser = Parser::<true>::new(source, &arena, script());
+  let mut parser = Parser::<true, false>::new(source, &arena, script());
   parser.advance().unwrap();
   let warmed = {
     // 先正常解析到出错，让各数组达到所需容量

@@ -65,7 +65,7 @@ pub(super) struct AwaitReparse {
   script_error: Option<ParseError>,
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 当前 token `await` 在 TypeScript 的 `[~Await]` 中是否开始 AwaitExpression（tsc
   /// `isAwaitExpression` 的 `nextTokenIsIdentifierOrKeywordOrLiteralOnSameLine`）。`await (x)`、
   /// `await [x]`、`` await `` ``、换行后的操作数都不算，`await` 仍是标识符。

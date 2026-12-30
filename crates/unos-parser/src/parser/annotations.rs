@@ -11,7 +11,7 @@ use crate::ast::{
   VariableKind,
 };
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 可选的 `: T`（parser.go `parseTypeAnnotation`）。
   #[inline]
   pub(super) fn type_annotation(&mut self) -> Result<Option<NodeId>, Failed> {

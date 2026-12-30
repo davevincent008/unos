@@ -3,7 +3,7 @@ use crate::ast::{NodeData, NodeId, VariableKind};
 use crate::parser::names::{NameKey, SHORT_NAME_LIST, contains_name, sort_by_name};
 use crate::parser::{Failed, ParseError, ParseErrorKind, Parser, TokenKind};
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// ES2026 §14.15 TryStatement：`try Block Catch`、`try Block Finally` 或
   /// `try Block Catch Finally`。
   ///
