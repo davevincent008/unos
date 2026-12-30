@@ -223,8 +223,14 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 这里再按类型实参解析。
   fn super_class_rest(&mut self, super_class: NodeId) -> Result<NodeId, Failed> {
     let result = self.heritage_expression_rest(super_class)?;
-    if self.state.current_token.kind == TokenKind::Comma {
-      return Err(self.error(ParseErrorKind::InvalidClassHeritage));
+    // AST 没有位置存放其余的基类，带恢复时丢弃
+    while self.state.current_token.kind == TokenKind::Comma {
+      self.report_here(ParseErrorKind::InvalidClassHeritage)?;
+      self.advance()?;
+      self.discard(|parser| {
+        let expression = parser.with_nesting_depth(Self::left_hand_side)?;
+        parser.heritage_expression_rest(expression)
+      })?;
     }
     Ok(result)
   }
@@ -239,13 +245,16 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     } else {
       None
     };
-    let token = self.state.current_token;
-    if token.kind == TokenKind::Extends && (derived || implements.is_some())
-      || token.contextual == Contextual::Implements
-    {
-      return Err(self.error(ParseErrorKind::InvalidClassHeritage));
+    loop {
+      let token = self.state.current_token;
+      if token.contextual != Contextual::Implements
+        && !(token.kind == TokenKind::Extends && (derived || implements.is_some()))
+      {
+        return Ok(implements);
+      }
+      self.report_here(ParseErrorKind::InvalidClassHeritage)?;
+      self.discard(Self::heritage_clause)?;
     }
-    Ok(implements)
   }
 
   /// 类名，作为声明时声明为所在作用域的词法名。普通声明必须有类名；表达式与 `export default` 之后
@@ -356,10 +365,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
             return Err(self.decorator_not_allowed(decorators));
           }
           if let Some(offset) = modifiers.first() {
-            return Err(self.fail(ParseError {
+            self.report(ParseError {
               offset,
               kind: ParseErrorKind::ModifierNotAllowedHere,
-            }));
+            })?;
           }
           return self.class_static_block(start);
         }
@@ -477,7 +486,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         _ => false,
       }
     {
-      return Err(self.invalid_accessor(start));
+      self.report_invalid_accessor(start)?;
+      if self.state.current_token.kind != TokenKind::Question {
+        element_flags = element_flags.without(ClassElementFlags::ACCESSOR);
+      }
     }
     let shape = match shape {
       None
@@ -599,7 +611,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     if self.state.context.contains(Context::AMBIENT)
       && let Some(&statement) = self.ast.children(body).first()
     {
-      return Err(self.error_at(statement, ParseErrorKind::StatementInAmbientContext));
+      self.report_at(statement, ParseErrorKind::StatementInAmbientContext)?;
     }
     Ok(self.finish(start, NodeData::StaticBlock { body }))
   }
@@ -642,29 +654,30 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
             || function_flags.is_async()
             || element_flags.contains(ClassElementFlags::OVERRIDE)
           {
-            return Err(self.error_at(key, ParseErrorKind::InvalidConstructor));
+            self.report_at(key, ParseErrorKind::InvalidConstructor)?;
           }
           kind = MethodKind::Constructor;
         }
       } else if !is_static {
         if shape != MethodShape::Method || !function_flags.is_plain() {
-          return Err(self.error_at(key, ParseErrorKind::InvalidConstructor));
+          self.report_at(key, ParseErrorKind::InvalidConstructor)?;
+        } else {
+          if body.constructor_seen {
+            self.report_at(key, ParseErrorKind::DuplicateConstructor)?;
+          }
+          body.constructor_seen = true;
+          kind = MethodKind::Constructor;
         }
-        if body.constructor_seen {
-          return Err(self.error_at(key, ParseErrorKind::DuplicateConstructor));
-        }
-        body.constructor_seen = true;
-        kind = MethodKind::Constructor;
       }
     }
     if is_static && literal_name && !self.is_ts() && self.property_name_is(key, "prototype") {
-      return Err(self.error_at(key, ParseErrorKind::StaticPrototype));
+      self.report_at(key, ParseErrorKind::StaticPrototype)?;
     }
     // 提案 decorators 的 Method Decorators 早期错误；tsc 的 TS1206。
     if kind == MethodKind::Constructor
       && let Some(decorators) = decorators
     {
-      return Err(self.decorator_not_allowed(decorators));
+      self.tolerate(self.decorator_not_allowed(decorators))?;
     }
     let mut extra = Context::default();
     if kind == MethodKind::Constructor && body.derived {
@@ -697,7 +710,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         .function_signature(value)
         .and_then(|signature| signature.return_type)
     {
-      return Err(self.error_at(ty, ParseErrorKind::ReturnTypeNotAllowed));
+      self.report_at(ty, ParseErrorKind::ReturnTypeNotAllowed)?;
     }
     Ok(self.finish(
       start,
@@ -739,7 +752,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     else {
       unreachable!("methods hold function expressions")
     };
-    let error = |offset, kind| Err(self.fail(ParseError { offset, kind }));
+    let error = |offset, kind| self.report(ParseError { offset, kind });
     if !function.contains(FunctionFlags::NO_BODY) {
       if shape != MethodShape::Method && flags.contains(ClassElementFlags::ABSTRACT) {
         return error(key_start, ParseErrorKind::AbstractAccessorImplementation);
@@ -747,7 +760,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       return Ok(());
     }
     if let Some(decorators) = decorators {
-      return Err(self.decorator_not_allowed(decorators));
+      return self.tolerate(self.decorator_not_allowed(decorators));
     }
     // 参数装饰器同样要求有方法体（utilities.go `NodeCanBeDecorated`）。
     for &parameter in self.ast.children(parameters) {
@@ -756,7 +769,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         ..
       } = self.ast.data(parameter)
       {
-        return Err(self.decorator_not_allowed(decorators));
+        return self.tolerate(self.decorator_not_allowed(decorators));
       }
     }
     if function.is_generator() {
@@ -814,18 +827,18 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     } = head;
     if !element_flags.is_computed() {
       if self.property_name_is(key, "constructor") {
-        return Err(self.error_at(key, ParseErrorKind::ClassFieldNamedConstructor));
+        self.report_at(key, ParseErrorKind::ClassFieldNamedConstructor)?;
       }
       if element_flags.is_static() && !self.is_ts() && self.property_name_is(key, "prototype") {
-        return Err(self.error_at(key, ParseErrorKind::StaticPrototype));
+        self.report_at(key, ParseErrorKind::StaticPrototype)?;
       }
     }
     let key = if self.is_ts() {
       if element_flags.is_computed() && !self.is_static_field_name(key) {
-        return Err(self.fail(ParseError {
+        self.report(ParseError {
           offset: key_start,
           kind: ParseErrorKind::DynamicClassFieldName,
-        }));
+        })?;
       }
       self.annotated_field_name(key_start, key, element_flags)?
     } else {
@@ -970,8 +983,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   }
 
   #[cold]
-  pub(super) fn invalid_accessor(&self, start: u32) -> Failed {
-    self.fail(ParseError {
+  pub(super) fn report_invalid_accessor(&self, start: u32) -> Result<(), Failed> {
+    self.report(ParseError {
       offset: start,
       kind: ParseErrorKind::InvalidAccessorModifier,
     })

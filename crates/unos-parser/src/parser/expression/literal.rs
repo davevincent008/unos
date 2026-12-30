@@ -8,7 +8,7 @@
 //! `parseObjectLiteralExpression` 与 `parseObjectLiteralElement`。
 
 use super::{ASSIGNMENT_BINDING_POWER, ExpressionFlags};
-use crate::ast::{AssignmentOp, FunctionFlags, NodeData, NodeId, PropertyKind, Span};
+use crate::ast::{FunctionFlags, NodeData, NodeId, PropertyKind, Span};
 use crate::parser::function::MethodShape;
 use crate::parser::identifier::Contextual;
 use crate::parser::names::{NameKey, name_groups, name_hash_bytes, sort_by_name};
@@ -198,7 +198,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         NodeData::ArrayExpression { .. } | NodeData::ObjectExpression { .. }
       )
     {
-      return Err(self.cover_error_unresolved());
+      self.report_cover_error()?;
     }
     self.merge_cover_error(outer);
     Ok(item)
@@ -383,7 +383,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         // tsc `checkGrammarObjectLiteralExpression` 对 PropertyAssignment 的 BigInt 名称报 TS1539，
         // 不论对象字面量是否成为解构模式。
         if self.is_ts() && matches!(self.ast.data(key), NodeData::BigIntLiteral { .. }) {
-          return Err(self.error_at(key, ParseErrorKind::BigIntPropertyName));
+          self.report_at(key, ParseErrorKind::BigIntPropertyName)?;
         }
         self.advance()?;
         let value = self.assignment_candidate()?;
@@ -442,29 +442,22 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   ///
   /// 名称必须是 IdentifierReference（ES2026 §13.2.5），按引用校验：`{ if }`、async 函数中的
   /// `{ await }` 是语法错误。CoverInitializedName 只能出现在解构模式中（§13.2.5.1），记为 cover
-  /// 早期错误，位置是 `=`；它在 AST 中先是以 `key` 为左侧的赋值表达式，改写为模式时成为
-  /// AssignmentPattern。
+  /// 早期错误，位置是 `=`；它在 AST 中一开始就是以 `key` 为左侧的 AssignmentPattern，改写为模式时不再
+  /// 变化。
   fn shorthand_property(&mut self, start: u32, key: NodeId) -> Result<NodeId, Failed> {
     let name = self.ast.identifier_name(key);
     let is_await = name == "await";
-    validate_name(name, NameRole::Reference, self.state.context)
-      .map_err(|kind| self.error_at(key, kind))?;
-    if is_await {
-      self.record_shorthand_await(start);
+    match validate_name(name, NameRole::Reference, self.state.context) {
+      Ok(()) if is_await => self.record_shorthand_await(start),
+      Ok(()) => {}
+      Err(kind) => self.report_at(key, kind)?,
     }
     let value = if self.state.current_token.kind == TokenKind::Equal {
       let equal = self.state.current_token.span.start;
       self.advance()?;
       let right = self.assignment_expression()?;
       self.record_cover_error(equal, CoverErrorKind::InitializedName);
-      self.finish(
-        start,
-        NodeData::AssignmentExpression {
-          operator: AssignmentOp::Assign,
-          left: key,
-          right,
-        },
-      )
+      self.finish(start, NodeData::AssignmentPattern { left: key, right })
     } else {
       key
     };

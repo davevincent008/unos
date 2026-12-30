@@ -17,6 +17,7 @@ mod declaration_files;
 mod decorators;
 mod destructuring;
 mod diagnostics;
+mod early_error_recovery;
 mod early_errors;
 mod edit;
 mod estree;

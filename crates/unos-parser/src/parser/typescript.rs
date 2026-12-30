@@ -461,6 +461,19 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     Ok(())
   }
 
+  /// [`Self::defer_type_error`]，继续解析得到的类型仍然完整：带恢复时只报告，类型留在 AST 中。
+  #[cold]
+  pub(super) fn report_type_error(
+    &mut self,
+    offset: u32,
+    kind: ParseErrorKind,
+  ) -> Result<(), Failed> {
+    if self.state.attempt.is_type_arguments() {
+      return self.defer_type_error(offset, kind);
+    }
+    self.report(ParseError { offset, kind })
+  }
+
   /// 记下从 `start` 开始的试探失败，外层试探回退后不再重复。
   ///
   /// 试探因缺少 token 失败时，类型中仍未闭合的类型实参列表（`open_type_arguments` 在 `top` 之上的
@@ -692,15 +705,18 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     };
     // parser.go `parseHeritageClauses` 接受任意多个 `extends` 与 `implements` 子句，
     // grammarchecks.go `checkGrammarInterfaceDeclaration` 拒绝重复的 `extends`（TS1172）与
-    // `implements`（TS1176）。
-    match self.state.current_token.kind {
-      TokenKind::Extends if extends.is_some() => {
-        return Err(self.error(ParseErrorKind::DuplicateHeritageClause));
+    // `implements`（TS1176）。AST 没有位置存放它们，带恢复时丢弃。
+    loop {
+      match self.state.current_token.kind {
+        TokenKind::Extends if extends.is_some() => {
+          self.report_here(ParseErrorKind::DuplicateHeritageClause)?;
+        }
+        TokenKind::Ident if self.at_contextual(Contextual::Implements) => {
+          self.report_here(ParseErrorKind::InterfaceImplements)?;
+        }
+        _ => break,
       }
-      TokenKind::Ident if self.at_contextual(Contextual::Implements) => {
-        return Err(self.error(ParseErrorKind::InterfaceImplements));
-      }
-      _ => {}
+      self.discard(Self::heritage_clause)?;
     }
     let members = self.type_members(TypeMemberOwner::Interface)?;
     Ok(self.finish(
@@ -727,10 +743,11 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       let token = self.state.current_token;
       if token.kind == TokenKind::LBrace && !self.at_heritage_object()? {
         let offset = comma.unwrap_or(token.span.start);
-        return Err(self.fail(ParseError {
+        self.report(ParseError {
           offset,
           kind: ParseErrorKind::InvalidHeritageList,
-        }));
+        })?;
+        break;
       }
       let element = self.heritage_element()?;
       self.scratch.list.push(element);

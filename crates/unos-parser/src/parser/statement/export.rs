@@ -8,7 +8,6 @@
 //! `type` 修饰符、`export =` 与 `export import a = b`。
 
 use super::BodyKind;
-use crate::ast::source_offset;
 use crate::ast::{FunctionFlags, ModuleKeyword, NodeData, NodeId, NodeRange, VariableKind};
 use crate::parser::class::ClassForm;
 use crate::parser::identifier::{Contextual, validate_name};
@@ -48,7 +47,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       None => self.state.current_token.span.start,
     };
     if !self.is_ts() && self.options.source_type == SourceType::Script {
-      return Err(self.error(ParseErrorKind::ModuleDeclarationOutsideModule));
+      self.report_here(ParseErrorKind::ModuleDeclarationOutsideModule)?;
     }
     self.advance()?;
     self.state.facts.scope_rules = true;
@@ -73,13 +72,13 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       // binder.go 的 `bindNamespaceExportDeclaration` 只允许它出现在作为模块的声明文件的顶层；是否为
       // 模块要到文件结束才知道，见 `Parser::check_declaration_file`。
       TokenKind::Ident if self.is_ts() && self.at_unescaped_word("as") => {
-        if self.is_declaration_file() && !self.state.context.contains(Context::NAMESPACE) {
-          return self.namespace_export(start);
+        if !self.is_declaration_file() || self.state.context.contains(Context::NAMESPACE) {
+          self.report(ParseError {
+            offset: start,
+            kind: ParseErrorKind::GlobalModuleExportOutsideDeclarationFile,
+          })?;
         }
-        Err(self.fail(ParseError {
-          offset: start,
-          kind: ParseErrorKind::GlobalModuleExportOutsideDeclarationFile,
-        }))
+        self.namespace_export(start)
       }
       _ => {
         let declaration = self.exported_declaration(decorators, start)?;
@@ -239,7 +238,6 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       let NodeData::ExportSpecifier { local, .. } = self.ast.data(specifier) else {
         unreachable!("export lists hold export specifiers")
       };
-      let offset = self.ast.span(local).start as usize;
       let kind = match self.ast.data(local) {
         NodeData::StringLiteral { .. } => ParseErrorKind::StringLocalExport,
         NodeData::Identifier { text } if !self.is_ts() => {
@@ -250,10 +248,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         }
         _ => continue,
       };
-      return Err(self.fail(ParseError {
-        offset: source_offset(offset),
-        kind,
-      }));
+      self.report_at(local, kind)?;
     }
     Ok(())
   }
@@ -359,10 +354,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         | NodeData::ClassDeclaration { .. }
         | NodeData::InterfaceDeclaration { .. }
     ) {
-      return Err(self.fail(ParseError {
+      self.report(ParseError {
         offset: default,
         kind: ParseErrorKind::DefaultExportInNamespace,
-      }));
+      })?;
     }
     Ok(())
   }
@@ -461,10 +456,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       NodeData::ImportDeclaration { .. } => ParseErrorKind::ImportDeclarationWithModifiers,
       _ => return Ok(()),
     };
-    Err(self.fail(ParseError {
+    self.report(ParseError {
       offset: start,
       kind,
-    }))
+    })
   }
 
   /// TypeScript 中 `export` 之后的 `namespace`、`module`、`global`、`abstract class` 与 `declare` 声明。

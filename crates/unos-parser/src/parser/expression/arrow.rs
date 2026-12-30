@@ -205,12 +205,15 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
           let rest = parser.rest_parameter()?;
           parser.check_rest_is_last(rest)?;
           parser.scratch.list.push(rest);
-          // 只有 ambient 上下文中才会有尾逗号。
+          cover.arrow_only = true;
+          // 只有 ambient 上下文中才会有尾逗号；带恢复时之后还可能有别的参数。
           if parser.state.current_token.kind == TokenKind::Comma {
             parser.advance()?;
+            if TOKENS && parser.state.current_token.kind != TokenKind::RParen {
+              continue;
+            }
           }
           parser.expect(TokenKind::RParen)?;
-          cover.arrow_only = true;
           return Ok(cover);
         }
         let mut item = parser.pattern_candidate(item_bp, item_flags)?;
@@ -923,7 +926,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       }));
     }
     if self.state.current_token.line_break_before {
-      return Err(self.error(ParseErrorKind::LineTerminatorBeforeArrow));
+      self.report_here(ParseErrorKind::LineTerminatorBeforeArrow)?;
     }
     self.arrow_parameters(&head)?;
     self.resolve_cover_errors(head.start);
@@ -959,7 +962,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     flags: ExpressionFlags,
   ) -> Result<NodeId, Failed> {
     if self.state.current_token.line_break_before {
-      return Err(self.error(ParseErrorKind::LineTerminatorBeforeArrow));
+      self.report_here(ParseErrorKind::LineTerminatorBeforeArrow)?;
     }
     self.expect(TokenKind::Arrow)?;
     if self.state.current_token.kind == TokenKind::LBrace {
@@ -1041,8 +1044,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       let item = self.scratch.list[i];
       match self.ast.data(item) {
         NodeData::Identifier { text } => {
-          validate_name(self.ast.text(text), NameRole::Binding, context)
-            .map_err(|kind| self.error_at(item, kind))?;
+          if let Err(kind) = validate_name(self.ast.text(text), NameRole::Binding, context) {
+            self.report_at(item, kind)?;
+          }
         }
         NodeData::ThisExpression if self.is_ts() => {}
         _ => {

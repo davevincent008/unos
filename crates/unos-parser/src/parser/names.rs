@@ -191,6 +191,27 @@ pub(crate) fn first_duplicate_name<'a>(
   duplicate
 }
 
+/// `ids`（按源码顺序）中除各组首项之外的全部同名项，顺序不定，`name` 同 [`first_duplicate_name`]。
+/// 只在带恢复的解析已找到重复项之后调用。
+#[cold]
+pub(crate) fn duplicate_names<'a>(
+  ids: &[NodeId],
+  name: impl Fn(NodeId) -> &'a [u8],
+) -> Vec<NodeId> {
+  let mut keys: Vec<NameKey> = ids
+    .iter()
+    .map(|&id| NameKey {
+      hash: name_hash_bytes(name(id)),
+      id,
+    })
+    .collect();
+  sort_by_name(&mut keys, |a, b| name(a).cmp(name(b)));
+  name_groups(&keys, |a, b| name(a) == name(b))
+    .flat_map(|group| &group[1..])
+    .map(|key| key.id)
+    .collect()
+}
+
 #[cfg(test)]
 mod tests {
   use super::{name_hash, name_hash_bytes};

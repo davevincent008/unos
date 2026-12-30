@@ -66,10 +66,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     if shape != MethodShape::Method {
       self.check_no_type_parameters(parameters, signature)?;
       if !self.accessor_parameters_are_valid(shape, parameters) {
-        return Err(self.fail(ParseError {
+        self.report(ParseError {
           offset: function_start,
           kind: ParseErrorKind::InvalidAccessorParameters,
-        }));
+        })?;
       }
       if shape == MethodShape::Setter {
         self.check_no_return_type(parameters, signature)?;
@@ -127,7 +127,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     flags: FunctionFlags,
   ) -> Result<(), Failed> {
     match self.ast.signature_before(parameters, flags).type_parameters {
-      Some(list) => Err(self.error_at(list, ParseErrorKind::TypeParametersNotAllowed)),
+      Some(list) => self.report_at(list, ParseErrorKind::TypeParametersNotAllowed),
       None => Ok(()),
     }
   }
@@ -139,7 +139,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     flags: FunctionFlags,
   ) -> Result<(), Failed> {
     match self.ast.signature_before(parameters, flags).return_type {
-      Some(ty) => Err(self.error_at(ty, ParseErrorKind::ReturnTypeNotAllowed)),
+      Some(ty) => self.report_at(ty, ParseErrorKind::ReturnTypeNotAllowed),
       None => Ok(()),
     }
   }
@@ -204,12 +204,16 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     if self.state.await_type_name {
       self.check_type_parameter_names(parameters, signature)?;
     }
-    // 重载签名不能是 generator（grammarchecks.go `checkGrammarForGenerator`，TS1222）。
-    if signature.contains(FunctionFlags::NO_BODY) && flags.is_generator() {
-      return Err(self.fail(ParseError {
+    // 重载签名不能是 generator（grammarchecks.go `checkGrammarForGenerator`，TS1222）。ambient 上下文中的
+    // 已由 `check_ambient_function` 报告。
+    if signature.contains(FunctionFlags::NO_BODY)
+      && flags.is_generator()
+      && !self.state.context.contains(Context::AMBIENT)
+    {
+      self.report(ParseError {
         offset: start,
         kind: ParseErrorKind::GeneratorOverload,
-      }));
+      })?;
     }
     Ok(self.finish(
       start,
@@ -226,14 +230,15 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// token 是 `function` 之后的 token。
   #[cold]
   fn check_ambient_function(&self, start: u32, flags: FunctionFlags) -> Result<(), Failed> {
-    if flags.is_async() {
-      return Err(self.fail(ParseError {
+    // `declare async function` 已由 `Parser::declare_declaration` 在 `async` 处报告
+    if flags.is_async() && !flags.contains(FunctionFlags::DECLARE) {
+      return self.report(ParseError {
         offset: start,
         kind: ParseErrorKind::AsyncInAmbientContext,
-      }));
+      });
     }
     if self.state.current_token.kind == TokenKind::Star {
-      return Err(self.error(ParseErrorKind::GeneratorInAmbientContext));
+      return self.report_here(ParseErrorKind::GeneratorInAmbientContext);
     }
     Ok(())
   }
@@ -492,13 +497,15 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   ///   处报 TS1183。
   /// - 其他位置以分号结束的是重载签名，或 `abstract` 方法；分号也可以由换行、`}` 或源码末尾自动
   ///   插入。之后有没有实现由 checker 以普通诊断报告（TS2391），接受。
-  /// - 其余情形返回 `None`，由调用方按缺少 `{` 报错。
+  /// - 其余情形返回 `None`，由调用方按缺少 `{` 报错；带恢复时，ambient 上下文中的函数体也由调用方
+  ///   解析。
   #[cold]
   fn missing_function_body(&mut self) -> Result<Option<NodeRange>, Failed> {
     let token = self.state.current_token;
     if self.state.context.contains(Context::AMBIENT) {
       if token.kind == TokenKind::LBrace {
-        return Err(self.error(ParseErrorKind::ImplementationInAmbientContext));
+        self.report_here(ParseErrorKind::ImplementationInAmbientContext)?;
+        return Ok(None);
       }
       self.statement_semicolon()?;
       return Ok(Some(self.ast.add_children(&[])));
@@ -592,7 +599,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     if await_offset == u32::MAX && yield_offset == u32::MAX {
       return Ok(());
     }
-    Err(self.parameter_mark_error(await_offset, yield_offset))
+    self.tolerate(self.parameter_mark_error(await_offset, yield_offset))
   }
 
   /// 参数中的 `await` 或 `yield` 已确定是早期错误，位置是较早的一处。
@@ -695,7 +702,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       check(parameter)?;
     }
     match first_duplicate_identifier(ast, parameters, &mut self.scratch.names) {
-      Some(id) => self.report_at(id, ParseErrorKind::DuplicateParameter),
+      Some(id) => self.report_duplicate_parameters(id, parameters),
       None => Ok(()),
     }
   }
@@ -707,13 +714,19 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 有多组重名时报告源码中最早出现的第二个同名参数。Module 代码里每个函数都会调用它，不标 `#[cold]`。
   pub(super) fn check_duplicate_parameters(&mut self, top: usize) -> Result<(), Failed> {
     let ast = &self.ast;
-    match first_duplicate_identifier(ast, &self.scratch.list[top..], &mut self.scratch.names) {
-      Some(id) => Err(self.fail(ParseError {
-        offset: ast.span(id).start,
-        kind: ParseErrorKind::DuplicateParameter,
-      })),
+    let names = &self.scratch.list[top..];
+    match first_duplicate_identifier(ast, names, &mut self.scratch.names) {
+      Some(id) => self.report_duplicate_parameters(id, names),
       None => Ok(()),
     }
+  }
+
+  /// `names`（Identifier 节点）中有重名的参数，`first` 是最早的重复项。
+  #[cold]
+  fn report_duplicate_parameters(&self, first: NodeId, names: &[NodeId]) -> Result<(), Failed> {
+    self.report_duplicate_names(first, names, ParseErrorKind::DuplicateParameter, |id| {
+      self.ast.identifier_name(id).as_bytes()
+    })
   }
 
   /// 解析一个参数：BindingElement（标识符或绑定模式，可带默认值）或剩余参数

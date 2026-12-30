@@ -122,7 +122,7 @@
   - [x] 保留全部 token（`ParseOptions::tokens`）。约定见 README 的“保留 token”；不进 wire，JS 端的 token 列表见阶段八。
 - [ ] **错误恢复与多条诊断。** `syntax::parse_recovering` 出错后仍返回语法树与全部诊断，约定见 README 的“错误恢复”，做法见 `parser/recovery.rs`。照常解析失败后才再走一遍带恢复的解析，正常输入的解析 Ir 不变。
   - [x] 在语句与 `switch` 子句处恢复，报告全部作用域冲突。
-  - [ ] 语法完整、只违反早期错误的语句（例如函数外的 `return`）只报告，不丢弃：逐处把 `Parser::fail` 换成 `Parser::report`。
+  - [x] 语法完整、只违反早期错误的语句（例如函数外的 `return`）只报告，不丢弃。
   - [ ] class、接口、类型字面量与枚举的成员各自恢复；到文件末尾仍缺少 `}` 时补上。
 - [ ] **CommonJS 源类型。** Yuku 的 `.commonjs` 把顶层当作函数体解析，允许 `return`；unos 只有 Script 与 Module。ECMA-262 没有定义 CommonJS，先定依据，例如 Node.js 的函数包装。
 

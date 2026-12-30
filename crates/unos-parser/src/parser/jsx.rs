@@ -275,7 +275,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       self.ast.data(expression),
       NodeData::SequenceExpression { .. }
     ) {
-      return Err(self.error_at(expression, ParseErrorKind::CommaInJsxExpression));
+      self.report_at(expression, ParseErrorKind::CommaInJsxExpression)?;
     }
     Ok(expression)
   }
@@ -423,20 +423,17 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       TokenKind::LBrace => {
         let start = self.state.current_token.span.start;
         self.advance()?;
-        if self.state.current_token.kind == TokenKind::RBrace {
-          return Err(self.fail(ParseError {
+        let expression = if self.state.current_token.kind == TokenKind::RBrace {
+          self.report(ParseError {
             offset: start,
             kind: ParseErrorKind::EmptyJsxAttributeExpression,
-          }));
-        }
-        let expression = self.jsx_expression()?;
+          })?;
+          None
+        } else {
+          Some(self.jsx_expression()?)
+        };
         self.expect(TokenKind::RBrace)?;
-        Ok(self.finish(
-          start,
-          NodeData::JsxExpressionContainer {
-            expression: Some(expression),
-          },
-        ))
+        Ok(self.finish(start, NodeData::JsxExpressionContainer { expression }))
       }
       // 属性值只能是一个元素，tsc 在这里不做并列元素的恢复（`mustBeUnary`）。
       TokenKind::Less => self.jsx_element(true),
@@ -492,7 +489,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       }
     }
     match duplicate {
-      Some(name) => Err(self.error_at(name, ParseErrorKind::DuplicateJsxAttribute)),
+      Some(name) => {
+        self.report_duplicate_names(name, &names, ParseErrorKind::DuplicateJsxAttribute, text)
+      }
       None => Ok(()),
     }
   }

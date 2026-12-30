@@ -23,7 +23,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         parser.advance()?;
         Some(parser.block_statement()?)
       } else if handler.is_none() {
-        return Err(parser.missing_catch_or_finally());
+        parser.report_here(ParseErrorKind::MissingCatchOrFinally)?;
+        None
       } else {
         None
       };
@@ -36,11 +37,6 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         },
       ))
     })
-  }
-
-  #[cold]
-  fn missing_catch_or_finally(&self) -> Failed {
-    self.error(ParseErrorKind::MissingCatchOrFinally)
   }
 
   /// ES2026 §14.15 Catch：`catch ( CatchParameter ) Block` 或省略绑定的 `catch Block`。

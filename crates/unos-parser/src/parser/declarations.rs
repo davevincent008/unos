@@ -18,8 +18,8 @@ use crate::ast::{
 };
 use crate::parser::identifier::{Contextual, decoded_name_is};
 use crate::parser::script_await::top_level_module_indicator;
-use crate::parser::statement::BodyKind;
 use crate::parser::statement::declaration::starts_using_binding;
+use crate::parser::statement::{BodyKind, StatementPosition};
 
 /// `declare` 之后的声明，由 [`Parser::declare_target`] 按 parser.go `scanStartOfDeclaration`
 /// 的前瞻判断。
@@ -140,9 +140,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     }
     let start = token.span.start;
     match self.ast.source_text(token.span) {
-      "type" if clause && self.identifier_follows_on_same_line()? => {
-        Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
-      }
+      "type" if clause && self.identifier_follows_on_same_line()? => self
+        .misplaced_declaration(StatementPosition::Body)
+        .map(Some),
       "type" if self.identifier_follows_on_same_line()? => {
         self.type_alias_declaration(start, false).map(Some)
       }
@@ -150,9 +150,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         self.module_declaration(start, false, body_kind).map(Some)
       }
       "declare" => self.declare_declaration(start, start, body_kind, None),
-      "abstract" if clause && self.at_abstract_class()? => {
-        Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
-      }
+      "abstract" if clause && self.at_abstract_class()? => self
+        .misplaced_declaration(StatementPosition::Body)
+        .map(Some),
       "abstract" if self.at_abstract_class()? => self
         .abstract_class_declaration(start, None, ClassForm::Declaration)
         .map(Some),
@@ -215,7 +215,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     let operator = matches!(next.kind, TokenKind::In | TokenKind::Instanceof)
       || matches!(next.contextual, Contextual::As | Contextual::Satisfies);
     if operator && !next.line_break_before {
-      return Err(self.error(ParseErrorKind::InvalidModifier));
+      return self.report_here(ParseErrorKind::InvalidModifier);
     }
     Ok(())
   }
@@ -314,7 +314,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     // `declare type` 不看 `type` 之后是否换行就按类型别名解析（`scanStartOfDeclaration`），名称之前
     // 的换行由 `parseTypeAliasDeclaration` 报 TS1142。
     if declare && self.state.current_token.line_break_before {
-      return Err(self.error(ParseErrorKind::LineBreakNotPermitted));
+      self.report_here(ParseErrorKind::LineBreakNotPermitted)?;
     }
     let name = self.identifier(NameRole::TypeBinding)?;
     let type_parameters = self.optional_type_parameters(TypeParameterOwner::Declaration)?;
@@ -485,10 +485,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     body_kind: BodyKind,
   ) -> Result<NodeId, Failed> {
     if !matches!(body_kind, BodyKind::Program | BodyKind::ModuleBlock) {
-      return Err(self.fail(ParseError {
+      self.report(ParseError {
         offset: start,
         kind: ParseErrorKind::NamespaceNotAtTopLevel,
-      }));
+      })?;
     }
     let token = self.state.current_token;
     let keyword = match self.ast.source_text(token.span) {
@@ -511,7 +511,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       }
       let name = self.string_literal()?;
       if !self.state.context.contains(Context::AMBIENT) {
-        return Err(self.error_at(name, ParseErrorKind::QuotedModuleName));
+        self.report_at(name, ParseErrorKind::QuotedModuleName)?;
       }
       let attributes = if self.state.current_token.kind == TokenKind::With {
         Some(self.module_attributes()?)
@@ -778,7 +778,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     }
     let top_level = matches!(body_kind, BodyKind::Program | BodyKind::ModuleBlock);
     if !top_level && target != DeclareTarget::Module {
-      return Err(self.error(ParseErrorKind::ModifierNotAllowedHere));
+      self.report_here(ParseErrorKind::ModifierNotAllowedHere)?;
     }
     if top_level
       && self
@@ -787,14 +787,14 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         .only(Context::AMBIENT.with(Context::NAMESPACE))
         == Context::AMBIENT.with(Context::NAMESPACE)
     {
-      return Err(self.error(ParseErrorKind::DeclareInAmbientContext));
+      self.report_here(ParseErrorKind::DeclareInAmbientContext)?;
     }
     if target == DeclareTarget::Using {
       return Err(self.error(ParseErrorKind::UsingInAmbientContext));
     }
     self.advance()?;
     if target == DeclareTarget::AsyncFunction {
-      return Err(self.error(ParseErrorKind::AsyncInAmbientContext));
+      self.report_here(ParseErrorKind::AsyncInAmbientContext)?;
     }
     let await_names = (self.state.await_names, self.state.module_await_name);
     let context = self.declare_context(target, statement_start != start);
@@ -813,8 +813,13 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         parser.check_ambient_declarations(declaration)?;
         Ok(declaration)
       }
-      DeclareTarget::Function => {
-        parser.function_declaration(start, FunctionFlags::DECLARE, body_kind, false)
+      DeclareTarget::Function | DeclareTarget::AsyncFunction => {
+        let mut flags = FunctionFlags::DECLARE;
+        if target == DeclareTarget::AsyncFunction {
+          parser.advance()?;
+          flags = flags.with(FunctionFlags::ASYNC);
+        }
+        parser.function_declaration(start, flags, body_kind, false)
       }
       DeclareTarget::Enum { is_const } => {
         if is_const {
@@ -837,7 +842,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
           ClassForm::Declaration,
         )
       }
-      DeclareTarget::Using | DeclareTarget::AsyncFunction | DeclareTarget::Invalid => {
+      DeclareTarget::Using | DeclareTarget::Invalid => {
         unreachable!("handled before entering the ambient context")
       }
     })?;

@@ -285,15 +285,17 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// [`ParseErrorKind::InvalidTypeMemberModifier`]。
   #[cold]
   pub(super) fn accessor_signature_modifiers(
-    &self,
+    &mut self,
     start: u32,
     modifiers: Modifiers,
     private: bool,
   ) -> Result<TypeMemberFlags, Failed> {
     let target = ModifierTarget::Accessor { private };
-    if let Err(failed) = self.check_modifiers(start, modifiers, target, false) {
+    // 错误要换成类型成员的种类，不能先报告
+    let checked = self.speculate(|parser| parser.check_modifiers(start, modifiers, target, false));
+    if let Err(failed) = checked {
       let ParseError { offset, .. } = self.failure.take(failed);
-      return Err(self.type_member_modifier_error(offset));
+      self.report_type_member_modifier(offset)?;
     }
     let mut flags = TypeMemberFlags::NONE;
     for (from, to) in [
@@ -312,8 +314,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
 
   /// 修饰符 `offset` 不合法（[`ParseErrorKind::InvalidTypeMemberModifier`]）。
   #[cold]
-  pub(super) fn type_member_modifier_error(&self, offset: u32) -> Failed {
-    self.fail(ParseError {
+  pub(super) fn report_type_member_modifier(&self, offset: u32) -> Result<(), Failed> {
+    self.report(ParseError {
       offset,
       kind: ParseErrorKind::InvalidTypeMemberModifier,
     })
@@ -422,10 +424,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
           }
           Modifier::Async => {
             if ambient && target != ModifierTarget::Parameter {
-              return Err(self.fail(ParseError {
+              return self.report(ParseError {
                 offset: self.modifier_offset(modifiers, index),
                 kind: ParseErrorKind::AsyncInAmbientContext,
-              }));
+              });
             }
             // TS1030、TS1243；方法之外 TS1042、TS1090。
             seen_async || has(Flags::ABSTRACT) || !method && target != ModifierTarget::Constructor
@@ -433,13 +435,13 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         };
       // `accessor` 必须是最后一个修饰符，也只能修饰字段。
       if modifier == Modifier::Accessor && invalid || has(Flags::ACCESSOR) {
-        return Err(self.invalid_accessor(start));
+        return self.report_invalid_accessor(start);
       }
       if invalid {
-        return Err(self.fail(ParseError {
+        return self.report(ParseError {
           offset: self.modifier_offset(modifiers, index),
           kind: ParseErrorKind::InvalidModifier,
-        }));
+        });
       }
       seen = seen.with(modifier.flag());
       seen_async |= modifier == Modifier::Async;
@@ -495,7 +497,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     let decorators = if self.state.current_token.kind == TokenKind::At {
       let decorators = self.decorators()?;
       if !self.state.context.contains(Context::PARAMETER_DECORATORS) {
-        return Err(self.decorator_not_allowed(decorators));
+        self.tolerate(self.decorator_not_allowed(decorators))?;
       }
       Some(decorators)
     } else {
@@ -511,10 +513,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       _ => false,
     };
     if invalid {
-      return Err(self.fail(ParseError {
+      self.report(ParseError {
         offset: start,
         kind: ParseErrorKind::InvalidParameterModifier,
-      }));
+      })?;
     }
     let parameter = if token.kind == TokenKind::DotDotDot {
       let rest = self.rest_parameter()?;

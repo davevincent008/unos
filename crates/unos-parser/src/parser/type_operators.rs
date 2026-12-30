@@ -133,10 +133,13 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     let start = self.state.current_token.span.start;
     let misplaced = !outer.contains(Context::CONDITIONAL_EXTENDS);
     if misplaced {
-      self.defer_type_error(start, ParseErrorKind::InferOutsideConditionalExtends)?;
+      self.report_type_error(start, ParseErrorKind::InferOutsideConditionalExtends)?;
     }
     self.advance()?;
-    if misplaced && !is_identifier(self.state.current_token.kind) {
+    if misplaced
+      && self.state.attempt.is_type_arguments()
+      && !is_identifier(self.state.current_token.kind)
+    {
       // `a < infer * 2`：tsc 在这里得到缺失的名称，不消费 token。
       return Ok(self.placeholder_type());
     }
@@ -199,7 +202,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
             kind: KeywordTypeKind::Symbol
           }
         ) {
-          self.defer_type_error(self.ast.span(ty).start, ParseErrorKind::UniqueWithoutSymbol)?;
+          self.report_type_error(self.ast.span(ty).start, ParseErrorKind::UniqueWithoutSymbol)?;
         } else if self.state.unique_symbol_offset == u32::MAX {
           self.state.unique_symbol_offset = start;
         }
@@ -209,7 +212,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
           self.ast.data(ty),
           NodeData::ArrayType { .. } | NodeData::TupleType { .. }
         ) {
-          self.defer_type_error(start, ParseErrorKind::InvalidReadonlyType)?;
+          self.report_type_error(start, ParseErrorKind::InvalidReadonlyType)?;
         }
       }
     }
