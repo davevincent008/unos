@@ -305,11 +305,14 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       match self.state.current_token.kind {
         TokenKind::RBrace | TokenKind::Eof => break,
         TokenKind::Semi => self.advance_past_separator()?,
-        // 由 `close_brace` 报告缺少 `}`
-        TokenKind::Class if body.is_declaration && self.at_next_class() => break,
         _ => {
+          let start = self.state.current_token.span.start;
           let constructor_seen = body.constructor_seen;
           if recovering {
+            if body.is_declaration && self.starts_next_declaration(start) {
+              // 由 `close_brace` 报告缺少 `}`
+              break;
+            }
             self.begin_item();
           }
           let element = self.class_element(&mut body);
@@ -321,8 +324,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
             };
             element
           } else {
-            element?
+            element.map_err(|failed| self.class_element_failed(&body, start, failed))?
           };
+          debug_assert!(recovering || !body.is_declaration || !self.starts_next_declaration(start));
           self.scratch.list.push(element);
         }
       }
@@ -339,15 +343,16 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     Ok(result)
   }
 
-  /// 类体中的 `class` 是否开始下一个 class 声明，即这个类体缺少 `}`：同一行紧跟名称时不可能是名为
-  /// `class` 的成员（parser.go `scanClassMemberStart`）。
-  ///
-  /// 只用于 class 声明。class 表达式提前结束时，外层的 `)` 之类随之缺少，带恢复时会丢弃整条语句。
+  /// 从 `start` 开始的元素解析失败，见 [`Self::member_failed`]。class 表达式不提前结束：外层的 `)` 之类
+  /// 会随之缺少，带恢复时丢弃整条语句。
   #[cold]
-  fn at_next_class(&self) -> bool {
-    self
-      .peek_token()
-      .is_ok_and(|next| !next.line_break_before && is_name_token(next.kind))
+  #[inline(never)]
+  fn class_element_failed(&self, body: &ClassBody, start: u32, failed: Failed) -> Failed {
+    if body.is_declaration {
+      self.member_failed(start, failed)
+    } else {
+      failed
+    }
   }
 
   /// ClassElement（ES2026 §15.7）：可选的装饰器与 `static`，再是方法（含 `get`、`set`、`async`、`*` 前缀）

@@ -15,6 +15,7 @@ mod jsx_entities;
 mod lexer;
 mod module_attributes;
 pub(crate) mod names;
+mod next_declaration;
 mod numeric_literal;
 mod pattern;
 mod private_names;

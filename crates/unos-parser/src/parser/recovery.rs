@@ -12,8 +12,8 @@
 //! - 无法继续：仍返回 [`Failed`]，由最近的列表接住（[`Parser::settle`]）。出错的那一项整个丢弃，再
 //!   跳到能继续的位置（[`Parser::skip_to_next_item`]）。列表的种类见 [`ItemList`]。
 //!
-//! 到源码末尾仍缺少列表的 `}` 时，列表到此结束（[`Parser::close_brace`]）。class 声明缺少 `}`、后面紧跟
-//! 另一个 class 声明时，在它之前结束。
+//! 到源码末尾仍缺少列表的 `}` 时，列表到此结束（[`Parser::close_brace`]）。class 声明、接口与枚举缺少 `}`、
+//! 后面紧跟另一个声明时，在它之前结束，见 [`next_declaration`](super::next_declaration)。
 //!
 //! 试探按有没有错误选择读法，所以试探中（[`Attempt`]）不记录也不恢复，行为与照常解析相同；诊断因此
 //! 不随 [`Checkpoint`] 回退。
@@ -508,8 +508,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     }
   }
 
-  /// 消费列表末尾的 `}`。带恢复时缺少的 `}` 只报告，列表到此结束：在源码末尾，或在下一个 class 声明之前
-  /// （见 `Parser::class_body`）。
+  /// 消费列表末尾的 `}`。带恢复时缺少的 `}` 只报告，列表到此结束：在源码末尾，或在下一个声明之前（见
+  /// [`Self::starts_next_declaration`]）。
   #[inline]
   pub(super) fn close_brace(&mut self) -> Result<(), Failed> {
     match self.state.current_token.kind {
@@ -528,7 +528,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     if found == TokenKind::Eof {
       self.note_unclosed_list();
     } else if let Some(recovery) = &mut self.recovery {
-      // 余下的成员可能在下一个 class 之后
+      // class 余下的成员可能在下一个声明之后
       recovery.gaps.insert(Gaps::PRIVATE_NAMES);
     }
     Ok(())
@@ -781,7 +781,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
 }
 
 /// 行终止符（ES2026 §12.3）。
-const LINE_TERMINATORS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
+pub(super) const LINE_TERMINATORS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
 
 /// 从 `from` 起扫描 token 时遇到词法错误 `error`，返回继续扫描的位置，总在 `from` 之后。
 ///

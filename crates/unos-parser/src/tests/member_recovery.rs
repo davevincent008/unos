@@ -5,10 +5,12 @@
 use super::recovery::{assert_recovers, assert_statements, module, script};
 use crate::ParseErrorKind::{
   self, EnumMemberSeparator, ExpectedExpression, ExpectedMemberSeparator, ExpectedPropertyName,
-  ExpectedType, InvalidCharacter, UndeclaredExport, UndeclaredPrivateName,
+  ExpectedType, InvalidCharacter, InvalidModifier, UndeclaredExport, UndeclaredPrivateName,
   UnterminatedFunctionBody,
 };
-use crate::{Language, ParseError, ParseOptions, TokenKind, semantic, syntax};
+use crate::{
+  Language, ParseError, ParseOptions, Proposals, TokenKind, parse_with_options, semantic, syntax,
+};
 use bumpalo::Bump;
 
 const fn unexpected(expected: TokenKind, found: TokenKind) -> ParseErrorKind {
@@ -17,7 +19,12 @@ const fn unexpected(expected: TokenKind, found: TokenKind) -> ParseErrorKind {
 
 const MISSING_BRACE: ParseErrorKind = unexpected(TokenKind::RBrace, TokenKind::Eof);
 /// class 缺少 `}`，后面紧跟另一个 class 声明。
-const NEXT_CLASS: ParseErrorKind = unexpected(TokenKind::RBrace, TokenKind::Class);
+const NEXT_CLASS: ParseErrorKind = missing_brace_before(TokenKind::Class);
+
+/// 列表缺少 `}`，后面紧跟以 `found` 开头的声明。
+const fn missing_brace_before(found: TokenKind) -> ParseErrorKind {
+  unexpected(TokenKind::RBrace, found)
+}
 
 /// 源码末尾缺少 `closers`：只有 `kind` 一条诊断，位于源码末尾；语法树与补上 `closers` 后照常解析的
 /// 相同，只是没有闭合的节点结束于源码末尾。
@@ -321,6 +328,275 @@ fn a_class_ending_early_may_miss_declarations() {
     &[NEXT_CLASS, UndeclaredExport],
     &["class C { a;", "class D {}", "export { D, E };"],
   );
+}
+
+/// `list` 缺少 `}`、后面另起一行跟着 `next` 时，在 `next` 之前结束：只有一条诊断，两个声明都在树中。照常解析
+/// 报告的也是这一条。
+fn assert_ends_before(list: &str, next: &str, options: ParseOptions, found: TokenKind) {
+  let kind = missing_brace_before(found);
+  assert_statements(&format!("{list}\n‸{next}"), options, &[kind], &[list, next]);
+  let source = format!("{list}\n{next}");
+  let error = parse_with_options(&source, &Bump::new(), options)
+    .err()
+    .unwrap_or_else(|| panic!("{source:?} is accepted"));
+  let offset = u32::try_from(list.len() + 1).unwrap();
+  assert_eq!(error, ParseError { kind, offset }, "{source:?}");
+}
+
+/// class、接口与枚举缺少 `}`、后面紧跟另一个声明时，在它之前结束。tsc 对 class 与接口多数也是这样（parser.go
+/// `scanClassMemberStart`、`scanTypeMemberStart`，基线 `parserErrorRecovery_ClassElement2.errors.txt`、
+/// `classBodyWithStatements.errors.txt`）；装饰器、`export const`、`export *` 与枚举中的声明在 tsc 中算作成员，
+/// 这里同样结束。
+#[test]
+fn a_list_ends_before_the_next_declaration() {
+  use TokenKind::{At, Class, Const, Enum, Export, Function, Ident, Import, Var};
+  let ts = module(Language::TypeScript);
+  let js = module(Language::JavaScript).with_proposals(Proposals::DECORATORS);
+  let shared = [
+    ("class D { b; }", Class),
+    ("export class D { b; }", Export),
+    ("export default class { b; }", Export),
+    ("export default a;", Export),
+    ("export const a = 1;", Export),
+    ("export function a() { b; }", Export),
+    ("export async function a() { b; }", Export),
+    ("export * from 'a';", Export),
+    ("export { C as a };", Export),
+    ("import a from 'a';", Import),
+    ("import { a } from 'a';", Import),
+    ("import * as a from 'a';", Import),
+    ("import 'a';", Import),
+    ("function a() { b; }", Function),
+    ("function* a() { b; }", Function),
+    ("async function a() { b; }", Ident),
+    ("var a = 1;", Var),
+    ("var [a] = b;", Var),
+    ("let a = 1;", Ident),
+    ("const a = 1;", Const),
+    ("const { a } = b;", Const),
+    ("@a class D { b; }", At),
+    ("@a.b\nclass D { b; }", At),
+    ("@a({ b: [c()] })\n@d()\nexport class D { b; }", At),
+    ("export @a class D { b; }", Export),
+  ];
+  let typescript = [
+    ("abstract class D { b; }", Ident),
+    ("declare class D { b; }", Ident),
+    ("export abstract class D { b; }", Export),
+    ("export declare class D { b; }", Export),
+    ("export default abstract class { b; }", Export),
+    ("@a() abstract class D { b; }", At),
+    ("interface D { b: c }", Ident),
+    ("interface D<T> { b: T }", Ident),
+    ("interface D extends E { b: c }", Ident),
+    ("declare interface D { b: c }", Ident),
+    ("export interface D { b: c }", Export),
+    ("enum D { b }", Enum),
+    ("const enum D { b }", Const),
+    ("declare enum D { b }", Ident),
+    ("export const enum D { b }", Export),
+    ("namespace D { b; }", Ident),
+    ("module D.E { b; }", Ident),
+    ("declare module 'a' { let b: c; }", Ident),
+    ("export namespace D { b; }", Export),
+    ("type D = b;", Ident),
+    ("type D<T> = T;", Ident),
+    ("export type D = b;", Export),
+    ("export type { a } from 'a';", Export),
+    ("export type * from 'a';", Export),
+    ("declare function a(): b;", Ident),
+    ("declare let a: b;", Ident),
+    ("import a = b.c;", Import),
+  ];
+  for (next, found) in shared {
+    assert_ends_before("class C {\n  a() {}", next, js, found);
+  }
+  for (next, found) in shared.into_iter().chain(typescript) {
+    for list in [
+      "class C {\n  a() {}",
+      "interface C {\n  a: b;",
+      "enum C {\n  a,",
+    ] {
+      assert_ends_before(list, next, ts, found);
+    }
+  }
+  // 只有 `function`、`var` 等要求顶格，见 `misplaced_keywords_keep_the_members`
+  for (next, found) in [
+    ("  export class D { b; }", Export),
+    ("  interface D { b: c }", Ident),
+    ("  @a() class D { b; }", At),
+  ] {
+    assert_statements(
+      &next.replacen("  ", "class C { a() {}\n  ‸", 1),
+      ts,
+      &[missing_brace_before(found)],
+      &["class C { a() {}", next.trim_start()],
+    );
+  }
+}
+
+#[test]
+fn unclosed_lists_end_where_they_are_nested() {
+  let ts = module(Language::TypeScript);
+  // 基线 `parserErrorRecovery_ClassElement2.errors.txt`：外层照常闭合
+  assert_statements(
+    "namespace M {\n  class C {\n\n  ‸enum E {\n  }\n}\na;",
+    ts,
+    &[missing_brace_before(TokenKind::Enum)],
+    &["namespace M {\n  class C {\n\n  enum E {\n  }\n}", "a;"],
+  );
+  // 方法体中漏写的 `}` 使之后的 `}` 依次错位，最后缺少的是 class 的
+  assert_statements(
+    "export class C {\n  a() {\n    if (b) {\n      c();\n  }\n}\n‸export class D { e; }",
+    ts,
+    &[missing_brace_before(TokenKind::Export)],
+    &[
+      "export class C {\n  a() {\n    if (b) {\n      c();\n  }\n}",
+      "export class D { e; }",
+    ],
+  );
+  // 各自报告一次
+  assert_statements(
+    "class C { a;\n‸interface D { b: c;\n‸enum E { d,\n‸function f() {}",
+    ts,
+    &[
+      missing_brace_before(TokenKind::Ident),
+      missing_brace_before(TokenKind::Enum),
+      missing_brace_before(TokenKind::Function),
+    ],
+    &[
+      "class C { a;",
+      "interface D { b: c;",
+      "enum E { d,",
+      "function f() {}",
+    ],
+  );
+  // 最后一个成员也有错误
+  assert_statements(
+    "class C {\n  a = ‸;\n‸export class D { b; }",
+    ts,
+    &[ExpectedExpression, missing_brace_before(TokenKind::Export)],
+    &["class C {\n  a = ;", "export class D { b; }"],
+  );
+  // 枚举的最后一个成员之后没有 `,`：同一位置只留先报告的一条
+  assert_statements(
+    "enum C { a\n‸class D { b; }",
+    ts,
+    &[EnumMemberSeparator],
+    &["enum C { a", "class D { b; }"],
+  );
+}
+
+/// 误写在成员之前的关键字：前面并不缺少 `}`，只报告一处，成员都留下。基线
+/// `classBodyWithStatements.errors.txt` 中 tsc 在这里结束 class，并在末尾的 `}` 处再报 TS1128。
+#[test]
+fn misplaced_keywords_keep_the_members() {
+  let js = script(Language::JavaScript);
+  let ts = script(Language::TypeScript);
+  for options in [js, ts] {
+    for source in [
+      "class C {\n  function ‸a() {}\n  b() {}\n}",
+      "class C {\n  var ‸a = 1;\n  b() {}\n}",
+      "class C {\n  let ‸a = 1;\n  b() {}\n}",
+      "class C { function ‸a() {} b() {} }",
+    ] {
+      let kept = source.replace('‸', "");
+      assert_statements(
+        &format!("{source}\nc;"),
+        options,
+        &[unexpected(TokenKind::Semi, TokenKind::Ident)],
+        &[&kept, "c;"],
+      );
+    }
+  }
+  for (source, kind) in [
+    ("class C {\n  ‸const a = 1;\n  b() {}\n}", InvalidModifier),
+    (
+      "interface C {\n  function ‸a(): b;\n  c: d\n}",
+      ExpectedMemberSeparator,
+    ),
+    // 只是漏写了 `:`
+    (
+      "class C {\ntype ‸string;\nb;\n}",
+      unexpected(TokenKind::Semi, TokenKind::Ident),
+    ),
+    (
+      "interface C {\ninterface ‸string;\nb: c;\n}",
+      ExpectedMemberSeparator,
+    ),
+  ] {
+    let kept = source.replace('‸', "");
+    assert_statements(&format!("{source}\nc;"), ts, &[kind], &[&kept, "c;"]);
+  }
+}
+
+/// 名称与声明的关键字相同的成员在带恢复时也不结束列表。
+#[test]
+fn members_named_like_declarations_stay() {
+  for (members, language) in [
+    (
+      "class\nD\nexport\nclass\nfunction\na\nvar\nb\nlet\nc\nimport\nd\n",
+      Language::JavaScript,
+    ),
+    (
+      "export = 1; import() {} function() {} async function() {} get class() {} static function = 1; ",
+      Language::JavaScript,
+    ),
+    (
+      "type: T; type?: T; interface<T>() {} enum!: T; declare class; declare\ntype\nD\n",
+      Language::TypeScript,
+    ),
+    (
+      "@a class: T; @a() export; @a({}) function() {} namespace = 1; module() {} abstract\nclass\nD\n",
+      Language::TypeScript,
+    ),
+  ] {
+    assert_recovers(
+      &format!("class C {{\n{members}«z = ‸;» y }}\nx;"),
+      script(language),
+      &[ExpectedExpression],
+    );
+  }
+  assert_recovers(
+    "interface C {\nclass: T; type?: T; function(): T; enum<T>(): T; export; class\nD\nvar\na\n«z: ‸;» y }\nx;",
+    script(Language::TypeScript),
+    &[ExpectedType],
+  );
+  assert_recovers(
+    "enum C {\nclass, type = 1, function,\nexport, interface,\n«z = ‸,» y }\nx;",
+    script(Language::TypeScript),
+    &[ExpectedExpression],
+  );
+}
+
+/// class 表达式与类型字面量不提前结束：外层的 `)`、`>` 会随之缺少，丢弃整条语句。
+#[test]
+fn class_expressions_and_type_literals_do_not_end_early() {
+  let arena = Bump::new();
+  let ts = module(Language::TypeScript);
+  for source in [
+    "a(class { b;\nexport class D { c; }",
+    "let a: Array<{ b: c;\nexport class D { c; }",
+  ] {
+    let recovered = syntax::parse_recovering(source, &arena, ts);
+    let export = source.find("export").unwrap();
+    assert!(
+      recovered
+        .diagnostics
+        .iter()
+        .all(|error| error.kind != missing_brace_before(TokenKind::Export)),
+      "{source:?}: {:?}",
+      recovered.diagnostics
+    );
+    assert!(
+      recovered
+        .diagnostics
+        .iter()
+        .any(|error| error.offset as usize == export),
+      "{source:?}: {:?}",
+      recovered.diagnostics
+    );
+  }
 }
 
 /// class 声明写在另一个 class 里面时，单看这里与缺少 `}` 无法区分，同 tsc 一样多出一个 `}`（基线

@@ -379,7 +379,11 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       let top = parser.scratch.list.len();
       let recovering = parser.recovering();
       while parser.state.current_token.kind != TokenKind::RBrace {
+        let start = parser.state.current_token.span.start;
         if recovering {
+          if parser.starts_next_declaration(start) {
+            break;
+          }
           parser.begin_item();
         }
         let member = parser.enum_member();
@@ -390,14 +394,17 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
             Settled::Unclosed => break,
           }
         } else {
-          member?
+          member.map_err(|failed| parser.member_failed(start, failed))?
         };
         parser.scratch.list.push(member);
         match parser.state.current_token.kind {
           TokenKind::Comma => parser.advance_past_separator()?,
           TokenKind::RBrace => break,
-          _ => parser.missing_enum_separator()?,
+          _ => parser
+            .missing_enum_separator()
+            .map_err(|failed| parser.member_failed(start, failed))?,
         }
+        debug_assert!(recovering || !parser.starts_next_declaration(start));
       }
       parser.close_brace()?;
       Ok(parser.flush_list(top))
