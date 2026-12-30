@@ -10,7 +10,9 @@
 //!   的节点因此可以是合法源码中没有的组合。节点中没有位置存放的部分照常解析后丢弃
 //!   （[`Parser::discard`]）。
 //! - 无法继续：仍返回 [`Failed`]，由最近的列表接住（[`Parser::settle`]）。出错的那一项整个丢弃，再
-//!   跳到能继续的位置（[`Parser::skip_to_next_item`]）。
+//!   跳到能继续的位置（[`Parser::skip_to_next_item`]）。列表的种类见 [`ItemList`]。
+//!
+//! 到源码末尾仍缺少列表的 `}` 时，列表到此结束（[`Parser::close_brace`]）。
 //!
 //! 试探按有没有错误选择读法，所以试探中（[`Attempt`]）不记录也不恢复，行为与照常解析相同；诊断因此
 //! 不随 [`Checkpoint`] 回退。
@@ -19,10 +21,12 @@
 //! 嵌套层数。没有结束的正则另有次数限制，见 [`FailedRegexps`]。
 
 use super::checkpoint::Checkpoint;
+use super::identifier::Contextual;
 use super::lexer::Rescan;
 use super::names::duplicate_names;
 use super::statement::BodyKind;
-use super::{AwaitPass, Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind};
+use super::type_members::is_literal_property_name;
+use super::{AwaitPass, Context, Failed, ParseError, ParseErrorKind, Parser, Token, TokenKind};
 use crate::ast::{NodeId, source_offset};
 use std::cell::Cell;
 use std::ops::Range;
@@ -46,6 +50,34 @@ impl Attempt {
   }
 }
 
+/// 语法树中可能缺少什么，据此不报告可能是误报的诊断。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Gaps(u8);
+
+impl Gaps {
+  /// 丢弃过函数之外的语句，顶层的声明因此可能不全。
+  const DECLARATIONS: Self = Self(1);
+  /// 当前最外层的 class 中丢弃过成员，它的私有名称因此可能不全。
+  const PRIVATE_NAMES: Self = Self(1 << 1);
+  /// 到源码末尾仍有列表缺少结束的 `}`，之后的声明可能都算进了这个列表。
+  const CLOSING_BRACE: Self = Self(1 << 2);
+  /// 丢弃过以 `import` 或 `export` 开头的顶层语句。
+  const MODULE_ITEM: Self = Self(1 << 3);
+
+  fn insert(&mut self, other: Self) {
+    self.0 |= other.0;
+  }
+
+  fn remove(&mut self, other: Self) {
+    self.0 &= !other.0;
+  }
+
+  /// 是否有 `other` 中的任意一位。
+  fn intersects(self, other: Self) -> bool {
+    self.0 & other.0 != 0
+  }
+}
+
 /// 带恢复的一遍所用的状态，不随 [`Checkpoint`] 回退。
 #[derive(Default)]
 pub(super) struct Recovery {
@@ -55,10 +87,7 @@ pub(super) struct Recovery {
   /// 出错的列表项中尚未闭合的括号，每次使用前清空。
   brackets: Brackets,
   failed_regexps: FailedRegexps,
-  /// 丢弃过函数之外的语句，顶层的声明因此可能不全。
-  dropped: bool,
-  /// 丢弃过以 `import` 或 `export` 开头的顶层语句。
-  dropped_module_item: bool,
+  gaps: Gaps,
 }
 
 impl Recovery {
@@ -70,9 +99,14 @@ impl Recovery {
     self.diagnostics.push(error);
   }
 
-  /// 是否丢弃过函数之外的语句。此时找不到顶层的声明不一定是错误。
+  /// 顶层的声明是否可能不全。此时找不到顶层的声明不一定是错误。
   pub(super) fn dropped(&self) -> bool {
-    self.dropped
+    self.gaps.intersects(Gaps::DECLARATIONS) || self.gaps.intersects(Gaps::CLOSING_BRACE)
+  }
+
+  /// 当前最外层 class 的私有名称是否可能不全。此时找不到声明的私有名称不一定是错误。
+  pub(super) fn dropped_private(&self) -> bool {
+    self.gaps.intersects(Gaps::PRIVATE_NAMES) || self.gaps.intersects(Gaps::CLOSING_BRACE)
   }
 }
 
@@ -150,6 +184,12 @@ pub(super) enum ItemList {
   Statements(BodyKind),
   /// `switch` 的 `case` 与 `default` 子句。
   Clauses,
+  /// class 的成员。
+  ClassMembers,
+  /// 接口与类型字面量的成员。
+  TypeMembers,
+  /// 枚举的成员。
+  EnumMembers,
 }
 
 impl ItemList {
@@ -157,7 +197,82 @@ impl ItemList {
   fn at_end(self, kind: TokenKind) -> bool {
     match self {
       Self::Statements(body_kind) => body_kind.at_end(kind),
-      Self::Clauses => kind == TokenKind::RBrace,
+      Self::Clauses | Self::ClassMembers | Self::TypeMembers | Self::EnumMembers => {
+        kind == TokenKind::RBrace
+      }
+    }
+  }
+
+  /// `{` 都已闭合时，`kind` 是否为一项末尾的分隔符。成员的括号中没有 `;`，所以 `(` 没有闭合时 `;` 同样
+  /// 结束这个成员。
+  fn is_separator(self, kind: TokenKind, brackets: &Brackets) -> bool {
+    let balanced = brackets.stack.is_empty();
+    match self {
+      Self::Statements(_) => kind == TokenKind::Semi && balanced,
+      Self::Clauses => false,
+      Self::ClassMembers => kind == TokenKind::Semi,
+      Self::TypeMembers => {
+        kind == TokenKind::Semi || kind == TokenKind::Comma && balanced && brackets.angles == 0
+      }
+      Self::EnumMembers => matches!(kind, TokenKind::Semi | TokenKind::Comma) && balanced,
+    }
+  }
+
+  /// `{` 都已闭合时，`token` 是否开始新的一项。`previous` 是它之前跳过的 token。
+  fn resumes_at(self, token: Token, previous: Option<TokenKind>, balanced: bool) -> bool {
+    let at_line_start = token.line_break_before;
+    let after_boundary = matches!(previous, Some(TokenKind::Semi | TokenKind::RBrace));
+    match self {
+      Self::Statements(_) if balanced || after_boundary => {
+        at_line_start && starts_statement(token.kind)
+      }
+      Self::Statements(_) => at_line_start && is_statement_keyword(token.kind),
+      Self::Clauses => {
+        matches!(token.kind, TokenKind::Case | TokenKind::Default) && (balanced || at_line_start)
+      }
+      // 方法体的 `}` 之后不必换行；`as` 与 `satisfies` 延续初始值中的对象
+      Self::ClassMembers if balanced && previous == Some(TokenKind::RBrace) => {
+        starts_class_member(token.kind)
+          && (at_line_start || !matches!(token.contextual, Contextual::As | Contextual::Satisfies))
+      }
+      // 行首的 `[`、`*`、`in` 可能延续上一行的初始值
+      Self::ClassMembers => {
+        at_line_start
+          && (balanced || after_boundary)
+          && is_literal_property_name(token.kind)
+          && !matches!(token.kind, TokenKind::In | TokenKind::Instanceof)
+      }
+      // 类型中行首的 `[`、`(`、`<` 不延续上一行
+      Self::TypeMembers => {
+        at_line_start
+          && (balanced || after_boundary)
+          && (is_literal_property_name(token.kind)
+            || matches!(
+              token.kind,
+              TokenKind::LBracket | TokenKind::LParen | TokenKind::Less
+            ))
+      }
+      Self::EnumMembers => at_line_start && balanced && is_literal_property_name(token.kind),
+    }
+  }
+}
+
+/// 列表项解析完毕的结果，见 [`Parser::settle`]。
+pub(super) enum Settled {
+  /// 解析成功的一项。
+  Item(NodeId),
+  /// 有错误，已丢弃，从下一项继续。
+  Dropped,
+  /// 已到源码末尾，列表缺少结束的 `}`：按列表到此结束继续，由 [`Parser::close_brace`] 收尾。
+  Unclosed,
+}
+
+impl Settled {
+  /// 以源码末尾结束的列表（顶层）中解析成功的一项。
+  pub(super) fn item(self) -> Option<NodeId> {
+    match self {
+      Self::Item(item) => Some(item),
+      Self::Dropped | Self::Unclosed => None,
     }
   }
 }
@@ -168,12 +283,15 @@ struct Brackets {
   stack: Vec<TokenKind>,
   /// `stack` 中 `{` 与 `${` 的个数。
   braces: usize,
+  /// 括号之外尚未闭合的 `<`，只用于类型：类型实参之间的 `,` 不是成员的分隔符。
+  angles: usize,
 }
 
 impl Brackets {
   fn clear(&mut self) {
     self.stack.clear();
     self.braces = 0;
+    self.angles = 0;
   }
 
   /// 读过一个 token。闭括号只弹出与它配对的一层；`}` 与模板的后续各段另外弹出其中没有闭合的 `(` 与
@@ -203,6 +321,10 @@ impl Brackets {
         if kind == TokenKind::TemplateMiddle {
           self.read(TokenKind::TemplateHead);
         }
+      }
+      TokenKind::Less if self.stack.is_empty() => self.angles += 1,
+      TokenKind::Greater if self.stack.is_empty() => {
+        self.angles = self.angles.saturating_sub(1);
       }
       _ => {}
     }
@@ -335,7 +457,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       && self
         .recovery
         .as_ref()
-        .is_some_and(|recovery| recovery.dropped_module_item)
+        .is_some_and(|recovery| recovery.gaps.intersects(Gaps::MODULE_ITEM))
   }
 
   /// 至今报告过的诊断数。
@@ -372,15 +494,70 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     }
   }
 
-  /// 消费语句末尾的 `;`。下一个 token 的词法错误不属于这条语句，带恢复时记下并越过。
+  /// 消费列表项末尾的 `;`、`,`，或列表末尾的 `}`。下一个 token 的词法错误不属于这一项，带恢复时记下并
+  /// 越过。
   #[inline]
-  pub(super) fn advance_past_semicolon(&mut self) -> Result<(), Failed> {
+  pub(super) fn advance_past_separator(&mut self) -> Result<(), Failed> {
     if !TOKENS {
       return self.advance();
     }
     match self.advance() {
       Ok(()) => Ok(()),
       Err(failed) => self.skip_lexical_error(failed, self.state.prev_token_end as usize),
+    }
+  }
+
+  /// 消费列表末尾的 `}`。带恢复时，源码末尾缺少的 `}` 只报告，列表到此结束。
+  #[inline]
+  pub(super) fn close_brace(&mut self) -> Result<(), Failed> {
+    match self.state.current_token.kind {
+      TokenKind::RBrace => self.advance_past_separator(),
+      TokenKind::Eof => self.unclosed_list(),
+      found => Err(self.error(ParseErrorKind::UnexpectedToken {
+        expected: TokenKind::RBrace,
+        found,
+      })),
+    }
+  }
+
+  /// 到源码末尾仍缺少列表的 `}`：报告。
+  #[cold]
+  fn unclosed_list(&mut self) -> Result<(), Failed> {
+    self.report_here(ParseErrorKind::UnexpectedToken {
+      expected: TokenKind::RBrace,
+      found: TokenKind::Eof,
+    })?;
+    self.note_unclosed_list();
+    Ok(())
+  }
+
+  fn note_unclosed_list(&mut self) {
+    if let Some(recovery) = &mut self.recovery {
+      recovery.gaps.insert(Gaps::CLOSING_BRACE);
+    }
+  }
+
+  /// 当前 token 不是期望的 `expected`，但可以视为有。带恢复时，源码末尾已有列表缺少 `}`，包住它的 `)`、
+  /// `]`、`}` 也就都不会出现：视为在末尾，保留 `(function () { …` 这样包住整个文件的表达式。
+  #[cold]
+  pub(super) fn closes_unclosed_list(&self, expected: TokenKind) -> bool {
+    self.state.current_token.kind == TokenKind::Eof
+      && matches!(
+        expected,
+        TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace
+      )
+      && self.recovering()
+      && self
+        .recovery
+        .as_ref()
+        .is_some_and(|recovery| recovery.gaps.intersects(Gaps::CLOSING_BRACE))
+  }
+
+  /// 进入最外层的 class：之前的 class 是否完整与它无关。
+  #[inline]
+  pub(super) fn begin_private_names(&mut self) {
+    if TOKENS && let Some(recovery) = &mut self.recovery {
+      recovery.gaps.remove(Gaps::PRIVATE_NAMES);
     }
   }
 
@@ -403,24 +580,23 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     }
   }
 
-  /// `list` 中的一项解析完毕：成功时返回它；失败时记下诊断、丢弃这一项并跳到能继续的位置，返回
-  /// `None`。
+  /// `list` 中的一项解析完毕：成功时返回它；失败时记下诊断、丢弃这一项并跳到能继续的位置。这一项从源码
+  /// 末尾开始，即列表缺少结束的 `}` 时，返回 [`Settled::Unclosed`]。
   ///
-  /// 超出实现上限时不恢复。这一项从源码末尾开始，即列表缺少结束的 `}` 时，外层同样不完整，继续向外
-  /// 返回。
+  /// 超出实现上限时不恢复，继续向外返回。
   #[cold]
   #[inline(never)]
   pub(super) fn settle(
     &mut self,
     item: Result<NodeId, Failed>,
     list: ItemList,
-  ) -> Result<Option<NodeId>, Failed> {
+  ) -> Result<Settled, Failed> {
     let start = self
       .recovery
       .as_mut()
       .and_then(|recovery| recovery.items.pop());
     let failed = match item {
-      Ok(item) => return Ok(Some(item)),
+      Ok(item) => return Ok(Settled::Item(item)),
       Err(failed) => failed,
     };
     let error = self.failure.take(failed);
@@ -429,7 +605,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     };
     self.record(error);
     if start.state().current_token.kind == TokenKind::Eof {
-      return Err(self.fail(error));
+      self.abandon(&start);
+      self.note_unclosed_list();
+      return Ok(Settled::Unclosed);
     }
     // 出错的语句含名称 `await` 时，错误可能只因为它在 `[~Await]` 中，见 `script_await` 模块。
     if self.reparse.pass == AwaitPass::Normal && self.state.await_names != start.state().await_names
@@ -439,18 +617,29 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     self.abandon(&start);
     let first = start.state().current_token;
     if let Some(recovery) = &mut self.recovery {
-      recovery.dropped |= !self.state.context.contains(Context::FUNCTION);
-      recovery.dropped_module_item |= list == ItemList::Statements(BodyKind::Program)
-        && matches!(first.kind, TokenKind::Import | TokenKind::Export);
+      match list {
+        ItemList::Statements(_) | ItemList::Clauses => {
+          if !self.state.context.contains(Context::FUNCTION) {
+            recovery.gaps.insert(Gaps::DECLARATIONS);
+          }
+          if list == ItemList::Statements(BodyKind::Program)
+            && matches!(first.kind, TokenKind::Import | TokenKind::Export)
+          {
+            recovery.gaps.insert(Gaps::MODULE_ITEM);
+          }
+        }
+        ItemList::ClassMembers => recovery.gaps.insert(Gaps::PRIVATE_NAMES),
+        ItemList::TypeMembers | ItemList::EnumMembers => {}
+      }
     }
     self.skip_to_next_item(first.span.start, list);
-    Ok(None)
+    Ok(Settled::Dropped)
   }
 
   /// 丢弃从 `start` 开始的一项之后，跳到 `list` 能继续解析的位置：
   ///
-  /// - 列表的结束 token，或这一项末尾的 `;` 之后；
-  /// - 括号都已闭合时，行首能开始新的一项的 token；
+  /// - 列表的结束 token，或这一项末尾的分隔符（[`ItemList::is_separator`]）之后；
+  /// - 括号都已闭合时，行首能开始新的一项的 token；class 中方法体的 `}` 之后不必换行；
   /// - `(` 或 `[` 没有闭合时，`;` 或 `}` 之后的行首，以及行首只能开始语句的关键字：`foo(` 没有写完时
   ///   不再向后找 `)`。
   ///
@@ -471,8 +660,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     if consumed {
       self.next_valid_token();
     }
-    // 上一个 token 是 `;` 或 `}`。
-    let mut boundary = false;
+    let mut previous = None;
     loop {
       let token = self.state.current_token;
       if token.kind == TokenKind::Eof {
@@ -485,20 +673,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         {
           break;
         }
-        let resumes = match list {
-          ItemList::Statements(_) if balanced || boundary => {
-            at_line_start && starts_statement(token.kind)
-          }
-          ItemList::Statements(_) => at_line_start && is_statement_keyword(token.kind),
-          ItemList::Clauses => {
-            matches!(token.kind, TokenKind::Case | TokenKind::Default)
-              && (balanced || at_line_start)
-          }
-        };
-        if advanced && resumes {
+        if advanced && list.resumes_at(token, previous, balanced) {
           break;
         }
-        if token.kind == TokenKind::Semi && balanced && matches!(list, ItemList::Statements(_)) {
+        if list.is_separator(token.kind, &brackets) {
           self.skip_token();
           break;
         }
@@ -521,7 +699,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       }
       let kind = self.state.current_token.kind;
       brackets.read(kind);
-      boundary = matches!(kind, TokenKind::Semi | TokenKind::RBrace);
+      previous = Some(kind);
       self.skip_token();
       advanced = true;
     }
@@ -714,6 +892,12 @@ fn is_statement_keyword(kind: TokenKind) -> bool {
       | TokenKind::While
       | TokenKind::With
   )
+}
+
+/// `kind` 能否开始 class 的成员。
+fn starts_class_member(kind: TokenKind) -> bool {
+  is_literal_property_name(kind)
+    || matches!(kind, TokenKind::LBracket | TokenKind::Star | TokenKind::At)
 }
 
 /// 跳过源码时，`kind` 之后的 `/` 是否开始正则字面量，而不是除号。`)` 与 `}` 之后两者都可能，按除号

@@ -16,6 +16,7 @@ use super::class_modifiers::{ModifierTarget, Modifiers};
 use super::function::MethodShape;
 use super::identifier::Contextual;
 use super::private_names::PrivateKind;
+use super::recovery::{ItemList, Settled};
 use super::type_parameters::TypeParameterOwner;
 use super::{
   BodyKind, Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, is_name_token,
@@ -299,23 +300,32 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     self.expect(TokenKind::LBrace)?;
     let top = self.scratch.list.len();
     let private_scope = self.enter_private_scope();
+    let recovering = self.recovering();
     loop {
       match self.state.current_token.kind {
-        TokenKind::RBrace => break,
-        TokenKind::Semi => self.advance()?,
-        TokenKind::Eof => {
-          return Err(self.error(ParseErrorKind::UnexpectedToken {
-            expected: TokenKind::RBrace,
-            found: TokenKind::Eof,
-          }));
-        }
+        TokenKind::RBrace | TokenKind::Eof => break,
+        TokenKind::Semi => self.advance_past_separator()?,
         _ => {
-          let element = self.class_element(&mut body)?;
+          let constructor_seen = body.constructor_seen;
+          if recovering {
+            self.begin_item();
+          }
+          let element = self.class_element(&mut body);
+          let element = if recovering {
+            let Settled::Item(element) = self.settle(element, ItemList::ClassMembers)? else {
+              // 丢弃的 constructor 不算
+              body.constructor_seen = constructor_seen;
+              continue;
+            };
+            element
+          } else {
+            element?
+          };
           self.scratch.list.push(element);
         }
       }
     }
-    self.expect(TokenKind::RBrace)?;
+    self.close_brace()?;
     self.exit_private_scope(private_scope)?;
     if signature == ClassSignature::default() {
       return Ok((self.flush_list(top), ClassFlags::NONE));
@@ -600,7 +610,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       let scope = parser.enter_scope();
       parser.statement_list(BodyKind::StaticBlock)?;
       parser.exit_function_scope(scope)?;
-      parser.expect(TokenKind::RBrace)?;
+      parser.close_brace()?;
       Ok(parser.flush_list(top))
     });
     self.state.label_base = label_base;

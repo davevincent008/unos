@@ -5,7 +5,8 @@
 //!
 //! 怎样继续解析不在 ECMA-262 的范围内，tsc 与 Yuku 的做法也不同：tsc 用缺失节点占位，Yuku 只在语句列表
 //! 与 `switch` 子句处恢复。这里的预期是本解析器自己的约定，见 `parser::recovery`。诊断是否成立仍以各
-//! 语法功能的测试为准。只违反早期错误、因此不丢弃的语句见 `early_error_recovery`。
+//! 语法功能的测试为准。只违反早期错误、因此不丢弃的语句见 `early_error_recovery`，按成员恢复与源码末尾缺少的
+//! `}` 见 `member_recovery`。
 
 use crate::ParseErrorKind::{
   self, AmbientInitializer, AwaitExpressionAtScriptTopLevel, AwaitExpressionOutsideAsyncFunction,
@@ -453,7 +454,11 @@ fn speculative_readings_stay_unaffected() {
 #[test]
 fn typescript_statements_recover() {
   let ts = script(Language::TypeScript);
-  assert_recovers("«interface A { a: ‸}»\nb;", ts, &[ExpectedType]);
+  assert_recovers(
+    "«interface A ‸a: b }»\nc;",
+    ts,
+    &[unexpected(TokenKind::LBrace, TokenKind::Ident)],
+  );
   assert_recovers("«type A = ‸;»\nb;", ts, &[ExpectedType]);
   assert_recovers(
     "namespace N { «let a = ‸;» let b; }",
@@ -648,9 +653,27 @@ fn many_errors_stay_linear() {
     (r"x=/[\];y=1;".repeat(count), 1),
     // 每个块都是一条新的语句
     (r"{/[\]}".repeat(count), count),
+    // 成员各自恢复，包括每个成员都有没有闭合的括号
+    (format!("class A {{{}}}", "a = ;\n".repeat(count)), count),
+    (format!("class A {{{}}}", "a([;".repeat(count)), count),
+    (format!("class A {{{}}}", "a() {} b(".repeat(count)), 1),
+    // 每层都缺少 `}`
+    ("class A { a = ; b() { ".repeat(80), 81),
   ] {
     let arena = Bump::new();
     let recovered = syntax::parse_recovering(&source, &arena, js);
+    assert_eq!(recovered.diagnostics.len(), expected, "{:?}", &source[..20]);
+  }
+
+  for (source, expected) in [
+    (format!("type A = {{{}}}", "a: ;".repeat(count)), count),
+    (format!("type A = {{{}}}", "a: B<;".repeat(count)), count),
+    (format!("enum A {{{}}}", "a = ,".repeat(count)), count),
+    (format!("enum A {{{}}}", "a;".repeat(count)), count),
+    (format!("interface A {{{}", "a: ; b: {".repeat(80)), 81),
+  ] {
+    let arena = Bump::new();
+    let recovered = syntax::parse_recovering(&source, &arena, script(Language::TypeScript));
     assert_eq!(recovered.diagnostics.len(), expected, "{:?}", &source[..20]);
   }
 

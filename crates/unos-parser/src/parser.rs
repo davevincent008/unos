@@ -980,6 +980,9 @@ impl<'src, 'arena, const CHECK: bool, const TOKENS: bool> Parser<'src, 'arena, C
   /// 核对类型,返回当前Span,再向Lexer要下一枚Token
   fn expect(&mut self, kind: TokenKind) -> Result<Span, Failed> {
     if self.state.current_token.kind != kind {
+      if TOKENS && self.closes_unclosed_list(kind) {
+        return Ok(self.state.current_token.span);
+      }
       return Err(self.error(ParseErrorKind::UnexpectedToken {
         expected: kind,
         found: self.state.current_token.kind,

@@ -673,7 +673,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     };
     self.statement_list(body_kind)?;
     self.exit_function_scope(scope)?;
-    self.expect(TokenKind::RBrace)?;
+    self.close_brace()?;
     Ok(self.flush_list(top))
   }
 

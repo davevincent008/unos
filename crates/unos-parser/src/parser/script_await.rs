@@ -594,7 +594,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         self.statement_list_item(BodyKind::Program)
       };
       let statement = if recovering {
-        self.settle(statement, ItemList::Statements(BodyKind::Program))?
+        let settled = self.settle(statement, ItemList::Statements(BodyKind::Program))?;
+        settled.item()
       } else {
         Some(statement?)
       };
@@ -683,7 +684,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     self.rewind(checkpoint);
     self.begin_item();
     let statement = self.statement_list_item(BodyKind::Program);
-    self.settle(statement, ItemList::Statements(BodyKind::Program))
+    let settled = self.settle(statement, ItemList::Statements(BodyKind::Program))?;
+    Ok(settled.item())
   }
 }
 
