@@ -14,14 +14,15 @@
 //! 不随 [`Checkpoint`] 回退。
 //!
 //! 每一项至多失败一次，跳过只向前进。计算未闭合的括号要重读这一项的 token，总量不超过源码长度乘以
-//! 嵌套层数。
+//! 嵌套层数。没有结束的正则另有次数限制，见 [`FailedRegexps`]。
 
 use super::checkpoint::Checkpoint;
 use super::lexer::Rescan;
 use super::statement::BodyKind;
 use super::{AwaitPass, Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind};
-use crate::ast::NodeId;
+use crate::ast::{NodeId, source_offset};
 use std::cell::Cell;
+use std::ops::Range;
 
 /// 正在进行的试探。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +51,7 @@ pub(super) struct Recovery {
   items: Vec<Checkpoint>,
   /// 出错的列表项中尚未闭合的括号，每次使用前清空。
   brackets: Brackets,
+  failed_regexps: FailedRegexps,
   /// 丢弃过函数之外的语句，顶层的声明因此可能不全。
   dropped: bool,
   /// 丢弃过以 `import` 或 `export` 开头的顶层语句。
@@ -104,6 +106,38 @@ impl Diagnostics {
 fn sort_and_deduplicate(list: &mut Vec<ParseError>) {
   list.sort_by_key(|error| error.offset);
   list.dedup_by_key(|error| error.offset);
+}
+
+/// 同一行中没有结束的正则。
+///
+/// 正则没有结束时要扫到行末才知道，逐个扫描的用时与行长的平方成正比。同一行失败 [`Self::LIMIT`] 次之后，
+/// 这一行余下的 `/` 都当作没有结束的正则，不再扫描；其中合法的正则也会被报告。
+#[derive(Default)]
+struct FailedRegexps {
+  /// 从第一个没有结束的正则到这一行的末尾。
+  line: Range<u32>,
+  count: u8,
+}
+
+impl FailedRegexps {
+  const LIMIT: u8 = 8;
+
+  /// 是否不再扫描 `start` 处的正则。
+  fn exhausted(&self, start: u32) -> bool {
+    self.count >= Self::LIMIT && self.line.contains(&start)
+  }
+
+  /// 记下 `source` 中 `start` 处的正则没有结束。
+  fn add(&mut self, source: &str, start: u32) {
+    if self.line.contains(&start) {
+      self.count += 1;
+      return;
+    }
+    let rest = &source[start as usize..];
+    let length = rest.find(LINE_TERMINATORS).unwrap_or(rest.len());
+    self.line = start..start + source_offset(length);
+    self.count = 1;
+  }
 }
 
 /// 可以逐项恢复的列表，决定跳到哪里继续。
@@ -438,7 +472,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
           .tokens()
           .last()
           .is_none_or(|last| precedes_regexp(last.kind))
-        && self.rescan_current(Rescan::RegExp).is_err()
+        && self.rescan_regexp().is_err()
       {
         self.lexer.reset_to(token.span.end as usize);
       }
@@ -451,6 +485,28 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     if let Some(recovery) = &mut self.recovery {
       recovery.brackets = brackets;
     }
+  }
+
+  /// 把当前的 `/` 或 `/=` 重新扫描为正则。带恢复时限制失败的次数，见 [`FailedRegexps`]。
+  pub(super) fn rescan_regexp(&mut self) -> Result<(), Failed> {
+    if !TOKENS || self.recovery.is_none() {
+      return self.rescan_current(Rescan::RegExp);
+    }
+    let start = self.state.current_token.span.start;
+    let exhausted = |recovery: &Recovery| recovery.failed_regexps.exhausted(start);
+    if self.recovery.as_deref().is_some_and(exhausted) {
+      return Err(self.fail(ParseError {
+        offset: start,
+        kind: ParseErrorKind::UnterminatedRegExp,
+      }));
+    }
+    let result = self.rescan_current(Rescan::RegExp);
+    if result.is_err()
+      && let Some(recovery) = &mut self.recovery
+    {
+      recovery.failed_regexps.add(self.ast.source(), start);
+    }
+    result
   }
 
   /// 从 `start` 起已消费的 token 中尚未闭合的括号。

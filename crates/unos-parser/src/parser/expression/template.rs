@@ -201,7 +201,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// （§22.2.1，见 `parser/regexp.rs`）。
   #[inline(never)]
   pub(in crate::parser) fn regexp_literal(&mut self) -> Result<NodeId, Failed> {
-    self.rescan_current(Rescan::RegExp)?;
+    self.rescan_regexp()?;
     let span = self.state.current_token.span;
     let text = self.ast.source_text(span);
     // flags 中没有 `/`，最后一个 `/` 就是 pattern 的结尾。

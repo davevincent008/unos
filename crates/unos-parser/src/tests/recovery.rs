@@ -13,8 +13,8 @@ use crate::ParseErrorKind::{
   ExpectedExpression, ExpectedType, GlobalModuleExportOutsideDeclarationFile,
   MisplacedUniqueSymbol, MissingDeclareModifier, NewlineInStringLiteral, PrivateMethodAssignment,
   Redeclaration, ReservedWordAsIdentifier, ReturnOutsideFunction, StatementInAmbientContext,
-  UndeclaredExport, UndeclaredPrivateName, UnterminatedBlockComment, UnterminatedTemplate,
-  UseStrictWithNonSimpleParameters,
+  UndeclaredExport, UndeclaredPrivateName, UnterminatedBlockComment, UnterminatedRegExp,
+  UnterminatedTemplate, UseStrictWithNonSimpleParameters,
 };
 use crate::ast::NodeData;
 use crate::{
@@ -592,6 +592,25 @@ fn tokens_and_comments_survive_dropped_statements() {
   assert_eq!(tokens, ["a", ";", "let", "b", "=", ";", "c", ";", ""]);
 }
 
+/// 没有结束的正则之后，同一行与下一行的正则都照常解析。同一行失败多次之后不再扫描，余下的正则都当作没有
+/// 结束，见 `FailedRegexps`；下一行恢复正常。
+#[test]
+fn unterminated_regexps_are_limited_per_line() {
+  let js = script(Language::JavaScript);
+  assert_recovers(
+    "{ «‸/[a» } { /b/ } { c / d / e }\n/f/;",
+    js,
+    &[UnterminatedRegExp],
+  );
+  for line_break in ["\n", "\u{2028}"] {
+    let source = format!(
+      "{}{{ «‸/b/» }} {{ c / d / e }}{line_break}/f/;",
+      "{ «‸/[a» }".repeat(20)
+    );
+    assert_recovers(&source, js, &[UnterminatedRegExp; 21]);
+  }
+}
+
 /// 大量错误时工作量与诊断占用的内存保持线性；超时即退化。
 #[test]
 fn many_errors_stay_linear() {
@@ -621,9 +640,22 @@ fn many_errors_stay_linear() {
     ),
     // 一长串没有闭合的括号，每个 `{` 都没有对应的 `}`
     (format!("a = [;{}", "[{".repeat(count)), 1),
+    // 同一行中许多没有结束的正则，每个都要扫到行末才知道没有结束
+    ("[ /= ".repeat(count), 1),
+    (r"/[\];".repeat(count), 1),
+    ("[/]".repeat(count), 1),
+    (r"x=/[\];y=1;".repeat(count), 1),
+    // 每个块都是一条新的语句
+    (r"{/[\]}".repeat(count), count),
   ] {
     let arena = Bump::new();
     let recovered = syntax::parse_recovering(&source, &arena, js);
     assert_eq!(recovered.diagnostics.len(), expected, "{:?}", &source[..20]);
   }
+
+  // `[~Await]` 中是除号，`[+Await]` 的重试中是没有结束的正则
+  let source = r"{await /[\]}".repeat(count);
+  let arena = Bump::new();
+  let recovered = syntax::parse_recovering(&source, &arena, script(Language::TypeScript));
+  assert_eq!(recovered.diagnostics.len(), count);
 }
