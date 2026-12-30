@@ -1,4 +1,4 @@
-use super::check::{Failure, Setup, check, check_comments, check_spans};
+use super::check::{Failure, Setup, check, check_attachment, check_comments, check_spans};
 use super::corpus::Corpus;
 use super::minimize::{Budget, minimize};
 use super::mutate::{MAX_LEN, Rng, mutate, tokenize};
@@ -6,6 +6,7 @@ use super::parse_args;
 use bumpalo::Bump;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use unos_parser::ast::NodeData;
 use unos_parser::{CommentMode, Language, ParseOptions, parse, parse_with_options};
 
 const SOURCE: &str = "function f(a, b) { return <A.b>{a[0] + `x${b}`}</A.b>; }\n// 注释 é\n";
@@ -170,6 +171,34 @@ fn comments_must_be_complete() {
       "{source:?}"
     );
   }
+}
+
+#[test]
+fn attached_comments_must_have_one_owner() {
+  let options = ParseOptions::default().with_language(Language::Jsx);
+  let attach = options.with_comments(CommentMode::Attach);
+  let source = "/* a */ f(b, // c\n) /* d\n */; function g() { /* é */ } </* e */><h/></>;";
+  let arena = Bump::new();
+  let ast = parse_with_options(source, &arena, attach).unwrap();
+  assert_eq!(check_attachment(source, &ast), Ok(()));
+
+  // 没有附着就是全都没有节点
+  let collect = options.with_comments(CommentMode::Collect);
+  let ast = parse_with_options(source, &arena, collect).unwrap();
+  let error = check_attachment(source, &ast).unwrap_err();
+  assert!(error.contains("节点上有 0 条"), "{error}");
+
+  // 移到另一个节点上，位置就不对了
+  let mut ast = parse_with_options("a; /* b */ c;", &arena, attach).unwrap();
+  let NodeData::Program { statements } = ast.data(ast.root()) else {
+    unreachable!()
+  };
+  let [first, second] = ast.children(statements)[..] else {
+    unreachable!()
+  };
+  ast.move_comments(second, first);
+  let error = check_attachment(ast.source(), &ast).unwrap_err();
+  assert!(error.contains("不一致"), "{error}");
 }
 
 fn budget(attempts: usize) -> Budget {

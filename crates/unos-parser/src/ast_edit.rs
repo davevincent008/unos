@@ -1,11 +1,11 @@
-//! 修改语法树：新建节点、列表与文本，改写已有的节点。
+//! 修改语法树：新建节点、列表与文本，改写已有的节点，增减节点的注释。
 //!
 //! 新内容追加到 [`Ast`] 原来的数组中，已有节点的编号不变；被换下的节点留在数组中，只是从根到达不了。
 //! 边遍历边修改用 [`crate::traverse::traverse_mut`]。
 
 use crate::ast::{
-  Ast, ClassFlags, ClassSignature, CookedText, FunctionFlags, FunctionSignature, NodeData, NodeId,
-  NodeRange, PropertyKind, Span, StringRef, TextRef,
+  Ast, ClassFlags, ClassSignature, Comment, CookedText, FunctionFlags, FunctionSignature, NodeData,
+  NodeId, NodeRange, PropertyKind, Span, StringRef, TextRef,
 };
 use crate::ast_children::{ChildSink, Replaced};
 
@@ -203,6 +203,92 @@ impl Ast<'_, '_> {
     self.assert_contains(id);
     self.mark_edited();
     self.set_span(id, span);
+  }
+
+  /// 给节点加一条注释，排在它已有的注释之后。`comment` 的 `span` 改为 `0..0`。
+  ///
+  /// 解析时没有附着注释的树也可以用。
+  ///
+  /// ```
+  /// use bumpalo::Bump;
+  /// use unos_parser::ast::{Comment, CommentKind, CommentPosition};
+  /// use unos_parser::parse;
+  ///
+  /// let arena = Bump::new();
+  /// let mut ast = parse("f();", &arena)?;
+  /// let text = ast.create_text(" @ts-nocheck");
+  /// let comment = Comment::new(CommentKind::Line, text, CommentPosition::Before);
+  /// ast.add_comment(ast.root(), comment);
+  /// assert!(ast.comments_of(ast.root()).eq([&comment]));
+  /// # Ok::<(), unos_parser::ParseError>(())
+  /// ```
+  ///
+  /// # Panics
+  ///
+  /// `id` 不属于这棵树时 panic。
+  pub fn add_comment(&mut self, id: NodeId, comment: Comment) {
+    self.assert_contains(id);
+    let source = self.comments().len();
+    let span = Span { start: 0, end: 0 };
+    let comment = Comment { span, ..comment };
+    self.node_comments_mut().add(id, source, comment);
+  }
+
+  /// 把 `from` 的全部注释移到 `to`，与 `to` 已有的合在一起，顺序见 [`Self::comments_of`]；各条的
+  /// [`position`](Comment::position) 与 [`same_line`](Comment::same_line) 不变。
+  ///
+  /// 注释跟着节点编号走：换掉或删除节点（[`ContextMut::replace`](crate::traverse::ContextMut::replace)、
+  /// [`ContextMut::remove`](crate::traverse::ContextMut::remove)）时，注释留在换下的节点上，不再属于从根
+  /// 能到达的节点。要保留就用这个方法移走。
+  ///
+  /// ```
+  /// use bumpalo::Bump;
+  /// use unos_parser::ast::{NodeData, NodeId};
+  /// use unos_parser::traverse::{Action, ContextMut, VisitorMut, traverse_mut};
+  /// use unos_parser::{CommentMode, ParseOptions, parse_with_options};
+  ///
+  /// /// `debugger;` 改为空语句，保留注释。
+  /// struct RemoveDebugger;
+  ///
+  /// impl VisitorMut for RemoveDebugger {
+  ///   fn enter(&mut self, id: NodeId, data: NodeData, ctx: &mut ContextMut<'_, '_, '_>) -> Action {
+  ///     if data == NodeData::DebuggerStatement {
+  ///       let span = ctx.ast().span(id);
+  ///       let empty = ctx.ast_mut().create_node(NodeData::EmptyStatement, span);
+  ///       ctx.ast_mut().move_comments(id, empty);
+  ///       ctx.replace(empty).expect("a statement has a parent");
+  ///     }
+  ///     Action::Proceed
+  ///   }
+  /// }
+  ///
+  /// let arena = Bump::new();
+  /// let options = ParseOptions::default().with_comments(CommentMode::Attach);
+  /// let mut ast = parse_with_options("debugger; // a", &arena, options)?;
+  /// let root = ast.root();
+  /// traverse_mut(&mut ast, root, &mut RemoveDebugger);
+  /// let NodeData::Program { statements } = ast.data(root) else { unreachable!() };
+  /// assert!(ast.has_comments(ast.children(statements)[0]));
+  /// # Ok::<(), unos_parser::ParseError>(())
+  /// ```
+  ///
+  /// # Panics
+  ///
+  /// `from` 或 `to` 不属于这棵树时 panic。
+  pub fn move_comments(&mut self, from: NodeId, to: NodeId) {
+    self.assert_contains(from);
+    self.assert_contains(to);
+    self.node_comments_mut().merge(from, to);
+  }
+
+  /// 去掉节点的全部注释。[`Self::comments`] 仍列出源码中的那些。
+  ///
+  /// # Panics
+  ///
+  /// `id` 不属于这棵树时 panic。
+  pub fn remove_comments(&mut self, id: NodeId) {
+    self.assert_contains(id);
+    self.node_comments_mut().take(id);
   }
 
   #[track_caller]

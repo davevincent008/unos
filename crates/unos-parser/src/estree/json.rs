@@ -58,7 +58,10 @@ pub(super) fn write(parsed: &Parsed<'_, '_>) -> Result<String, EstreeError> {
 pub(super) fn write_comments(ast: &Ast<'_, '_>) -> String {
   let offsets = Utf16Offsets::new(ast.source());
   let mut out = String::from("[");
-  for &Comment { kind, text, span } in ast.comments() {
+  for &Comment {
+    kind, text, span, ..
+  } in ast.comments()
+  {
     if out.len() > 1 {
       out.push(',');
     }

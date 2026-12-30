@@ -141,6 +141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - 不遍历也可以修改：`Ast` 的 `create_node`、`create_list`、`create_text`、`create_cooked` 新建节点、列表与文本，`create_parameters`、`create_class_body` 新建带 TypeScript 签名部分的参数列表与类体，`replace_data`、`replace_span` 原地改写节点。
 - 新节点的 `Span` 用它所取代的源码范围，没有对应的源码时用 `0..0`。
 - 不检查改后的树是否合乎语法，例如删去 `var` 声明中唯一的一项。
+- 注释不随节点的替换与删除移动，见“把注释附到节点上”。
 - 改过的树可以继续遍历与修改，但不能编码 wire，也不能输出 ESTree 或建立语义模型。
 
 ### 收集注释
@@ -167,6 +168,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - 源码开头的 `#!` 行是 hashbang，不算注释。
 - 不收集时，注释不占用内存。
 
+### 把注释附到节点上
+
+`CommentMode::Attach` 在收集之外，把每条注释附到一个节点上，由 `Ast::comments_of(id)` 取得，`Ast::has_comments(id)` 只判断有没有。注释的 `position` 是它在节点的之前（`Before`）、之后（`After`）还是之内（`Inside`），`same_line` 表示两者之间没有换行。
+
+```rust
+use bumpalo::Bump;
+use unos_parser::ast::NodeData;
+use unos_parser::{CommentMode, ParseOptions, parse_with_options};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arena = Bump::new();
+    let options = ParseOptions::default().with_comments(CommentMode::Attach);
+    let ast = parse_with_options("// a\nf(); // b\ng();", &arena, options)?;
+    let NodeData::Program { statements } = ast.data(ast.root()) else {
+        unreachable!("the root is a Program")
+    };
+    for &statement in ast.children(statements) {
+        for comment in ast.comments_of(statement) {
+            println!("{:?} {:?}", comment.position, ast.text(comment.text));
+        }
+    }
+    Ok(())
+}
+```
+
+一条注释在某个节点之内、在它的两个相邻子节点之间时，按以下顺序选择：
+
+1. 与后一个子节点在同一行，附在它之前；
+2. 与前一个子节点在同一行，附在它之后；
+3. 有后一个子节点，附在它之前；
+4. 有前一个子节点，附在它之后；
+5. 两边都没有，附在所在的节点之内，例如空文件与空函数体。
+
+- 注释不越过花括号：`function f(a) { /* b */ }` 中的在函数之内，不在 `a` 之后。`)` 之前的注释，前面有子节点时附在它之后：`function f(a /* b */): T {}` 中的在 `a` 之后。
+- 附着的对象是 `Ast` 的节点，不是 ESTree 的节点，例如带类型注解的参数是 `AnnotatedBinding`。数组的空位、模板的文本与 JSX 文本没有注释；Fragment 标签中的注释在 Fragment 之内。
+- 修改语法树时，注释留在原来的节点上。换掉或删除节点时，用 `Ast::move_comments(from, to)` 移走要保留的注释；`Ast::add_comment(id, comment)` 加入新的注释，由 `Comment::new` 创建；`Ast::remove_comments(id)` 去掉一个节点的全部注释。`Ast::comments()` 始终是源码中的注释，不受影响。
+- wire 与 ESTree 输出中没有注释属于哪个节点的信息。
+
 ### ESTree 输出
 
 `estree::to_json(&parsed)` 把 `syntax::parse` 或 `syntax::parse_checked` 的结果写成 [ESTree](https://github.com/estree/estree) 的 JSON，根是 `Program`。在 JavaScript 中，`js/estree.mjs` 的 `toEstree(bytes, source, { language, sourceType })` 由 wire 数据直接创建相同形状的对象，其中 `language` 是 `"js"`、`"jsx"`、`"ts"`、`"tsx"` 或 `"dts"`（声明文件），`sourceType` 是 `"script"` 或 `"module"`。
@@ -176,7 +215,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - `start`、`end` 是源码字符串中的 UTF-16 偏移；不输出 `loc` 与 `range`。
 - 括号输出为 `ParenthesizedExpression`。赋值目标外层的括号除外：ESTree 的 Pattern 不含该节点，`(a) = 1` 的 `left` 是 `Identifier`。类型外层的括号输出为 `TSParenthesizedType`。
 - TypeScript 中的共用节点另有 TypeScript-ESTree 的字段，例如 `Identifier` 的 `optional` 与 `typeAnnotation`；JavaScript 与 JSX 没有这些字段。TypeScript-ESTree 中为 `undefined` 的字段写成 `null`，已弃用的别名字段不输出。
-- `Program` 不含注释。以 `CommentMode::Collect` 解析后，注释由 `estree::comments_to_json(ast)` 或 `js/estree.mjs` 的 `toComments(bytes, source)` 单独输出为 `{ type, value, start, end }` 的列表，`type` 为 `"Line"` 或 `"Block"`，HTML 风格的注释也是 `"Line"`。
+- `Program` 不含注释。以 `CommentMode::Collect` 或 `CommentMode::Attach` 解析后，注释由 `estree::comments_to_json(ast)` 或 `js/estree.mjs` 的 `toComments(bytes, source)` 单独输出为 `{ type, value, start, end }` 的列表，`type` 为 `"Line"` 或 `"Block"`，HTML 风格的注释也是 `"Line"`。
 - JSON 表示不了的值：正则与 BigInt 的 `value` 为 `null`，内容见 `regex` 与 `bigint`；超出双精度范围的数写成 `1e400`；孤立代理项写成 `\ud800` 形式的转义。`toEstree` 直接给出 `RegExp`（引擎不支持时为 `null`）、`bigint` 与 `Infinity`。
 
 ## 运行示例和测试

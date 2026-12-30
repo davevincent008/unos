@@ -8,6 +8,8 @@
 //! [`semantic::analyze`] accepts.
 //! [`traverse::traverse`] visits the nodes of an AST in source order, and
 //! [`traverse::traverse_mut`] can edit them on the way.
+//! [`ParseOptions::with_comments`] keeps the comments, and [`CommentMode::Attach`] gives each one to
+//! a node.
 //! Input whose validity the parser cannot decide reports [`ParseErrorKind::Unsupported`]; see
 //! [`ParseErrorKind::is_syntax_error`].
 //! The source and the arena must both outlive the AST.
@@ -27,6 +29,7 @@ pub mod ast;
 mod ast_children;
 mod ast_edit;
 mod ast_tree;
+mod comments;
 pub mod estree;
 mod nodes;
 mod parser;

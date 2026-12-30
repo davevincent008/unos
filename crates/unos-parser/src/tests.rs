@@ -3,6 +3,7 @@ mod annotations;
 mod arena;
 mod asi;
 mod assignments;
+mod attached_comments;
 mod await_expression;
 mod booleans;
 mod class_members_ts;

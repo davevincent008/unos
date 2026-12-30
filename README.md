@@ -141,6 +141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - The tree can also be edited without a traversal. On `Ast`, `create_node`, `create_list`, `create_text`, and `create_cooked` create nodes, lists, and text; `create_parameters` and `create_class_body` create a parameter list or class body along with its TypeScript signature; `replace_data` and `replace_span` rewrite a node in place.
 - Give a new node the `Span` of the source it replaces, or `0..0` if there is none.
 - The edited tree is not checked against the grammar, for example when the only declarator of a `var` declaration is removed.
+- Comments do not follow a node that is replaced or removed; see “Attaching comments to nodes”.
 - An edited tree can be traversed and edited again, but it cannot be encoded in the wire format, written as ESTree, or analyzed.
 
 ### Collecting comments
@@ -167,6 +168,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - A `#!` line at the start of the source is a hashbang, not a comment.
 - Comments take no memory when they are not collected.
 
+### Attaching comments to nodes
+
+`CommentMode::Attach` collects the comments and also gives each one to a node. `Ast::comments_of(id)` returns the comments of a node, and `Ast::has_comments(id)` only tells whether there are any. The `position` of a comment is `Before`, `After`, or `Inside` its node, and `same_line` means that no line break separates the two.
+
+```rust
+use bumpalo::Bump;
+use unos_parser::ast::NodeData;
+use unos_parser::{CommentMode, ParseOptions, parse_with_options};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arena = Bump::new();
+    let options = ParseOptions::default().with_comments(CommentMode::Attach);
+    let ast = parse_with_options("// a\nf(); // b\ng();", &arena, options)?;
+    let NodeData::Program { statements } = ast.data(ast.root()) else {
+        unreachable!("the root is a Program")
+    };
+    for &statement in ast.children(statements) {
+        for comment in ast.comments_of(statement) {
+            println!("{:?} {:?}", comment.position, ast.text(comment.text));
+        }
+    }
+    Ok(())
+}
+```
+
+For a comment inside a node, between two adjacent children of that node, the first rule that applies decides:
+
+1. It is on the same line as the next child: before that child.
+2. It is on the same line as the previous child: after that child.
+3. There is a next child: before it.
+4. There is a previous child: after it.
+5. There is neither, as in an empty file or function body: inside the enclosing node.
+
+- A comment is never attached across a brace: the one in `function f(a) { /* b */ }` is inside the function, not after `a`. A comment in front of a `)` goes after the previous child if there is one: the one in `function f(a /* b */): T {}` is after `a`.
+- Comments belong to nodes of the `Ast`, not of ESTree; a parameter with a type annotation, for example, is an `AnnotatedBinding`. Array holes, template text, and JSX text have no comments, and a comment in a fragment tag is inside the fragment.
+- When the tree is edited, comments stay with their original node. Before replacing or removing a node, move the comments you want to keep with `Ast::move_comments(from, to)`. `Ast::add_comment(id, comment)` adds a comment created with `Comment::new`, and `Ast::remove_comments(id)` drops all comments of a node. `Ast::comments()` always lists the comments of the source and is not affected.
+- Neither the wire format nor the ESTree output says which node a comment belongs to.
+
 ### ESTree output
 
 `estree::to_json(&parsed)` writes the result of `syntax::parse` or `syntax::parse_checked` as [ESTree](https://github.com/estree/estree) JSON with a `Program` root. In JavaScript, `toEstree(bytes, source, { language, sourceType })` from `js/estree.mjs` builds objects of the same shape directly from wire data; `language` is `"js"`, `"jsx"`, `"ts"`, `"tsx"`, or `"dts"` (declaration files), and `sourceType` is `"script"` or `"module"`.
@@ -176,7 +215,7 @@ All the languages and proposals above are supported. JSX and TypeScript nodes ha
 - `start` and `end` are UTF-16 offsets into the source string; there is no `loc` or `range`.
 - Parentheses become `ParenthesizedExpression`, except around an assignment target: an ESTree Pattern has no such node, so the `left` of `(a) = 1` is an `Identifier`. Parentheses around a type become `TSParenthesizedType`.
 - In TypeScript, shared nodes also have the fields TypeScript-ESTree adds, such as `optional` and `typeAnnotation` on `Identifier`; JavaScript and JSX output does not have them. Fields that are `undefined` in TypeScript-ESTree are `null`, and its deprecated aliases are omitted.
-- `Program` does not include comments. After parsing with `CommentMode::Collect`, `estree::comments_to_json(ast)`, or `toComments(bytes, source)` from `js/estree.mjs`, returns them separately as a list of `{ type, value, start, end }`. `type` is `"Line"` or `"Block"`; HTML-like comments are also `"Line"`.
+- `Program` does not include comments. After parsing with `CommentMode::Collect` or `CommentMode::Attach`, `estree::comments_to_json(ast)`, or `toComments(bytes, source)` from `js/estree.mjs`, returns them separately as a list of `{ type, value, start, end }`. `type` is `"Line"` or `"Block"`; HTML-like comments are also `"Line"`.
 - For values JSON cannot represent, the `value` of a regular expression or BigInt is `null`, with its content in `regex` or `bigint`; a number beyond the double range is written as `1e400`; and a lone surrogate is written as an escape such as `\ud800`. `toEstree` returns an actual `RegExp` (`null` if the engine does not support it), `bigint`, or `Infinity`.
 
 ## Run the demo and tests

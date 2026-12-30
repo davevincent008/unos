@@ -33,6 +33,7 @@ mod typescript;
 
 use crate::DEFAULT_MAX_NESTING_DEPTH;
 use crate::ast::{Ast, NodeData, NodeId, NodeRange, Span, TextRef};
+use crate::comments;
 use bumpalo::{Bump, collections::Vec as ArenaVec};
 pub use error::{ParseError, UnsupportedSyntax};
 pub use error_kind::{ContextualKeyword, ParseErrorKind};
@@ -175,6 +176,25 @@ pub enum CommentMode {
   None,
   /// 收集到 [`Ast::comments`]。
   Collect,
+  /// 同 [`Self::Collect`]，另外把每条注释附到一个节点上，由 [`Ast::comments_of`] 取得。
+  ///
+  /// 一条注释在某个节点之内、在它的两个相邻子节点之间时，按以下顺序选择，写入
+  /// [`Comment::position`](crate::ast::Comment::position)：
+  ///
+  /// 1. 与后一个子节点在同一行，附在它之前；
+  /// 2. 与前一个子节点在同一行，附在它之后；
+  /// 3. 有后一个子节点，附在它之前；
+  /// 4. 有前一个子节点，附在它之后；
+  /// 5. 两边都没有，附在所在的节点之内。
+  ///
+  /// 括号限制了选择的范围，因为函数体与参数列表等没有单独的节点：
+  ///
+  /// - 花括号把两边隔开：`function f(a) { /* b */ }` 中的注释不附到 `a` 上，而是在函数之内；
+  /// - `)` 之前有前一个子节点时，不附到 `)` 之后：`function f(a /* b */): T {}` 中的注释在 `a` 之后。
+  ///
+  /// 数组的空位、模板的文本与 JSX 文本不承载注释；`< /* a */ >…</>` 这样写在标签中的注释在 Fragment
+  /// 之内。
+  Attach,
 }
 
 /// 解析配置；[`Default`] 给出 [`parse`] 使用的默认值。
@@ -212,7 +232,7 @@ pub struct ParseOptions {
   /// JavaScript 模式开启的 ES2026 之后的提案，默认 [`Proposals::NONE`]。
   pub proposals: Proposals,
 
-  /// 是否收集注释，默认 [`CommentMode::None`]。
+  /// 怎样处理注释，默认 [`CommentMode::None`]。
   pub comments: CommentMode,
 }
 
@@ -338,7 +358,11 @@ pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
   }
   result.map_err(|failed| parser.failure.take(failed))?;
   if let Some(comments) = parser.lexer.comments() {
-    let comments = comments.replace(ArenaVec::new_in(arena));
+    let mut comments = comments.replace(ArenaVec::new_in(arena));
+    if options.comments == CommentMode::Attach {
+      let attached = comments::attach(&parser.ast, &mut comments, arena);
+      parser.ast.set_node_comments(attached);
+    }
     parser.ast.set_comments(comments);
   }
   Ok((parser.ast, parser.state.facts))
@@ -389,7 +413,9 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   fn new(source: &'src str, arena: &'arena Bump, options: ParseOptions) -> Self {
     let comments = match options.comments {
       CommentMode::None => None,
-      CommentMode::Collect => Some(&*arena.alloc(CommentSink::new(ArenaVec::new_in(arena)))),
+      CommentMode::Collect | CommentMode::Attach => {
+        Some(&*arena.alloc(CommentSink::new(ArenaVec::new_in(arena))))
+      }
     };
     Self {
       lexer: source_lexer(source, options, comments),
