@@ -333,7 +333,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     inherited: Context,
     parse: impl FnOnce(&mut Self) -> Result<T, Failed>,
   ) -> Result<T, Failed> {
-    // 函数边界只保留严格模式、JavaScript Module 与 TypeScript 的 ambient 三位，再设置 FUNCTION：
+    // 函数边界只保留严格模式、JavaScript Module 与 TypeScript 的 ambient 三位，再设置 FUNCTION 与
+    // RETURN：
     // - `break`、`continue` 不能跨越函数边界（ES2026 §14.8.1、§14.9.1 的
     //   ContainsUndefinedContinueTarget / ContainsUndefinedBreakTarget 不进入函数体）。
     // - 参数与函数体回到 `[+In]`；普通函数不在 `[Await]`、`[Yield]` 中，async 与 generator
@@ -344,7 +345,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       .state
       .context
       .only(Context::STRICT.with(Context::MODULE).with(Context::AMBIENT))
-      .with(Context::FUNCTION)
+      .with(Context::FUNCTION.with(Context::RETURN))
       .with(inherited);
     if flags.is_async() {
       inner = inner.with(Context::AWAIT);

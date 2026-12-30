@@ -2544,15 +2544,16 @@ const LANGUAGES = { js: BUILD, jsx: BUILD, ts: BUILD_TS, tsx: BUILD_TS, dts: BUI
  * @param {string} source 解析时的源码
  * @param {{
  *   language: "js" | "jsx" | "ts" | "tsx" | "dts",
- *   sourceType: "script" | "module",
- * }} options 解析时的选项，`"dts"` 是声明文件
+ *   sourceType: "script" | "module" | "commonjs",
+ * }} options 解析时的选项，`"dts"` 是声明文件；ESTree 没有 CommonJS，`"commonjs"` 输出为 `"script"`
  */
 export function toEstree(bytes, source, { language, sourceType }) {
     const build = Object.hasOwn(LANGUAGES, language) ? LANGUAGES[language] : undefined;
     if (build === undefined) throw new Error(`unknown language ${language}`);
-    if (sourceType !== "script" && sourceType !== "module")
+    if (sourceType !== "script" && sourceType !== "module" && sourceType !== "commonjs")
         throw new Error(`unknown source type ${sourceType}`);
-    return new Builder(bytes, source, build, sourceType).build();
+    const programType = sourceType === "module" ? "module" : "script";
+    return new Builder(bytes, source, build, programType).build();
 }
 
 /**

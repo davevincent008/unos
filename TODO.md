@@ -6,7 +6,6 @@
 
 ```text
 阶段六  ESTree 输出，与 Oxc 快照逐字段对照   ← 当前
-阶段七  遍历与修改、注释、错误恢复
 阶段八  npm 包与 WASM
 阶段九  打印与 source map
 阶段十  跨文件语义分析
@@ -53,6 +52,13 @@
 - **范围**：`Language::Jsx`、`Language::Tsx`、`Language::TypeScriptDeclaration`；JSX 词法、元素与 Fragment、HTML 字符引用解码、TSX 中 JSX 与泛型的歧义，以及声明文件的 ambient 与顶层规则。JSX 文本首尾空白的裁剪属于转换阶段，不做。
 - **官方用例**（同一提交）：JSX/TSX 489/489，声明文件 1140/1140。
 - **规则覆盖**：JSX/TSX 25/25，声明文件 18/18。
+
+### 阶段七：遍历、注释与错误恢复（2026-12-30 完成）
+
+- **遍历与修改**：`traverse` 模块按源码顺序进入与离开节点；`traverse_mut` 与 `Ast` 的 `create_*`、`replace_*` 修改语法树。改过的树尚不能重新建立语义模型（阶段十）。
+- **注释与 token**：收集注释、把注释附到节点上、保留全部 token，都是可选产物，关闭时零分配、零收集开销。token 不进 wire，JS 端的 token 列表见阶段八。
+- **错误恢复**：`syntax::parse_recovering` 出错后仍返回语法树与全部诊断，做法见 `parser/recovery.rs`。照常解析失败后才再走一遍带恢复的解析，正常输入的解析 Ir 不变。
+- **CommonJS**：`SourceType::CommonJs` 以 Node.js 的模块包装函数为准，用例见 `tests/commonjs.rs`。
 
 ## 长期有效的约定
 
@@ -109,22 +115,6 @@
   - [x] JSX：86/86。
   - [x] TypeScript：8305/8305，TSX：111/111，声明文件：10/10。另有 210 个文件被 unos 拒绝，列入差异名单：tsc 也报语法类诊断，只是 Oxc 的解析器不报。
 - [ ] **发布 0.1.0。** 形状对齐之后 wire 布局才算稳定，所以排在本阶段最后。PR #41 已备好包信息与更新日志，合并前更新其中的通过率，README 开头改用现在的写法，并改掉“三个包都禁止发布”一句；何时发布由仓库所有者决定。
-
-## 阶段七：遍历、注释与错误恢复
-
-这三项都会改动公开 API，要在 npm 包发布之前完成。
-
-- [x] **公开遍历接口。** `traverse` 模块提供按源码顺序的进入与离开回调，能取得祖先、跳过子树、提前结束；约定见 README 的“遍历语法树”。
-- [x] **修改语法树。** 新节点追加到原来的数组中；`traverse::traverse_mut` 在遍历时替换、删除与插入，`Ast` 的 `create_*`、`replace_*` 新建与原地改写节点。约定见 README 的“修改语法树”。改过的树尚不能重新建立语义模型（阶段十）。
-- [x] **注释与 token 流。** 收集注释、把注释附到节点上、保留全部 token，都是可选产物，关闭时零分配、零收集开销。
-  - [x] 收集注释（`ParseOptions::comments`），随 wire 与 ESTree 输出，快照对照已包含注释。约定见 README 的“收集注释”。
-  - [x] 把注释附到节点上（`CommentMode::Attach`），修改语法树时可以增加、移动与删除。规则见 README 的“把注释附到节点上”。
-  - [x] 保留全部 token（`ParseOptions::tokens`）。约定见 README 的“保留 token”；不进 wire，JS 端的 token 列表见阶段八。
-- [x] **错误恢复与多条诊断。** `syntax::parse_recovering` 出错后仍返回语法树与全部诊断，约定见 README 的“错误恢复”，做法见 `parser/recovery.rs`。照常解析失败后才再走一遍带恢复的解析，正常输入的解析 Ir 不变。
-  - [x] 在语句与 `switch` 子句处恢复，报告全部作用域冲突。
-  - [x] 语法完整、只违反早期错误的语句（例如函数外的 `return`）只报告，不丢弃。
-  - [x] class、接口、类型字面量与枚举的成员各自恢复；到文件末尾仍缺少 `}` 时补上。
-- [ ] **CommonJS 源类型。** Yuku 的 `.commonjs` 把顶层当作函数体解析，允许 `return`；unos 只有 Script 与 Module。ECMA-262 没有定义 CommonJS，先定依据，例如 Node.js 的函数包装。
 
 ## 阶段八：npm 与 WASM
 

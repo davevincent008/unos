@@ -333,7 +333,8 @@ impl<'a> Writer<'a> {
         self.text(raw);
       }
       Value::SourceType => self.text(match self.source_type {
-        SourceType::Script => "script",
+        // ESTree 没有 CommonJS
+        SourceType::Script | SourceType::CommonJs => "script",
         SourceType::Module => "module",
       }),
       Value::Hashbang => self.hashbang(),

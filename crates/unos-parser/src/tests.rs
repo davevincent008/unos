@@ -10,6 +10,7 @@ mod class_members_ts;
 mod classes;
 mod collected_comments;
 mod comments;
+mod commonjs;
 mod composite_types;
 mod control_flow;
 mod debug_tree;

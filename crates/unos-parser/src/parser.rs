@@ -96,7 +96,7 @@ impl Language {
   }
 }
 
-/// 整份源码要按普通脚本（Script）还是 ES 模块（Module）来解析
+/// 整份源码要按普通脚本（Script）、ES 模块（Module）还是 CommonJS 模块来解析
 ///
 /// 由 [`ParseOptions::source_type`] 指定；默认 Script。
 ///
@@ -112,6 +112,16 @@ pub enum SourceType {
   /// `.mts` 文件）。tsc 只在模块顶层保留 `await`，函数参数和函数体内仍可用作名称
   /// （`tsc/internal/binder/binder.go` 的 `checkContextualIdentifier`）。
   Module,
+  /// CommonJS 模块。ECMA-262 没有定义它，以 Node.js 的模块包装函数为准
+  /// （<https://nodejs.org/api/modules.html#the-module-wrapper>）：整份源码是一个普通函数的函数体，形参是
+  /// `exports`、`require`、`module`、`__filename` 与 `__dirname`，默认是非严格代码。
+  ///
+  /// 所以与 [`Self::Script`] 相比，顶层可以有 `return`、`new.target` 与 `using` 声明，而 `let`、`const`、
+  /// `class` 不能与这五个形参同名（ES2026 §15.2.1）。其余规则相同，`import`、`export` 声明仍是错误。
+  ///
+  /// 只对 JavaScript 起作用。TypeScript 模式与 [`Self::Script`] 相同：不论模块格式，tsc 都拒绝顶层的
+  /// `return`（TS1108，`tsc/internal/checker/checker.go` 的 `checkReturnStatement`）。
+  CommonJs,
 }
 
 /// ES2026 之后的语言提案，由 [`ParseOptions::proposals`] 选择；默认都不开启。
@@ -241,6 +251,13 @@ pub struct ParseOptions {
 
   /// 是否保留全部 token，默认 `false`。保留时由 [`Ast::tokens`] 取得。
   pub tokens: bool,
+}
+
+impl ParseOptions {
+  /// 顶层是否为 CommonJS 包装函数的函数体，见 [`SourceType::CommonJs`]。
+  pub(crate) fn has_module_wrapper(self) -> bool {
+    self.source_type == SourceType::CommonJs && !self.language.is_typescript()
+  }
 }
 
 impl Default for ParseOptions {
@@ -470,7 +487,7 @@ fn source_lexer<'src, 'arena>(
   Lexer::new(source)
     .with_comments(comments)
     .with_html_comments(
-      options.language == Language::JavaScript && options.source_type == SourceType::Script,
+      options.language == Language::JavaScript && options.source_type != SourceType::Module,
     )
     .with_decorators(
       options.language.is_typescript() || options.proposals.contains(Proposals::DECORATORS),
@@ -597,7 +614,7 @@ struct Context(u32);
 
 impl Context {
   /// 位于函数的参数或函数体内。TypeScript 枚举的成员也置位：tsc 把枚举看作非顶层的容器，见
-  /// [`Parser::script_await`]；成员只有表达式，不受 `return` 等其他用途影响。
+  /// [`Parser::script_await`]。
   const FUNCTION: Self = Self(1);
   /// 位于循环体内、且中间没有函数边界：不带标签的 `break`、`continue` 只在此时合法。
   const ITERATION: Self = Self(1 << 1);
@@ -671,6 +688,9 @@ impl Context {
   /// 函数的参数与表达式体、class 的索引签名。这里作绑定名或类型名的 `await` 在模块中不一定是错误，见
   /// [`Parser::record_await_name`]。
   const INNER_CONTAINER: Self = Self(1 << 20);
+  /// `[Return]`（ES2026 §5.1.5 文法参数）：可以有 `return` 语句。在函数体与 CommonJS 的顶层
+  /// （[`SourceType::CommonJs`]）中设置。
+  const RETURN: Self = Self(1 << 21);
   /// 箭头函数从外层沿用的位：箭头函数没有自己的 `new.target`、`arguments` 与 `super`（ES2026
   /// §15.3；Contains 进入箭头函数查找 NewTarget、SuperProperty 与 SuperCall）。
   const ARROW_INHERITED: Self =
@@ -678,6 +698,10 @@ impl Context {
 
   /// 解析开始时顶层的上下文，由语言和目标符号决定。
   fn initial(options: ParseOptions) -> Self {
+    if options.has_module_wrapper() {
+      // 与 `Parser::function_context` 相同，但不设 `FUNCTION`：声明仍在顶层，见 `Gaps::DECLARATIONS`。
+      return Self::RETURN.with(Self::NEW_TARGET);
+    }
     let module = options.source_type == SourceType::Module;
     let mut context = Self::default();
     if options.language.is_typescript() || module {

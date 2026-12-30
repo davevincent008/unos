@@ -24,37 +24,44 @@ const LANGUAGES: [Language; 5] = [
   Language::TypeScriptDeclaration,
 ];
 
+const SOURCE_TYPES: [SourceType; 3] =
+  [SourceType::Script, SourceType::Module, SourceType::CommonJs];
+
 /// 行终止符（ES2026 §12.3）。
 const LINE_BREAKS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
 
 /// 语言之外的解析选项，由种子决定。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Setup {
-  pub module: bool,
+  pub source_type: SourceType,
   /// 开启全部提案；只影响 JavaScript。
   pub proposals: bool,
 }
 
 impl Setup {
+  /// 不同选项的个数，[`Self::bits`] 小于它。
+  pub const COUNT: u8 = 6;
+
   pub fn from_bits(bits: u8) -> Self {
     Self {
-      module: bits & 1 != 0,
-      proposals: bits & 2 != 0,
+      source_type: SOURCE_TYPES[usize::from(bits >> 1)],
+      proposals: bits & 1 != 0,
     }
   }
 
   pub fn bits(self) -> u8 {
-    u8::from(self.module) | u8::from(self.proposals) << 1
+    let source_type = match self.source_type {
+      SourceType::Script => 0,
+      SourceType::Module => 1,
+      SourceType::CommonJs => 2,
+    };
+    source_type << 1 | u8::from(self.proposals)
   }
 
   fn options(self, language: Language) -> ParseOptions {
     ParseOptions::default()
       .with_language(language)
-      .with_source_type(if self.module {
-        SourceType::Module
-      } else {
-        SourceType::Script
-      })
+      .with_source_type(self.source_type)
       .with_proposals(if self.proposals {
         Proposals::ALL
       } else {
@@ -381,7 +388,7 @@ pub fn check_comments(
     }
   }
 
-  let html = options.language == Language::JavaScript && options.source_type == SourceType::Script;
+  let html = options.language == Language::JavaScript && options.source_type != SourceType::Module;
   let openings: &[&str] = if html {
     &["//", "/*", "<!--"]
   } else {
