@@ -12,6 +12,7 @@
 //!   不低于快照时的长度；作用域退出时的原地压缩（声明名表、私有名称引用）只作用于起点之上。
 //!   散落在栈外的标量（声明名表的词法计数与 `exports`）随快照一起保存。
 //! - 正则校验与数字解码的缓冲每次使用前清空，不需要保存。
+//! - 收集的注释按源码顺序排列，由 `Lexer::reset_to` 按位置截断，快照不记它的长度。
 //!
 //! 失败路径不做堆分配：[`Failed`] 是 16 字节的 `Copy` 值，丢弃它没有开销。
 //!
@@ -65,6 +66,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 回到 `checkpoint` 记下的位置：其后加入的节点、文本与暂存项全部丢弃。
+  ///
+  /// 强制内联：否则 `generic_arrow` 改为调用它，`bench_parse` 中含 angle-brackets-ts 的五个场景的解析 Ir
+  /// 多 81 万（696.8M 对 696.0M）。
+  #[cfg_attr(not(debug_assertions), inline(always))]
   pub(super) fn rewind(&mut self, checkpoint: Checkpoint) {
     debug_assert!(
       self.scratch.list.len() >= checkpoint.list

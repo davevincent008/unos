@@ -546,7 +546,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 名称 `const` 时的下一个 token。其余情形都按 JSX 解析。lexer 报错时返回假，由 JSX 解析报告。
   pub(super) fn tsx_generic_arrow_ahead(
     &self,
-    mut lexer: super::lexer::Lexer<'_>,
+    mut lexer: super::lexer::Lexer<'_, '_>,
     name: super::Token,
   ) -> bool {
     let mut third = lexer.next();

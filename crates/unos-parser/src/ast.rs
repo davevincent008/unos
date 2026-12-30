@@ -392,6 +392,7 @@ macro_rules! wire_enum {
       }
 
       /// 全部 `(wire 编码, symbol)`，按编码排列。
+      #[allow(dead_code, reason = "不作节点字段的枚举只在测试生成的 JS 表中用到它")]
       pub(crate) const WIRE_CODES: &[(u32, &str)] = &[$(($code, $symbol)),*];
     }
   };
@@ -938,6 +939,51 @@ impl ClassElementFlags {
   }
 }
 
+wire_enum! {
+  /// 注释的写法，显示名是它的起始符。
+  pub enum CommentKind {
+    /// 到行尾为止的 `//`（ES2026 §12.4 SingleLineComment）。
+    Line = 1 => "//",
+    /// `/* … */`（ES2026 §12.4 MultiLineComment）。
+    Block = 2 => "/*",
+    /// JavaScript Script 中到行尾为止的 `<!--`（ES2026 §B.1.1 SingleLineHTMLOpenComment）。
+    HtmlOpen = 3 => "<!--",
+    /// JavaScript Script 中位于行首、到行尾为止的 `-->`（ES2026 §B.1.1 HTMLCloseComment）。
+    HtmlClose = 4 => "-->",
+  }
+}
+
+/// 一条注释，由 [`Ast::comments`] 取得。
+///
+/// 源码开头的 `#!` 行是 Hashbang（ES2026 §12.5），不算注释。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Comment {
+  /// 注释的写法。
+  pub kind: CommentKind,
+  /// 注释的内容，不含起始符与 `*/`，也不含行尾的换行。用 [`Ast::text`] 取值。
+  pub text: TextRef,
+  /// 整条注释的范围，含起始符与 `*/`，不含行尾的换行。
+  pub span: Span,
+}
+
+impl Comment {
+  /// 源码中范围为 `span` 的注释。
+  pub(crate) fn in_source(kind: CommentKind, span: Span) -> Self {
+    // 起始符最长 4 字节。
+    let opening = source_offset(kind.symbol().len());
+    let closing = if kind == CommentKind::Block { 2 } else { 0 };
+    Self {
+      kind,
+      text: TextRef::Source(Span {
+        start: span.start + opening,
+        end: span.end - closing,
+      }),
+      span,
+    }
+  }
+}
+
 /// 由 [`crate::nodes`] 的清单生成 [`NodeData`]。
 macro_rules! define_node_data {
   (
@@ -1026,6 +1072,8 @@ pub struct Ast<'src, 'arena> {
   string_pool: ArenaString<'arena>,
   /// 含孤立代理项的字符串值，WTF-8 编码（见 [`StringRef`]）。没有这样的值时不分配。
   wtf8_pool: ArenaVec<'arena, u8>,
+  /// 源码中的注释，见 [`Self::comments`]。没有收集时不分配。
+  comments: ArenaVec<'arena, Comment>,
   /// 记录整棵树的根节点。解析完成前可以是 None；完成后设为根节点的 ID
   root: Option<NodeId>,
   /// 解析完成后是否改过，见 [`Self::is_edited`]。
@@ -1072,6 +1120,7 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       extras: ArenaVec::with_capacity_in(extras, arena),
       string_pool: ArenaString::new_in(arena),
       wtf8_pool: ArenaVec::new_in(arena),
+      comments: ArenaVec::new_in(arena),
       root: None,
       edited: false,
     }
@@ -1118,6 +1167,9 @@ impl<'src, 'arena> Ast<'src, 'arena> {
 
   pub(crate) fn set_root(&mut self, id: NodeId) {
     self.root = Some(id);
+  }
+  pub(crate) fn set_comments(&mut self, comments: ArenaVec<'arena, Comment>) {
+    self.comments = comments;
   }
   /// 解析完成后是否改过，见 [`crate::ast_edit`]。
   ///
@@ -1180,6 +1232,56 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       }
     }
   }
+  /// 源码中的全部注释，按源码顺序。
+  ///
+  /// 只在 [`ParseOptions::comments`](crate::ParseOptions::comments) 为
+  /// [`CommentMode::Collect`](crate::CommentMode::Collect) 时收集，否则为空。
+  ///
+  /// ```
+  /// use bumpalo::Bump;
+  /// use unos_parser::ast::CommentKind;
+  /// use unos_parser::{CommentMode, ParseOptions, parse_with_options};
+  ///
+  /// let arena = Bump::new();
+  /// let options = ParseOptions::default().with_comments(CommentMode::Collect);
+  /// let ast = parse_with_options("/* a */ f(); // b", &arena, options)?;
+  /// let [first, second] = ast.comments() else { panic!("there are two comments") };
+  /// assert_eq!((first.kind, ast.text(first.text)), (CommentKind::Block, " a "));
+  /// assert_eq!((second.kind, ast.text(second.text)), (CommentKind::Line, " b"));
+  /// assert_eq!(ast.source_text(second.span), "// b");
+  /// # Ok::<(), unos_parser::ParseError>(())
+  /// ```
+  #[must_use]
+  pub fn comments(&self) -> &[Comment] {
+    &self.comments
+  }
+
+  /// 整条都在 `span` 之内的注释，按源码顺序。
+  ///
+  /// ```
+  /// use bumpalo::Bump;
+  /// use unos_parser::ast::Span;
+  /// use unos_parser::{CommentMode, ParseOptions, parse_with_options};
+  ///
+  /// let arena = Bump::new();
+  /// let options = ParseOptions::default().with_comments(CommentMode::Collect);
+  /// let ast = parse_with_options("/* a */ f(/* b */); // c", &arena, options)?;
+  /// let [comment] = ast.comments_in(Span { start: 8, end: 20 }) else {
+  ///   panic!("one comment is inside the call")
+  /// };
+  /// assert_eq!(ast.source_text(comment.span), "/* b */");
+  /// # Ok::<(), unos_parser::ParseError>(())
+  /// ```
+  #[must_use]
+  pub fn comments_in(&self, span: Span) -> &[Comment] {
+    // 注释互不重叠，终点与起点同序。
+    let first = self
+      .comments
+      .partition_point(|comment| comment.span.start < span.start);
+    let rest = &self.comments[first..];
+    &rest[..rest.partition_point(|comment| comment.span.end <= span.end)]
+  }
+
   /// Identifier 节点的名称：不含转义时是源码原文，含转义时是解码后的值。
   ///
   /// 绑定名、标签和参数在解析器里都是 Identifier 节点，查重和早期错误统一经这里取名称。

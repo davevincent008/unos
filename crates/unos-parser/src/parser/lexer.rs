@@ -5,9 +5,11 @@ use super::identifier::{
 use super::string_literal::read_string_escape;
 use super::token_kind::TokenKind;
 use super::{ParseError, ParseErrorKind};
-use crate::ast::Span;
 use crate::ast::source_offset;
+use crate::ast::{Comment, CommentKind, Span};
 use crate::parser::identifier::can_start_identifier;
+use bumpalo::collections::Vec as ArenaVec;
+use std::cell::RefCell;
 
 /// 可以开始 ASCII 标识符的字节（`A-Za-z$_`），用作 `match` 模式。
 ///
@@ -74,14 +76,12 @@ impl From<LexError> for ParseError {
   }
 }
 
-#[derive(Clone)]
-pub(super) struct Lexer<'src> {
-  /// 源代码字符序列
-  source: &'src str,
+/// 收集到的注释，按源码顺序。前瞻中的 lexer 是 parser 所用 lexer 的副本，所以放在它们之外。
+pub(super) type CommentSink<'arena> = RefCell<ArenaVec<'arena, Comment>>;
 
-  /// 当前解析的游标
-  cursor: usize,
-
+/// 随语言与源类型变化的词法规则。合为一个结构，前瞻复制 [`Lexer`] 时才会一次读写，而不是逐个字段复制。
+#[derive(Clone, Copy)]
+struct Features {
   /// 是否识别 Annex B.1.1 的 HTML 风格注释：只用于 JavaScript Script
   ///
   /// 传统 JavaScript 脚本（Script）里，`<!--` 也可以开始一条**单行注释**，效果和 `//` 类似，到行尾就结束，不需要配对的 `-->`
@@ -90,6 +90,31 @@ pub(super) struct Lexer<'src> {
   /// `@` 是否为 token（[`TokenKind::At`]）：TypeScript 与开启装饰器提案的 JavaScript。ES2026 中
   /// `@` 不是 token，报 [`ParseErrorKind::InvalidCharacter`]。
   decorators: bool,
+}
+
+pub(super) struct Lexer<'src, 'arena> {
+  /// 源代码字符序列
+  source: &'src str,
+
+  /// 当前解析的游标
+  cursor: usize,
+
+  features: Features,
+
+  /// 跳过注释时记到这里；`None` 表示不收集，此时只在遇到注释时多一次判断。
+  comments: Option<&'arena CommentSink<'arena>>,
+}
+
+/// 副本只用于前瞻，不收集注释：同一段源码随后由原来的 lexer 再扫描一次，而且前瞻可能越过还没有按
+/// 正则、模板或 JSX 文本重新扫描的位置，其中的 `//` 不是注释。
+impl Clone for Lexer<'_, '_> {
+  #[inline]
+  fn clone(&self) -> Self {
+    Self {
+      comments: None,
+      ..*self
+    }
+  }
 }
 
 /// parser 驱动的重新扫描：同一段源码在不同位置属于不同的词法目标（ES2026 §12 的
@@ -112,6 +137,27 @@ fn number_error(offset: usize, kind: ParseErrorKind) -> ParseError {
     offset: source_offset(offset),
     kind,
   }
+}
+
+/// 不内联，让 [`Lexer::next_slow`] 的分派循环保持紧凑。
+#[inline(never)]
+fn push_comment(comments: &CommentSink<'_>, comment: Comment) {
+  let mut comments = comments.borrow_mut();
+  debug_assert!(
+    comments
+      .last()
+      .is_none_or(|last| last.span.end <= comment.span.start),
+    "each comment is collected once, in source order"
+  );
+  comments.push(comment);
+}
+
+/// 丢弃从 `cursor` 起的注释。不内联，让每次回退只多一次判断。
+#[inline(never)]
+fn discard_comments_from(comments: &CommentSink<'_>, cursor: usize) {
+  let mut comments = comments.borrow_mut();
+  let kept = comments.partition_point(|comment| (comment.span.start as usize) < cursor);
+  comments.truncate(kept);
 }
 
 fn is_unicode_whitespace(ch: char) -> bool {
@@ -326,19 +372,42 @@ fn ascii_name_len(block: &[u8; NAME_BLOCK]) -> usize {
   block.len()
 }
 
-impl<'src> Lexer<'src> {
+impl<'src, 'arena> Lexer<'src, 'arena> {
   pub(super) fn new(source: &'src str) -> Self {
     Self {
       source,
       cursor: 0,
-      html_comments: false,
-      decorators: false,
+      features: Features {
+        html_comments: false,
+        decorators: false,
+      },
+      comments: None,
     }
   }
 
-  /// 设置 `decorators` 字段。
+  /// 设置 `comments` 字段。须先于 [`Self::with_html_comments`] 调用，它可能就要读入注释。
+  pub(super) fn with_comments(mut self, comments: Option<&'arena CommentSink<'arena>>) -> Self {
+    self.comments = comments;
+    self
+  }
+
+  /// `comments` 字段。
+  pub(super) fn comments(&self) -> Option<&'arena CommentSink<'arena>> {
+    self.comments
+  }
+
+  /// 收集注释时记下从 `start` 到游标的一条。
+  #[inline]
+  fn record_comment(&self, kind: CommentKind, start: usize) {
+    if let Some(comments) = self.comments {
+      let span = Span::from_source_offsets(start, self.cursor);
+      push_comment(comments, Comment::in_source(kind, span));
+    }
+  }
+
+  /// 设置 [`Features::decorators`]。
   pub(super) fn with_decorators(mut self, enabled: bool) -> Self {
-    self.decorators = enabled;
+    self.features.decorators = enabled;
     self
   }
 
@@ -346,7 +415,7 @@ impl<'src> Lexer<'src> {
   ///
   /// ES2026 Annex B.1.1：Module 没有 HTML 风格注释；tsc 的 scanner 也不识别
   pub(super) fn with_html_comments(mut self, enabled: bool) -> Self {
-    self.html_comments = enabled;
+    self.features.html_comments = enabled;
     if enabled {
       self.skip_html_close_comment_at_start();
     }
@@ -370,8 +439,11 @@ impl<'src> Lexer<'src> {
       && !token.line_break_before
       && self.source.as_bytes().get(end) == Some(&b'>')
     {
-      self.cursor = end;
+      // `probe` 不收集注释；再读一遍，记下 `-->` 之前的块注释。
+      let reread = self.next();
+      debug_assert!(reread.is_ok_and(|reread| reread.span == token.span));
       self.skip_line_comment();
+      self.record_comment(CommentKind::HtmlClose, token.span.start as usize);
     }
   }
 
@@ -1230,8 +1302,9 @@ impl<'src> Lexer<'src> {
           // `--` 和 `>`。前面可以有空白和不含换行的块注释；含换行的块注释也算行首
           // （MultiLineComment 后的 HTMLCloseComment）。源码起点的情形见
           // `skip_html_close_comment_at_start`。
-          if line_break_before && self.html_comments && self.peek_byte() == Some(b'>') {
+          if line_break_before && self.features.html_comments && self.peek_byte() == Some(b'>') {
             self.skip_line_comment();
+            self.record_comment(CommentKind::HtmlClose, start);
             continue;
           }
           TokenKind::MinusMinus
@@ -1249,10 +1322,12 @@ impl<'src> Lexer<'src> {
         b'*' => TokenKind::Star,
         b'/' if self.take_ascii(b'/') => {
           self.skip_line_comment();
+          self.record_comment(CommentKind::Line, start);
           continue;
         }
         b'/' if self.peek_byte() == Some(b'*') => {
           line_break_before |= self.skip_block_comment(start)?;
+          self.record_comment(CommentKind::Block, start);
           continue;
         }
         b'/' if self.take_ascii(b'=') => TokenKind::SlashEqual,
@@ -1319,8 +1394,9 @@ impl<'src> Lexer<'src> {
         b'<' if self.take_ascii(b'=') => TokenKind::LessEqual,
         // ES2026 Annex B.1.1 SingleLineHTMLOpenComment：Script 中任意位置的 `<!--` 开始注释。
         // 最长匹配先取 `<<`，所以 `a<<!--b` 是 `<<` 后接 `!`、`--`。
-        b'<' if self.html_comments && self.source[self.cursor..].starts_with("!--") => {
+        b'<' if self.features.html_comments && self.source[self.cursor..].starts_with("!--") => {
           self.skip_line_comment();
+          self.record_comment(CommentKind::HtmlOpen, start);
           continue;
         }
         b'<' => TokenKind::Less,
@@ -1353,7 +1429,7 @@ impl<'src> Lexer<'src> {
           contains_escape = self.scan_private_name(start)?;
           TokenKind::PrivateName
         }
-        b'@' if self.decorators => TokenKind::At,
+        b'@' if self.features.decorators => TokenKind::At,
         _ => {
           return Err(LexError::from(ParseError {
             offset: source_offset(start),
@@ -1380,10 +1456,13 @@ impl<'src> Lexer<'src> {
     self.cursor
   }
 
-  /// 把游标移回 `cursor`（之前由 [`Self::cursor`] 取得的 token 边界）。
+  /// 把游标移回 `cursor`（之前由 [`Self::cursor`] 取得的 token 边界），丢弃其后收集的注释。
   #[inline]
   pub(super) fn reset_to(&mut self, cursor: usize) {
     self.cursor = cursor;
+    if let Some(comments) = self.comments {
+      discard_comments_from(comments, cursor);
+    }
   }
 
   /// 从源码偏移 `offset` 起扫描的副本：回看已解析节点之后的 token，只用于少见的诊断路径。

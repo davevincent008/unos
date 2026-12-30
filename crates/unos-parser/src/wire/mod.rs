@@ -1,9 +1,11 @@
 //! Explicit little-endian wire protocol. Not a Rust ABI dump.
 //!
-//! Header: `MAGIC`, version(u32 = `VERSION`), nodes(u32), extras(u32), pool_bytes(u32), root(u32).
+//! Header: `MAGIC`, version(u32 = `VERSION`), nodes(u32), extras(u32), pool_bytes(u32), root(u32),
+//! comments(u32).
 //! Then fixed 36-byte records: tag(u32), start(u32), end(u32), payload[6](u32).
-//! Then extras as u32 IDs, followed by the string pool: UTF-8 text, then WTF-8 text (strings with
-//! lone surrogates). `pool_bytes` counts both.
+//! Then extras as u32 IDs, then 12-byte comments: kind(u32), start(u32), end(u32).
+//! The string pool comes last: UTF-8 text, then WTF-8 text (strings with lone surrogates).
+//! `pool_bytes` counts both.
 //! The original source is supplied separately to the decoder; source references use byte offsets.
 //! Unused payload words are zero.
 //!
@@ -19,9 +21,9 @@ mod tests;
 
 pub(crate) use self::wire_tag::WireTag;
 use crate::ast::{
-  AssignmentOp, Ast, BinaryOp, BindingFlags, ClassElementFlags, ClassFlags, Cooked, CookedText,
-  FunctionFlags, ImportPhase, KeywordTypeKind, MappedTypeModifier, MethodKind, ModuleKeyword,
-  NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, Span, StringRef, TextRef,
+  AssignmentOp, Ast, BinaryOp, BindingFlags, ClassElementFlags, ClassFlags, Comment, Cooked,
+  CookedText, FunctionFlags, ImportPhase, KeywordTypeKind, MappedTypeModifier, MethodKind,
+  ModuleKeyword, NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, Span, StringRef, TextRef,
   TypeMemberFlags, TypeOperatorKind, TypeParameterFlags, UnaryOp, UpdateOp, VariableKind,
 };
 use std::collections::TryReserveError;
@@ -33,10 +35,13 @@ const MAGIC: [u8; 4] = *b"RYA1";
 /// Wire format version; readers reject any other value.
 /// 发布到 crates.io 之前固定为 1：不兼容修改直接改布局，不递增版本。
 const VERSION: u32 = 1;
-pub(crate) const HEADER_SIZE: usize = 24;
+pub(crate) const HEADER_SIZE: usize = 28;
 const PAYLOAD_WORDS: usize = 6;
 pub(crate) const RECORD_WORDS: usize = 3 + PAYLOAD_WORDS;
 const RECORD_SIZE: usize = RECORD_WORDS * size_of::<u32>();
+/// 一条注释的字数：种类、起点与终点。
+pub(crate) const COMMENT_WORDS: usize = 3;
+const COMMENT_SIZE: usize = COMMENT_WORDS * size_of::<u32>();
 /// [`Ast::to_wire_bytes`] 每次补零并写入的字节数上限。
 ///
 /// 整个缓冲一次补零，输出超出缓存后，每行内存要先后载入两次；逐块补零后立即写入只载入一次。
@@ -107,35 +112,48 @@ impl Error for WireError {
 struct WireLayout {
   nodes: u32,
   extras: u32,
+  comments: u32,
   pool_bytes: u32,
   byte_len: usize,
 }
 
 impl WireLayout {
-  fn new(nodes: usize, extras: usize, pool_bytes: usize) -> Result<Self, WireError> {
+  fn new(
+    nodes: usize,
+    extras: usize,
+    comments: usize,
+    pool_bytes: usize,
+  ) -> Result<Self, WireError> {
     let count = |value, field| u32::try_from(value).map_err(|_| WireError::SizeOverflow { field });
     Ok(Self {
       nodes: count(nodes, "node count")?,
       extras: count(extras, "extras count")?,
+      comments: count(comments, "comment count")?,
       pool_bytes: count(pool_bytes, "pool byte count")?,
-      byte_len: wire_byte_len(nodes, extras, pool_bytes)?,
+      byte_len: wire_byte_len(nodes, extras, comments, pool_bytes)?,
     })
   }
 }
 
-fn wire_byte_len(nodes: usize, extras: usize, pool_bytes: usize) -> Result<usize, WireError> {
-  nodes
-    .checked_mul(RECORD_SIZE)
-    .and_then(|records| {
-      extras
-        .checked_mul(4)
-        .and_then(|ids| records.checked_add(ids))
-    })
-    .and_then(|body| body.checked_add(pool_bytes))
-    .and_then(|body| HEADER_SIZE.checked_add(body))
-    .ok_or(WireError::SizeOverflow {
-      field: "output byte length",
-    })
+fn wire_byte_len(
+  nodes: usize,
+  extras: usize,
+  comments: usize,
+  pool_bytes: usize,
+) -> Result<usize, WireError> {
+  let byte_len = || {
+    let records = nodes.checked_mul(RECORD_SIZE)?;
+    let ids = extras.checked_mul(size_of::<u32>())?;
+    let comments = comments.checked_mul(COMMENT_SIZE)?;
+    HEADER_SIZE
+      .checked_add(records)?
+      .checked_add(ids)?
+      .checked_add(comments)?
+      .checked_add(pool_bytes)
+  };
+  byte_len().ok_or(WireError::SizeOverflow {
+    field: "output byte length",
+  })
 }
 
 fn allocate_output(byte_len: usize) -> Result<Vec<u8>, WireError> {
@@ -392,6 +410,14 @@ fn encode_records(nodes: &[NodeData], spans: &[Span], out: &mut [u8]) {
   }
 }
 
+/// 每条注释写入 [`COMMENT_WORDS`] 个字。
+fn write_comments(comments: &[Comment], out: &mut Vec<u8>) {
+  for &Comment { kind, span, .. } in comments {
+    let words: [u32; COMMENT_WORDS] = [kind.wire_code(), span.start, span.end];
+    out.extend_from_slice(words.map(u32::to_le_bytes).as_flattened());
+  }
+}
+
 impl<'src, 'arena> Ast<'src, 'arena> {
   /// Encodes the AST in the explicit little-endian wire format.
   ///
@@ -406,7 +432,12 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       return Err(WireError::Edited);
     }
     let pool_bytes = self.pool().len() + self.wtf8_pool().len();
-    let layout = WireLayout::new(self.node_count(), self.extras().len(), pool_bytes)?;
+    let layout = WireLayout::new(
+      self.node_count(),
+      self.extras().len(),
+      self.comments().len(),
+      pool_bytes,
+    )?;
     let mut out = allocate_output(layout.byte_len)?;
     let header_words = [
       u32::from_le_bytes(MAGIC),
@@ -415,9 +446,25 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       layout.extras,
       layout.pool_bytes,
       self.root().index(),
+      layout.comments,
     ];
     out.extend_from_slice(header_words.map(u32::to_le_bytes).as_flattened());
-    // 容量已一次预留，下面的 `resize` 只补零，不会重新分配。
+    self.write_nodes(&mut out);
+    write_comments(self.comments(), &mut out);
+    out.extend_from_slice(self.pool());
+    if !self.wtf8_pool().is_empty() {
+      self.write_wtf8_pool(&mut out);
+    }
+    debug_assert_eq!(out.len(), layout.byte_len);
+    Ok(out)
+  }
+
+  /// 写入节点记录与 extras。`out` 已预留全部容量，`resize` 只补零，不会重新分配。
+  ///
+  /// 不内联：与写头部、注释段的代码在同一个函数中时寄存器不够用，每块多出约 4 条指令，`bench_parse` 的
+  /// 编码 Ir +0.26%。
+  #[inline(never)]
+  fn write_nodes(&self, out: &mut Vec<u8>) {
     let nodes = self.node_data().chunks(BLOCK_RECORDS);
     for (nodes, spans) in nodes.zip(self.node_spans().chunks(BLOCK_RECORDS)) {
       let block = out.len();
@@ -431,12 +478,6 @@ impl<'src, 'arena> Ast<'src, 'arena> {
         *dst = node.index().to_le_bytes();
       }
     }
-    out.extend_from_slice(self.pool());
-    if !self.wtf8_pool().is_empty() {
-      self.write_wtf8_pool(&mut out);
-    }
-    debug_assert_eq!(out.len(), layout.byte_len);
-    Ok(out)
   }
 
   /// 写入 WTF-8 池，并给 origin 3 的 `start` 加上 UTF-8 池的长度，使它从池段起点算起（见

@@ -40,7 +40,7 @@
 //! - TypeScript-ESTree 中为 `undefined` 的字段是 `null`：JSON 没有 `undefined`，Oxc 也是如此。例外是没有
 //!   体的 `declare module "m";`，它没有 `body` 字段。
 //! - 不输出 TypeScript-ESTree 已弃用的别名字段。
-//! - 不含注释。
+//! - `Program` 不含注释，它们由 [`comments_to_json`] 单独输出。
 //! - JSON 表示不了的值：正则与 BigInt 的 `value` 是 `null`，内容见 `regex`、`bigint`；超出双精度范围的
 //!   数写成 `1e400`；孤立代理项写成 `\ud800` 形式的转义。
 
@@ -52,6 +52,7 @@ mod table;
 pub(crate) mod javascript;
 
 use crate::WireError;
+use crate::ast::Ast;
 use crate::syntax::Parsed;
 use std::error::Error;
 use std::fmt;
@@ -97,4 +98,27 @@ impl From<WireError> for EstreeError {
 /// 语法树超出 wire 格式的大小上限时返回 [`EstreeError`]。
 pub fn to_json(parsed: &Parsed<'_, '_>) -> Result<String, EstreeError> {
   json::write(parsed)
+}
+
+/// 把收集到的注释（[`Ast::comments`]）写成 JSON 数组，按源码顺序。
+///
+/// 每项是 `{ type, value, start, end }`：`type` 为 `"Line"` 或 `"Block"`，`value` 不含起始符与 `*/`，位置
+/// 与 [`to_json`] 一样按 UTF-16 码元计。HTML 风格的注释（ES2026 §B.1.1）也是 `"Line"`。
+///
+/// ```
+/// use bumpalo::Bump;
+/// use unos_parser::{CommentMode, ParseOptions, estree, parse_with_options};
+///
+/// let arena = Bump::new();
+/// let options = ParseOptions::default().with_comments(CommentMode::Collect);
+/// let ast = parse_with_options("a; // b", &arena, options)?;
+/// assert_eq!(
+///   estree::comments_to_json(&ast),
+///   r#"[{"type":"Line","value":" b","start":3,"end":7}]"#
+/// );
+/// # Ok::<(), unos_parser::ParseError>(())
+/// ```
+#[must_use]
+pub fn comments_to_json(ast: &Ast<'_, '_>) -> String {
+  json::write_comments(ast)
 }

@@ -2,6 +2,8 @@
 //! README wire 表的 payload 字名和 `js/wire.mjs` 的生成段也由它渲染，测试据此核对两者。
 
 use super::{WireField, WireTag};
+#[cfg(test)]
+use crate::ast::CommentKind;
 use crate::ast::{
   AssignmentOp, BinaryOp, BindingFlags, ClassElementFlags, ClassFlags, CookedText, FunctionFlags,
   ImportPhase, KeywordTypeKind, MappedTypeModifier, MethodKind, ModuleKeyword, NodeId, NodeRange,
@@ -181,8 +183,8 @@ impl NodeLayout {
 pub(crate) fn javascript_tables() -> String {
   let mut out = String::new();
 
-  // 每个枚举只输出一次，按首次出现的顺序
-  let mut enums: Vec<(&str, &[(u32, &str)])> = Vec::new();
+  // 每个枚举只输出一次，按首次出现的顺序。注释不是节点，单独列在开头
+  let mut enums: Vec<(&str, &[(u32, &str)])> = vec![("CommentKind", CommentKind::WIRE_CODES)];
   let mut flags: Vec<(&str, &[(u32, &str)])> = Vec::new();
   for layout in LAYOUT {
     for &(_, kind) in layout.fields {

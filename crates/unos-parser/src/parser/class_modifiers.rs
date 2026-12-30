@@ -253,7 +253,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// `default` 是否为修饰符（parser.go `nextTokenCanFollowDefaultKeyword`），`lexer` 的游标在它之后。
   #[cold]
-  fn default_is_modifier(&self, mut lexer: Lexer<'_>) -> Result<bool, Failed> {
+  fn default_is_modifier(&self, mut lexer: Lexer<'_, '_>) -> Result<bool, Failed> {
     let next = lexer.next().map_err(|error| self.fail(error))?;
     let expected = match next.contextual {
       Contextual::Interface => return Ok(true),

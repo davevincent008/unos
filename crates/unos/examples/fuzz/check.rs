@@ -11,7 +11,8 @@ use unos_parser::traverse::{
   Action, Context, ContextMut, Visitor, VisitorMut, traverse, traverse_mut,
 };
 use unos_parser::{
-  Language, ParseError, ParseOptions, Proposals, SourceType, estree, parse_with_options, syntax,
+  CommentMode, Language, ParseError, ParseOptions, Proposals, SourceType, estree,
+  parse_with_options, syntax,
 };
 
 const LANGUAGES: [Language; 5] = [
@@ -145,6 +146,8 @@ fn check_language(
 
   arena.reset();
   enter("只解析语法");
+  // 只在这里收集注释，上面不收集：结论相同说明收集不影响解析。
+  let options = options.with_comments(CommentMode::Collect);
   let parsed = match syntax::parse(source, arena, options) {
     Ok(parsed) => parsed,
     Err(error) => {
@@ -193,6 +196,9 @@ fn check_language(
   let mut tree = String::new();
   write!(tree, "{:?}", parsed.ast().tree())
     .map_err(|_| Failure::new("输出调试树失败", format!("{language:?}")))?;
+  enter("核对注释");
+  check_comments(source, parsed.ast(), options, &tree)
+    .map_err(|detail| Failure::new("注释错误", format!("{language:?}：{detail}")))?;
   enter("修改");
   check_editing(&mut parsed.into_ast(), &tree)
     .map_err(|detail| Failure::new("修改错误", format!("{language:?}：{detail}")))?;
@@ -231,10 +237,10 @@ fn check_error(source: &str, error: &ParseError, language: Language) -> Result<(
   .map_err(|_| Failure::new("输出诊断失败", format!("{language:?}：{error:?}")))
 }
 
-/// 核对 wire 数据中每个节点的位置。布局见 README 的“Wire 格式”：24 字节的头部，第 2 个字是节点数；之后
+/// 核对 wire 数据中每个节点的位置。布局见 README 的“Wire 格式”：28 字节的头部，第 2 个字是节点数；之后
 /// 每条记录 9 个字，第 1、2 个字是 `start`、`end`。
 pub fn check_spans(source: &str, wire: &[u8]) -> Result<(), String> {
-  const HEADER_WORDS: usize = 6;
+  const HEADER_WORDS: usize = 7;
   const RECORD_WORDS: usize = 9;
   let word = |bytes: &[u8; 4]| u32::from_le_bytes(*bytes) as usize;
   let (words, _) = wire.as_chunks::<4>();
@@ -257,6 +263,97 @@ pub fn check_spans(source: &str, wire: &[u8]) -> Result<(), String> {
     }
   }
   Ok(())
+}
+
+/// 核对收集到的注释，`tree` 是 `ast` 的调试树。
+///
+/// - 按源码顺序排列，互不重叠。
+/// - 每条换成等长的空白、保留其中的换行后，语法树不变，也不再有注释：没有把别的内容当成注释。
+/// - 换成空白后剩下的 `//`、`/*` 与 `<!--` 只在字面量、JSX 文本与 hashbang 中：没有漏掉注释。
+pub fn check_comments(
+  source: &str,
+  ast: &Ast<'_, '_>,
+  options: ParseOptions,
+  tree: &str,
+) -> Result<(), String> {
+  let mut blank = String::with_capacity(source.len());
+  for comment in ast.comments() {
+    let Span { start, end } = comment.span;
+    let between = source.get(blank.len()..start as usize);
+    let text = source.get(start as usize..end as usize);
+    let (Some(between), Some(text)) = (between, text) else {
+      return Err(format!("{comment:?} 的位置或顺序不对"));
+    };
+    blank.push_str(between);
+    for ch in text.chars() {
+      match ch {
+        '\n' | '\r' | '\u{2028}' | '\u{2029}' => blank.push(ch),
+        _ => blank.extend(std::iter::repeat_n(' ', ch.len_utf8())),
+      }
+    }
+  }
+  blank.push_str(&source[blank.len()..]);
+
+  if !ast.comments().is_empty() {
+    let arena = Bump::new();
+    let parsed = syntax::parse(&blank, &arena, options)
+      .map_err(|error| format!("去掉注释后被拒绝：{}", error.display_with(&blank)))?;
+    if let Some(comment) = parsed.ast().comments().first() {
+      return Err(format!("去掉注释后仍有 {comment:?}"));
+    }
+    if format!("{:?}", parsed.ast().tree()) != tree {
+      return Err("去掉注释后语法树变了".to_owned());
+    }
+  }
+
+  let html = options.language == Language::JavaScript && options.source_type == SourceType::Script;
+  let openings: &[&str] = if html {
+    &["//", "/*", "<!--"]
+  } else {
+    &["//", "/*"]
+  };
+  let mut found: Vec<usize> = openings
+    .iter()
+    .flat_map(|opening| blank.match_indices(opening).map(|(at, _)| at))
+    .collect();
+  if found.is_empty() {
+    return Ok(());
+  }
+  let mut literals = Literals::default();
+  traverse(ast, ast.root(), &mut literals);
+  if blank.starts_with("#!") {
+    let end = blank.find(['\n', '\r', '\u{2028}', '\u{2029}']);
+    literals.0.push((0, end.unwrap_or(blank.len())));
+  }
+  literals.0.sort_unstable();
+  found.retain(|&at| {
+    let after = literals.0.partition_point(|&(start, _)| start <= at);
+    after == 0 || literals.0[after - 1].1 <= at
+  });
+  match found.first() {
+    Some(at) => Err(format!("漏掉了 {at} 处的注释")),
+    None => Ok(()),
+  }
+}
+
+/// 内容可以像注释的节点的范围，它们互不嵌套。
+#[derive(Default)]
+struct Literals(Vec<(usize, usize)>);
+
+impl Visitor for Literals {
+  fn enter(&mut self, id: NodeId, data: NodeData, ctx: &Context<'_, '_, '_>) -> Action {
+    if matches!(
+      data,
+      NodeData::StringLiteral { .. }
+        | NodeData::TemplateElement { .. }
+        | NodeData::RegExpLiteral { .. }
+        | NodeData::JsxText { .. }
+    ) {
+      let span = ctx.ast().span(id);
+      self.0.push((span.start as usize, span.end as usize));
+    }
+    Action::Proceed
+  }
 }
 
 /// 核对 [`traverse`]：每个节点恰好访问一次，同级节点按源码顺序，进入与离开配对，父节点正确。

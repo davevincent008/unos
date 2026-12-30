@@ -7,6 +7,7 @@ mod await_expression;
 mod booleans;
 mod class_members_ts;
 mod classes;
+mod collected_comments;
 mod comments;
 mod composite_types;
 mod control_flow;

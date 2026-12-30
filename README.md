@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 The source and arena must outlive the AST. `Ast::node_count()` returns the number of AST nodes; even an empty source produces a `Program` root node. All three packages currently disable publishing to crates.io.
 
-`parse` and `ParseOptions::default()` select TypeScript mode and the Script goal. `ParseOptions` gains fields over time, so build it from `Default` with the `with_*` methods: pass `ParseOptions::default().with_language(Language::JavaScript)` to `parse_with_options` to use JavaScript mode (`Language::Jsx` and `Language::Tsx` add JSX to JavaScript and TypeScript), and add `.with_source_type(SourceType::Module)` to parse Module code. `.with_proposals(Proposals::DECORATORS)` (or any union of `EXPLICIT_RESOURCE_MANAGEMENT`, `DECORATORS`, `SOURCE_PHASE_IMPORTS`, and `IMPORT_DEFER`, or `Proposals::ALL`) enables proposals after ES2026 in JavaScript mode; TypeScript mode ignores the switch, because tsc always parses that syntax.
+`parse` and `ParseOptions::default()` select TypeScript mode and the Script goal. `ParseOptions` gains fields over time, so build it from `Default` with the `with_*` methods: pass `ParseOptions::default().with_language(Language::JavaScript)` to `parse_with_options` to use JavaScript mode (`Language::Jsx` and `Language::Tsx` add JSX to JavaScript and TypeScript), and add `.with_source_type(SourceType::Module)` to parse Module code. `.with_proposals(Proposals::DECORATORS)` (or any union of `EXPLICIT_RESOURCE_MANAGEMENT`, `DECORATORS`, `SOURCE_PHASE_IMPORTS`, and `IMPORT_DEFER`, or `Proposals::ALL`) enables proposals after ES2026 in JavaScript mode; TypeScript mode ignores the switch, because tsc always parses that syntax. `.with_comments(CommentMode::Collect)` collects comments, which is off by default; see [Collecting comments](#collecting-comments).
 
 ### Parsing and semantic analysis
 
@@ -143,6 +143,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - The edited tree is not checked against the grammar, for example when the only declarator of a `var` declaration is removed.
 - An edited tree can be traversed and edited again, but it cannot be encoded in the wire format, written as ESTree, or analyzed.
 
+### Collecting comments
+
+After parsing with `CommentMode::Collect`, `Ast::comments()` returns every comment in source order, and `Ast::comments_in(span)` returns the comments that lie entirely within `span`.
+
+```rust
+use bumpalo::Bump;
+use unos_parser::{CommentMode, ParseOptions, parse_with_options};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arena = Bump::new();
+    let options = ParseOptions::default().with_comments(CommentMode::Collect);
+    let ast = parse_with_options("/* a */ f(); // b", &arena, options)?;
+    for comment in ast.comments() {
+        println!("{:?} {:?}", comment.kind, ast.text(comment.text));
+    }
+    Ok(())
+}
+```
+
+- `kind` is one of four forms: `Line` (`//`), `Block` (`/* … */`), and, in JavaScript Script code, `HtmlOpen` (`<!--`) and `HtmlClose` (`-->`).
+- `text` is the content without the opening characters or `*/`, and `span` covers the whole comment. Neither includes the line break that ends the line.
+- A `#!` line at the start of the source is a hashbang, not a comment.
+- Comments take no memory when they are not collected.
+
 ### ESTree output
 
 `estree::to_json(&parsed)` writes the result of `syntax::parse` or `syntax::parse_checked` as [ESTree](https://github.com/estree/estree) JSON with a `Program` root. In JavaScript, `toEstree(bytes, source, { language, sourceType })` from `js/estree.mjs` builds objects of the same shape directly from wire data; `language` is `"js"`, `"jsx"`, `"ts"`, `"tsx"`, or `"dts"` (declaration files), and `sourceType` is `"script"` or `"module"`.
@@ -152,7 +176,7 @@ All the languages and proposals above are supported. JSX and TypeScript nodes ha
 - `start` and `end` are UTF-16 offsets into the source string; there is no `loc` or `range`.
 - Parentheses become `ParenthesizedExpression`, except around an assignment target: an ESTree Pattern has no such node, so the `left` of `(a) = 1` is an `Identifier`. Parentheses around a type become `TSParenthesizedType`.
 - In TypeScript, shared nodes also have the fields TypeScript-ESTree adds, such as `optional` and `typeAnnotation` on `Identifier`; JavaScript and JSX output does not have them. Fields that are `undefined` in TypeScript-ESTree are `null`, and its deprecated aliases are omitted.
-- Comments are not included.
+- `Program` does not include comments. After parsing with `CommentMode::Collect`, `estree::comments_to_json(ast)`, or `toComments(bytes, source)` from `js/estree.mjs`, returns them separately as a list of `{ type, value, start, end }`. `type` is `"Line"` or `"Block"`; HTML-like comments are also `"Line"`.
 - For values JSON cannot represent, the `value` of a regular expression or BigInt is `null`, with its content in `regex` or `bigint`; a number beyond the double range is written as `1e400`; and a lone surrogate is written as an escape such as `\ud800`. `toEstree` returns an actual `RegExp` (`null` if the engine does not support it), `bigint`, or `Infinity`.
 
 ## Run the demo and tests
@@ -277,18 +301,24 @@ Every node has an explicit half-open UTF-8 byte `Span { start, end }`. Unescaped
 `Ast::to_wire_bytes()` writes an explicit little-endian protocol with magic `RYA1` and a separate version field of **1**. `js/wire.mjs` requires version 1 and reports positions as UTF-16 offsets into the source string. Until the first crates.io or npm release, the version stays at 1 even when the layout changes incompatibly, so rerun the Rust demo to regenerate `out/` after updating. After the release, incompatible changes will bump the version. Readers rely on children being numbered before their parents and on spans that match the source; an edited tree guarantees neither, so encoding it returns `WireError::Edited`.
 
 ```text
-24-byte header:
+28-byte header:
   magic[4], version:u32, node_count:u32, extras_count:u32,
-  pool_bytes:u32, root_id:u32
+  pool_bytes:u32, root_id:u32, comment_count:u32
 
 node_count records, 36 bytes each:
   tag:u32, span_start:u32, span_end:u32, payload[6]:u32
 
 extras_count child IDs as u32
+
+comment_count comments, 12 bytes each:
+  kind:u32, span_start:u32, span_end:u32
+
 string pool: UTF-8 pool bytes, then WTF-8 pool bytes
 ```
 
 The original source is supplied separately. Text payloads use `[origin, start, byte_length]`, where origin `0` refers to the source, `1` to UTF-8 text in the string pool, and `3` to WTF-8 text in the string pool (only string values with lone surrogates); `start` counts from the start of the pool, and `pool_bytes` covers both parts. An optional text uses origin `2` when absent. Unused payload words are zero.
+
+Comments are in source order; the section is empty unless they were collected. `kind` is `1` (`//`), `2` (`/* … */`), `3` (`<!--`), or `4` (`-->`). Their content is not written separately: it follows from `kind` and the span.
 
 | Tag | Node | Payload |
 |---|---|---|

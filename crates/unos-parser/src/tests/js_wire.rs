@@ -85,9 +85,9 @@ fn fixture() -> (Vec<u8>, usize, usize, usize) {
     .unwrap();
   (
     ast.to_wire_bytes().unwrap(),
-    24 + binary_id * 36,
-    24 + unary_id * 36,
-    24 + declaration_id * 36,
+    28 + binary_id * 36,
+    28 + unary_id * 36,
+    28 + declaration_id * 36,
   )
 }
 
@@ -245,7 +245,7 @@ fn javascript_rejects_unknown_update_operator_codes() {
     .position(|data| matches!(data, NodeData::UpdateExpression { .. }))
     .unwrap();
   let mut bytes = ast.to_wire_bytes().unwrap();
-  let operator_offset = 24 + update_id * 36 + 16;
+  let operator_offset = 28 + update_id * 36 + 16;
   bytes[operator_offset..operator_offset + 4].copy_from_slice(&99_u32.to_le_bytes());
 
   let directory = TempDir::new();
@@ -262,6 +262,8 @@ fn javascript_rejects_unknown_versions_and_invalid_records() {
   let cases = [
     (4, 0_u32, "unknown AST wire format"),
     (4, 2, "unknown AST wire format"),
+    // 头部的最后一个字是注释数。
+    (24, 1, "invalid AST length/root"),
     (binary_record + 20, 0, "unknown BinaryOp code"),
     (binary_record + 20, 99, "unknown BinaryOp code"),
     (unary_record + 16, 0, "unknown UnaryOp code"),
@@ -300,7 +302,7 @@ fn javascript_rejects_out_of_range_initializer_ids() {
     .unwrap();
   let mut bytes = ast.to_wire_bytes().unwrap();
   // payload[1] is the initializer ID; the node count is the first invalid ID.
-  let initializer_offset = 24 + declarator_id * 36 + 16;
+  let initializer_offset = 28 + declarator_id * 36 + 16;
   let invalid_id = u32::try_from(ast.node_count()).unwrap();
   bytes[initializer_offset..initializer_offset + 4].copy_from_slice(&invalid_id.to_le_bytes());
 
@@ -736,7 +738,7 @@ fn javascript_reads_every_binary_operator() {
     let nodes = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     let record = (0..nodes)
-      .map(|id| 24 + id * 36)
+      .map(|id| 28 + id * 36)
       .find(|&record| word(record) == WireTag::BinaryExpression as u32)
       .unwrap();
     assert_eq!(word(record + 20), code, "{operator}");
@@ -763,7 +765,7 @@ fn javascript_reads_every_assignment_operator() {
     let nodes = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     let record = (0..nodes)
-      .map(|id| 24 + id * 36)
+      .map(|id| 28 + id * 36)
       .find(|&record| word(record) == WireTag::AssignmentExpression as u32)
       .unwrap();
     assert_eq!(word(record + 20), code, "{operator}");
@@ -897,7 +899,7 @@ fn javascript_reads_every_wire_tag() {
     let nodes = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     (0..nodes)
       .map(|id| {
-        let record = 24 + id * 36;
+        let record = 28 + id * 36;
         u32::from_le_bytes(bytes[record..record + 4].try_into().unwrap())
       })
       .collect::<std::collections::BTreeSet<u32>>()

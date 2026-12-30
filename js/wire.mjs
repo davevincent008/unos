@@ -9,6 +9,12 @@ const VERSION = 1;
 // BEGIN GENERATED
 // Display names by wire code for each operator or kind enum.
 const ENUMS = Object.freeze({
+    CommentKind: Object.freeze({
+        1: "//",
+        2: "/*",
+        3: "<!--",
+        4: "-->",
+    }),
     VariableKind: Object.freeze({
         1: "var",
         2: "let",
@@ -346,8 +352,10 @@ export const ABSENT_TEXT = 2;
 const WTF8_TEXT = 3;
 
 // 以下长度都以 4 字节的字为单位：整个协议按 4 字节对齐。
-const HEADER_WORDS = 6;
+const HEADER_WORDS = 7;
 const RECORD_WORDS = 9;
+// 一条注释是 kind、start、end 三个字。
+const COMMENT_WORDS = 3;
 // 记录中 payload 之前是 tag、start、end 三个字。
 const PAYLOAD = 3;
 
@@ -516,6 +524,7 @@ export class WireReader {
     #offsets = null;
     #extraCount;
     #extraStart;
+    #commentStart;
     #poolBytes;
     #poolStart;
 
@@ -536,7 +545,9 @@ export class WireReader {
         this.#poolBytes = words[4];
         this.root = words[5];
         this.#extraStart = HEADER_WORDS + this.nodeCount * RECORD_WORDS;
-        this.#poolStart = (this.#extraStart + this.#extraCount) * 4;
+        this.commentCount = words[6];
+        this.#commentStart = this.#extraStart + this.#extraCount;
+        this.#poolStart = (this.#commentStart + this.commentCount * COMMENT_WORDS) * 4;
         if (
             this.#poolStart + this.#poolBytes !== bytes.length ||
             this.root >= this.nodeCount
@@ -624,6 +635,19 @@ export class WireReader {
             run = i + 1;
         }
         return out + utf8.decode(bytes.subarray(run, end));
+    }
+
+    /**
+     * 第 `index` 条注释，按源码顺序。`opening` 是起始符：`//`、`/*`、`<!--` 或 `-->`；位置是 UTF-16 偏移。
+     */
+    comment(index) {
+        if (index < 0 || index >= this.commentCount) throw new RangeError("invalid comment index");
+        const at = this.#commentStart + index * COMMENT_WORDS;
+        return {
+            opening: enumName("CommentKind", this.#words[at]),
+            start: this.#units.at(this.#words[at + 1]),
+            end: this.#units.at(this.#words[at + 2]),
+        };
     }
 
     /** extras 段的第 `at` 个字。 */

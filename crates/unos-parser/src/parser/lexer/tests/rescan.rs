@@ -8,7 +8,7 @@ use crate::ast::Span;
 use crate::parser::ParseErrorKind;
 
 /// 扫描 `source` 的第一个 token，再按 `goal` 重新扫描它。
-fn rescan_first(source: &str, goal: Rescan) -> (Lexer<'_>, Result<Token, crate::ParseError>) {
+fn rescan_first(source: &str, goal: Rescan) -> (Lexer<'_, '_>, Result<Token, crate::ParseError>) {
   let mut lexer = Lexer::new(source);
   let token = lexer.next().unwrap();
   let result = lexer.rescan(token, goal);

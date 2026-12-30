@@ -5,12 +5,14 @@
 use super::EstreeError;
 use super::shape::{Cond, Field, Node, Patch, Place, Pos, Value};
 use super::table::{BINDINGS, KEYWORD_TYPES, SHAPES, TARGET_PROPERTY, TYPESCRIPT};
-use crate::ast::{Ast, NodeId, NodeRange, StringValue, source_offset};
+use crate::ast::{Ast, Comment, CommentKind, NodeId, NodeRange, StringValue, source_offset};
 use crate::ast_children::ChildSink;
 use crate::parser::TokenFinder;
 use crate::position::Utf16Offsets;
 use crate::wire::schema::{FieldKind, LAYOUT, NodeLayout};
-use crate::wire::{COOKED_ABSENT, HEADER_SIZE, NO_NODE, RECORD_WORDS, WTF8_ORIGIN, WireTag};
+use crate::wire::{
+  COMMENT_WORDS, COOKED_ABSENT, HEADER_SIZE, NO_NODE, RECORD_WORDS, WTF8_ORIGIN, WireTag,
+};
 use crate::{SourceType, syntax::Parsed};
 use std::fmt::Write as _;
 
@@ -50,6 +52,27 @@ pub(super) fn write(parsed: &Parsed<'_, '_>) -> Result<String, EstreeError> {
     steps: Vec::new(),
   };
   writer.write(ast.root().index())
+}
+
+/// 注释不在 wire 的节点记录中，直接从 [`Ast::comments`] 取得。
+pub(super) fn write_comments(ast: &Ast<'_, '_>) -> String {
+  let offsets = Utf16Offsets::new(ast.source());
+  let mut out = String::from("[");
+  for &Comment { kind, text, span } in ast.comments() {
+    if out.len() > 1 {
+      out.push(',');
+    }
+    let ty = match kind {
+      CommentKind::Block => "Block",
+      CommentKind::Line | CommentKind::HtmlOpen | CommentKind::HtmlClose => "Line",
+    };
+    let _ = write!(out, r#"{{"type":"{ty}","value":"#);
+    write_text(&mut out, ast.text(text));
+    let (start, end) = (offsets.at(span.start), offsets.at(span.end));
+    let _ = write!(out, r#","start":{start},"end":{end}}}"#);
+  }
+  out.push(']');
+  out
 }
 
 /// `js/estree.mjs` 按编号从小到大创建对象，要求子节点的编号都小于父节点。
@@ -97,7 +120,7 @@ impl<'a> Wire<'a> {
     Self {
       words,
       extras,
-      pool: &bytes[(extras + count(3)) * 4..],
+      pool: &bytes[(extras + count(3) + count(6) * COMMENT_WORDS) * 4..],
       source,
     }
   }
@@ -631,18 +654,7 @@ impl<'a> Writer<'a> {
   }
 
   fn text(&mut self, text: &str) {
-    self.out.push('"');
-    let mut rest = text;
-    while let Some(at) = rest
-      .bytes()
-      .position(|byte| matches!(byte, b'"' | b'\\' | 0..0x20))
-    {
-      self.out.push_str(&rest[..at]);
-      self.escaped(u32::from(rest.as_bytes()[at]));
-      rest = &rest[at + 1..];
-    }
-    self.out.push_str(rest);
-    self.out.push('"');
+    write_text(&mut self.out, text);
   }
 
   /// 含孤立代理项的值：代理项写成 `\ud800` 形式的转义。
@@ -651,15 +663,31 @@ impl<'a> Writer<'a> {
     for code in value.code_points() {
       match char::from_u32(code) {
         Some(ch) if ch >= ' ' && ch != '"' && ch != '\\' => self.out.push(ch),
-        _ => self.escaped(code),
+        _ => write_escaped(&mut self.out, code),
       }
     }
     self.out.push('"');
   }
+}
 
-  fn escaped(&mut self, code: u32) {
-    let _ = write!(self.out, "\\u{code:04x}");
+/// JSON 字符串，含两侧引号。
+fn write_text(out: &mut String, text: &str) {
+  out.push('"');
+  let mut rest = text;
+  while let Some(at) = rest
+    .bytes()
+    .position(|byte| matches!(byte, b'"' | b'\\' | 0..0x20))
+  {
+    out.push_str(&rest[..at]);
+    write_escaped(out, u32::from(rest.as_bytes()[at]));
+    rest = &rest[at + 1..];
   }
+  out.push_str(rest);
+  out.push('"');
+}
+
+fn write_escaped(out: &mut String, code: u32) {
+  let _ = write!(out, "\\u{code:04x}");
 }
 
 /// 按种类查找形状。
