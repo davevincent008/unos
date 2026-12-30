@@ -4,6 +4,7 @@ use super::{
 use crate::ast::{FunctionFlags, NodeData, NodeId, VariableKind};
 use crate::parser::expression::legacy_escape_error;
 use crate::parser::identifier::{Contextual, decoded_name_is};
+use crate::parser::recovery::ItemList;
 use crate::parser::statement_modifiers::DeclarationStart;
 use crate::parser::string_literal::first_legacy_escape;
 
@@ -70,7 +71,7 @@ pub(super) struct Label {
 impl BodyKind {
   /// `kind` 是否结束这个列表。除 `case` 子句外都只比较一种 token。
   #[inline]
-  fn at_end(self, kind: TokenKind) -> bool {
+  pub(super) fn at_end(self, kind: TokenKind) -> bool {
     match self {
       Self::Program => kind == TokenKind::Eof,
       Self::FunctionBody
@@ -89,7 +90,7 @@ impl BodyKind {
 impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 逐条解析语句并压入 `scratch.list`，遇到 `body_kind` 对应的结束 token 时停在该 token 上。
   ///
-  /// 调用方记录 `top` 并负责 [`Self::flush_list`]。
+  /// 调用方记录 `top` 并负责 [`Self::flush_list`]。带恢复时丢弃出错的语句，见 `recovery` 模块。
   pub(super) fn statement_list(&mut self, body_kind: BodyKind) -> Result<(), Failed> {
     // 序言指令（Directive Prologue，ES2026 §11.2.1）只影响非严格代码：TypeScript 和 Module
     // 本来就是严格模式，`"use strict"` 在其中只是普通的表达式语句，不必逐条检查。
@@ -99,11 +100,25 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       || body_kind == BodyKind::NonSimpleFunctionBody;
     // 序言中已解析的指令里首个遗留转义（反斜杠位置与数字），见 [`Self::directive`]。
     let mut legacy_escape = None;
+    let recovering = self.recovering();
     while !body_kind.at_end(self.state.current_token.kind) {
+      if recovering {
+        self.begin_item();
+      }
+      // 带恢复时也只有这一个调用处，多一个就不再内联。
       #[cfg(not(test))]
-      let statement = self.statement_list_item(body_kind)?;
+      let statement = self.statement_list_item(body_kind);
       #[cfg(test)]
-      let statement = self.speculative_statement_list_item(body_kind)?;
+      let statement = self.speculative_statement_list_item(body_kind);
+      let statement = if recovering {
+        let Some(statement) = self.settle(statement, ItemList::Statements(body_kind))? else {
+          prologue = false;
+          continue;
+        };
+        statement
+      } else {
+        statement?
+      };
       if prologue {
         prologue = self.directive(statement, body_kind, &mut legacy_escape)?;
       }
@@ -130,6 +145,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   ///
   /// 返回序言是否继续。切换为严格模式后序言里不再有需要处理的指令，直接结束。
   /// 非严格代码中每个函数体都会对首条语句调用一次，因此不标 `#[cold]`。
+  ///
+  /// 不内联：并入 `statement_list` 后，后者不再内联到各个调用方。`bench_parse` 的 `labels-js` 到
+  /// `try-js` 五个场景的解析 Ir 合计因此多 3.0%（467.5M 对 453.8M）。
+  #[inline(never)]
   fn directive(
     &mut self,
     statement: NodeId,
@@ -153,13 +172,13 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       return Ok(true);
     }
     if let Some((offset, digit)) = *legacy_escape {
-      return Err(self.fail(legacy_escape_error(offset, digit)));
+      self.report(legacy_escape_error(offset, digit))?;
     }
     if body_kind == BodyKind::NonSimpleFunctionBody {
-      return Err(self.fail(ParseError {
+      self.report(ParseError {
         offset: span.start,
         kind: ParseErrorKind::UseStrictWithNonSimpleParameters,
-      }));
+      })?;
     }
     if body_kind == BodyKind::FunctionBody {
       self.check_strict_function_head(self.state.function_head)?;
@@ -557,14 +576,15 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     {
       return self.labelled_statement(expression, position);
     }
-    if let Err(failed) = self.statement_semicolon() {
+    if let Err(failed) = self.semicolon() {
       if self.is_ts() && self.declare_ends_statement(expression) {
         return Ok(self.finish(
           self.ast.span(expression).start,
           NodeData::ExpressionStatement { expression },
         ));
       }
-      return Err(self.expression_statement_error(expression, failed, position));
+      let failed = self.expression_statement_error(expression, failed, position);
+      self.tolerate(failed)?;
     }
     Ok(self.finish(
       self.ast.span(expression).start,
@@ -878,11 +898,23 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 已消费 token 的结尾作为语句结尾。
   ///
   /// 能延续表达式的 token（运算符、`?`、`,`、赋值运算符等）已经被表达式解析消费，
-  /// 其余 token 不能出现在这里。
+  /// 其余 token 不能出现在这里。带恢复时语句到此为止，从这个 token 开始下一条。
   pub(super) fn statement_semicolon(&mut self) -> Result<(), Failed> {
+    if !TOKENS {
+      return self.semicolon();
+    }
+    match self.semicolon() {
+      Ok(()) => Ok(()),
+      Err(failed) => self.tolerate(failed),
+    }
+  }
+
+  /// [`Self::statement_semicolon`]，带恢复时也返回缺少分号的错误，由调用方决定怎样报告。
+  #[cfg_attr(not(debug_assertions), inline(always))]
+  fn semicolon(&mut self) -> Result<(), Failed> {
     let token = self.state.current_token;
     if token.kind == TokenKind::Semi {
-      return self.advance();
+      return self.advance_past_semicolon();
     }
     if matches!(token.kind, TokenKind::RBrace | TokenKind::Eof) || token.line_break_before {
       return Ok(());

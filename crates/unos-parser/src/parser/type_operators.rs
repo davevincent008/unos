@@ -152,7 +152,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         // 处理，不会再按类型读一遍。
         let checkpoint = self.checkpoint();
         self.advance()?;
-        match self.with_context(inner, Self::ts_type) {
+        match self.speculate(|parser| parser.with_context(inner, Self::ts_type)) {
           Ok(ty) if self.state.current_token.kind != TokenKind::Question => constraint = Some(ty),
           _ => self.rewind(checkpoint),
         }

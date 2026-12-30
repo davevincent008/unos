@@ -638,7 +638,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       NodeData::VariableDeclaration {
         kind: VariableKind::Using | VariableKind::AwaitUsing,
         ..
-      } => Err(self.error_at(statement, ParseErrorKind::UsingInAmbientContext)),
+      } => self.report_at(statement, ParseErrorKind::UsingInAmbientContext),
       NodeData::VariableDeclaration { .. } | NodeData::ExportNamedDeclaration { .. } => {
         self.check_ambient_declarations(statement)
       }
@@ -661,7 +661,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         }
         Ok(())
       }
-      _ => Err(self.error_at(statement, ParseErrorKind::StatementInAmbientContext)),
+      _ => self.report_at(statement, ParseErrorKind::StatementInAmbientContext),
     }
   }
 
@@ -694,15 +694,19 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         _ => true,
       };
       if !declared {
-        return Err(self.error_at(statement, ParseErrorKind::MissingDeclareModifier));
+        self.report_at(statement, ParseErrorKind::MissingDeclareModifier)?;
       }
       self.check_ambient_statement(statement, true)?;
     }
     match namespace_export {
-      Some(statement) if !top_level_module_indicator(&self.ast, statements) => Err(self.error_at(
-        statement,
-        ParseErrorKind::GlobalModuleExportOutsideDeclarationFile,
-      )),
+      Some(statement)
+        if !top_level_module_indicator(&self.ast, statements) && !self.dropped_module_item() =>
+      {
+        self.report_at(
+          statement,
+          ParseErrorKind::GlobalModuleExportOutsideDeclarationFile,
+        )
+      }
       _ => Ok(()),
     }
   }
@@ -738,7 +742,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     if declaration || self.is_entity_name_expression(expression) {
       Ok(())
     } else {
-      Err(self.error_at(expression, ParseErrorKind::AmbientExportExpression))
+      self.report_at(expression, ParseErrorKind::AmbientExportExpression)
     }
   }
 
@@ -997,7 +1001,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       if matches!(self.ast.data(name), NodeData::Identifier { .. })
         && matches!(self.ast.identifier_name(name), "eval" | "arguments")
       {
-        return Err(self.error_at(name, ParseErrorKind::RestrictedBindingIdentifier));
+        self.report_at(name, ParseErrorKind::RestrictedBindingIdentifier)?;
       }
       if definite {
         // `!` 紧跟在名称之后，中间只可能有空白与注释。
@@ -1005,10 +1009,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         let bang = self.ast.source()[end as usize..]
           .find('!')
           .map_or(end, |offset| end + source_offset(offset));
-        return Err(self.fail(ParseError {
+        self.report(ParseError {
           offset: bang,
           kind: ParseErrorKind::InvalidDefiniteAssignment,
-        }));
+        })?;
       }
       if let Some(initializer) = initializer {
         // `using` 本身不能在 ambient 中，由 [`Self::check_ambient_statement`] 报告。
@@ -1037,7 +1041,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       NodeData::AnnotatedBinding { ty: Some(_), .. }
     );
     if !constant || typed {
-      return Err(self.error_at(initializer, ParseErrorKind::AmbientInitializer));
+      return self.report_at(initializer, ParseErrorKind::AmbientInitializer);
     }
     // `isInitializerStringOrNumberLiteralExpression`
     let literal = |id| match self.ast.data(id) {
@@ -1070,7 +1074,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     if valid {
       Ok(())
     } else {
-      Err(self.error_at(initializer, ParseErrorKind::AmbientConstInitializer))
+      self.report_at(initializer, ParseErrorKind::AmbientConstInitializer)
     }
   }
 }

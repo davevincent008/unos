@@ -601,9 +601,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     })?;
     let colon = self.expect_after_expression(TokenKind::Colon)?;
     let uncertain = self.state.ambiguous_return_colon == colon.start;
+    let reported = self.reported();
     let mut alternate = self.expression_bp(ASSIGNMENT_BINDING_POWER, flags.right_edge());
     if uncertain {
-      alternate = self.check_uncertain_return_type(colon, alternate);
+      alternate = self.check_uncertain_return_type(colon, alternate, reported);
     }
     let alternate = alternate?;
     Ok(self.finish(
@@ -622,13 +623,17 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// `(a): T => b : c` 若被误当作 `(a)`，`:` 分支会把 `T` 当作表达式：或者报语法错误，或者停在
   /// `=>` 或同一行的名称（`keyof T`），或者得到箭头函数 `T => b` 并停在下一个 `:`。判定不了只因为返回类型
   /// 或函数体超出实现上限，遇到这些情形时就报这个上限。
+  ///
+  /// `reported` 是解析 `:` 分支之前 [`Self::reported`] 的值：带恢复时，分支中的语法错误可能已经记下。
   #[cold]
   fn check_uncertain_return_type(
     &self,
     colon: Span,
     alternate: Result<NodeId, Failed>,
+    reported: usize,
   ) -> Result<NodeId, Failed> {
     let mistaken = match &alternate {
+      Ok(_) if self.reported() != reported => true,
       Ok(id) => match self.state.current_token.kind {
         TokenKind::Arrow => true,
         TokenKind::Ident => !self.state.current_token.line_break_before,

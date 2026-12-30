@@ -509,13 +509,13 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     function_flags: FunctionFlags,
     flags: ExpressionFlags,
   ) -> Result<Option<NodeId>, Failed> {
-    let head = match self.generic_arrow_head(function_flags) {
+    let head = match self.speculate(|parser| parser.generic_arrow_head(function_flags)) {
       Ok(head) => head,
       Err(failed) if !self.failure.is_syntax_error(&failed) => return Err(failed),
       Err(_) => return Ok(None),
     };
     if flags.contains(ExpressionFlags::ARROW_NEEDS_COLON) && head.return_type.is_some() {
-      return self.generic_arrow_before_colon(head, flags);
+      return self.speculate(|parser| parser.generic_arrow_before_colon(head, flags));
     }
     self.check_generic_arrow_parameters(&head)?;
     self.generic_arrow_rest(head, flags).map(Some)
@@ -826,7 +826,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       return Ok(None);
     }
     let checkpoint = self.checkpoint();
-    let uncertain = match self.return_type() {
+    let uncertain = match self.speculate(Self::return_type) {
       Ok(return_type) if self.state.current_token.kind == TokenKind::Arrow => {
         let head = ArrowHead {
           return_type,

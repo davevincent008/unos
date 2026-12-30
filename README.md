@@ -54,10 +54,37 @@ Use `syntax::parse(source, &arena, options)` when you need an AST. The returned 
 |---|---|
 | `parse`, `parse_with_options` | AST with the existing first-error diagnostics, including JS declaration conflicts, in one parsing pass |
 | `syntax::parse_checked` | The same one-pass diagnostics, returned as `Parsed` so the result can go on to `semantic::analyze` without a second check |
+| `syntax::parse_recovering` | A tree and every diagnostic, even when the source has errors; see [Recovering from errors](#recovering-from-errors) |
 | `semantic::check(&parsed)` | First deferred scope diagnostic, including its UTF-8 byte offset |
 | `semantic::analyze(&parsed, AnalyzeOptions::default().with_check(check))` | File-local scopes and name bindings. Enabling `check` also reports the deferred diagnostics during the same AST walk |
 
 `Semantic::name(node)` resolves a name to the `SymbolId` of its binding, to no binding in the file, or to a dynamic lookup through `with`. Equal ids mean the same binding. `Semantic::symbol(id)` gives the binding's scope, representative node and origin: an explicit declaration, implicit function `arguments`, or a separate Annex B `var` binding. `Name::access` tells reads, writes and read-writes apart, and `Semantic::unresolved()` lists references with no binding in the file. To go from a binding to all its declarations and references, build an index with `SymbolIndex::new(&model)`; `analyze` does not build it. `var arguments` in a function is the implicit binding itself, unless a parameter or function declaration has the same name or the parameters contain expressions. In non-strict JavaScript, a reference outside the block to a function declared in a block resolves to its separate Annex B `var` binding (`SymbolKind::HoistedFunction`). `Semantic::implicit_writes()` lists the writes to that binding when the block function is evaluated, and the writes to a catch parameter by a `var` of the same name in the catch block. Type and value names are separate. Static property names and labels do not create variable references. Run `cargo run --release --locked -p unos --example bench_parse -- --stages` to measure each stage on a prebuilt tree and each path from source. The output includes retained AST arena and model capacities. CodSpeed tracks stage instruction counts independently.
+
+### Recovering from errors
+
+`syntax::parse_recovering(source, &arena, options)` continues after an error. It runs the checks of `syntax::parse_checked` and always returns a `Parsed`, together with every diagnostic; the source is valid when there are none.
+
+```rust
+use bumpalo::Bump;
+use unos_parser::{ParseOptions, syntax};
+
+fn main() {
+    let source = "let a = ;\nlet b = 1;\nfoo(b;\nreturn b;";
+    let arena = Bump::new();
+    let recovered = syntax::parse_recovering(source, &arena, ParseOptions::default());
+    for error in &recovered.diagnostics {
+        println!("{}", error.display_with(source));
+    }
+    println!("{} nodes", recovered.parsed.ast().node_count());
+}
+```
+
+- A statement or `switch` clause that cannot be parsed is dropped as a whole, and parsing continues with the next one. There are no placeholder nodes, so everything in the tree comes from the source, and the tree can be traversed, encoded, written as ESTree, and analyzed like any other.
+- Errors that leave the structure clear, such as a missing semicolon or a duplicate declaration, are reported without dropping the statement.
+- Diagnostics are sorted by position, and each position keeps only the first one found. Errors that depend on the whole file, such as top-level `await` in a script, are reported once per kind, at the earliest place.
+- A name that is declared only in a dropped statement is unresolved in the semantic model. The parser itself does not report undeclared exports when it has dropped a statement outside functions.
+- When the source exceeds an implementation limit (`NestingTooDeep` or `SourceTooLarge`), the tree is an empty `Program`; the diagnostics found so far are kept, and the limit is added.
+- Valid sources take the same time as `syntax::parse_checked`. Sources with errors are parsed again from the start.
 
 ### Traversing the tree
 
@@ -227,7 +254,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - The grammar decides where tokens end: the `>>` in `y >> 1` is one token, and the `>>` that closes `A<B<C>>` is two. A regular expression, each part of a template, JSX text, and a JSX name with hyphens are one token each.
 - The last token is `TokenKind::Eof`, which is empty. Semicolons inserted automatically have no token.
-- Tokens, comments, whitespace, and the hashbang together cover the source exactly.
+- Tokens, comments, whitespace, and the hashbang together cover the source exactly. After [recovering from errors](#recovering-from-errors), text with lexical errors belongs to none of them.
 - `flags` tells whether a line break comes before the token (`LINE_BREAK_BEFORE`) and whether its text needs decoding (`CONTAINS_ESCAPE`): it contains an escape, a numeric separator, or, in JSX, an `&`.
 - Contextual keywords such as `interface` and `type` are `TokenKind::Ident`.
 - Editing the tree does not change the list. Neither the wire format nor the ESTree output includes tokens.

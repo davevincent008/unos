@@ -3,6 +3,9 @@
 //! rustc 只把不超过 8 字节的返回值放进寄存器，`Result<NodeId, ParseError>` 有 12 字节以上，每层
 //! 语法函数都要经内存返回。因此诊断存进 [`Parser`] 的一个槽，`Err` 只带零大小的 [`Failed`]：
 //! `Result<NodeId, Failed>` 与 `NodeId` 一样是 4 字节。诊断在入口处由 [`FailureSlot::take`] 取回。
+//!
+//! 出错后不能继续解析时用 [`Parser::fail`]；其后的语法仍能照常解析时用 [`Parser::report`]，带恢复时它
+//! 只记下诊断，见 [`recovery`](super::recovery)。
 
 use super::{ParseError, ParseErrorKind, Parser};
 use crate::ast::NodeId;

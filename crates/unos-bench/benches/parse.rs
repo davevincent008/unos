@@ -1,4 +1,5 @@
-//! CodSpeed 基准：保留历史 parse（带作用域检查）与 wire 序列，分项测量纯语法、语义阶段与遍历。
+//! CodSpeed 基准：保留历史 parse（带作用域检查）与 wire 序列，分项测量纯语法、语义阶段、遍历与
+//! 错误恢复。
 //!
 //! CI 中由 `.github/workflows/codspeed.yml` 以 simulation 模式（Valgrind 指令计数）运行；
 //! 本地 `cargo bench -p unos-bench` 走 divan 的 wall-clock 模式，只作参考。
@@ -130,6 +131,32 @@ fn with_comments(bencher: Bencher, name: &str, mode: CommentMode) {
     let ast = parse_with_options(black_box(&workload.source), &arena, options)
       .expect("benchmark input parses");
     black_box(ast.comments().len())
+  });
+}
+
+/// 真实代码每隔 50 条语句多出一个 `)`，出错后继续解析：照常解析到首个错误，再带恢复地从头解析。
+#[divan::bench(args = ["react-dom-development-js", "typescript-checker-ts"])]
+fn recover(bencher: Bencher, name: &str) {
+  let workload = find(name);
+  let mut source = String::with_capacity(workload.source.len() * 2);
+  let mut statements = 0;
+  for line in workload.source.lines() {
+    source.push_str(line);
+    if line.ends_with(';') {
+      statements += 1;
+      if statements % 50 == 0 {
+        source.push(')');
+      }
+    }
+    source.push('\n');
+  }
+  bencher.bench(|| {
+    let arena = Bump::new();
+    let recovered = syntax::parse_recovering(black_box(&source), &arena, workload.options);
+    black_box((
+      recovered.diagnostics.len(),
+      recovered.parsed.ast().node_count(),
+    ))
   });
 }
 
