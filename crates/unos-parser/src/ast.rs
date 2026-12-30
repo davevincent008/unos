@@ -6,6 +6,7 @@ use bumpalo::{
 };
 
 pub use crate::ast_tree::NodeTree;
+use crate::comments::NodeComments;
 
 /// 节点编号，对应 `node_data` 与 `node_spans` 的数组下标。
 ///
@@ -953,7 +954,18 @@ wire_enum! {
   }
 }
 
-/// 一条注释，由 [`Ast::comments`] 取得。
+/// 注释与它所附着的节点的相对位置，见 [`Comment::position`]。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CommentPosition {
+  /// 在节点之前。
+  Before,
+  /// 在节点之后。
+  After,
+  /// 在节点之内，旁边没有可以附着的子节点，例如空函数体中的注释。
+  Inside,
+}
+
+/// 一条注释。源码中的由 [`Ast::comments`] 取得，节点上的由 [`Ast::comments_of`] 取得。
 ///
 /// 源码开头的 `#!` 行是 Hashbang（ES2026 §12.5），不算注释。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -963,11 +975,39 @@ pub struct Comment {
   pub kind: CommentKind,
   /// 注释的内容，不含起始符与 `*/`，也不含行尾的换行。用 [`Ast::text`] 取值。
   pub text: TextRef,
-  /// 整条注释的范围，含起始符与 `*/`，不含行尾的换行。
+  /// 整条注释的范围，含起始符与 `*/`，不含行尾的换行。不在源码中的注释是 `0..0`。
   pub span: Span,
+  /// 相对于所附着的节点的位置。没有附到节点上时没有意义，值为 [`CommentPosition::Before`]。
+  pub position: CommentPosition,
+  /// 与所附着的节点之间没有换行。[`CommentPosition::Inside`] 时总为 `false`。
+  pub same_line: bool,
 }
 
+const _: () = assert!(size_of::<Comment>() == 24);
+
 impl Comment {
+  /// 不在源码中的注释，用 [`Ast::add_comment`] 加到节点上；默认与节点不在同一行。
+  ///
+  /// `text` 由 [`Ast::create_text`] 得到，不含起始符与 `*/`。不检查它能否写成 `kind` 这种注释，例如
+  /// [`CommentKind::Line`] 的内容不能含换行。
+  #[must_use]
+  pub const fn new(kind: CommentKind, text: TextRef, position: CommentPosition) -> Self {
+    Self {
+      kind,
+      text,
+      span: Span { start: 0, end: 0 },
+      position,
+      same_line: false,
+    }
+  }
+
+  /// 改为与节点在同一行。
+  #[must_use]
+  pub const fn on_same_line(mut self) -> Self {
+    self.same_line = true;
+    self
+  }
+
   /// 源码中范围为 `span` 的注释。
   pub(crate) fn in_source(kind: CommentKind, span: Span) -> Self {
     // 起始符最长 4 字节。
@@ -980,6 +1020,8 @@ impl Comment {
         end: span.end - closing,
       }),
       span,
+      position: CommentPosition::Before,
+      same_line: false,
     }
   }
 }
@@ -1074,6 +1116,8 @@ pub struct Ast<'src, 'arena> {
   wtf8_pool: ArenaVec<'arena, u8>,
   /// 源码中的注释，见 [`Self::comments`]。没有收集时不分配。
   comments: ArenaVec<'arena, Comment>,
+  /// 附到各节点上的注释，见 [`Self::comments_of`]。没有附着时不分配。
+  node_comments: NodeComments<'arena>,
   /// 记录整棵树的根节点。解析完成前可以是 None；完成后设为根节点的 ID
   root: Option<NodeId>,
   /// 解析完成后是否改过，见 [`Self::is_edited`]。
@@ -1121,6 +1165,7 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       string_pool: ArenaString::new_in(arena),
       wtf8_pool: ArenaVec::new_in(arena),
       comments: ArenaVec::new_in(arena),
+      node_comments: NodeComments::new_in(arena),
       root: None,
       edited: false,
     }
@@ -1170,6 +1215,12 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   }
   pub(crate) fn set_comments(&mut self, comments: ArenaVec<'arena, Comment>) {
     self.comments = comments;
+  }
+  pub(crate) fn set_node_comments(&mut self, comments: NodeComments<'arena>) {
+    self.node_comments = comments;
+  }
+  pub(crate) fn node_comments_mut(&mut self) -> &mut NodeComments<'arena> {
+    &mut self.node_comments
   }
   /// 解析完成后是否改过，见 [`crate::ast_edit`]。
   ///
@@ -1234,8 +1285,8 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   }
   /// 源码中的全部注释，按源码顺序。
   ///
-  /// 只在 [`ParseOptions::comments`](crate::ParseOptions::comments) 为
-  /// [`CommentMode::Collect`](crate::CommentMode::Collect) 时收集，否则为空。
+  /// [`ParseOptions::comments`](crate::ParseOptions::comments) 为
+  /// [`CommentMode::None`](crate::CommentMode::None) 时不收集，为空。修改语法树不影响这个列表。
   ///
   /// ```
   /// use bumpalo::Bump;
@@ -1280,6 +1331,54 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       .partition_point(|comment| comment.span.start < span.start);
     let rest = &self.comments[first..];
     &rest[..rest.partition_point(|comment| comment.span.end <= span.end)]
+  }
+
+  /// `id` 的注释：先是源码中的，按源码顺序；然后是 [`Self::add_comment`] 加入的，按加入的顺序。
+  ///
+  /// 以 [`CommentMode::Attach`](crate::CommentMode::Attach) 解析后，源码中的每条注释恰好属于一个节点，
+  /// 规则见该选项。
+  ///
+  /// ```
+  /// use bumpalo::Bump;
+  /// use unos_parser::ast::{CommentPosition, NodeData};
+  /// use unos_parser::{CommentMode, ParseOptions, parse_with_options};
+  ///
+  /// let arena = Bump::new();
+  /// let options = ParseOptions::default().with_comments(CommentMode::Attach);
+  /// let ast = parse_with_options("// a\nf(); // b\ng();", &arena, options)?;
+  /// let NodeData::Program { statements } = ast.data(ast.root()) else { unreachable!() };
+  /// let comments: Vec<_> = ast
+  ///   .comments_of(ast.children(statements)[0])
+  ///   .map(|comment| (ast.text(comment.text), comment.position, comment.same_line))
+  ///   .collect();
+  /// assert_eq!(
+  ///   comments,
+  ///   [
+  ///     (" a", CommentPosition::Before, false),
+  ///     (" b", CommentPosition::After, true),
+  ///   ],
+  /// );
+  /// # Ok::<(), unos_parser::ParseError>(())
+  /// ```
+  ///
+  /// # Panics
+  ///
+  /// `id` 不属于这棵树时 panic。
+  pub fn comments_of(&self, id: NodeId) -> impl Iterator<Item = &Comment> {
+    self.assert_contains(id);
+    self.node_comments.of(id, &self.comments)
+  }
+
+  /// `id` 是否有注释，即 [`Self::comments_of`] 是否非空。
+  ///
+  /// # Panics
+  ///
+  /// `id` 不属于这棵树时 panic。
+  #[inline]
+  #[must_use]
+  pub fn has_comments(&self, id: NodeId) -> bool {
+    self.assert_contains(id);
+    self.node_comments.last(id).is_some()
   }
 
   /// Identifier 节点的名称：不含转义时是源码原文，含转义时是解码后的值。

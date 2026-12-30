@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt::{self, Write as _};
 use std::panic::{self, AssertUnwindSafe};
-use unos_parser::ast::{Ast, NodeData, NodeId, Span};
+use unos_parser::ast::{Ast, Comment, CommentPosition, NodeData, NodeId, Span};
 use unos_parser::semantic::{self, AnalyzeOptions};
 use unos_parser::traverse::{
   Action, Context, ContextMut, Visitor, VisitorMut, traverse, traverse_mut,
@@ -146,8 +146,8 @@ fn check_language(
 
   arena.reset();
   enter("只解析语法");
-  // 只在这里收集注释，上面不收集：结论相同说明收集不影响解析。
-  let options = options.with_comments(CommentMode::Collect);
+  // 只在这里收集并附着注释，上面不收集：结论相同说明收集不影响解析。
+  let options = options.with_comments(CommentMode::Attach);
   let parsed = match syntax::parse(source, arena, options) {
     Ok(parsed) => parsed,
     Err(error) => {
@@ -199,6 +199,9 @@ fn check_language(
   enter("核对注释");
   check_comments(source, parsed.ast(), options, &tree)
     .map_err(|detail| Failure::new("注释错误", format!("{language:?}：{detail}")))?;
+  enter("核对附着的注释");
+  check_attachment(source, parsed.ast())
+    .map_err(|detail| Failure::new("注释附着错误", format!("{language:?}：{detail}")))?;
   enter("修改");
   check_editing(&mut parsed.into_ast(), &tree)
     .map_err(|detail| Failure::new("修改错误", format!("{language:?}：{detail}")))?;
@@ -276,24 +279,7 @@ pub fn check_comments(
   options: ParseOptions,
   tree: &str,
 ) -> Result<(), String> {
-  let mut blank = String::with_capacity(source.len());
-  for comment in ast.comments() {
-    let Span { start, end } = comment.span;
-    let between = source.get(blank.len()..start as usize);
-    let text = source.get(start as usize..end as usize);
-    let (Some(between), Some(text)) = (between, text) else {
-      return Err(format!("{comment:?} 的位置或顺序不对"));
-    };
-    blank.push_str(between);
-    for ch in text.chars() {
-      match ch {
-        '\n' | '\r' | '\u{2028}' | '\u{2029}' => blank.push(ch),
-        _ => blank.extend(std::iter::repeat_n(' ', ch.len_utf8())),
-      }
-    }
-  }
-  blank.push_str(&source[blank.len()..]);
-
+  let blank = blank_comments(source, ast)?;
   if !ast.comments().is_empty() {
     let arena = Bump::new();
     let parsed = syntax::parse(&blank, &arena, options)
@@ -336,6 +322,28 @@ pub fn check_comments(
   }
 }
 
+/// 把每条注释换成等长的空白，保留其中的换行。
+fn blank_comments(source: &str, ast: &Ast<'_, '_>) -> Result<String, String> {
+  let mut blank = String::with_capacity(source.len());
+  for comment in ast.comments() {
+    let Span { start, end } = comment.span;
+    let between = source.get(blank.len()..start as usize);
+    let text = source.get(start as usize..end as usize);
+    let (Some(between), Some(text)) = (between, text) else {
+      return Err(format!("{comment:?} 的位置或顺序不对"));
+    };
+    blank.push_str(between);
+    for ch in text.chars() {
+      match ch {
+        '\n' | '\r' | '\u{2028}' | '\u{2029}' => blank.push(ch),
+        _ => blank.extend(std::iter::repeat_n(' ', ch.len_utf8())),
+      }
+    }
+  }
+  blank.push_str(&source[blank.len()..]);
+  Ok(blank)
+}
+
 /// 内容可以像注释的节点的范围，它们互不嵌套。
 #[derive(Default)]
 struct Literals(Vec<(usize, usize)>);
@@ -351,6 +359,114 @@ impl Visitor for Literals {
     ) {
       let span = ctx.ast().span(id);
       self.0.push((span.start as usize, span.end as usize));
+    }
+    Action::Proceed
+  }
+}
+
+/// 核对附着的注释：
+///
+/// - 每条恰好属于一个节点。
+/// - 在节点之前、之后或之内，与 `position` 一致；前两种情况下还在父节点之内。
+/// - `same_line` 与两者之间有没有换行一致。
+/// - 注释与节点之间没有花括号。
+/// - 模板的文本、数组的空位没有注释；JSX 的子节点旁边是文本，也没有。
+pub fn check_attachment(source: &str, ast: &Ast<'_, '_>) -> Result<(), String> {
+  let blank = blank_comments(source, ast)?;
+  let positions = |chars: &[char]| blank.match_indices(chars).map(|(at, _)| at).collect();
+  let mut owners = Owners {
+    line_breaks: positions(&['\n', '\r', '\u{2028}', '\u{2029}']),
+    braces: positions(&['{', '}']),
+    found: Vec::new(),
+    error: None,
+  };
+  traverse(ast, ast.root(), &mut owners);
+  if let Some(error) = owners.error {
+    return Err(error);
+  }
+  owners
+    .found
+    .sort_unstable_by_key(|comment| comment.span.start);
+  if owners.found != ast.comments() {
+    return Err(format!(
+      "节点上有 {} 条注释，源码中有 {} 条",
+      owners.found.len(),
+      ast.comments().len()
+    ));
+  }
+  Ok(())
+}
+
+/// 收集各节点的注释，遇到首个错误就结束。
+struct Owners {
+  /// 换行与花括号的位置，注释中只算换行。节点与注释之间可以有几万条注释，逐条扫描会超时。
+  line_breaks: Vec<usize>,
+  braces: Vec<usize>,
+  found: Vec<Comment>,
+  error: Option<String>,
+}
+
+impl Owners {
+  fn check(
+    &self,
+    comment: Comment,
+    id: NodeId,
+    data: NodeData,
+    ctx: &Context<'_, '_, '_>,
+  ) -> Result<(), &'static str> {
+    let ast = ctx.ast();
+    let (node, span) = (ast.span(id), comment.span);
+    let within = |outer: NodeId| {
+      let Span { start, end } = ast.span(outer);
+      outer == ast.root() || (start <= span.start && span.end <= end)
+    };
+    let between = match comment.position {
+      CommentPosition::Before => span.end..node.start,
+      CommentPosition::After => node.end..span.start,
+      CommentPosition::Inside if comment.same_line => return Err("之内的注释不应有同行标志"),
+      CommentPosition::Inside if !within(id) => return Err("不在节点之内"),
+      CommentPosition::Inside => return Ok(()),
+    };
+    if between.start > between.end {
+      return Err("位置与 position 不一致");
+    }
+    let any = |positions: &[usize]| {
+      let first = positions.partition_point(|&at| at < between.start as usize);
+      positions
+        .get(first)
+        .is_some_and(|&at| at < between.end as usize)
+    };
+    if comment.same_line == any(&self.line_breaks) {
+      return Err("同行标志不对");
+    }
+    if any(&self.braces) {
+      return Err("越过了花括号");
+    }
+    if matches!(
+      data,
+      NodeData::TemplateElement { .. } | NodeData::Elision | NodeData::JsxText { .. }
+    ) {
+      return Err("节点不能承载注释");
+    }
+    match ctx.parent() {
+      None => Err("根节点旁边不应有注释"),
+      Some(parent) if !within(parent) => Err("不在父节点之内"),
+      Some(parent) => match ast.data(parent) {
+        NodeData::JsxElement { .. } | NodeData::JsxFragment { .. } => Err("在 JSX 的子节点旁边"),
+        _ => Ok(()),
+      },
+    }
+  }
+}
+
+impl Visitor for Owners {
+  fn enter(&mut self, id: NodeId, data: NodeData, ctx: &Context<'_, '_, '_>) -> Action {
+    for &comment in ctx.ast().comments_of(id) {
+      if let Err(message) = self.check(comment, id, data, ctx) {
+        self.error = Some(format!("{message}：{comment:?} 附在 {data:?} 上"));
+        return Action::Stop;
+      }
+      self.found.push(comment);
     }
     Action::Proceed
   }

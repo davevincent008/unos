@@ -86,8 +86,8 @@ fn parse(bencher: Bencher, name: &str) {
   });
 }
 
-/// 同 [`parse`]，另外收集注释。只测注释密集的场景与真实代码。
-#[divan::bench(args = [
+/// 注释密集的场景与真实代码，用于测量注释的开销。
+const COMMENTED: [&str; 7] = [
   "comments-js",
   "three-webgl-renderer-mjs",
   "react-dom-development-js",
@@ -95,10 +95,23 @@ fn parse(bencher: Bencher, name: &str) {
   "typescript-checker-ts",
   "zod-schemas-ts",
   "excalidraw-app-tsx",
-])]
+];
+
+/// 同 [`parse`]，另外收集注释。
+#[divan::bench(args = COMMENTED)]
 fn collect_comments(bencher: Bencher, name: &str) {
+  with_comments(bencher, name, CommentMode::Collect);
+}
+
+/// 同 [`collect_comments`]，另外把注释附到节点上。
+#[divan::bench(args = COMMENTED)]
+fn attach_comments(bencher: Bencher, name: &str) {
+  with_comments(bencher, name, CommentMode::Attach);
+}
+
+fn with_comments(bencher: Bencher, name: &str, mode: CommentMode) {
   let workload = find(name);
-  let options = workload.options.with_comments(CommentMode::Collect);
+  let options = workload.options.with_comments(mode);
   bencher.bench(|| {
     let arena = Bump::new();
     let ast = parse_with_options(black_box(&workload.source), &arena, options)
