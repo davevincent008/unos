@@ -54,10 +54,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 |---|---|
 | `parse`、`parse_with_options` | 在解析过程中完成现有检查，包括 JS 声明冲突，返回 AST 或首个诊断 |
 | `syntax::parse_checked` | 诊断与一遍检查相同，但返回 `Parsed`，可直接交给 `semantic::analyze` 建模而无须再次检查 |
+| `syntax::parse_recovering` | 源码有错误时也返回语法树，并给出全部诊断，见“错误恢复” |
 | `semantic::check(&parsed)` | 返回首个延后的作用域诊断及其 UTF-8 字节偏移 |
 | `semantic::analyze(&parsed, AnalyzeOptions::default().with_check(check))` | 生成文件内作用域和名称绑定模型。启用检查后，同一次 AST 遍历也会报告延后的诊断 |
 
 用 `Semantic::name(node)` 查询名称，结果是绑定的编号 `SymbolId`、未绑定，或受 `with` 影响的动态查找；编号相同就是同一个绑定。`Semantic::symbol(id)` 给出绑定的作用域、代表节点和来源：显式声明、函数隐式的 `arguments`，或 Annex B 另建的 var 绑定。`Name::access` 区分读取、写入和又读又写，`Semantic::unresolved()` 列出文件内没有绑定的引用。需要从绑定查询全部声明与引用时，用 `SymbolIndex::new(&model)` 建立索引，`analyze` 本身不建立它。函数中的 `var arguments` 就是隐式绑定本身，除非有同名的形参或函数声明，或者形参中含表达式。非严格 JavaScript 中，块外对块级函数声明的引用解析为 Annex B 另建的 var 绑定（`SymbolKind::HoistedFunction`）；块级函数求值时对它的写入，以及 catch 块中同名 `var` 对 catch 参数的写入，由 `Semantic::implicit_writes()` 列出。类型名与值名分开。静态属性名和标签不计作变量引用。运行 `cargo run --release --locked -p unos --example bench_parse -- --stages` 可分别测量预建树上的各阶段和从源码开始的各条路径，并查看 AST arena 和模型的保留容量。CodSpeed 单独跟踪各阶段指令数。
+
+### 错误恢复
+
+`syntax::parse_recovering(source, &arena, options)` 出错后继续解析。它与 `syntax::parse_checked` 做同样的检查，总是返回 `Parsed` 和全部诊断；没有诊断就表示源码合法。
+
+```rust
+use bumpalo::Bump;
+use unos_parser::{ParseOptions, syntax};
+
+fn main() {
+    let source = "let a = ;\nlet b = 1;\nfoo(b;\nreturn b;";
+    let arena = Bump::new();
+    let recovered = syntax::parse_recovering(source, &arena, ParseOptions::default());
+    for error in &recovered.diagnostics {
+        println!("{}", error.display_with(source));
+    }
+    println!("{} nodes", recovered.parsed.ast().node_count());
+}
+```
+
+- 无法解析的语句或 `switch` 子句整个丢弃，从下一条继续。没有占位节点，树中的内容都来自源码，可以照常遍历、编码、输出 ESTree 与建立语义模型。
+- 缺少分号、重复声明等不影响结构的错误只报告，不丢弃语句。
+- 诊断按位置排序，同一位置只留最先发现的一条。取决于整个文件的错误（例如 Script 顶层的 `await`）每种只报告最早的一处。
+- 只在丢弃的语句中声明的名称，在语义模型中是未绑定的。丢弃过函数之外的语句时，解析器自己不报告未声明的导出。
+- 超出实现上限（`NestingTooDeep`、`SourceTooLarge`）时，语法树是空的 `Program`；此前的诊断保留，并加上这一条。
+- 源码合法时，用时与 `syntax::parse_checked` 相同；有错误时从头再解析一遍。
 
 ### 遍历语法树
 
@@ -227,7 +254,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - 切分由文法决定：`y >> 1` 中的 `>>` 是一个 token，`A<B<C>>` 末尾的是两个。正则、模板的每一段、JSX 文本与带连字符的 JSX 名称也各是一个。
 - 最后一个 token 是空的 `TokenKind::Eof`。自动插入的分号没有 token。
-- token、注释、空白与 hashbang 合起来恰好铺满源码。
+- token、注释、空白与 hashbang 合起来恰好铺满源码。错误恢复之后，有词法错误的文本不属于其中任何一种。
 - `flags` 表示 token 之前有没有换行（`LINE_BREAK_BEFORE`），以及原文是否需要解码（`CONTAINS_ESCAPE`）：含转义、数字分隔符，或 JSX 中的 `&`。
 - `interface`、`type` 等上下文关键字是 `TokenKind::Ident`。
 - 修改语法树不影响这个列表。wire 与 ESTree 输出不含 token。

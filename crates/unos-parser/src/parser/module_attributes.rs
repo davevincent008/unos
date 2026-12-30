@@ -41,7 +41,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         TokenKind::RBrace | TokenKind::Eof
       ) {
         let checkpoint = parser.checkpoint();
-        match parser.type_member(context, first) {
+        // 成员的错误要与 attribute 的错误比较先后，不能先报告
+        match parser.speculate(|parser| parser.type_member(context, first)) {
           Ok(member) => {
             attribute_error = attribute_error.or_else(|| parser.module_attribute_error(member));
             parser.scratch.list.push(member);
@@ -53,7 +54,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
             }
             if attribute_error.is_none() {
               parser.rewind(checkpoint);
-              attribute_error = parser.failed_module_attribute_error(context);
+              attribute_error =
+                parser.speculate(|parser| parser.failed_module_attribute_error(context));
             }
             let error = match attribute_error {
               Some(error) if !precedes(member_error, error) => error,
@@ -251,7 +253,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     } = self.ast.data(declaration)
     {
       if !augmentation && let Some(kind) = self.module_name_error(name, attributes.is_some()) {
-        return Err(self.error_at(name, kind));
+        self.report_at(name, kind)?;
       }
       ambient_module = keyword == ModuleKeyword::Global
         || matches!(self.ast.data(name), NodeData::StringLiteral { .. });

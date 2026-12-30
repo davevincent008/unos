@@ -683,13 +683,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   #[cold]
   pub(super) fn check_strict_function_head(&mut self, head: FunctionHead) -> Result<(), Failed> {
     let ast = &self.ast;
-    let check = |id: NodeId| {
-      validate_strict_binding(ast.identifier_name(id)).map_err(|kind| {
-        self.fail(ParseError {
-          offset: ast.span(id).start,
-          kind,
-        })
-      })
+    let check = |id: NodeId| match validate_strict_binding(ast.identifier_name(id)) {
+      Ok(()) => Ok(()),
+      Err(kind) => self.report_at(id, kind),
     };
     if let Some(name) = head.name {
       check(name)?;
@@ -699,10 +695,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       check(parameter)?;
     }
     match first_duplicate_identifier(ast, parameters, &mut self.scratch.names) {
-      Some(id) => Err(self.fail(ParseError {
-        offset: ast.span(id).start,
-        kind: ParseErrorKind::DuplicateParameter,
-      })),
+      Some(id) => self.report_at(id, ParseErrorKind::DuplicateParameter),
       None => Ok(()),
     }
   }

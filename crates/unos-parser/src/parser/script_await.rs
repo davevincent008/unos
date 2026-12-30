@@ -30,6 +30,7 @@
 
 use super::checkpoint::Checkpoint;
 use super::identifier::{NameRole, decoded_name_is, is_name_token};
+use super::recovery::ItemList;
 use super::{
   BodyKind, Context, Failed, FailedArrows, ParseError, ParseErrorKind, Parser, SourceType, Token,
   TokenKind,
@@ -406,8 +407,11 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
 
   /// 文件结束时判断 TypeScript 文件是否为模块：[`crate::SourceType::Module`]（声明文件除外），或
   /// 顶层语句（`scratch.list[top..]`）中有 [`top_level_module_indicator`]。
+  ///
+  /// 带恢复时，丢弃的 `import` 与 `export` 语句也算。
   pub(super) fn file_is_module(&self, top: usize) -> bool {
     (self.options.source_type == SourceType::Module && !self.is_declaration_file())
+      || self.dropped_module_item()
       || top_level_module_indicator(&self.ast, &self.scratch.list[top..])
   }
 
@@ -429,6 +433,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   #[cold]
   #[inline(never)]
   pub(super) fn check_script_top_level_await(&mut self, top: usize) -> Result<(), Failed> {
+    if self.recovering() {
+      self.report_script_top_level_await(top);
+      return Ok(());
+    }
     let state = &self.state;
     if !self.file_is_module(top) {
       let earliest = [
@@ -463,6 +471,38 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       AwaitPass::Reparse => false,
     };
     Ok(())
+  }
+
+  /// 带恢复时的 [`Self::check_script_top_level_await`]：几种错误都报告，每种仍只有最早的一处。需要
+  /// 重新解析时，这一遍的诊断会整个丢弃。
+  fn report_script_top_level_await(&mut self, top: usize) {
+    let state = &self.state;
+    if !self.file_is_module(top) {
+      [
+        state.top_level_await,
+        state.namespace_await,
+        self.reparse.script_error,
+      ]
+      .into_iter()
+      .flatten()
+      .for_each(|error| self.record(error));
+      return;
+    }
+    let undecided = self.reparse.pass == AwaitPass::Normal && state.await_names != 0;
+    if state.module_await_name != u32::MAX && !undecided {
+      self.record(ParseError {
+        offset: state.module_await_name,
+        kind: ParseErrorKind::ReservedWordAsIdentifier,
+      });
+    }
+    if let Some(error) = state.namespace_await {
+      self.record(error);
+    }
+    self.reparse.requested |= match self.reparse.pass {
+      AwaitPass::Normal => undecided,
+      AwaitPass::Detect => !self.reparse.spans.is_empty(),
+      AwaitPass::Reparse => false,
+    };
   }
 
   /// 第一遍解析的结果 `result` 不能确定时，从 `start`（源码开头）按 tsc 的步骤重新解析。只在
@@ -504,18 +544,18 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   }
 
   /// 回到 `start`，在 `[~Await]` 的顶层按 `pass` 解析整个文件。
-  fn await_pass(&mut self, start: Checkpoint, pass: AwaitPass) -> Result<(), Failed> {
+  pub(super) fn await_pass(&mut self, start: Checkpoint, pass: AwaitPass) -> Result<(), Failed> {
     self.rewind(start);
     self.forget_failed_speculation();
     self.state.context = self.state.context.without(Context::AWAIT);
     self.reparse.pass = pass;
     self.reparse.requested = false;
-    self.advance()?;
+    self.first_token()?;
     self.program()
   }
 
   /// 清除试探失败的记录：它们只在当时的 await 上下文中成立。
-  fn forget_failed_speculation(&mut self) {
+  pub(super) fn forget_failed_speculation(&mut self) {
     self.scratch.failed_arrows = FailedArrows::default();
     self.scratch.failed_type_arguments.clear();
   }
@@ -532,6 +572,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     let mut next = 0;
     // 正在重新解析的一段的终点。
     let mut active: Option<u32> = None;
+    let recovering = self.recovering();
     while self.state.current_token.kind != TokenKind::Eof {
       let start = self.state.current_token.span.start;
       if active.is_none()
@@ -540,14 +581,22 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       {
         active = Some(span.end);
       }
+      if recovering {
+        self.begin_item();
+      }
       let statement = if active.is_some() {
         self.with_context(await_context, |parser| {
           parser.statement_list_item(BodyKind::Program)
-        })?
+        })
       } else {
-        self.statement_list_item(BodyKind::Program)?
+        self.statement_list_item(BodyKind::Program)
       };
-      self.scratch.list.push(statement);
+      let statement = if recovering {
+        self.settle(statement, ItemList::Statements(BodyKind::Program))?
+      } else {
+        Some(statement?)
+      };
+      self.scratch.list.extend(statement);
       let end = self.state.prev_token_end;
       if let Some(span_end) = active
         && end >= span_end
@@ -570,8 +619,11 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// （parser.go `parseToplevelStatement` 的 `possibleAwaitSpans`）。
   ///
   /// 这样的语句有语法错误时，在 `[+Await]` 中再试一次：文件是模块时 tsc 丢弃它在 `[~Await]` 中的诊断。
+  ///
+  /// 前两次都是试探。带恢复而两次都失败时，再在 `[~Await]` 中解析一次，记下其中的全部诊断。
   fn detect_await_statements(&mut self) -> Result<(), Failed> {
     self.reparse.spans.clear();
+    let recovering = self.recovering();
     let mut previous_recorded = false;
     while self.state.current_token.kind != TokenKind::Eof {
       let start = self.state.current_token.span.start;
@@ -579,26 +631,36 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       let module_name = self.state.module_await_name;
       let checkpoint = self.checkpoint();
       let mut recorded = false;
-      let statement = match self.statement_list_item(BodyKind::Program) {
-        Ok(statement) => statement,
+      let attempt = self.speculate(|parser| parser.statement_list_item(BodyKind::Program));
+      let statement = match attempt {
+        Ok(statement) => Some(statement),
         Err(failed) if self.state.await_names != names && self.failure.is_syntax_error(&failed) => {
           let error = self.failure.take(failed);
           self.rewind(checkpoint);
           self.forget_failed_speculation();
           let context = self.state.context.with(Context::AWAIT);
-          let retried = self.with_context(context, |parser| {
-            parser.statement_list_item(BodyKind::Program)
+          let retried = self.speculate(|parser| {
+            parser.with_context(context, |parser| {
+              parser.statement_list_item(BodyKind::Program)
+            })
           });
-          let Ok(statement) = retried else {
-            return Err(self.fail(error));
-          };
-          self.reparse.script_error.get_or_insert(error);
           recorded = true;
-          statement
+          match retried {
+            Ok(statement) => {
+              self.reparse.script_error.get_or_insert(error);
+              Some(statement)
+            }
+            Err(_) if recovering => {
+              self.forget_failed_speculation();
+              self.recover_statement(checkpoint)?
+            }
+            Err(_) => return Err(self.fail(error)),
+          }
         }
+        Err(_) if recovering => self.recover_statement(checkpoint)?,
         Err(failed) => return Err(failed),
       };
-      self.scratch.list.push(statement);
+      self.scratch.list.extend(statement);
       recorded |= self.state.await_names != names;
       if recorded {
         // 重新解析时在 `[+Await]` 中校验，`{ [await(1)]: 1 }` 中的不再是名称
@@ -612,6 +674,14 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       previous_recorded = recorded;
     }
     Ok(())
+  }
+
+  /// 试探失败的顶层语句，回到它开头的 `checkpoint` 带恢复地重新解析。
+  fn recover_statement(&mut self, checkpoint: Checkpoint) -> Result<Option<NodeId>, Failed> {
+    self.rewind(checkpoint);
+    self.begin_item();
+    let statement = self.statement_list_item(BodyKind::Program);
+    self.settle(statement, ItemList::Statements(BodyKind::Program))
   }
 }
 

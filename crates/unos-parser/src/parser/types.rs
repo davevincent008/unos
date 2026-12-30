@@ -231,7 +231,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     ) && !self.state.current_token.line_break_before
     {
       if self.state.current_token.kind == TokenKind::Bang {
-        if !self.state.in_type_arguments {
+        if !self.state.attempt.is_type_arguments() {
           break;
         }
         self.advance()?;
@@ -317,7 +317,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   #[cold]
   #[inline(never)]
   fn jsdoc_type(&mut self, token: Token) -> Result<NodeId, Failed> {
-    if self.state.in_type_arguments {
+    if self.state.attempt.is_type_arguments() {
       match token.kind {
         // `*=` 拆成 `*` 与 `=`，后者不能延续类型：不消费它，列表在此结束。
         TokenKind::StarEqual => {}
@@ -501,7 +501,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     let less = self.state.current_token.span.start;
     self.expect(TokenKind::Less)?;
     // 表达式中的类型实参试探：记下未闭合的列表，出错时留在栈上（见 `type_arguments_in_expression`）。
-    let speculating = self.state.in_type_arguments;
+    let speculating = self.state.attempt.is_type_arguments();
     if speculating {
       self.scratch.open_type_arguments.push(less);
     }

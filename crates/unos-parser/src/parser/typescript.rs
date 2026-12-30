@@ -1,3 +1,4 @@
+use super::recovery::Attempt;
 use super::type_members::TypeMemberOwner;
 use super::type_parameters::TypeParameterOwner;
 use super::types::EntityName;
@@ -346,14 +347,14 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     if lookahead == Lookahead::No {
       return Ok(None);
     }
-    let nested = self.state.in_type_arguments;
+    let outer = self.state.attempt;
     let checkpoint = self.checkpoint();
-    self.state.in_type_arguments = true;
+    self.state.attempt = Attempt::TypeArguments;
     let result = self.type_argument_list_in_expression();
-    self.state.in_type_arguments = nested;
+    self.state.attempt = outer;
     match result {
       Ok(Some(list)) => match self.state.deferred_type_error {
-        Some(error) if !nested => Err(self.fail(error)),
+        Some(error) if !outer.is_type_arguments() => Err(self.fail(error)),
         _ => Ok(Some(list)),
       },
       Ok(None) => {
@@ -398,7 +399,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
             return Ok(None);
           }
           match self.state.deferred_type_error {
-            Some(error) if !nested => Err(self.fail(error)),
+            Some(error) if !outer.is_type_arguments() => Err(self.fail(error)),
             _ => Err(failed),
           }
         }
@@ -453,7 +454,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     kind: ParseErrorKind,
   ) -> Result<(), Failed> {
     let error = ParseError { offset, kind };
-    if !self.state.in_type_arguments {
+    if !self.state.attempt.is_type_arguments() {
       return Err(self.fail(error));
     }
     self.state.deferred_type_error.get_or_insert(error);

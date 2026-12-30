@@ -18,6 +18,7 @@ pub(crate) mod names;
 mod numeric_literal;
 mod pattern;
 mod private_names;
+mod recovery;
 mod regexp;
 pub(crate) mod scope;
 mod script_await;
@@ -35,6 +36,7 @@ use crate::DEFAULT_MAX_NESTING_DEPTH;
 use crate::ast::{Ast, NodeData, NodeId, NodeRange, Span, TextRef};
 use crate::comments;
 use bumpalo::{Bump, collections::Vec as ArenaVec};
+use checkpoint::Checkpoint;
 pub use error::{ParseError, UnsupportedSyntax};
 pub use error_kind::{ContextualKeyword, ParseErrorKind};
 use failure::{Failed, FailureSlot};
@@ -43,6 +45,7 @@ use identifier::{Contextual, NameRole, decode_identifier_into, is_name_token, va
 use lexer::{CommentSink, Lexer, Rescan, Token};
 use names::NameKey;
 use pattern::CoverError;
+use recovery::{Attempt, Recovery};
 pub use regexp::RegExpError;
 use scope::Declarations;
 use script_await::{AwaitPass, AwaitReparse};
@@ -375,25 +378,62 @@ fn parse_source_as<'src, 'arena, const CHECK: bool, const TOKENS: bool>(
 ) -> Result<(Ast<'src, 'arena>, SemanticFacts), ParseError> {
   let mut parser = Parser::<CHECK, TOKENS>::new(source, arena, options);
   let start = parser.checkpoint();
-  // 因为初始化的token是eof，所以这里先前进一步
-  let mut result = parser.advance().and_then(|()| parser.program());
-  if parser.reparse.requested || (result.is_err() && options.language.is_typescript()) {
-    result = parser.reparse_top_level_await(start, result);
+  match parser.run(start) {
+    Ok(()) => Ok(parser.into_output(arena)),
+    Err(failed) => Err(parser.failure.take(failed)),
   }
-  result.map_err(|failed| parser.failure.take(failed))?;
-  if let Some(comments) = parser.lexer.comments() {
-    let mut comments = comments.replace(ArenaVec::new_in(arena));
-    if options.comments == CommentMode::Attach {
-      let attached = comments::attach(&parser.ast, &mut comments, arena);
-      parser.ast.set_node_comments(attached);
-    }
-    parser.ast.set_comments(comments);
+}
+
+/// 解析源码，总是返回语法树，并返回全部诊断，见 [`crate::syntax::parse_recovering`]。
+pub(crate) fn parse_source_recovering<'src, 'arena>(
+  source: &'src str,
+  arena: &'arena Bump,
+  options: ParseOptions,
+) -> (Ast<'src, 'arena>, SemanticFacts, Vec<ParseError>) {
+  if source.len() > u32::MAX as usize {
+    // 位置放不进 `u32`，语法树建立在空的源码上
+    let (ast, facts, mut diagnostics) = parse_source_recovering(&source[..0], arena, options);
+    diagnostics.push(ParseError {
+      offset: 0,
+      kind: ParseErrorKind::SourceTooLarge,
+    });
+    return (ast, facts, diagnostics);
   }
-  if TOKENS {
-    // `Eof` 不会被消费
-    parser.ast.push_token(parser.state.current_token.into());
+  if options.tokens {
+    parse_source_recovering_as::<true>(source, arena, options)
+  } else {
+    parse_source_recovering_as::<false>(source, arena, options)
   }
-  Ok((parser.ast, parser.state.facts))
+}
+
+/// [`parse_source_recovering`] 按 [`ParseOptions::tokens`] 分派之后的部分：先照常解析，失败后才从头
+/// 再走带恢复的一遍，合法的源码因此没有额外开销。
+fn parse_source_recovering_as<'src, 'arena, const TOKENS: bool>(
+  source: &'src str,
+  arena: &'arena Bump,
+  options: ParseOptions,
+) -> (Ast<'src, 'arena>, SemanticFacts, Vec<ParseError>) {
+  let mut parser = Parser::<true, TOKENS>::new(source, arena, options);
+  let start = parser.checkpoint();
+  let Err(failed) = parser.run(start) else {
+    let (ast, facts) = parser.into_output(arena);
+    return (ast, facts, Vec::new());
+  };
+  let first = parser.failure.take(failed);
+  let mut parser = parser.into_recovering(start);
+  let mut diagnostics = parser.run_recovering();
+  debug_assert!(
+    !diagnostics.is_empty(),
+    "the recovering pass finds an error whenever the first pass does: {first:?}"
+  );
+  if diagnostics.is_empty() {
+    diagnostics.push(first);
+  }
+  let (mut ast, facts) = parser.into_output(arena);
+  if !options.tokens {
+    ast.discard_tokens_from(0);
+  }
+  (ast, facts, diagnostics)
 }
 
 /// 解析之后从任意 token 边界起查找下一个 token：[`crate::estree`] 由此得到 AST 没有记录的位置。
@@ -457,9 +497,92 @@ impl<'src, 'arena, const CHECK: bool, const TOKENS: bool> Parser<'src, 'arena, C
       options,
       failure: FailureSlot::default(),
       reparse: AwaitReparse::default(),
+      recovery: None,
       #[cfg(test)]
       hooks: checkpoint::Hooks::default(),
     }
+  }
+
+  /// 从源码开头 `start` 照常解析，遇到首个错误就停止。
+  #[cfg_attr(not(debug_assertions), inline(always))]
+  fn run(&mut self, start: Checkpoint) -> Result<(), Failed> {
+    // 因为初始化的token是eof，所以这里先前进一步
+    let result = self.advance().and_then(|()| self.program());
+    if self.reparse.requested || (result.is_err() && self.options.language.is_typescript()) {
+      return self.reparse_top_level_await(start, result);
+    }
+    result
+  }
+
+  /// 照常解析失败后，换成带恢复的解析器，回到源码开头 `start`。AST 与暂存栈的缓冲继续使用，不重复
+  /// 占用 arena。
+  #[cold]
+  fn into_recovering(mut self, start: Checkpoint) -> Parser<'src, 'arena, true, true> {
+    self.rewind(start);
+    self.forget_failed_speculation();
+    if !TOKENS {
+      self.ast.reserve_tokens();
+    }
+    Parser {
+      lexer: self.lexer,
+      state: self.state,
+      ast: self.ast,
+      scratch: self.scratch,
+      options: self.options,
+      failure: self.failure,
+      reparse: AwaitReparse::default(),
+      recovery: Some(Box::default()),
+      #[cfg(test)]
+      hooks: self.hooks,
+    }
+  }
+
+  /// 从源码开头解析整个文件，记下全部诊断，见 [`recovery`]。超出实现上限时语法树是空的 `Program`。
+  #[cold]
+  fn run_recovering(&mut self) -> Vec<ParseError> {
+    let start = self.checkpoint();
+    let mut result = self.first_token().and_then(|()| self.program());
+    // 与 `Parser::reparse_top_level_await` 相同的各遍，诊断以最后一遍为准
+    while result.is_ok() && self.reparse.requested {
+      let pass = match self.reparse.pass {
+        AwaitPass::Normal => AwaitPass::Detect,
+        AwaitPass::Detect | AwaitPass::Reparse => AwaitPass::Reparse,
+      };
+      self.restart_recovery();
+      result = self.await_pass(start, pass);
+    }
+    let mut diagnostics = self.take_diagnostics();
+    if let Err(failed) = result {
+      let limit = self.failure.take(failed);
+      debug_assert!(
+        !limit.kind.is_syntax_error(),
+        "syntax errors are settled by the statement list: {limit:?}"
+      );
+      let index = diagnostics.partition_point(|error| error.offset <= limit.offset);
+      diagnostics.insert(index, limit);
+      self.rewind(start);
+      self.skip_to_end();
+      self.finish_program(self.scratch.list.len());
+    }
+    diagnostics
+  }
+
+  /// 解析成功后取出结果，附上注释与 token。
+  #[cfg_attr(not(debug_assertions), inline(always))]
+  fn into_output(mut self, arena: &'arena Bump) -> (Ast<'src, 'arena>, SemanticFacts) {
+    if let Some(comments) = self.lexer.comments() {
+      let mut comments = comments.replace(ArenaVec::new_in(arena));
+      if self.options.comments == CommentMode::Attach {
+        let attached = comments::attach(&self.ast, &mut comments, arena);
+        self.ast.set_node_comments(attached);
+      }
+      self.ast.set_comments(comments);
+    }
+    if TOKENS {
+      // `Eof` 不会被消费
+      self.ast.push_token(self.state.current_token.into());
+    }
+    (self.ast, self.state.facts)
   }
 }
 
@@ -702,8 +825,8 @@ struct State {
   /// TypeScript：试探表达式中的类型实参时，类型中第一处可以推迟的错误，见
   /// `Parser::defer_type_error`。最外层的类型实参成立后才报告，不成立时随回退丢弃。
   deferred_type_error: Option<ParseError>,
-  /// TypeScript：正在试探表达式中的类型实参，可以嵌套（见 `Parser::type_arguments_in_expression`）。
-  in_type_arguments: bool,
+  /// 是否正在试探。
+  attempt: Attempt,
   /// TypeScript：已知 tsc 按表达式语句解析的语句开头，没有时为 `u32::MAX`，见
   /// `Parser::declare_ends_statement`。
   expression_statement: u32,
@@ -737,7 +860,7 @@ impl State {
         parameters: NodeRange { start: 0, len: 0 },
       },
       deferred_type_error: None,
-      in_type_arguments: false,
+      attempt: Attempt::None,
       expression_statement: u32::MAX,
     }
   }
@@ -752,8 +875,8 @@ struct Scratch {
   /// 把 `top` 之后的部分连续写入 extras 并截断回 `top`。递归下降保证内层列表先于
   /// 外层完成，所以各层只用自己 `top` 之上的部分，互不覆盖。
   ///
-  /// 出错时不截断：parser 遇到第一个错误就返回并丢弃 Parser；试探回溯由
-  /// [`Parser::rewind`] 截断回快照时的长度。
+  /// 出错时不截断：照常解析遇到第一个错误就返回并丢弃 Parser；试探回溯由 [`Parser::rewind`]、丢弃
+  /// 出错的列表项由 [`Parser::abandon`] 截断回快照时的长度。
   list: Vec<NodeId>,
   /// 长名称列表查重时的（散列、节点）暂存，见 [`names`]。
   names: Vec<NameKey>,
@@ -802,7 +925,7 @@ impl FailedArrows {
 }
 
 /// `CHECK` 是否检查重复声明，见 [`scope`]；`TOKENS` 即 [`ParseOptions::tokens`]。两者都在编译期选定，
-/// 关闭时不留下判断。
+/// 关闭时不留下判断。出错后的恢复也只在 `TOKENS` 为真时存在，见 [`recovery`]。
 struct Parser<'src, 'arena, const CHECK: bool, const TOKENS: bool> {
   lexer: Lexer<'src, 'arena>,
   /// 解析位置上的标量状态，见 [`State`]。
@@ -815,6 +938,8 @@ struct Parser<'src, 'arena, const CHECK: bool, const TOKENS: bool> {
   failure: FailureSlot,
   /// TypeScript 模块顶层 `await` 的重新解析，见 [`script_await`]。
   reparse: AwaitReparse,
+  /// 带恢复的一遍所用的状态，照常解析时为 `None`，见 [`recovery`]。
+  recovery: Option<Box<Recovery>>,
   /// 测试用的试探钩子与计数，见 [`checkpoint`] 的测试。
   #[cfg(test)]
   hooks: checkpoint::Hooks,
@@ -971,18 +1096,24 @@ impl<'src, 'arena, const CHECK: bool, const TOKENS: bool> Parser<'src, 'arena, C
       self.check_module_names(top)?;
     }
     if self.state.unique_symbol_offset != u32::MAX {
-      return Err(self.fail(ParseError {
+      self.report(ParseError {
         offset: self.state.unique_symbol_offset,
         kind: ParseErrorKind::MisplacedUniqueSymbol,
-      }));
+      })?;
     }
+    self.finish_program(top);
+    Ok(())
+  }
+
+  /// 以顶层语句 `scratch.list[top..]` 加入 `Program` 节点。
+  #[inline]
+  fn finish_program(&mut self, top: usize) {
     let range = self.flush_list(top);
     let root = self.ast.add_node(
       NodeData::Program { statements: range },
       Span::from_source_offsets(0, self.ast.source().len()),
     );
     self.ast.set_root(root);
-    Ok(())
   }
 
   /// 识别标识符

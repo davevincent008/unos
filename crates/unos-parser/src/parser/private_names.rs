@@ -18,7 +18,7 @@
 //! `checkPrivateIdentifier`，TS18012）。
 
 use super::names::{NameKey, Named, contains_name, name_groups, name_hash, sort_by_name};
-use super::{Failed, ParseErrorKind, Parser, TokenKind, decode_identifier_into};
+use super::{Failed, ParseError, ParseErrorKind, Parser, TokenKind, decode_identifier_into};
 use crate::ast::{NodeData, NodeId, Span, TextRef};
 
 /// 私有成员的种类，决定同名声明能否共存。
@@ -238,7 +238,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   }
 
   /// 结束类体：检查本层的重复声明，解析本层的引用；未解析的引用留给外层 class，最外层仍有
-  /// 未解析的引用时报错。出错时不截断：解析在第一个错误处结束。
+  /// 未解析的引用时报错。出错时不截断：照常解析在第一个错误处结束；带恢复时报告全部错误，照常收尾。
   pub(super) fn exit_private_scope(&mut self, scope: PrivateScope) -> Result<(), Failed> {
     self.state.class_depth -= 1;
     if !self.records_private_names() {
@@ -265,7 +265,13 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       && let Some(&key) = self.scratch.private_names.references.first()
     {
       // 未解析的引用按源码顺序保留，第一项就是最早的一处。
-      return Err(self.error_at(key.id, ParseErrorKind::UndeclaredPrivateName));
+      if !self.recovering() {
+        return Err(self.error_at(key.id, ParseErrorKind::UndeclaredPrivateName));
+      }
+      for key in &self.scratch.private_names.references {
+        self.report_at(key.id, ParseErrorKind::UndeclaredPrivateName)?;
+      }
+      self.scratch.private_names.references.clear();
     }
     Ok(())
   }
@@ -306,9 +312,38 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       .min_by_key(|id| id.index());
     declarations.truncate(end);
     match conflict {
-      Some(id) => Err(self.error_at(id, ParseErrorKind::DuplicatePrivateName)),
+      Some(id) if !self.recovering() => {
+        Err(self.error_at(id, ParseErrorKind::DuplicatePrivateName))
+      }
+      Some(_) => self.report_duplicate_private_names(base),
       None => Ok(()),
     }
+  }
+
+  /// 带恢复时报告本层全部冲突项，规则见 [`Self::check_duplicate_private_names`]。
+  #[cold]
+  fn report_duplicate_private_names(&self, base: usize) -> Result<(), Failed> {
+    let mut sorted = self.scratch.private_names.declarations[base..].to_vec();
+    sort_by_name(&mut sorted, |a, b| {
+      self.private_name(a).cmp(self.private_name(b))
+    });
+    for group in name_groups(&sorted, |a, b| self.private_name(a) == self.private_name(b)) {
+      let accessors = matches!(
+        group,
+        [first, second, ..]
+          if first.is_static == second.is_static
+            && matches!(
+              (first.kind, second.kind),
+              (PrivateKind::Getter, PrivateKind::Setter)
+                | (PrivateKind::Setter, PrivateKind::Getter)
+            )
+      );
+      let allowed = if accessors { 2 } else { 1 };
+      for declaration in &group[allowed..] {
+        self.report_at(declaration.key.id, ParseErrorKind::DuplicatePrivateName)?;
+      }
+    }
+    Ok(())
   }
 
   /// 本层的引用（`references[scope.references..]`）中有同名声明的移出栈，其余按源码顺序压回
@@ -347,8 +382,13 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// TypeScript：本层作赋值目标的引用中，本层有同名声明的移出栈，其余按源码顺序压回
   /// `scope.references` 处交给外层。`lookupSymbolForPrivateIdentifierDeclaration` 取到的符号的
   /// `ValueDeclaration` 是第一个同名声明，它是方法时报 TS2803，报源码中最早的一处。作赋值目标的
-  /// 引用很少，逐个线性查找。
+  /// 引用很少，逐个线性查找。带恢复时每一处都报告。
   fn check_private_writes(&mut self, scope: PrivateScope) -> Result<(), Failed> {
+    let recovery = if self.recovering() {
+      self.recovery.as_deref()
+    } else {
+      None
+    };
     let PrivateNames {
       declarations,
       references,
@@ -370,13 +410,17 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         .iter()
         .find(|declaration| name(declaration.key.id) == name(reference.id));
       match declaration {
-        Some(declaration) => {
-          if declaration.kind == PrivateKind::Method
-            && error.is_none_or(|first| reference.id.index() < first.index())
-          {
+        Some(declaration) if declaration.kind == PrivateKind::Method => {
+          if let Some(recovery) = recovery {
+            recovery.record(ParseError {
+              offset: ast.span(reference.id).start,
+              kind: ParseErrorKind::PrivateMethodAssignment,
+            });
+          } else if error.is_none_or(|first| reference.id.index() < first.index()) {
             error = Some(reference.id);
           }
         }
+        Some(_) => {}
         None => {
           references[write] = reference;
           write += 1;

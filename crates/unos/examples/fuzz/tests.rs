@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use unos_parser::ast::{NodeData, NodeId, Span};
 use unos_parser::traverse::{ContextMut, VisitorMut, traverse_mut};
-use unos_parser::{CommentMode, Language, ParseOptions, parse, parse_with_options};
+use unos_parser::{CommentMode, Language, ParseOptions, parse, parse_with_options, syntax};
 
 const SOURCE: &str = "function f(a, b) { return <A.b>{a[0] + `x${b}`}</A.b>; }\n// 注释 é\n";
 
@@ -108,8 +108,10 @@ fn check_counts_accepting_languages() {
   let (result, steps) = run("a;", Setup::default());
   assert_eq!(result, Ok(4));
   assert_eq!(steps.first().unwrap(), "JavaScript 解析");
-  assert_eq!(steps.last().unwrap(), "TypeScriptDeclaration 只解析语法");
+  // 被拒绝的源码也要核对恢复得到的语法树
+  assert_eq!(steps.last().unwrap(), "TypeScriptDeclaration 恢复后修改");
   assert!(steps.contains(&"Tsx 输出调试树".to_owned()));
+  assert!(!steps.contains(&"Tsx 恢复后输出调试树".to_owned()));
   // 作用域冲突只在 JavaScript 中报告；语法树仍要能建模和输出
   let (result, steps) = run("let x; let x;", Setup::default());
   assert_eq!(result, Ok(2));
@@ -229,7 +231,7 @@ fn tokens_must_cover_the_source() {
     "<a b = 'c\n'> d {`e${f}g`}</a>",
   ] {
     let ast = parse_with_options(source, &arena, keep).unwrap();
-    assert_eq!(check_tokens(source, &ast), Ok(()), "{source:?}");
+    assert_eq!(check_tokens(source, &ast, true), Ok(()), "{source:?}");
   }
 
   let mut ast = parse_with_options("ab +\ncd /* e */;", &arena, keep).unwrap();
@@ -241,17 +243,27 @@ fn tokens_must_cover_the_source() {
     ("ab -\ncd /* e */;", "种类与原文不一致"),
     ("ab +", "重叠"),
   ] {
-    let error = check_tokens(source, &ast).unwrap_err();
+    let error = check_tokens(source, &ast, true).unwrap_err();
     assert!(error.contains(message), "{source:?}: {error}");
   }
   let root = ast.root();
   traverse_mut(&mut ast, root, &mut Shrink);
-  let error = check_tokens(ast.source(), &ast).unwrap_err();
+  let error = check_tokens(ast.source(), &ast, true).unwrap_err();
   assert!(error.contains("边界"), "{error}");
 
   // 没有保留 token
   let ast = parse_with_options("a", &arena, options).unwrap();
-  assert!(check_tokens("a", &ast).is_err());
+  assert!(check_tokens("a", &ast, true).is_err());
+
+  // 只有恢复得到的语法树可以有不属于任何 token 的内容，但 token 仍不能重叠或漏掉换行标记
+  let options = ParseOptions::default().with_tokens(true);
+  let source = "a; \u{1}\nb;";
+  let ast = syntax::parse_recovering(source, &arena, options)
+    .parsed
+    .into_ast();
+  assert_eq!(check_tokens(source, &ast, false), Ok(()));
+  assert!(check_tokens(source, &ast, true).is_err());
+  assert!(check_tokens("a; \u{1} b;", &ast, false).is_err());
 }
 
 fn budget(attempts: usize) -> Budget {
