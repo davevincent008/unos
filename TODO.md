@@ -102,7 +102,7 @@
 其余能力都建立在语法树的形状上，所以先做这一项，把 AST 缺少的信息一次找全。快照取自 parser-test-suite `6be67a6d`（见 `AGENTS.md`“基准”），检出到 `target/`；`pass` 用例约为 JavaScript 39000、JSX 88、TypeScript 与声明文件 8700。
 
 - [x] **定方案。** 形状映射只写一份，在 `crates/unos-parser/src/estree/table.rs` 与 `table/typescript.rs`：Rust 端解释它输出 JSON，`js/estree.mjs` 由它生成。约定见 README 的“ESTree 输出”与 `estree` 模块注释。
-- [x] **对照工具。** `cargo run --release --locked -p unos --example estree_snapshots -- [--js] [--filter <前缀>] [--list-failures]`，按首个不一致的字段汇总；差异名单在 `estree_snapshots/differences.rs`。这一阶段先不比较注释。
+- [x] **对照工具。** `cargo run --release --locked -p unos --example estree_snapshots -- [--js] [--filter <前缀>] [--list-failures]`，按首个不一致的字段汇总；差异名单在 `estree_snapshots/differences.rs`。语法树与注释都比较。
 - [x] **补齐缺少的信息。** 都能在输出时得到，没有改动 AST：缺少的位置从相邻节点的末尾重新扫描，`AnnotatedBinding`、`ModifiedParameter` 并回绑定自身。
 - [x] **逐条线对齐。** Rust 与 JS 两端都达到 100%（差异名单除外）。
   - [x] JavaScript：38450/38450。
@@ -116,7 +116,10 @@
 
 - [x] **公开遍历接口。** `traverse` 模块提供按源码顺序的进入与离开回调，能取得祖先、跳过子树、提前结束；约定见 README 的“遍历语法树”。
 - [x] **修改语法树。** 新节点追加到原来的数组中；`traverse::traverse_mut` 在遍历时替换、删除与插入，`Ast` 的 `create_*`、`replace_*` 新建与原地改写节点。约定见 README 的“修改语法树”。改过的树尚不能重新建立语义模型（阶段十）。
-- [ ] **注释与 token 流。** 收集注释、把注释附到节点上、保留全部 token，都是可选产物，关闭时零分配、零收集开销。落地后，快照对照加上注释。
+- [ ] **注释与 token 流。** 收集注释、把注释附到节点上、保留全部 token，都是可选产物，关闭时零分配、零收集开销。
+  - [x] 收集注释（`ParseOptions::comments`），随 wire 与 ESTree 输出，快照对照已包含注释。约定见 README 的“收集注释”。
+  - [ ] 把注释附到节点上，修改语法树时可以增加、移动与删除。
+  - [ ] 保留全部 token。
 - [ ] **错误恢复与多条诊断。** 现在遇到首个错误就停止，不返回 AST；Yuku 出错后仍返回语法树与全部诊断。它牵涉整个 parser，先写方案，确定 API、恢复点以及与 `try_parse` 回滚的关系，再实现。正常输入的解析 Ir 不能上升。
 - [ ] **CommonJS 源类型。** Yuku 的 `.commonjs` 把顶层当作函数体解析，允许 `return`；unos 只有 Script 与 Module。ECMA-262 没有定义 CommonJS，先定依据，例如 Node.js 的函数包装。
 

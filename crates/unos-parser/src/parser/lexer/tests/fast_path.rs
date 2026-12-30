@@ -21,7 +21,7 @@ fn fields(token: Token) -> Fields {
 }
 
 /// 从 `lexer` 的当前位置扫描一次，返回 token 与扫描后的游标，或诊断。
-fn scan(mut lexer: Lexer<'_>, slow: bool) -> Result<(Fields, usize), ParseError> {
+fn scan(mut lexer: Lexer<'_, '_>, slow: bool) -> Result<(Fields, usize), ParseError> {
   let mut token = Token::EOF_AT_START;
   if slow {
     let start = lexer.cursor();
@@ -32,16 +32,18 @@ fn scan(mut lexer: Lexer<'_>, slow: bool) -> Result<(Fields, usize), ParseError>
   Ok((fields(token), lexer.cursor()))
 }
 
+type Configure = for<'src, 'arena> fn(Lexer<'src, 'arena>) -> Lexer<'src, 'arena>;
+
 /// 逐个 token 对照直到源码末尾或出错，返回 token 数。
 ///
 /// 快路径在源码末尾附近会提前改走慢路径，所以另外补上一段不影响前面 token 的空白再对照一次。
-fn assert_paths_agree(source: &str, configure: fn(Lexer<'_>) -> Lexer<'_>) -> usize {
+fn assert_paths_agree(source: &str, configure: Configure) -> usize {
   let padded = format!("{source}{}", " ".repeat(64));
   assert_paths_agree_exactly(&padded, configure);
   assert_paths_agree_exactly(source, configure)
 }
 
-fn assert_paths_agree_exactly(source: &str, configure: fn(Lexer<'_>) -> Lexer<'_>) -> usize {
+fn assert_paths_agree_exactly(source: &str, configure: Configure) -> usize {
   let mut lexer = configure(Lexer::new(source));
   let mut count = 0;
   loop {

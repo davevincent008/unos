@@ -33,13 +33,13 @@ mod typescript;
 
 use crate::DEFAULT_MAX_NESTING_DEPTH;
 use crate::ast::{Ast, NodeData, NodeId, NodeRange, Span, TextRef};
-use bumpalo::Bump;
+use bumpalo::{Bump, collections::Vec as ArenaVec};
 pub use error::{ParseError, UnsupportedSyntax};
 pub use error_kind::{ContextualKeyword, ParseErrorKind};
 use failure::{Failed, FailureSlot};
 use function::FunctionHead;
 use identifier::{Contextual, NameRole, decode_identifier_into, is_name_token, validate_name};
-use lexer::{Lexer, Rescan, Token};
+use lexer::{CommentSink, Lexer, Rescan, Token};
 use names::NameKey;
 use pattern::CoverError;
 pub use regexp::RegExpError;
@@ -166,6 +166,17 @@ impl Proposals {
   }
 }
 
+/// 怎样处理注释，由 [`ParseOptions::comments`] 选择。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CommentMode {
+  /// 不收集。
+  #[default]
+  None,
+  /// 收集到 [`Ast::comments`]。
+  Collect,
+}
+
 /// 解析配置；[`Default`] 给出 [`parse`] 使用的默认值。
 ///
 /// 以后会增加字段，crate 外从 [`Default`] 开始用 `with_*` 方法设置。
@@ -200,6 +211,9 @@ pub struct ParseOptions {
 
   /// JavaScript 模式开启的 ES2026 之后的提案，默认 [`Proposals::NONE`]。
   pub proposals: Proposals,
+
+  /// 是否收集注释，默认 [`CommentMode::None`]。
+  pub comments: CommentMode,
 }
 
 impl Default for ParseOptions {
@@ -209,6 +223,7 @@ impl Default for ParseOptions {
       language: Language::default(),
       source_type: SourceType::default(),
       proposals: Proposals::NONE,
+      comments: CommentMode::None,
     }
   }
 }
@@ -239,6 +254,13 @@ impl ParseOptions {
   #[must_use]
   pub const fn with_proposals(mut self, proposals: Proposals) -> Self {
     self.proposals = proposals;
+    self
+  }
+
+  /// 设置 [`Self::comments`]。
+  #[must_use]
+  pub const fn with_comments(mut self, comments: CommentMode) -> Self {
+    self.comments = comments;
     self
   }
 }
@@ -315,12 +337,16 @@ pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
     result = parser.reparse_top_level_await(start, result);
   }
   result.map_err(|failed| parser.failure.take(failed))?;
+  if let Some(comments) = parser.lexer.comments() {
+    let comments = comments.replace(ArenaVec::new_in(arena));
+    parser.ast.set_comments(comments);
+  }
   Ok((parser.ast, parser.state.facts))
 }
 
 /// 解析之后从任意 token 边界起查找下一个 token：[`crate::estree`] 由此得到 AST 没有记录的位置。
 pub(crate) struct TokenFinder<'src> {
-  lexer: Lexer<'src>,
+  lexer: Lexer<'src, 'src>,
   source_len: usize,
 }
 
@@ -328,7 +354,7 @@ impl<'src> TokenFinder<'src> {
   /// `source` 与 `options` 须与解析时相同。
   pub(crate) fn new(source: &'src str, options: ParseOptions) -> Self {
     Self {
-      lexer: source_lexer(source, options),
+      lexer: source_lexer(source, options, None),
       source_len: source.len(),
     }
   }
@@ -342,8 +368,14 @@ impl<'src> TokenFinder<'src> {
   }
 }
 
-fn source_lexer(source: &str, options: ParseOptions) -> Lexer<'_> {
+/// `comments` 是收集注释的位置，不收集时为 `None`。
+fn source_lexer<'src, 'arena>(
+  source: &'src str,
+  options: ParseOptions,
+  comments: Option<&'arena CommentSink<'arena>>,
+) -> Lexer<'src, 'arena> {
   Lexer::new(source)
+    .with_comments(comments)
     .with_html_comments(
       options.language == Language::JavaScript && options.source_type == SourceType::Script,
     )
@@ -355,8 +387,12 @@ fn source_lexer(source: &str, options: ParseOptions) -> Lexer<'_> {
 impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   /// 位于源码开头、尚未读入首个 token 的解析器。调用方已检查源码长度不超过 `u32::MAX`。
   fn new(source: &'src str, arena: &'arena Bump, options: ParseOptions) -> Self {
+    let comments = match options.comments {
+      CommentMode::None => None,
+      CommentMode::Collect => Some(&*arena.alloc(CommentSink::new(ArenaVec::new_in(arena)))),
+    };
     Self {
-      lexer: source_lexer(source, options),
+      lexer: source_lexer(source, options, comments),
       state: State::initial(options),
       ast: Ast::new(source, arena),
       scratch: Scratch::default(),
@@ -708,7 +744,7 @@ impl FailedArrows {
 }
 
 struct Parser<'src, 'arena, const CHECK: bool> {
-  lexer: Lexer<'src>,
+  lexer: Lexer<'src, 'arena>,
   /// 解析位置上的标量状态，见 [`State`]。
   state: State,
   ast: Ast<'src, 'arena>,

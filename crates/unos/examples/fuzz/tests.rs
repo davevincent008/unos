@@ -1,4 +1,4 @@
-use super::check::{Failure, Setup, check, check_spans};
+use super::check::{Failure, Setup, check, check_comments, check_spans};
 use super::corpus::Corpus;
 use super::minimize::{Budget, minimize};
 use super::mutate::{MAX_LEN, Rng, mutate, tokenize};
@@ -6,7 +6,7 @@ use super::parse_args;
 use bumpalo::Bump;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use unos_parser::parse;
+use unos_parser::{CommentMode, Language, ParseOptions, parse, parse_with_options};
 
 const SOURCE: &str = "function f(a, b) { return <A.b>{a[0] + `x${b}`}</A.b>; }\n// 注释 é\n";
 
@@ -136,6 +136,40 @@ fn spans_must_lie_on_character_boundaries() {
   assert!(check_spans("'''é", &wire).is_err());
   assert!(check_spans(source, &wire[..30]).is_err());
   assert!(check_spans(source, &[]).is_err());
+}
+
+#[test]
+fn comments_must_be_complete() {
+  let options = ParseOptions::default().with_language(Language::JavaScript);
+  let collect = options.with_comments(CommentMode::Collect);
+  // 用 `options` 解析 `source`，再按收集注释的要求核对
+  let run = |source: &str, options: ParseOptions| {
+    let arena = Bump::new();
+    let ast = parse_with_options(source, &arena, options).unwrap();
+    check_comments(source, &ast, collect, &format!("{:?}", ast.tree()))
+  };
+  for source in [
+    "",
+    "/* é\n */ a; // b\u{2028}<!-- c\n--> d",
+    "#! // a\n'//'; `/*${/* b */ c}//`; /[/*]//2;",
+  ] {
+    assert_eq!(run(source, collect), Ok(()), "{source:?}");
+  }
+  // 没有收集就是全部漏掉
+  for source in ["a; // b", "'//'; /* b */", "#!\n// a", "a <!-- b"] {
+    let error = run(source, options).unwrap_err();
+    assert!(error.contains("漏掉了"), "{source:?}: {error}");
+  }
+  // 位置属于另一份源码
+  let arena = Bump::new();
+  let ast = parse_with_options("a; /* b */", &arena, collect).unwrap();
+  let tree = format!("{:?}", ast.tree());
+  for source in ["a;", "a; b = 'c';", "a; ééééé"] {
+    assert!(
+      check_comments(source, &ast, collect, &tree).is_err(),
+      "{source:?}"
+    );
+  }
 }
 
 fn budget(attempts: usize) -> Budget {

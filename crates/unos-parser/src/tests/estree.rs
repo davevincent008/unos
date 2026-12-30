@@ -5,8 +5,8 @@
 //! [TypeScript-ESTree](https://typescript-eslint.io/packages/typescript-estree/)。TypeScript 在 [`typescript`]。
 
 use super::js_wire::TempDir;
-use crate::estree::to_json;
-use crate::{Language, ParseOptions, Proposals, SourceType, syntax};
+use crate::estree::{comments_to_json, to_json};
+use crate::{CommentMode, Language, ParseOptions, Proposals, SourceType, syntax};
 use bumpalo::Bump;
 use std::fs;
 use std::path::Path;
@@ -274,6 +274,34 @@ fn positions_are_utf16() {
   }
 }
 
+/// 注释的位置同样按 UTF-16 码元计，内容按 JSON 转义；HTML 风格的注释（ES2026 §B.1.1）也是 `Line`。
+#[test]
+fn writes_comments() {
+  let source = "/*😀\"\n*/ a; // b\\\n<!--c\n--> d";
+  let arena = Bump::new();
+  let options = script().with_comments(CommentMode::Collect);
+  let parsed = syntax::parse(source, &arena, options).unwrap();
+  let comment = |ty: &str, value: &str, text: &str| {
+    format!(
+      r#"{{"type":"{ty}","value":"{value}",{}}}"#,
+      range(source, text)
+    )
+  };
+  let expected = [
+    comment("Block", r"😀\u0022\u000a", "/*😀\"\n*/"),
+    comment("Line", r" b\u005c", r"// b\"),
+    comment("Line", "c", "<!--c"),
+    comment("Line", " d", "--> d"),
+  ];
+  assert_eq!(
+    comments_to_json(parsed.ast()),
+    format!("[{}]", expected.join(","))
+  );
+
+  let parsed = syntax::parse(source, &arena, script()).unwrap();
+  assert_eq!(comments_to_json(parsed.ast()), "[]");
+}
+
 #[test]
 fn hashbang_comment() {
   // §12.5 HashbangComment：直到行终止符，不含行终止符。
@@ -506,7 +534,7 @@ fn long_chains_do_not_recurse() {
   }
 }
 
-/// `js/estree.mjs` 与 `to_json` 的结果一致；JSON 表示不了的值在 JavaScript 中是真正的值。
+/// `js/estree.mjs` 与 `to_json`、`comments_to_json` 的结果一致；JSON 表示不了的值在 JavaScript 中是真正的值。
 #[test]
 fn javascript_builds_the_same_tree() {
   let cases = [
@@ -516,6 +544,7 @@ fn javascript_builds_the_same_tree() {
       script(),
     ),
     ("function f()\n--> {\n{ a }", script()),
+    ("/**/ --> 😀\na <!-- \"\\\n// b", script()),
     ("a = { b, c: 0xFFn, d: /e/giu, f: 1e999 };", script()),
     (
       "({ a: (b), c = 1, ...(d) } = [(e), , ...(f.g)] = h);",
@@ -611,7 +640,8 @@ fn javascript_builds_the_same_tree() {
   let directory = TempDir::new();
   for (index, (source, options)) in cases.iter().enumerate() {
     let arena = Bump::new();
-    let parsed = syntax::parse_checked(source, &arena, *options)
+    let options = options.with_comments(CommentMode::Collect);
+    let parsed = syntax::parse_checked(source, &arena, options)
       .unwrap_or_else(|error| panic!("{source:?}: {}", error.display_with(source)));
     let write = |name: &str, bytes: &[u8]| {
       fs::write(directory.path().join(format!("{index}.{name}")), bytes).unwrap();
@@ -619,6 +649,7 @@ fn javascript_builds_the_same_tree() {
     write("bin", &parsed.ast().to_wire_bytes().unwrap());
     write("js", source.as_bytes());
     write("json", to_json(&parsed).unwrap().as_bytes());
+    write("comments", comments_to_json(parsed.ast()).as_bytes());
     let source_type = match options.source_type {
       SourceType::Script => "script",
       SourceType::Module => "module",
@@ -656,7 +687,7 @@ fn javascript_builds_the_same_tree() {
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-const { toEstree } = await import(pathToFileURL(process.argv[1]));
+const { toComments, toEstree } = await import(pathToFileURL(process.argv[1]));
 const text = (name) =>
     new TextDecoder("utf-8", { ignoreBOM: true }).decode(readFileSync(name));
 // 换成 JSON 能表示的写法。
@@ -673,6 +704,8 @@ for (let i = 0; i < count; i++) {
     const options = { language: text(`${i}.language`), sourceType: text(`${i}.type`) };
     const program = toEstree(readFileSync(`${i}.bin`), text(`${i}.js`), options);
     assert.deepStrictEqual(plain(program), JSON.parse(text(`${i}.json`)), text(`${i}.js`));
+    const comments = toComments(readFileSync(`${i}.bin`), text(`${i}.js`));
+    assert.deepStrictEqual(comments, JSON.parse(text(`${i}.comments`)), text(`${i}.js`));
     // 每个对象只属于一个父节点。
     const seen = new Set();
     const walk = (value) => {

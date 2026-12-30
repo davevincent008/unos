@@ -8,9 +8,9 @@ use divan::{Bencher, black_box};
 use std::sync::OnceLock;
 use unos_bench_workloads::{Workload, build_workloads, stages::Pass};
 use unos_parser::ast::{NodeData, NodeId};
-use unos_parser::parse_with_options;
 use unos_parser::syntax;
 use unos_parser::traverse::{Action, ContextMut, VisitorMut};
+use unos_parser::{CommentMode, parse_with_options};
 
 fn main() {
   divan::main();
@@ -83,6 +83,27 @@ fn parse(bencher: Bencher, name: &str) {
     let ast = parse_with_options(black_box(&workload.source), &arena, workload.options)
       .expect("benchmark input parses");
     black_box(ast.node_count())
+  });
+}
+
+/// 同 [`parse`]，另外收集注释。只测注释密集的场景与真实代码。
+#[divan::bench(args = [
+  "comments-js",
+  "three-webgl-renderer-mjs",
+  "react-dom-development-js",
+  "pdfjs-mjs",
+  "typescript-checker-ts",
+  "zod-schemas-ts",
+  "excalidraw-app-tsx",
+])]
+fn collect_comments(bencher: Bencher, name: &str) {
+  let workload = find(name);
+  let options = workload.options.with_comments(CommentMode::Collect);
+  bencher.bench(|| {
+    let arena = Bump::new();
+    let ast = parse_with_options(black_box(&workload.source), &arena, options)
+      .expect("benchmark input parses");
+    black_box(ast.comments().len())
   });
 }
 

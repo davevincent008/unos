@@ -491,7 +491,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
 /// `(` 之后的内容是否开始函数类型的参数列表（parser.go `nextIsUnambiguouslyStartOfFunctionType` 与
 /// `skipParameterStart`）。`lexer` 的游标在 `(` 之后；扫描出错时返回 `false`。
-fn starts_function_parameters(mut lexer: Lexer<'_>) -> bool {
+fn starts_function_parameters(mut lexer: Lexer<'_, '_>) -> bool {
   let mut scan = || -> Option<bool> {
     let mut token = lexer.next().ok()?;
     if token.kind == TokenKind::RParen {
@@ -544,7 +544,7 @@ enum Pattern {
 /// 默认值与计算属性名之外，模式中只有名称、字面量属性名、`,`、`:`、`...` 与括号，遇到其他 token 立即
 /// 停止；`([([…` 因此在第二个 `(` 处停下，嵌套时总的扫描仍是线性的。默认值与计算属性名中可以是任意
 /// 表达式，同一个 token 被重复扫描的次数不超过嵌套深度的上限。
-fn skip_binding_pattern(lexer: &mut Lexer<'_>, open: TokenKind) -> Option<Pattern> {
+fn skip_binding_pattern(lexer: &mut Lexer<'_, '_>, open: TokenKind) -> Option<Pattern> {
   let mut depth = 1_usize;
   // 已经过默认值的 `=` 或可能的计算属性名，之后可以有表达式。
   let mut expression = false;

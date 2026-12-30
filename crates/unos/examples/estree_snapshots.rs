@@ -1,5 +1,5 @@
-//! ESTree 快照对照：逐字段比较 `estree::to_json` 的输出与 parser-test-suite 中由 Oxc 生成的快照，
-//! 含位置，按“节点类型.字段”汇总不一致之处。
+//! ESTree 快照对照：逐字段比较 `estree::to_json`、`estree::comments_to_json` 的输出与 parser-test-suite 中
+//! 由 Oxc 生成的快照，含位置，按“节点类型.字段”汇总不一致之处。
 //!
 //! 用法：
 //!   `cargo run --release --locked -p unos --example estree_snapshots -- [选项]`
@@ -8,7 +8,7 @@
 //! - `--dir <路径>`：parser-test-suite 检出目录，默认 `target/parser-test-suite`；不存在时打印获取
 //!   命令后退出。
 //! - `--filter <前缀>`：只跑相对检出目录以该前缀开头的源文件，例如 `js/pass/4def`。
-//! - `--js`：改为核对 `js/estree.mjs` 由 wire 数据生成的对象，需要 Node.js。
+//! - `--js`：改为核对 `js/estree.mjs` 由 wire 数据生成的对象与注释，需要 Node.js。
 //! - `--list-failures`：逐个列出未通过的文件与首个不一致之处。
 //! - `--timeout <秒>`：单个文件的用时上限，默认 60；超时立即以失败退出。
 //! - `--require-all`：门禁模式（CI 使用）。计入的文件未全部通过、检出不是基准提交，或某一行没有
@@ -33,7 +33,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
-use unos_parser::{Language, ParseErrorKind, ParseOptions, Proposals, SourceType, estree, syntax};
+use unos_parser::{
+  CommentMode, Language, ParseErrorKind, ParseOptions, Proposals, SourceType, estree, syntax,
+};
 
 #[path = "conformance/mod.rs"]
 #[expect(dead_code, reason = "接受与拒绝的判定只用于 test262 与 ts_cases")]
@@ -251,6 +253,7 @@ fn options(case: &str) -> ParseOptions {
     .with_language(language(case))
     .with_source_type(source_type)
     .with_proposals(Proposals::ALL)
+    .with_comments(CommentMode::Collect)
 }
 
 /// 源文件的内容，不含 BOM。语料只有 UTF-8 与带 BOM 的 UTF-16LE。
@@ -284,7 +287,7 @@ fn run_case(dir: &Path, case: &str, javascript: bool, arena: &mut Bump) -> Recor
     .unwrap_or_else(|message| Record::Failed(format!("panic：{message}")))
 }
 
-/// 解析并输出 `source`，与快照中的 `program` 比较。
+/// 解析并输出 `source`，与快照中的 `program` 和 `comments` 比较。
 fn check(
   source: &str,
   snapshot: &str,
@@ -306,13 +309,24 @@ fn check(
   let output = if javascript {
     thread_node(|node| node.estree(&parsed, source, options))
   } else {
-    estree::to_json(&parsed).map_err(|error| error.to_string())
+    let comments = estree::comments_to_json(parsed.ast());
+    estree::to_json(&parsed)
+      .map(|program| format!(r#"{{"program":{program},"comments":{comments}}}"#))
+      .map_err(|error| error.to_string())
   };
   let compared = output.and_then(|output| {
     let actual = Json::parse(&output).map_err(|error| format!("输出的 {error}"))?;
     let snapshot = Json::parse(snapshot).map_err(|error| format!("快照的 {error}"))?;
-    let expected = snapshot.get("program").ok_or("快照没有 program")?;
-    Ok(compare("program", expected, &actual))
+    let mut missing = BTreeSet::new();
+    for field in ["program", "comments"] {
+      let part =
+        |of: &'static str, json| Json::get(json, field).ok_or_else(|| format!("{of}没有 {field}"));
+      match compare(field, part("快照", &snapshot)?, part("输出", &actual)?) {
+        Comparison::Same(listed) => missing.extend(listed),
+        differs @ Comparison::Differs(_) => return Ok(differs),
+      }
+    }
+    Ok(Comparison::Same(missing))
   });
   match compared {
     Ok(Comparison::Same(missing)) => Record::Pass(missing),

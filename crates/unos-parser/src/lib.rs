@@ -37,8 +37,8 @@ pub mod traverse;
 mod wire;
 
 pub use parser::{
-  ContextualKeyword, Language, ParseError, ParseErrorKind, ParseOptions, Proposals, RegExpError,
-  SourceType, TokenKind, UnsupportedSyntax, parse, parse_with_options,
+  CommentMode, ContextualKeyword, Language, ParseError, ParseErrorKind, ParseOptions, Proposals,
+  RegExpError, SourceType, TokenKind, UnsupportedSyntax, parse, parse_with_options,
 };
 pub use position::{LineIndex, Location};
 pub use wire::WireError;

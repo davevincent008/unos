@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 源码和 arena 必须在 AST 使用期间保持有效。`Ast::node_count()` 返回节点总数；即使源码为空，解析结果也包含一个 `Program` 根节点。目前三个包都禁止发布到 crates.io。
 
-`parse` 和 `ParseOptions::default()` 默认选择 TypeScript 模式和 Script 目标符号。`ParseOptions` 以后会增加字段，请从 `Default` 开始用 `with_*` 方法设置：向 `parse_with_options` 传入 `ParseOptions::default().with_language(Language::JavaScript)` 使用 JavaScript 模式（`Language::Jsx`、`Language::Tsx` 在 JavaScript、TypeScript 之上解析 JSX），再加 `.with_source_type(SourceType::Module)` 按 Module 代码解析。`.with_proposals(Proposals::DECORATORS)`（或 `EXPLICIT_RESOURCE_MANAGEMENT`、`DECORATORS`、`SOURCE_PHASE_IMPORTS`、`IMPORT_DEFER` 的任意并集，或 `Proposals::ALL`）在 JavaScript 模式开启 ES2026 之后的提案；TypeScript 模式不看开关，因为 tsc 总是解析这些语法。
+`parse` 和 `ParseOptions::default()` 默认选择 TypeScript 模式和 Script 目标符号。`ParseOptions` 以后会增加字段，请从 `Default` 开始用 `with_*` 方法设置：向 `parse_with_options` 传入 `ParseOptions::default().with_language(Language::JavaScript)` 使用 JavaScript 模式（`Language::Jsx`、`Language::Tsx` 在 JavaScript、TypeScript 之上解析 JSX），再加 `.with_source_type(SourceType::Module)` 按 Module 代码解析。`.with_proposals(Proposals::DECORATORS)`（或 `EXPLICIT_RESOURCE_MANAGEMENT`、`DECORATORS`、`SOURCE_PHASE_IMPORTS`、`IMPORT_DEFER` 的任意并集，或 `Proposals::ALL`）在 JavaScript 模式开启 ES2026 之后的提案；TypeScript 模式不看开关，因为 tsc 总是解析这些语法。`.with_comments(CommentMode::Collect)` 收集注释，默认不收集，见“收集注释”。
 
 ### 解析与语义分析
 
@@ -143,6 +143,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - 不检查改后的树是否合乎语法，例如删去 `var` 声明中唯一的一项。
 - 改过的树可以继续遍历与修改，但不能编码 wire，也不能输出 ESTree 或建立语义模型。
 
+### 收集注释
+
+以 `CommentMode::Collect` 解析后，`Ast::comments()` 按源码顺序给出全部注释，`Ast::comments_in(span)` 给出整条都在 `span` 之内的注释。
+
+```rust
+use bumpalo::Bump;
+use unos_parser::{CommentMode, ParseOptions, parse_with_options};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arena = Bump::new();
+    let options = ParseOptions::default().with_comments(CommentMode::Collect);
+    let ast = parse_with_options("/* a */ f(); // b", &arena, options)?;
+    for comment in ast.comments() {
+        println!("{:?} {:?}", comment.kind, ast.text(comment.text));
+    }
+    Ok(())
+}
+```
+
+- `kind` 区分四种写法：`Line`（`//`）、`Block`（`/* … */`），以及 JavaScript Script 中的 `HtmlOpen`（`<!--`）与 `HtmlClose`（`-->`）。
+- `text` 是注释的内容，不含起始符与 `*/`；`span` 是整条注释的范围。两者都不含行尾的换行。
+- 源码开头的 `#!` 行是 hashbang，不算注释。
+- 不收集时，注释不占用内存。
+
 ### ESTree 输出
 
 `estree::to_json(&parsed)` 把 `syntax::parse` 或 `syntax::parse_checked` 的结果写成 [ESTree](https://github.com/estree/estree) 的 JSON，根是 `Program`。在 JavaScript 中，`js/estree.mjs` 的 `toEstree(bytes, source, { language, sourceType })` 由 wire 数据直接创建相同形状的对象，其中 `language` 是 `"js"`、`"jsx"`、`"ts"`、`"tsx"` 或 `"dts"`（声明文件），`sourceType` 是 `"script"` 或 `"module"`。
@@ -152,7 +176,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - `start`、`end` 是源码字符串中的 UTF-16 偏移；不输出 `loc` 与 `range`。
 - 括号输出为 `ParenthesizedExpression`。赋值目标外层的括号除外：ESTree 的 Pattern 不含该节点，`(a) = 1` 的 `left` 是 `Identifier`。类型外层的括号输出为 `TSParenthesizedType`。
 - TypeScript 中的共用节点另有 TypeScript-ESTree 的字段，例如 `Identifier` 的 `optional` 与 `typeAnnotation`；JavaScript 与 JSX 没有这些字段。TypeScript-ESTree 中为 `undefined` 的字段写成 `null`，已弃用的别名字段不输出。
-- 不含注释。
+- `Program` 不含注释。以 `CommentMode::Collect` 解析后，注释由 `estree::comments_to_json(ast)` 或 `js/estree.mjs` 的 `toComments(bytes, source)` 单独输出为 `{ type, value, start, end }` 的列表，`type` 为 `"Line"` 或 `"Block"`，HTML 风格的注释也是 `"Line"`。
 - JSON 表示不了的值：正则与 BigInt 的 `value` 为 `null`，内容见 `regex` 与 `bigint`；超出双精度范围的数写成 `1e400`；孤立代理项写成 `\ud800` 形式的转义。`toEstree` 直接给出 `RegExp`（引擎不支持时为 `null`）、`bigint` 与 `Infinity`。
 
 ## 运行示例和测试
@@ -277,18 +301,24 @@ Lexer 按字节偏移扫描 UTF-8 源码，按需提供 token。Parser 只保留
 `Ast::to_wire_bytes()` 写入显式的小端协议，使用 magic `RYA1` 和独立的版本字段 **1**。`js/wire.mjs` 要求版本 1，给出的位置是源码字符串中的 UTF-16 偏移。发布到 crates.io 或 npm 之前，布局做不兼容修改时版本仍保持 1，更新代码后需重新运行 Rust 示例生成 `out/`；发布后，不兼容修改会递增版本。读取端依赖“子节点的编号小于父节点”和与源码一致的 Span，修改过的语法树不保证这些，编码时返回 `WireError::Edited`。
 
 ```text
-24 字节头部：
+28 字节头部：
   magic[4], version:u32, node_count:u32, extras_count:u32,
-  pool_bytes:u32, root_id:u32
+  pool_bytes:u32, root_id:u32, comment_count:u32
 
 node_count 条记录，每条 36 字节：
   tag:u32, span_start:u32, span_end:u32, payload[6]:u32
 
 extras_count 个 u32 子节点 ID
+
+comment_count 条注释，每条 12 字节：
+  kind:u32, span_start:u32, span_end:u32
+
 字符串池：先是 UTF-8 池字节，再是 WTF-8 池字节
 ```
 
 原始源码单独提供。文本 payload 使用 `[origin, start, byte_length]`，其中 origin 为 `0` 时引用源码，为 `1` 时引用字符串池中的 UTF-8 文本，为 `3` 时引用字符串池中的 WTF-8 文本（只用于含孤立代理项的字符串值）；`start` 从池的起点算起，`pool_bytes` 包含两部分。可选文本缺省时 origin 为 `2`。未使用的 payload 字均为零。
+
+注释按源码顺序排列，解析时没有收集就没有这一段。`kind` 为 `1`（`//`）、`2`（`/* … */`）、`3`（`<!--`）或 `4`（`-->`）；内容不另外写出，由 `kind` 与范围取得。
 
 | Tag | 节点 | Payload |
 |---|---|---|

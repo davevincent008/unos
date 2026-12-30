@@ -123,7 +123,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 的两倍加一。用常量泛型，短前瞻不为长前瞻付出边界检查。
   fn type_arguments_lookahead_in<const STACK: usize>(
     &self,
-    mut lexer: Lexer<'_>,
+    mut lexer: Lexer<'_, '_>,
     less: TokenKind,
   ) -> Lookahead {
     let mut stack = [Open::Angle; STACK];
@@ -530,7 +530,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `lexer` 之后的 token 是否一定能开始类型，对应 parser.go 的 `nextIsStartOfType` 中
   /// 不需要进一步前瞻的部分；`(` 再看一个 token（`nextIsParenthesizedOrFunctionType`）。
   /// 不确定时返回 `false`。
-  fn type_follows(mut lexer: Lexer<'_>) -> bool {
+  fn type_follows(mut lexer: Lexer<'_, '_>) -> bool {
     let simple = |kind: TokenKind| {
       matches!(
         kind,
@@ -573,7 +573,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// `(` 与模板之后总是类型实参；`<`、`>`、`+`、`-` 之后总不是。其余 token 前有换行、是二元运算符
   /// （`isBinaryOperator`，`[~In]` 中不含 `in`），或不能开始表达式（`isStartOfExpression`）时是。
-  pub(super) fn can_follow_type_arguments(&self, mut lexer: Lexer<'_>) -> bool {
+  pub(super) fn can_follow_type_arguments(&self, mut lexer: Lexer<'_, '_>) -> bool {
     if matches!(lexer.peek_byte(), Some(b'>' | b'=')) {
       return false;
     }

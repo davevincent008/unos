@@ -2538,7 +2538,7 @@ const LANGUAGES = { js: BUILD, jsx: BUILD, ts: BUILD_TS, tsx: BUILD_TS, dts: BUI
  * 创建 ESTree 的 `Program`。
  *
  * `start` 与 `end` 是 UTF-16 偏移；括号输出为 `ParenthesizedExpression` 与 `TSParenthesizedType`，赋值目标
- * 外层的除外；不含注释。TypeScript 的共用节点比 JavaScript 多一些字段，缺省的值为 `null`。
+ * 外层的除外；不含注释，见 `toComments`。TypeScript 的共用节点比 JavaScript 多一些字段，缺省的值为 `null`。
  *
  * @param {Uint8Array} bytes `Ast::to_wire_bytes()` 的输出
  * @param {string} source 解析时的源码
@@ -2553,4 +2553,27 @@ export function toEstree(bytes, source, { language, sourceType }) {
     if (sourceType !== "script" && sourceType !== "module")
         throw new Error(`unknown source type ${sourceType}`);
     return new Builder(bytes, source, build, sourceType).build();
+}
+
+/**
+ * 解析时收集的注释，按源码顺序。解析时没有收集就是空数组。
+ *
+ * `value` 不含起始符与 `*\/`；HTML 风格的注释（`<!--`、`-->`）也是 `"Line"`。
+ *
+ * @param {Uint8Array} bytes `Ast::to_wire_bytes()` 的输出
+ * @param {string} source 解析时的源码
+ * @returns {{ type: "Line" | "Block", value: string, start: number, end: number }[]}
+ */
+export function toComments(bytes, source) {
+    const reader = new WireReader(bytes, source);
+    return Array.from({ length: reader.commentCount }, (_, index) => {
+        const { opening, start, end } = reader.comment(index);
+        const isBlock = opening === "/*";
+        return {
+            type: isBlock ? "Block" : "Line",
+            value: source.slice(start + opening.length, isBlock ? end - 2 : end),
+            start,
+            end,
+        };
+    });
 }

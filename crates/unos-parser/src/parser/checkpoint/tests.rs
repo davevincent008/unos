@@ -2,10 +2,12 @@
 //!
 //! 钩子 [`Speculation`] 在每个语句列表项前试探一次：`Discard` 试探整条语句后人为失败并回退，
 //! `Keep` 保留试探结果。两者都要与不试探的解析得到逐字节相同的 AST（节点、Span、extras、
-//! 两个字符串池与根节点）和相同的首个错误；回退发生在每一层语句列表中，`Scratch` 各栈此时都
+//! 两个字符串池与根节点）、注释和首个错误；回退发生在每一层语句列表中，`Scratch` 各栈此时都
 //! 处在非零的中间状态。
 
-use super::super::{Language, ParseError, ParseErrorKind, ParseOptions, Parser, SourceType};
+use super::super::{
+  CommentMode, Language, ParseError, ParseErrorKind, ParseOptions, Parser, SourceType,
+};
 use super::Speculation;
 use bumpalo::Bump;
 
@@ -21,7 +23,7 @@ fn typescript() -> ParseOptions {
   ParseOptions::default().with_language(Language::TypeScript)
 }
 
-/// 一次解析的结果：AST 的完整调试输出或首个错误、arena 用量与试探计数。
+/// 一次解析的结果：AST 的完整调试输出与注释，或首个错误；arena 用量与试探计数。
 #[derive(Debug, PartialEq, Eq)]
 struct Run {
   result: Result<String, ParseError>,
@@ -32,13 +34,14 @@ struct Run {
 
 fn run<const CHECK: bool>(source: &str, options: ParseOptions, mode: Speculation) -> Run {
   let arena = Bump::new();
+  let options = options.with_comments(CommentMode::Collect);
   let mut parser = Parser::<CHECK>::new(source, &arena, options);
   parser.hooks.speculation = mode;
   let result = parser
     .advance()
     .and_then(|()| parser.program())
     .map_err(|failed| parser.failure.take(failed))
-    .map(|()| format!("{:?}", parser.ast));
+    .map(|()| format!("{:?} {:?}", parser.ast, parser.lexer.comments()));
   let (attempts, refused) = (parser.hooks.attempts, parser.hooks.refused);
   drop(parser);
   Run {
@@ -106,6 +109,10 @@ const VALID: &[Case] = &[
   (
     "x = a ? (b, [c]): T => d ? (e = `f${g}`): U => { let h; } : i : j; y = a ? (b) : c => d ? <T>(e): U => f : g;",
     typescript,
+  ),
+  (
+    "/* a */ { // b\n /* c */ d; /* e */ } <!-- f\n--> g\nfunction h() { /* i */ return /* j */ k; /* l */ } // m",
+    script,
   ),
   ("", script),
 ];

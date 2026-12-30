@@ -157,6 +157,11 @@ fn judges_a_source_file() {
   assert_eq!(record("", empty), pass());
   assert!(matches!(record(" ", empty), Record::Mismatch(found) if found.field == "Program.end"));
   assert!(matches!(record("a b", empty), Record::Rejected(_)));
+  // 语法树一致时再比较注释
+  let commented = empty.replace(r#""end":0"#, r#""end":4"#);
+  assert!(
+    matches!(record("// a", &commented), Record::Mismatch(found) if found.path == "comments")
+  );
   // 生成快照的引擎接受的正则被拒绝，是解析器的问题
   let regexp = |value: &str| format!(r#"{{"body":[{{"regex":{{}},"value":{value}}}]}}"#);
   assert_eq!(record("/(/;", &regexp("null")), Record::InvalidRegExp);

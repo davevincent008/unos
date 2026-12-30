@@ -12,7 +12,7 @@ use unos_parser::{Language, ParseOptions, SourceType, syntax::Parsed};
 const SERVER: &str = r#"
 import { readSync, writeSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-const { toEstree } = await import(pathToFileURL(process.argv[1]));
+const { toComments, toEstree } = await import(pathToFileURL(process.argv[1]));
 const read = (size) => {
   const bytes = new Uint8Array(size);
   for (let at = 0; at < size; ) {
@@ -43,7 +43,8 @@ for (;;) {
       language: LANGUAGES[language],
       sourceType: isModule ? "module" : "script",
     };
-    text = JSON.stringify(toEstree(wire, source, options), plain);
+    const program = toEstree(wire, source, options);
+    text = JSON.stringify({ program, comments: toComments(wire, source) }, plain);
   } catch (error) {
     ok = 0;
     text = String(error.stack);
@@ -80,7 +81,7 @@ impl NodeProcess {
     })
   }
 
-  /// `toEstree` 的结果，写成 JSON。
+  /// `toEstree` 与 `toComments` 的结果，写成 `{ program, comments }` 的 JSON。
   pub fn estree(
     &mut self,
     parsed: &Parsed<'_, '_>,

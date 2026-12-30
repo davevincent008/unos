@@ -72,7 +72,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// `using` 之后是否是同一行的绑定，`lexer` 在 `using` 之后；`for_head` 见
   /// [`Self::at_using_declaration`]。
-  fn using_binding_follows(&self, mut lexer: Lexer<'_>, for_head: bool) -> Result<bool, Failed> {
+  fn using_binding_follows(
+    &self,
+    mut lexer: Lexer<'_, '_>,
+    for_head: bool,
+  ) -> Result<bool, Failed> {
     let next = lexer.next().map_err(|error| self.fail(error))?;
     let of = for_head
       && if next.contains_escape {
@@ -141,7 +145,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   pub(super) fn check_escaped_using(
     &self,
     token: Token,
-    lexer: Lexer<'_>,
+    lexer: Lexer<'_, '_>,
     for_head: bool,
   ) -> Result<(), Failed> {
     if self.identifier_word(token).as_deref() != Some("using")
