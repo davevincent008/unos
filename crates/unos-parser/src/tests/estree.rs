@@ -632,6 +632,10 @@ fn javascript_builds_the_same_tree() {
        export { type B, c }; export type { B as D }; export type * as g from 'h'; export declare const i;",
       module().with_language(Language::TypeScript),
     ),
+    (
+      "return new.target;",
+      script().with_source_type(SourceType::CommonJs),
+    ),
     ("export as namespace A; export default A;", {
       module().with_language(Language::TypeScriptDeclaration)
     }),
@@ -653,6 +657,7 @@ fn javascript_builds_the_same_tree() {
     let source_type = match options.source_type {
       SourceType::Script => "script",
       SourceType::Module => "module",
+      SourceType::CommonJs => "commonjs",
     };
     write("type", source_type.as_bytes());
     let language = match options.language {
@@ -742,7 +747,7 @@ for (const options of [
     { language: "flow", sourceType: "script" },
     { language: "toString", sourceType: "script" },
     { sourceType: "script" },
-    { language: "ts", sourceType: "commonjs" },
+    { language: "ts", sourceType: "cjs" },
 ])
     assert.throws(() => toEstree(wire, text("0.js"), options), /unknown/);
 "#;

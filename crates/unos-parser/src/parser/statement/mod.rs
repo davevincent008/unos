@@ -24,7 +24,7 @@ mod try_statement;
 /// 子句）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BodyKind {
-  /// Script 或 Module 的顶层，以 `Eof` 结束，有序言指令。
+  /// Script、Module 或 CommonJS 的顶层，以 `Eof` 结束，有序言指令。
   Program,
   /// 函数体，以 `}` 结束，有序言指令。
   FunctionBody,
@@ -324,7 +324,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     match self.state.current_token.kind {
       TokenKind::Var => self.variable_declaration(VariableKind::Var),
       TokenKind::Return => {
-        if !self.state.context.contains(Context::FUNCTION) {
+        if !self.state.context.contains(Context::RETURN) {
           self.report_here(ParseErrorKind::ReturnOutsideFunction)?;
         }
         self.return_statement()

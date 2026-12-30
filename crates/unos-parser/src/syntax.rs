@@ -11,7 +11,7 @@ use crate::{
 };
 use bumpalo::Bump;
 
-/// 将语言和 Script/Module 上下文与解析结果绑定，供后续阶段使用。
+/// 将语言和源类型与解析结果绑定，供后续阶段使用。
 #[derive(Debug)]
 pub struct Parsed<'src, 'arena> {
   ast: Ast<'src, 'arena>,

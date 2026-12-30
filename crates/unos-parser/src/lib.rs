@@ -3,7 +3,8 @@
 //! [`parse`] uses TypeScript mode by default. To use JavaScript mode, pass
 //! `ParseOptions::default().with_language(Language::JavaScript)` to [`parse_with_options`];
 //! JSX, TSX, and declaration files have their own [`Language`] variants.
-//! Use [`ParseOptions::with_source_type`] with [`SourceType::Module`] for Module code.
+//! Use [`ParseOptions::with_source_type`] with [`SourceType::Module`] for Module code and
+//! [`SourceType::CommonJs`] for CommonJS modules.
 //! [`syntax::parse_checked`] runs the same one-pass check and returns [`syntax::Parsed`], which
 //! [`semantic::analyze`] accepts. [`syntax::parse_recovering`] continues after errors and returns a
 //! tree with every diagnostic.

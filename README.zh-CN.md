@@ -44,11 +44,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 源码和 arena 必须在 AST 使用期间保持有效。`Ast::node_count()` 返回节点总数；即使源码为空，解析结果也包含一个 `Program` 根节点。目前三个包都禁止发布到 crates.io。
 
-`parse` 和 `ParseOptions::default()` 默认选择 TypeScript 模式和 Script 目标符号。`ParseOptions` 以后会增加字段，请从 `Default` 开始用 `with_*` 方法设置：向 `parse_with_options` 传入 `ParseOptions::default().with_language(Language::JavaScript)` 使用 JavaScript 模式（`Language::Jsx`、`Language::Tsx` 在 JavaScript、TypeScript 之上解析 JSX），再加 `.with_source_type(SourceType::Module)` 按 Module 代码解析。`.with_proposals(Proposals::DECORATORS)`（或 `EXPLICIT_RESOURCE_MANAGEMENT`、`DECORATORS`、`SOURCE_PHASE_IMPORTS`、`IMPORT_DEFER` 的任意并集，或 `Proposals::ALL`）在 JavaScript 模式开启 ES2026 之后的提案；TypeScript 模式不看开关，因为 tsc 总是解析这些语法。`.with_comments(CommentMode::Collect)` 收集注释，默认不收集，见“收集注释”。`.with_tokens(true)` 保留全部 token，见“保留 token”。
+`parse` 和 `ParseOptions::default()` 默认选择 TypeScript 模式和 Script 目标符号。`ParseOptions` 以后会增加字段，请从 `Default` 开始用 `with_*` 方法设置：向 `parse_with_options` 传入 `ParseOptions::default().with_language(Language::JavaScript)` 使用 JavaScript 模式（`Language::Jsx`、`Language::Tsx` 在 JavaScript、TypeScript 之上解析 JSX），再加 `.with_source_type(SourceType::Module)` 按 Module 代码解析，或用 `SourceType::CommonJs` 按 CommonJS 模块解析。`.with_proposals(Proposals::DECORATORS)`（或 `EXPLICIT_RESOURCE_MANAGEMENT`、`DECORATORS`、`SOURCE_PHASE_IMPORTS`、`IMPORT_DEFER` 的任意并集，或 `Proposals::ALL`）在 JavaScript 模式开启 ES2026 之后的提案；TypeScript 模式不看开关，因为 tsc 总是解析这些语法。`.with_comments(CommentMode::Collect)` 收集注释，默认不收集，见“收集注释”。`.with_tokens(true)` 保留全部 token，见“保留 token”。
+
+`SourceType::CommonJs` 由调用方选择，解析器不看文件名。ECMA-262 没有定义 CommonJS，这里以 Node.js 的[模块包装函数](https://nodejs.org/api/modules.html#the-module-wrapper)为准：整个文件是一个普通函数的函数体。所以下文对 Script 的说明都适用于它，只有以下不同：
+
+- 顶层可以有 `return`、`new.target` 与 `using` 声明；
+- 顶层的 `let`、`const`、`class` 不能与包装函数的形参 `exports`、`require`、`module`、`__filename`、`__dirname` 同名（`Redeclaration`），`var` 与函数声明可以；
+- 语义模型中，顶层的 `arguments` 是包装函数的隐式绑定，代表节点是 `Program`；对五个形参的引用没有声明节点，列为未绑定。
+
+TypeScript 模式下它与 Script 完全相同：不论模块格式，tsc 都拒绝顶层的 `return`（TS1108）。
 
 ### 解析与语义分析
 
-只需要 AST 时调用 `syntax::parse(source, &arena, options)`。返回的 `Parsed` 保留语言和 Script/Module 模式，通过 `.ast()` 可以遍历语法树或编码 wire。语法入口仍检查文法、严格形参及控制流上下文。JS 中 `let x; let x;` 这类声明冲突由后续阶段检查。
+只需要 AST 时调用 `syntax::parse(source, &arena, options)`。返回的 `Parsed` 保留语言和源类型（Script、Module 或 CommonJS），通过 `.ast()` 可以遍历语法树或编码 wire。语法入口仍检查文法、严格形参及控制流上下文。JS 中 `let x; let x;` 这类声明冲突由后续阶段检查。
 
 | 入口 | 结果 |
 |---|---|
@@ -264,7 +272,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### ESTree 输出
 
-`estree::to_json(&parsed)` 把 `syntax::parse` 或 `syntax::parse_checked` 的结果写成 [ESTree](https://github.com/estree/estree) 的 JSON，根是 `Program`。在 JavaScript 中，`js/estree.mjs` 的 `toEstree(bytes, source, { language, sourceType })` 由 wire 数据直接创建相同形状的对象，其中 `language` 是 `"js"`、`"jsx"`、`"ts"`、`"tsx"` 或 `"dts"`（声明文件），`sourceType` 是 `"script"` 或 `"module"`。
+`estree::to_json(&parsed)` 把 `syntax::parse` 或 `syntax::parse_checked` 的结果写成 [ESTree](https://github.com/estree/estree) 的 JSON，根是 `Program`。在 JavaScript 中，`js/estree.mjs` 的 `toEstree(bytes, source, { language, sourceType })` 由 wire 数据直接创建相同形状的对象，其中 `language` 是 `"js"`、`"jsx"`、`"ts"`、`"tsx"` 或 `"dts"`（声明文件），`sourceType` 是 `"script"`、`"module"` 或 `"commonjs"`。ESTree 没有 CommonJS，`Program` 的 `sourceType` 此时为 `"script"`。
 
 支持上述全部语言与提案。JSX 与 TypeScript 节点的形状按 [TypeScript-ESTree](https://typescript-eslint.io/packages/typescript-estree/)。输出遵循以下约定：
 

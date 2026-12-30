@@ -46,7 +46,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       Some(decorators) => self.ast.span(decorators).start,
       None => self.state.current_token.span.start,
     };
-    if !self.is_ts() && self.options.source_type == SourceType::Script {
+    if !self.is_ts() && self.options.source_type != SourceType::Module {
       self.report_here(ParseErrorKind::ModuleDeclarationOutsideModule)?;
     }
     self.advance()?;

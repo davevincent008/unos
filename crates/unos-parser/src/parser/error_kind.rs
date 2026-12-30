@@ -338,7 +338,8 @@ pub enum ParseErrorKind {
   AmbientConstInitializer,
   /// 函数体在源码末尾仍未闭合。
   UnterminatedFunctionBody,
-  /// `return` 出现在函数体之外。
+  /// `return` 出现在函数体之外；[`SourceType::CommonJs`](crate::SourceType::CommonJs) 的 JavaScript 顶层
+  /// 算作函数体。
   ReturnOutsideFunction,
   /// 未加括号的一元表达式作为 `**` 的左操作数。
   UnaryBeforeExponentiation,
@@ -513,8 +514,8 @@ pub enum ParseErrorKind {
   /// TS17012）；位置是 `.` 之后的名称。TypeScript 按解码后的名称比较，接受 `new.t\u0061rget`。
   InvalidMetaProperty,
   /// 普通函数之外的 `new.target`，包括顶层箭头函数中的（ES2026 §16.1.1、§16.2.1）；位置是
-  /// `new`。只有 JavaScript 报告：tsc 由 checker 的 `checkNewTargetMetaProperty` 以普通诊断
-  /// 报告 TS17013，不是语法诊断。
+  /// `new`。[`SourceType::CommonJs`](crate::SourceType::CommonJs) 的顶层算作函数体。只有 JavaScript
+  /// 报告：tsc 由 checker 的 `checkNewTargetMetaProperty` 以普通诊断报告 TS17013，不是语法诊断。
   NewTargetOutsideFunction,
   /// `import.` 之后不是未转义的 `meta`，例如 `import.foo`（ES2026 §13.3 ImportMeta 的文法；tsc 的
   /// TS17012）；位置是 `.` 之后的名称。TypeScript 按解码后的名称比较，接受 `import.m\u0065ta`。
@@ -523,8 +524,8 @@ pub enum ParseErrorKind {
   /// TypeScript 不报告：tsc 的模块检测把含 `import.meta` 的文件当作模块，checker 的
   /// `checkImportMetaProperty` 按 `module` 选项报普通诊断。
   ImportMetaOutsideModule,
-  /// JavaScript Script 中的 import 或 export 声明（ES2026 §16.1 ScriptBody 只含 StatementList，
-  /// ImportDeclaration 与 ExportDeclaration 只出现在 §16.2 的 ModuleItem 中）；位置是 `import` 或
+  /// JavaScript Script 或 CommonJS 中的 import 或 export 声明（ES2026 §16.1 ScriptBody 只含
+  /// StatementList，ImportDeclaration 与 ExportDeclaration 只出现在 §16.2 的 ModuleItem 中）；位置是 `import` 或
   /// `export`。TypeScript 不报告：tsc 的模块检测把含 import、export 声明的文件当作模块。
   ModuleDeclarationOutsideModule,
   /// 顶层之外的 import 或 export 声明：函数体、块、子句或标签语句中（ES2026 §16.2 ModuleItem 只在

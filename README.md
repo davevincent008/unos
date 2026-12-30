@@ -44,11 +44,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 The source and arena must outlive the AST. `Ast::node_count()` returns the number of AST nodes; even an empty source produces a `Program` root node. All three packages currently disable publishing to crates.io.
 
-`parse` and `ParseOptions::default()` select TypeScript mode and the Script goal. `ParseOptions` gains fields over time, so build it from `Default` with the `with_*` methods: pass `ParseOptions::default().with_language(Language::JavaScript)` to `parse_with_options` to use JavaScript mode (`Language::Jsx` and `Language::Tsx` add JSX to JavaScript and TypeScript), and add `.with_source_type(SourceType::Module)` to parse Module code. `.with_proposals(Proposals::DECORATORS)` (or any union of `EXPLICIT_RESOURCE_MANAGEMENT`, `DECORATORS`, `SOURCE_PHASE_IMPORTS`, and `IMPORT_DEFER`, or `Proposals::ALL`) enables proposals after ES2026 in JavaScript mode; TypeScript mode ignores the switch, because tsc always parses that syntax. `.with_comments(CommentMode::Collect)` collects comments, which is off by default; see [Collecting comments](#collecting-comments). `.with_tokens(true)` keeps every token; see [Keeping tokens](#keeping-tokens).
+`parse` and `ParseOptions::default()` select TypeScript mode and the Script goal. `ParseOptions` gains fields over time, so build it from `Default` with the `with_*` methods: pass `ParseOptions::default().with_language(Language::JavaScript)` to `parse_with_options` to use JavaScript mode (`Language::Jsx` and `Language::Tsx` add JSX to JavaScript and TypeScript), and add `.with_source_type(SourceType::Module)` to parse Module code, or `SourceType::CommonJs` to parse a CommonJS module. `.with_proposals(Proposals::DECORATORS)` (or any union of `EXPLICIT_RESOURCE_MANAGEMENT`, `DECORATORS`, `SOURCE_PHASE_IMPORTS`, and `IMPORT_DEFER`, or `Proposals::ALL`) enables proposals after ES2026 in JavaScript mode; TypeScript mode ignores the switch, because tsc always parses that syntax. `.with_comments(CommentMode::Collect)` collects comments, which is off by default; see [Collecting comments](#collecting-comments). `.with_tokens(true)` keeps every token; see [Keeping tokens](#keeping-tokens).
+
+The caller selects `SourceType::CommonJs`; the parser does not look at file names. ECMA-262 does not define CommonJS, so the parser follows the [module wrapper](https://nodejs.org/api/modules.html#the-module-wrapper) of Node.js: the whole file is the body of an ordinary function. Everything said about Script below therefore applies to it, except that:
+
+- the top level may contain `return`, `new.target`, and `using` declarations;
+- a top-level `let`, `const`, or `class` cannot reuse the name of a wrapper parameter, that is `exports`, `require`, `module`, `__filename`, or `__dirname` (`Redeclaration`); `var` and function declarations can;
+- in the semantic model, a top-level `arguments` is the implicit binding of the wrapper, represented by the `Program` node. References to the five parameters have no declaration node and are listed as unresolved.
+
+In TypeScript mode it is identical to Script: tsc rejects a top-level `return` whatever the module format is (TS1108).
 
 ### Parsing and semantic analysis
 
-Use `syntax::parse(source, &arena, options)` when you need an AST. The returned `Parsed` retains the language and Script/Module mode. Call `.ast()` to borrow the tree for traversal or wire encoding. Syntax parsing still checks the grammar, strict parameter lists and control-flow context. JavaScript declaration conflicts such as `let x; let x;` are checked separately.
+Use `syntax::parse(source, &arena, options)` when you need an AST. The returned `Parsed` retains the language and the source type (Script, Module, or CommonJS). Call `.ast()` to borrow the tree for traversal or wire encoding. Syntax parsing still checks the grammar, strict parameter lists and control-flow context. JavaScript declaration conflicts such as `let x; let x;` are checked separately.
 
 | Entry point | Result |
 |---|---|
@@ -264,7 +272,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### ESTree output
 
-`estree::to_json(&parsed)` writes the result of `syntax::parse` or `syntax::parse_checked` as [ESTree](https://github.com/estree/estree) JSON with a `Program` root. In JavaScript, `toEstree(bytes, source, { language, sourceType })` from `js/estree.mjs` builds objects of the same shape directly from wire data; `language` is `"js"`, `"jsx"`, `"ts"`, `"tsx"`, or `"dts"` (declaration files), and `sourceType` is `"script"` or `"module"`.
+`estree::to_json(&parsed)` writes the result of `syntax::parse` or `syntax::parse_checked` as [ESTree](https://github.com/estree/estree) JSON with a `Program` root. In JavaScript, `toEstree(bytes, source, { language, sourceType })` from `js/estree.mjs` builds objects of the same shape directly from wire data; `language` is `"js"`, `"jsx"`, `"ts"`, `"tsx"`, or `"dts"` (declaration files), and `sourceType` is `"script"`, `"module"`, or `"commonjs"`. ESTree has no CommonJS, so `Program` then has the `sourceType` `"script"`.
 
 All the languages and proposals above are supported. JSX and TypeScript nodes have the shapes defined by [TypeScript-ESTree](https://typescript-eslint.io/packages/typescript-estree/). The output follows these conventions:
 

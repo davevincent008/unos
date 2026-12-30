@@ -10,7 +10,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use unos_parser::ast::{NodeData, NodeId, Span};
 use unos_parser::traverse::{ContextMut, VisitorMut, traverse_mut};
-use unos_parser::{CommentMode, Language, ParseOptions, parse, parse_with_options, syntax};
+use unos_parser::{
+  CommentMode, Language, ParseOptions, SourceType, parse, parse_with_options, syntax,
+};
 
 const SOURCE: &str = "function f(a, b) { return <A.b>{a[0] + `x${b}`}</A.b>; }\n// 注释 é\n";
 
@@ -31,10 +33,12 @@ fn arguments() {
   assert_eq!(
     given.setup,
     Setup {
-      module: true,
+      source_type: SourceType::Module,
       proposals: false
     }
   );
+  let commonjs = args(&["--commonjs"]).unwrap();
+  assert_eq!(commonjs.setup.source_type, SourceType::CommonJs);
   assert!(args(&["--cases", "x"]).unwrap_err().contains("--cases"));
   assert!(args(&["--cases"]).unwrap_err().contains("--cases"));
   assert!(args(&["--other"]).unwrap_err().contains("--other"));
@@ -42,7 +46,7 @@ fn arguments() {
 
 #[test]
 fn setup_survives_the_protocol() {
-  for bits in 0..4 {
+  for bits in 0..Setup::COUNT {
     assert_eq!(Setup::from_bits(bits).bits(), bits);
   }
 }
@@ -119,10 +123,17 @@ fn check_counts_accepting_languages() {
   // 选项：`await` 只在 Script 中可以作名称，装饰器是提案
   let script = Setup::default();
   let module = Setup {
-    module: true,
+    source_type: SourceType::Module,
     ..script
   };
   assert_ne!(run("await;", script).0, run("await;", module).0);
+  // 顶层的 `return` 只在 CommonJS 的两种 JavaScript 中接受
+  let commonjs = Setup {
+    source_type: SourceType::CommonJs,
+    ..script
+  };
+  assert_eq!(run("return;", script).0, Ok(0));
+  assert_eq!(run("return;", commonjs).0, Ok(2));
   let proposals = Setup {
     proposals: true,
     ..script

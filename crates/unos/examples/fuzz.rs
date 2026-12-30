@@ -11,9 +11,9 @@
 //! - `--seed <N>`：种子，默认 0。语料、种子与用例数相同时，输入也相同。
 //! - `--timeout <秒>`：单个用例的用时上限，默认 20。
 //! - `--replay <文件>`：只检查这一份源码，不变异，并照常打印 panic 与栈溢出的信息；用 `--module`、
-//!   `--proposals` 指定当时的选项。失败时打印的命令已带上它们。
+//!   `--commonjs`、`--proposals` 指定当时的选项。失败时打印的命令已带上它们。
 //!
-//! 每个用例在全部 5 种语言模式下检查，Script/Module 与提案开关由种子决定：
+//! 每个用例在全部 5 种语言模式下检查，Script/Module/CommonJS 与提案开关由种子决定：
 //! - 任何入口都不 panic、不中止、不超时；
 //! - `parse_with_options` 与 `syntax::parse` 加 `semantic::check` 同时接受或同时拒绝；
 //! - 诊断位置与每个节点的 Span 都在源码的字符边界上；
@@ -63,6 +63,7 @@ use check::{Failure, Setup};
 use corpus::Corpus;
 use minimize::{Budget, minimize};
 use mutate::{Rng, mutate};
+use unos_parser::SourceType;
 use worker::Checker;
 
 /// 默认的语料目录，以及获取该检出的示例。
@@ -112,7 +113,8 @@ fn parse_args(mut iter: impl Iterator<Item = String>) -> Result<Args, String> {
       "--seed" => args.seed = number(value("--seed")?)?,
       "--timeout" => args.timeout = Duration::from_secs(number(value("--timeout")?)?),
       "--replay" => args.replay = Some(PathBuf::from(value("--replay")?)),
-      "--module" => args.setup.module = true,
+      "--module" => args.setup.source_type = SourceType::Module,
+      "--commonjs" => args.setup.source_type = SourceType::CommonJs,
       "--proposals" => args.setup.proposals = true,
       "--worker" => args.worker = true,
       other => return Err(format!("未知参数 {other}")),
@@ -222,7 +224,9 @@ fn run(args: &Args, corpus: &Corpus) -> Result<bool, String> {
         return Ok(());
       }
       let mut rng = Rng::for_case(args.seed, case);
-      let setup = Setup::from_bits(u8::try_from(rng.below(4)).expect("two bits fit u8"));
+      let setup = Setup::from_bits(
+        u8::try_from(rng.below(usize::from(Setup::COUNT))).expect("COUNT fits u8"),
+      );
       let source = corpus.pick(&mut rng);
       let donor = corpus.pick(&mut rng);
       let source = mutate(&mut rng, &source, &donor);
@@ -303,7 +307,11 @@ fn report(
     failure.detail,
     source.len(),
     path.display(),
-    if setup.module { " --module" } else { "" },
+    match setup.source_type {
+      SourceType::Script => "",
+      SourceType::Module => " --module",
+      SourceType::CommonJs => " --commonjs",
+    },
     if setup.proposals { " --proposals" } else { "" },
   );
   Ok(())

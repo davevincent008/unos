@@ -21,6 +21,10 @@ use super::names::{
 use super::{Failed, ParseError, ParseErrorKind, Parser};
 use crate::ast::{Ast, NodeId};
 
+/// CommonJS 包装函数的形参，见 [`SourceType::CommonJs`](crate::SourceType::CommonJs)。
+pub(crate) const WRAPPER_PARAMETERS: [&str; 5] =
+  ["exports", "require", "module", "__filename", "__dirname"];
+
 /// 声明名表中的一项：绑定名的 `Identifier` 节点、名称的哈希值，以及它是否为词法声明。
 ///
 /// 哈希值在声明时算一次。查重先比较哈希值，相等时才取回两个名称比较原文；长名表也按哈希值
@@ -213,6 +217,8 @@ impl Declarations {
   /// 结束 Module 的顶层（ES2026 §16.2.1.1）：先与 [`Self::exit_function_scope`] 一样检查声明
   /// 冲突，出现过 export 声明时再检查 ExportedNames 不重复、ExportedBindings 都在模块顶层声明过。
   ///
+  /// `wrapped` 表示顶层是 CommonJS 包装函数的函数体，词法名还不能与它的形参同名（ES2026 §15.2.1）。
+  ///
   /// `statements` 是 Module 的顶层语句。退出前 `bindings[mark..]` 恰好是模块的 VarDeclaredNames
   /// （含块中提升上来的 var 名）与 LexicallyDeclaredNames（块中的词法名已在退出块时丢弃）。
   pub(crate) fn exit_module_scope(
@@ -220,9 +226,19 @@ impl Declarations {
     ast: &Ast<'_, '_>,
     mark: ScopeMark,
     statements: &[NodeId],
+    wrapped: bool,
   ) -> Result<(), ParseError> {
     if self.lexical_bindings != mark.lexical {
-      self.check_redeclarations(ast, mark.bindings)?;
+      let redeclared = self.check_redeclarations(ast, mark.bindings);
+      if wrapped {
+        let parameter = self.wrapper_redeclarations(ast, mark).next();
+        let first = redeclared.err().into_iter().chain(parameter);
+        if let Some(error) = first.min_by_key(|error| error.offset) {
+          return Err(error);
+        }
+      } else {
+        redeclared?;
+      }
     }
     if std::mem::take(&mut self.exports) {
       self.check_exported_names(ast, statements)?;
@@ -231,6 +247,20 @@ impl Declarations {
     self.bindings.truncate(mark.bindings);
     self.lexical_bindings = mark.lexical;
     Ok(())
+  }
+
+  /// 顶层与 [`WRAPPER_PARAMETERS`] 同名的词法声明，按源码顺序。块中的词法名已在退出块时丢弃。
+  fn wrapper_redeclarations(
+    &self,
+    ast: &Ast<'_, '_>,
+    mark: ScopeMark,
+  ) -> impl Iterator<Item = ParseError> {
+    self.bindings[mark.bindings..]
+      .iter()
+      .filter(|binding| {
+        binding.lexical && WRAPPER_PARAMETERS.contains(&ast.identifier_name(binding.name))
+      })
+      .map(|&binding| self.redeclaration(ast, binding))
   }
 
   /// ExportedNames 不能重复，按 StringValue 比较；有多处重复时报告源码中最早出现的后项。
@@ -381,9 +411,13 @@ impl Declarations {
     ast: &Ast<'_, '_>,
     mark: ScopeMark,
     statements: &[NodeId],
+    wrapped: bool,
     complete: bool,
   ) -> Vec<ParseError> {
     let mut errors = self.remove_redeclarations(ast, mark, None);
+    if wrapped {
+      errors.extend(self.wrapper_redeclarations(ast, mark));
+    }
     let mut nodes = Vec::new();
     exports::exported_names(ast, statements, &mut nodes);
     let name = |id: NodeId| exports::exported_name(ast, id);
@@ -527,15 +561,17 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     Ok(())
   }
 
-  /// 结束 Script 或 Module 的顶层，`top` 是顶层语句在 `scratch.list` 中的起点。没有出现 export
+  /// 结束 Script、Module 或 CommonJS 的顶层，`top` 是顶层语句在 `scratch.list` 中的起点。没有出现 export
   /// 声明时与 [`Self::exit_function_scope`] 相同，见 [`Declarations::exit_module_scope`]。
   pub(super) fn exit_module_scope(&mut self, mark: ScopeMark, top: usize) -> Result<(), Failed> {
+    let wrapped = self.options.has_module_wrapper();
     if CHECK
-      && let Err(error) =
-        self
-          .scratch
-          .declarations
-          .exit_module_scope(&self.ast, mark, &self.scratch.list[top..])
+      && let Err(error) = self.scratch.declarations.exit_module_scope(
+        &self.ast,
+        mark,
+        &self.scratch.list[top..],
+        wrapped,
+      )
     {
       let Some(recovery) = self.active_recovery() else {
         return Err(self.fail(error));
@@ -544,7 +580,13 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       self
         .scratch
         .declarations
-        .exit_module_scope_with_errors(&self.ast, mark, &self.scratch.list[top..], complete)
+        .exit_module_scope_with_errors(
+          &self.ast,
+          mark,
+          &self.scratch.list[top..],
+          wrapped,
+          complete,
+        )
         .into_iter()
         .for_each(|error| self.record(error));
     }

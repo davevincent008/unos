@@ -36,7 +36,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// BoundNames），因此一条声明中的重名（§16.2.2.1）与和其他声明的冲突都由声明名表报告。
   pub(super) fn import_declaration(&mut self) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
-    if !self.is_ts() && self.options.source_type == SourceType::Script {
+    if !self.is_ts() && self.options.source_type != SourceType::Module {
       self.report_here(ParseErrorKind::ModuleDeclarationOutsideModule)?;
     }
     self.advance()?;
