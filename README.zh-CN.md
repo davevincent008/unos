@@ -46,6 +46,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `parse` 和 `ParseOptions::default()` 默认选择 TypeScript 模式和 Script 目标符号。`ParseOptions` 以后会增加字段，请从 `Default` 开始用 `with_*` 方法设置：向 `parse_with_options` 传入 `ParseOptions::default().with_language(Language::JavaScript)` 使用 JavaScript 模式（`Language::Jsx`、`Language::Tsx` 在 JavaScript、TypeScript 之上解析 JSX），再加 `.with_source_type(SourceType::Module)` 按 Module 代码解析，或用 `SourceType::CommonJs` 按 CommonJS 模块解析。`.with_proposals(Proposals::DECORATORS)`（或 `EXPLICIT_RESOURCE_MANAGEMENT`、`DECORATORS`、`SOURCE_PHASE_IMPORTS`、`IMPORT_DEFER` 的任意并集，或 `Proposals::ALL`）在 JavaScript 模式开启 ES2026 之后的提案；TypeScript 模式不看开关，因为 tsc 总是解析这些语法。`.with_comments(CommentMode::Collect)` 收集注释，默认不收集，见“收集注释”。`.with_tokens(true)` 保留全部 token，见“保留 token”。
 
+没有选择 ES 版本的选项：JavaScript 模式始终按 ES2026 加上已开启的提案判定，不能用来检查代码是否只用了某个旧版本的语法。
+
 `SourceType::CommonJs` 由调用方选择，解析器不看文件名。ECMA-262 没有定义 CommonJS，这里以 Node.js 的[模块包装函数](https://nodejs.org/api/modules.html#the-module-wrapper)为准：整个文件是一个普通函数的函数体。所以下文对 Script 的说明都适用于它，只有以下不同：
 
 - 顶层可以有 `return`、`new.target` 与 `using` 声明；

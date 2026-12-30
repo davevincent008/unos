@@ -46,6 +46,8 @@ The source and arena must outlive the AST. `Ast::node_count()` returns the numbe
 
 `parse` and `ParseOptions::default()` select TypeScript mode and the Script goal. `ParseOptions` gains fields over time, so build it from `Default` with the `with_*` methods: pass `ParseOptions::default().with_language(Language::JavaScript)` to `parse_with_options` to use JavaScript mode (`Language::Jsx` and `Language::Tsx` add JSX to JavaScript and TypeScript), and add `.with_source_type(SourceType::Module)` to parse Module code, or `SourceType::CommonJs` to parse a CommonJS module. `.with_proposals(Proposals::DECORATORS)` (or any union of `EXPLICIT_RESOURCE_MANAGEMENT`, `DECORATORS`, `SOURCE_PHASE_IMPORTS`, and `IMPORT_DEFER`, or `Proposals::ALL`) enables proposals after ES2026 in JavaScript mode; TypeScript mode ignores the switch, because tsc always parses that syntax. `.with_comments(CommentMode::Collect)` collects comments, which is off by default; see [Collecting comments](#collecting-comments). `.with_tokens(true)` keeps every token; see [Keeping tokens](#keeping-tokens).
 
+There is no option to select an ECMAScript version: JavaScript mode always judges by ES2026 plus the enabled proposals, so it cannot check whether code stays within an older edition.
+
 The caller selects `SourceType::CommonJs`; the parser does not look at file names. ECMA-262 does not define CommonJS, so the parser follows the [module wrapper](https://nodejs.org/api/modules.html#the-module-wrapper) of Node.js: the whole file is the body of an ordinary function. Everything said about Script below therefore applies to it, except that:
 
 - the top level may contain `return`, `new.target`, and `using` declarations;

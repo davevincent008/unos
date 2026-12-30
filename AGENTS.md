@@ -18,7 +18,7 @@
 | 功能范围与 API | Yuku |
 | 性能 | Yuku，两边产物相同时才比较 |
 
-不在范围内：类型检查、类型推断、把 TypeScript 转成 JavaScript，以及自定义语法扩展（Yuku 的 dialect）。跨文件分析只解析相对路径，其他模块由调用方提供解析函数。
+不在范围内：类型检查、类型推断、把 TypeScript 转成 JavaScript、自定义语法扩展（Yuku 的 dialect），以及选择 ES 版本的选项（类似 acorn 的 `ecmaVersion`）。解析始终以“基准”中的 ECMA-262 版本为准，之后的提案由 `ParseOptions::proposals` 控制：旧代码按新版几乎都能解析，而旧版本的拒绝规则没有上游用例可核对。跨文件分析只解析相对路径，其他模块由调用方提供解析函数。
 
 ### 差异的优先级
 
