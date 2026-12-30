@@ -44,6 +44,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 签名与类型在 `[~Yield, ~Await]` 中解析；binder.go 的 `checkContextualIdentifier` 也不把成员中的
   /// `await` 视为模块顶层（ast/utilities.go `GetThisContainer` 在各种签名处停止）。接口成员的计算
   /// 属性名仍在外层上下文中求值（`GetThisContainer` 越过 ComputedPropertyName 与成员）。
+  ///
+  /// 强制内联，也不用 `with_context`：加上 [`Self::type_member_failed`] 之后它的闭包不再内联到两个调用方，
+  /// `bench_parse` 的 interface-ts 的解析 Ir 多 1.07%。
+  #[cfg_attr(not(debug_assertions), inline(always))]
   pub(super) fn type_members(&mut self, owner: TypeMemberOwner) -> Result<NodeRange, Failed> {
     self.expect(TokenKind::LBrace)?;
     let outer = self.state.context;
@@ -54,33 +58,59 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       TypeMemberOwner::Interface => outer,
       TypeMemberOwner::TypeLiteral => context,
     };
-    self.with_context(context, |parser| {
-      let top = parser.scratch.list.len();
-      let mut first = None;
-      let recovering = parser.recovering();
-      while !matches!(
-        parser.state.current_token.kind,
-        TokenKind::RBrace | TokenKind::Eof
-      ) {
-        let start = parser.state.current_token.span.start;
-        let first = *first.get_or_insert(start);
-        if recovering {
-          parser.begin_item();
+    self.state.context = context;
+    let members = self.type_member_list(owner, key_context);
+    self.state.context = outer;
+    members
+  }
+
+  /// [`Self::type_members`] 中 `{` 之后的部分。
+  #[cfg_attr(not(debug_assertions), inline(always))]
+  fn type_member_list(
+    &mut self,
+    owner: TypeMemberOwner,
+    key_context: Context,
+  ) -> Result<NodeRange, Failed> {
+    let top = self.scratch.list.len();
+    let mut first = None;
+    let recovering = self.recovering();
+    while !matches!(
+      self.state.current_token.kind,
+      TokenKind::RBrace | TokenKind::Eof
+    ) {
+      let start = self.state.current_token.span.start;
+      let first = *first.get_or_insert(start);
+      if recovering {
+        if owner == TypeMemberOwner::Interface && self.starts_next_declaration(start) {
+          break;
         }
-        let member = parser.type_member(key_context, first);
-        let member = if recovering {
-          let Settled::Item(member) = parser.settle(member, ItemList::TypeMembers)? else {
-            continue;
-          };
-          member
-        } else {
-          member?
-        };
-        parser.scratch.list.push(member);
+        self.begin_item();
       }
-      parser.close_brace()?;
-      Ok(parser.flush_list(top))
-    })
+      let member = self.type_member(key_context, first);
+      let member = if recovering {
+        let Settled::Item(member) = self.settle(member, ItemList::TypeMembers)? else {
+          continue;
+        };
+        member
+      } else {
+        member.map_err(|failed| self.type_member_failed(owner, start, failed))?
+      };
+      debug_assert!(recovering || !self.starts_next_declaration(start));
+      self.scratch.list.push(member);
+    }
+    self.close_brace()?;
+    Ok(self.flush_list(top))
+  }
+
+  /// 从 `start` 开始的成员解析失败，见 [`Self::member_failed`]。类型字面量不提前结束：外层的 `)`、`>` 之类
+  /// 会随之缺少，带恢复时丢弃整条语句。
+  #[cold]
+  #[inline(never)]
+  fn type_member_failed(&self, owner: TypeMemberOwner, start: u32, failed: Failed) -> Failed {
+    match owner {
+      TypeMemberOwner::Interface => self.member_failed(start, failed),
+      TypeMemberOwner::TypeLiteral => failed,
+    }
   }
 
   /// 一个成员连同其后的分隔符（parser.go `parseTypeMember`）。`first` 是所在列表首个成员的位置。

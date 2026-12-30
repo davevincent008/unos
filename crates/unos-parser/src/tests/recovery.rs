@@ -676,6 +676,27 @@ fn many_errors_stay_linear() {
     (format!("enum A {{{}}}", "a = ,".repeat(count)), count),
     (format!("enum A {{{}}}", "a;".repeat(count)), count),
     (format!("interface A {{{}", "a: ; b: {".repeat(80)), 81),
+    // 每个声明都在下一个之前结束
+    (
+      (0..count)
+        .map(|i| format!("abstract class A{i} {{ a; interface B{i} {{ a: b; enum C{i} {{ a, "))
+        .collect(),
+      3 * count,
+    ),
+    // 每个成员的装饰器都没有闭合，要向后找它的 `)`
+    (
+      format!("class A {{{}}}", "@a({;}\nb\n".repeat(count / 10)),
+      count / 10,
+    ),
+    // 装饰器的参数中嵌套 class，每层都缺少 `}`
+    (
+      format!(
+        "{}{}",
+        "class A { @a(() => { ".repeat(40),
+        "}) export class D {} ".repeat(40)
+      ),
+      81,
+    ),
   ] {
     let arena = Bump::new();
     let recovered = syntax::parse_recovering(&source, &arena, script(Language::TypeScript));
