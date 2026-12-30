@@ -659,6 +659,11 @@ fn many_errors_stay_linear() {
     (format!("class A {{{}}}", "a() {} b(".repeat(count)), 1),
     // 每层都缺少 `}`
     ("class A { a = ; b() { ".repeat(80), 81),
+    // 每个 class 都在下一个之前结束
+    (
+      (0..count).map(|i| format!("class A{i} {{ a; ")).collect(),
+      count,
+    ),
   ] {
     let arena = Bump::new();
     let recovered = syntax::parse_recovering(&source, &arena, js);

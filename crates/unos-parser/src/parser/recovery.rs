@@ -12,7 +12,8 @@
 //! - 无法继续：仍返回 [`Failed`]，由最近的列表接住（[`Parser::settle`]）。出错的那一项整个丢弃，再
 //!   跳到能继续的位置（[`Parser::skip_to_next_item`]）。列表的种类见 [`ItemList`]。
 //!
-//! 到源码末尾仍缺少列表的 `}` 时，列表到此结束（[`Parser::close_brace`]）。
+//! 到源码末尾仍缺少列表的 `}` 时，列表到此结束（[`Parser::close_brace`]）。class 声明缺少 `}`、后面紧跟
+//! 另一个 class 声明时，在它之前结束。
 //!
 //! 试探按有没有错误选择读法，所以试探中（[`Attempt`]）不记录也不恢复，行为与照常解析相同；诊断因此
 //! 不随 [`Checkpoint`] 回退。
@@ -57,7 +58,7 @@ struct Gaps(u8);
 impl Gaps {
   /// 丢弃过函数之外的语句，顶层的声明因此可能不全。
   const DECLARATIONS: Self = Self(1);
-  /// 当前最外层的 class 中丢弃过成员，它的私有名称因此可能不全。
+  /// 当前最外层的 class 中丢弃过成员，或有 class 提前结束，它的私有名称因此可能不全。
   const PRIVATE_NAMES: Self = Self(1 << 1);
   /// 到源码末尾仍有列表缺少结束的 `}`，之后的声明可能都算进了这个列表。
   const CLOSING_BRACE: Self = Self(1 << 2);
@@ -507,27 +508,29 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     }
   }
 
-  /// 消费列表末尾的 `}`。带恢复时，源码末尾缺少的 `}` 只报告，列表到此结束。
+  /// 消费列表末尾的 `}`。带恢复时缺少的 `}` 只报告，列表到此结束：在源码末尾，或在下一个 class 声明之前
+  /// （见 `Parser::class_body`）。
   #[inline]
   pub(super) fn close_brace(&mut self) -> Result<(), Failed> {
     match self.state.current_token.kind {
       TokenKind::RBrace => self.advance_past_separator(),
-      TokenKind::Eof => self.unclosed_list(),
-      found => Err(self.error(ParseErrorKind::UnexpectedToken {
-        expected: TokenKind::RBrace,
-        found,
-      })),
+      found => self.unclosed_list(found),
     }
   }
 
-  /// 到源码末尾仍缺少列表的 `}`：报告。
+  /// 列表缺少 `}`，当前 token 是 `found`：报告。
   #[cold]
-  fn unclosed_list(&mut self) -> Result<(), Failed> {
+  fn unclosed_list(&mut self, found: TokenKind) -> Result<(), Failed> {
     self.report_here(ParseErrorKind::UnexpectedToken {
       expected: TokenKind::RBrace,
-      found: TokenKind::Eof,
+      found,
     })?;
-    self.note_unclosed_list();
+    if found == TokenKind::Eof {
+      self.note_unclosed_list();
+    } else if let Some(recovery) = &mut self.recovery {
+      // 余下的成员可能在下一个 class 之后
+      recovery.gaps.insert(Gaps::PRIVATE_NAMES);
+    }
     Ok(())
   }
 
