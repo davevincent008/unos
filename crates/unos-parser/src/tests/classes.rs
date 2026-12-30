@@ -322,6 +322,45 @@ fn fields_end_at_semicolons_braces_or_line_breaks() {
   }
 }
 
+/// `class` 之后同一行紧跟名称时不是成员（ES2026 §15.7 ClassElement：字段名之后只能是初始值、`;`、`}` 或
+/// 换行），而是前一个 class 缺少 `}`。tsc 同样在 `class` 处报 TS1068（parser.go `scanClassMemberStart`、
+/// `parsingContextErrors`，基线 `parserErrorRecovery_ClassElement1.errors.txt`）。
+#[test]
+fn a_class_declaration_is_not_a_member() {
+  for language in BOTH {
+    for (source, found) in [
+      ("class C { class D { a; } }", "class D"),
+      ("class C {\n  a;\nclass D extends C {}", "class D"),
+      ("class C { a() {} class yield {} }", "class yield"),
+    ] {
+      assert_rejects(
+        source,
+        found,
+        ParseErrorKind::UnexpectedToken {
+          expected: TokenKind::RBrace,
+          found: TokenKind::Class,
+        },
+        script(language),
+      );
+    }
+    // 名为 `class` 的成员
+    for source in [
+      "class C { class }",
+      "class C { class; class = 1; static class; 'class' }",
+      "class C { class() {} get class() {} static class() {} *class() {} }",
+      "class C { class\nD\nclass\n}",
+    ] {
+      assert_accepts(source, script(language));
+    }
+  }
+  for source in [
+    "class C { class: T; class?: T; class!: T }",
+    "class C { class<T>() {} class?() {} }",
+  ] {
+    assert_accepts(source, script(Language::TypeScript));
+  }
+}
+
 #[test]
 fn class_code_is_strict() {
   // ES2026 §11.2.2：class 的所有部分都是严格模式代码，类名与 `extends` 子句也是。

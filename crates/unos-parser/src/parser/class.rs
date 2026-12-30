@@ -305,6 +305,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       match self.state.current_token.kind {
         TokenKind::RBrace | TokenKind::Eof => break,
         TokenKind::Semi => self.advance_past_separator()?,
+        // 由 `close_brace` 报告缺少 `}`
+        TokenKind::Class if body.is_declaration && self.at_next_class() => break,
         _ => {
           let constructor_seen = body.constructor_seen;
           if recovering {
@@ -335,6 +337,17 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       .add_class_body(signature, &self.scratch.list[top..]);
     self.scratch.list.truncate(top);
     Ok(result)
+  }
+
+  /// 类体中的 `class` 是否开始下一个 class 声明，即这个类体缺少 `}`：同一行紧跟名称时不可能是名为
+  /// `class` 的成员（parser.go `scanClassMemberStart`）。
+  ///
+  /// 只用于 class 声明。class 表达式提前结束时，外层的 `)` 之类随之缺少，带恢复时会丢弃整条语句。
+  #[cold]
+  fn at_next_class(&self) -> bool {
+    self
+      .peek_token()
+      .is_ok_and(|next| !next.line_break_before && is_name_token(next.kind))
   }
 
   /// ClassElement（ES2026 §15.7）：可选的装饰器与 `static`，再是方法（含 `get`、`set`、`async`、`*` 前缀）

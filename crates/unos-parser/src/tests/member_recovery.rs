@@ -16,6 +16,8 @@ const fn unexpected(expected: TokenKind, found: TokenKind) -> ParseErrorKind {
 }
 
 const MISSING_BRACE: ParseErrorKind = unexpected(TokenKind::RBrace, TokenKind::Eof);
+/// class 缺少 `}`，后面紧跟另一个 class 声明。
+const NEXT_CLASS: ParseErrorKind = unexpected(TokenKind::RBrace, TokenKind::Class);
 
 /// 源码末尾缺少 `closers`：只有 `kind` 一条诊断，位于源码末尾；语法树与补上 `closers` 后照常解析的
 /// 相同，只是没有闭合的节点结束于源码末尾。
@@ -255,6 +257,81 @@ fn an_unclosed_list_hides_later_declarations() {
       UnterminatedFunctionBody,
     ],
     &["class A { a() { this.#b;\n#b;"],
+  );
+}
+
+/// class 声明缺少 `}`、后面紧跟另一个 class 声明时，在它之前结束，同 tsc（parser.go
+/// `abortParsingListOrMoveToNextToken`，基线 `parserErrorRecovery_ClassElement1.errors.txt` 只有一条
+/// TS1068）。
+#[test]
+fn a_class_ends_before_the_next_class() {
+  for language in [Language::JavaScript, Language::TypeScript] {
+    let options = script(language);
+    for (marked, statements) in [
+      (
+        "class C {\n  a;\n‸class D { b; }\nc;",
+        &["class C {\n  a;", "class D { b; }", "c;"][..],
+      ),
+      ("class C {\n‸class D {}", &["class C {", "class D {}"]),
+      (
+        "class C { a() {} }\nclass D { b() {}\n‸class E extends C { c() {} }",
+        &[
+          "class C { a() {} }",
+          "class D { b() {}",
+          "class E extends C { c() {} }",
+        ],
+      ),
+      // 包住它们的函数照常闭合
+      (
+        "(function () { class C { a;\n‸class D { b; } })();\nc;",
+        &["(function () { class C { a;\nclass D { b; } })();", "c;"],
+      ),
+    ] {
+      assert_statements(marked, options, &[NEXT_CLASS], statements);
+    }
+    // 每个 class 各报告一次
+    assert_statements(
+      "class C { a;\n‸class D { b;\n‸class E { c; }",
+      options,
+      &[NEXT_CLASS; 2],
+      &["class C { a;", "class D { b;", "class E { c; }"],
+    );
+    assert_statements(
+      "class C { a;\n‸class D { b;‸",
+      options,
+      &[NEXT_CLASS, MISSING_BRACE],
+      &["class C { a;", "class D { b;"],
+    );
+  }
+}
+
+#[test]
+fn a_class_ending_early_may_miss_declarations() {
+  // 提前结束的 class 可能缺少私有名称的声明，下一个 class 不受影响
+  assert_statements(
+    "class C { a() { this.#a }\n‸class D { b() { this.‸#b } }",
+    script(Language::JavaScript),
+    &[NEXT_CLASS, UndeclaredPrivateName],
+    &["class C { a() { this.#a }", "class D { b() { this.#b } }"],
+  );
+  // 下一个 class 声明在外层，其余的顶层声明是完整的
+  assert_statements(
+    "class C { a;\n‸class D {}\nexport { D, ‸E };",
+    module(Language::JavaScript),
+    &[NEXT_CLASS, UndeclaredExport],
+    &["class C { a;", "class D {}", "export { D, E };"],
+  );
+}
+
+/// class 声明写在另一个 class 里面时，单看这里与缺少 `}` 无法区分，同 tsc 一样多出一个 `}`（基线
+/// `nestedClassDeclaration.errors.txt` 的 TS1128）。
+#[test]
+fn a_nested_class_declaration_ends_the_outer_class() {
+  assert_statements(
+    "class C { a; ‸class D { b; }\n‸}\nc;",
+    script(Language::JavaScript),
+    &[NEXT_CLASS, unexpected(TokenKind::Eof, TokenKind::RBrace)],
+    &["class C { a;", "class D { b; }", "c;"],
   );
 }
 
