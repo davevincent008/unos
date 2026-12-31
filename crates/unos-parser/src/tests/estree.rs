@@ -534,6 +534,33 @@ fn long_chains_do_not_recurse() {
   }
 }
 
+/// 赋值目标 `this` 是表达式，只有 TypeScript 的参数 `this` 输出为 `Identifier`。
+///
+/// JavaScript 中对 `this` 赋值是早期错误（ES2026 §8.6.4 的 AssignmentTargetType 为 *invalid*），恢复解析仍把它
+/// 留在树中；TypeScript 模式接受，tsc 报告的是 checker 的普通诊断。
+#[test]
+fn assignment_to_this_is_an_expression() {
+  for source in [
+    "this = a;",
+    "(this) += a;",
+    "this++;",
+    "[this] = a;",
+    "({ a: this } = a);",
+    "for (this of a);",
+  ] {
+    for options in [script(), ts()] {
+      let arena = Bump::new();
+      let recovered = syntax::parse_recovering(source, &arena, options);
+      let expected = usize::from(!options.language.is_typescript());
+      assert_eq!(recovered.diagnostics.len(), expected, "{source}");
+      let json = to_json(&recovered.parsed).unwrap();
+      let node = format!(r#"{{"type":"ThisExpression",{}}}"#, range(source, "this"));
+      assert!(json.contains(&node), "{source}：\n{json}");
+    }
+  }
+  assert_node("function f(this) {}", ts(), "Identifier", "this");
+}
+
 /// `js/estree.mjs` 与 `to_json`、`comments_to_json` 的结果一致；JSON 表示不了的值在 JavaScript 中是真正的值。
 #[test]
 fn javascript_builds_the_same_tree() {
