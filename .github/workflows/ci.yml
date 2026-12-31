@@ -87,6 +87,70 @@ jobs:
           node js/read.mjs
           cargo run --locked -p unos --example ts_interface
 
+  npm:
+    name: npm package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        # Rustup installs the version and components from rust-toolchain.toml.
+        run: |
+          rustc --version
+          rustup target add wasm32-unknown-unknown
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Lint the WebAssembly binding
+        # Other jobs only lint host targets, which leave out wasm.rs.
+        if: runner.os == 'Linux'
+        run: cargo clippy -p unos-js --target wasm32-unknown-unknown --locked -- -D warnings
+
+      - name: Build native addon and WebAssembly
+        run: cargo run --release --locked -p unos --example build_npm
+
+      - name: Test both bindings
+        working-directory: js
+        run: npm test
+
+      - name: Install and load the packed package
+        shell: bash
+        working-directory: js
+        run: |
+          tarball=$PWD/$(npm pack --silent)
+          mkdir "$RUNNER_TEMP/consumer" && cd "$RUNNER_TEMP/consumer"
+          npm init --yes > /dev/null
+          npm install --no-audit --no-fund "$tarball"
+          node --input-type=module --eval 'import { parse } from "unos"; console.log(parse("a;").program);'
+          node --eval 'console.log(require("unos").parse("a = ;").diagnostics);'
+
+      - name: Set up the oldest supported Node.js
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          # package.json 的 engines
+          node-version: '22.12.0'
+          package-manager-cache: false
+
+      - name: Test both bindings on the oldest supported Node.js
+        if: runner.os == 'Linux'
+        working-directory: js
+        run: npm test
 
   test262:
     name: Test262 (ES2026)

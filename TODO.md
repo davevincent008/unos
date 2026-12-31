@@ -118,7 +118,8 @@
 
 ## 阶段八：npm 与 WASM
 
-- [ ] **最小入口。** npm 包先只提供 `parse`，返回 ESTree 与诊断；Node.js 用原生插件，其他环境用 WASM。不暴露 `max_nesting_depth`（见 `AGENTS.md`）。
+- [x] **最小入口。** `js/` 是 npm 包，只提供 `parse`，返回 ESTree、注释与诊断；绑定在 `crates/unos-js`，Node.js 用原生插件，其他环境用 WASM。构建：`cargo run --release --locked -p unos --example build_npm`；测试：在 `js/` 中运行 `npm test`。
+- [ ] **发布到 npm。** 各平台的预编译插件包，随包附上 README、LICENSE 与依赖的许可；`package.json` 的 `private` 防止误发布，届时去掉。何时发布由仓库所有者决定。
 - [ ] **一致性。** 同一批输入在 Rust、原生插件与 WASM 中的语法树和诊断一致，并接入 CI。
 - [ ] **JS 端的遍历与修改。** 对应 Yuku 的 `walk` 与节点构造函数。
 - [ ] **JS 端的 token 列表。** 对应 Yuku 的 `tokens` 选项；先定 wire 中的布局，不保留时不增加体积。

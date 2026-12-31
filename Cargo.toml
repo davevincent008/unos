@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/unos-parser", "crates/unos", "crates/unos-bench"]
+members = ["crates/unos-parser", "crates/unos", "crates/unos-bench", "crates/unos-js"]
 resolver = "2"
 
 [workspace.package]

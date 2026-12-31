@@ -15,6 +15,10 @@ name = "bench_ci"
 test = true
 
 [[example]]
+name = "build_npm"
+test = true
+
+[[example]]
 name = "test262"
 test = true
 

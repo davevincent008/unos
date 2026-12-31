@@ -6,23 +6,25 @@
 
 A JavaScript and TypeScript toolchain written in Rust. The goal is to match the capabilities of [Yuku](https://github.com/yuku-toolchain/yuku): parsing, ESTree output, traversal and editing, printing with source maps, semantic analysis within and across files, and npm and WASM entry points, with Yuku as the performance target too. It matches capabilities, not behavior: ECMA-262 and tsc decide what is accepted or rejected, and ESTree and TypeScript-ESTree decide the shape of the tree. See [TODO.md](TODO.md) (in Chinese) for the order of work.
 
-Implemented so far are parsing, tree traversal and editing, single-file scope and name-binding analysis, a binary wire format that lets JavaScript read the tree, and ESTree output. The other capabilities are not implemented yet, and the AST and wire layout may still change.
+Implemented so far are parsing, tree traversal and editing, single-file scope and name-binding analysis, a binary wire format that lets JavaScript read the tree, ESTree output, and an npm package, not yet published, that offers `parse`. The other capabilities are not implemented yet, and the AST and wire layout may still change.
 
 - **JavaScript:** covers all ES2026 lexical rules, grammar, and early errors, including Annex B, and passes every applicable case of the pinned Test262 commit.
 - **TypeScript, JSX/TSX, and declaration files:** supports the syntax listed below. tsc's syntax diagnostics decide what is accepted or rejected, and every counted source file in the official TypeScript cases passes. Parse JSX with `Language::Jsx` or `Language::Tsx`, and declaration files (`.d.ts`) with `Language::TypeScriptDeclaration`. The few known differences are listed in [TODO.md](TODO.md).
 
 ## Workspace and library
 
-The Cargo workspace contains three packages that share dependencies and a root lockfile:
+The Cargo workspace contains four packages that share dependencies and a root lockfile:
 
 ```text
 crates/
   unos-parser/  # Library: AST, lexer, parser, diagnostics, wire encoding, tests
   unos/         # Demo binary, AST printer, and shared benchmark workloads
   unos-bench/   # CodSpeed benchmarks (bench target only)
-js/wire.mjs     # JavaScript wire reader
-js/estree.mjs   # Builds ESTree objects from wire data
-js/read.mjs     # Prints the tree read by wire.mjs
+  unos-js/      # Node.js addon and WebAssembly bindings of the npm package
+js/             # The npm package
+  wire.mjs      # JavaScript wire reader
+  estree.mjs    # Builds ESTree objects from wire data
+  read.mjs      # Prints the tree read by wire.mjs; not part of the package
 ```
 
 `unos-parser` exposes the `ast`, `estree`, `position`, `semantic`, `syntax`, and `traverse` modules and re-exports `parse`, `parse_with_options`, `Language`, `ParseOptions`, `Proposals`, `SourceType`, `ParseError`, `ParseErrorKind`, `UnsupportedSyntax`, `TokenKind`, `LineIndex`, `Location`, `DEFAULT_MAX_NESTING_DEPTH`, and `DEFAULT_TREE_DEPTH` at the crate root. For example, the `unos` package can use the library like this:
@@ -285,6 +287,38 @@ All the languages and proposals above are supported. JSX and TypeScript nodes ha
 - `Program` does not include diagnostics either. `toDiagnostics(bytes, source)` from `js/estree.mjs` lists those of `Recovered::to_wire_bytes()` as `{ message, start, end }`. A diagnostic covers the token at its position, or nothing at the end of the source.
 - For values JSON cannot represent, the `value` of a regular expression or BigInt is `null`, with its content in `regex` or `bigint`; a number beyond the double range is written as `1e400`; and a lone surrogate is written as an escape such as `\ud800`. `toEstree` returns an actual `RegExp` (`null` if the engine does not support it), `bigint`, or `Infinity`.
 
+### npm package
+
+`js/` is the npm package `unos`. It is not published yet; build it from the repository, for the current platform only:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo run --release --locked -p unos --example build_npm
+```
+
+In Node.js 22.12 or later it uses a native addon, or WebAssembly if the addon does not load. Elsewhere, such as in browsers, it downloads `unos.wasm` when imported. Both give the same results.
+
+```js
+import { parse } from "unos";
+
+const file = parse("const a: number = ;", { path: "src/a.ts" });
+file.program; // the ESTree Program, without the statements that could not be parsed
+file.comments; // every comment, in source order
+file.diagnostics;
+// [{ severity: "error", message: "expected expression", path: "src/a.ts", start: 18, end: 19 }]
+```
+
+`parse(source, options)` only throws when called wrongly or when out of memory; errors in the source are listed in `diagnostics`. Positions are UTF-16 offsets. `js/index.d.ts` has the types; nodes share one general type for now. The options are:
+
+| Option | Default | Values |
+|---|---|---|
+| `path` | none | Names the file in diagnostics, and determines `lang` and `sourceType` by its extension |
+| `lang` | from `path`, else `"js"` | `"js"`, `"jsx"`, `"ts"`, `"tsx"`, or `"dts"` |
+| `sourceType` | `"commonjs"` for `.cjs` and `.cts`, else `"module"` | `"script"`, `"module"`, or `"commonjs"` |
+| `proposals` | `[]` | Proposals to accept in JavaScript, named as in Test262: `"decorators"`, `"explicit-resource-management"`, `"source-phase-imports"`, `"import-defer"` |
+
+The API is a subset of Yuku's, with two differences. Errors that need scopes, such as redeclarations, are always reported, so there is no `semanticErrors` option. `proposals` is an addition, because JavaScript follows ES2026 by default. The nesting limit cannot be changed.
+
 ## Run the demo and tests
 
 Install Rust through rustup and Node.js 26, with `node` available on `PATH`. `rust-toolchain.toml` pins Rust 1.100.0 and includes rustfmt, Clippy, rust-src, and rust-analyzer for formatting, linting, and editor support. Node.js is required for both the JavaScript reader and the Rust tests that exercise it. Run commands from the repository root:
@@ -319,7 +353,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 ```
 
-The GitHub Actions CI workflow runs on pull requests targeting `main`, pushes to `main`, and manual dispatch. It runs workspace tests, including the Rust/JavaScript wire checks, on Linux and Windows with Node.js 26. Ubuntu also checks formatting, treats Clippy and rustdoc warnings as errors, runs the demo, the JavaScript reader, and the TypeScript interface example. Separate jobs run the pinned Test262 and TypeScript commits, measure rule coverage, and compare the ESTree output from both Rust and JavaScript with pinned snapshots; they fail unless every applicable case passes, every rule is covered, and every snapshot matches. Another job runs the `real_projects` example, which must accept every source file in selected directories of nine open-source projects at pinned commits, except the listed files that contain real syntax errors. The `fuzz` example mutates the Test262 and TypeScript cases from a fixed seed and parses them in every language mode; it fails on a panic, a stack overflow, a timeout, or entry points that disagree. Its module docs list the options and checks. The workflow caches Cargo builds and cancels superseded runs on the same branch. Automatic releases are not configured. A separate CodSpeed workflow runs on the same triggers and measures parse and wire encoding per workload in simulation mode (Valgrind instruction counts); CodSpeed keeps the history and comments on pull requests.
+The GitHub Actions CI workflow runs on pull requests targeting `main`, pushes to `main`, and manual dispatch. It runs workspace tests, including the Rust/JavaScript wire checks, on Linux and Windows with Node.js 26. Ubuntu also checks formatting, treats Clippy and rustdoc warnings as errors, runs the demo, the JavaScript reader, and the TypeScript interface example. Another job builds the npm package on both systems and tests that its native addon and WebAssembly agree. Separate jobs run the pinned Test262 and TypeScript commits, measure rule coverage, and compare the ESTree output from both Rust and JavaScript with pinned snapshots; they fail unless every applicable case passes, every rule is covered, and every snapshot matches. Another job runs the `real_projects` example, which must accept every source file in selected directories of nine open-source projects at pinned commits, except the listed files that contain real syntax errors. The `fuzz` example mutates the Test262 and TypeScript cases from a fixed seed and parses them in every language mode; it fails on a panic, a stack overflow, a timeout, or entry points that disagree. Its module docs list the options and checks. The workflow caches Cargo builds and cancels superseded runs on the same branch. Automatic releases are not configured. A separate CodSpeed workflow runs on the same triggers and measures parse and wire encoding per workload in simulation mode (Valgrind instruction counts); CodSpeed keeps the history and comments on pull requests.
 
 ## Current syntax support
 
