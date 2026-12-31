@@ -128,6 +128,18 @@ jobs:
         working-directory: js
         run: npm test
 
+      - name: Test the browser entry in Chrome
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: js
+        env:
+          UNOS_BROWSER: google-chrome
+        # 测试被跳过时也算失败。
+        run: |
+          "$UNOS_BROWSER" --version
+          node --test --test-reporter=tap test/browser.test.mjs | tee "$RUNNER_TEMP/browser.tap"
+          grep -qx '# skipped 0' "$RUNNER_TEMP/browser.tap"
+
       - name: Install and load the packed package
         shell: bash
         working-directory: js
