@@ -282,6 +282,7 @@ All the languages and proposals above are supported. JSX and TypeScript nodes ha
 - Parentheses become `ParenthesizedExpression`, except around an assignment target: an ESTree Pattern has no such node, so the `left` of `(a) = 1` is an `Identifier`. Parentheses around a type become `TSParenthesizedType`.
 - In TypeScript, shared nodes also have the fields TypeScript-ESTree adds, such as `optional` and `typeAnnotation` on `Identifier`; JavaScript and JSX output does not have them. Fields that are `undefined` in TypeScript-ESTree are `null`, and its deprecated aliases are omitted.
 - `Program` does not include comments. After parsing with `CommentMode::Collect` or `CommentMode::Attach`, `estree::comments_to_json(ast)`, or `toComments(bytes, source)` from `js/estree.mjs`, returns them separately as a list of `{ type, value, start, end }`. `type` is `"Line"` or `"Block"`; HTML-like comments are also `"Line"`.
+- `Program` does not include diagnostics either. `toDiagnostics(bytes, source)` from `js/estree.mjs` lists those of `Recovered::to_wire_bytes()` as `{ message, start, end }`. A diagnostic covers the token at its position, or nothing at the end of the source.
 - For values JSON cannot represent, the `value` of a regular expression or BigInt is `null`, with its content in `regex` or `bigint`; a number beyond the double range is written as `1e400`; and a lone surrogate is written as an escape such as `\ud800`. `toEstree` returns an actual `RegExp` (`null` if the engine does not support it), `bigint`, or `Infinity`.
 
 ## Run the demo and tests
@@ -403,12 +404,12 @@ Every node has an explicit half-open UTF-8 byte `Span { start, end }`. Unescaped
 
 ## Wire format, version 1
 
-`Ast::to_wire_bytes()` writes an explicit little-endian protocol with magic `RYA1` and a separate version field of **1**. `js/wire.mjs` requires version 1 and reports positions as UTF-16 offsets into the source string. Until the first crates.io or npm release, the version stays at 1 even when the layout changes incompatibly, so rerun the Rust demo to regenerate `out/` after updating. After the release, incompatible changes will bump the version. Readers rely on children being numbered before their parents and on spans that match the source; an edited tree guarantees neither, so encoding it returns `WireError::Edited`.
+`Ast::to_wire_bytes()` writes an explicit little-endian protocol with magic `RYA1` and a separate version field of **1**. `Recovered::to_wire_bytes()`, for the result of `syntax::parse_recovering`, writes the same with the diagnostics included. `js/wire.mjs` requires version 1 and reports positions as UTF-16 offsets into the source string. Until the first crates.io or npm release, the version stays at 1 even when the layout changes incompatibly, so rerun the Rust demo to regenerate `out/` after updating. After the release, incompatible changes will bump the version. Readers rely on children being numbered before their parents and on spans that match the source; an edited tree guarantees neither, so encoding it returns `WireError::Edited`.
 
 ```text
-28-byte header:
+32-byte header:
   magic[4], version:u32, node_count:u32, extras_count:u32,
-  pool_bytes:u32, root_id:u32, comment_count:u32
+  pool_bytes:u32, root_id:u32, comment_count:u32, diagnostic_count:u32
 
 node_count records, 36 bytes each:
   tag:u32, span_start:u32, span_end:u32, payload[6]:u32
@@ -418,12 +419,17 @@ extras_count child IDs as u32
 comment_count comments, 12 bytes each:
   kind:u32, span_start:u32, span_end:u32
 
-string pool: UTF-8 pool bytes, then WTF-8 pool bytes
+diagnostic_count diagnostics, 16 bytes each:
+  span_start:u32, span_end:u32, message_start:u32, message_length:u32
+
+string pool: UTF-8 pool bytes, then WTF-8 pool bytes, then diagnostic messages
 ```
 
-The original source is supplied separately. Text payloads use `[origin, start, byte_length]`, where origin `0` refers to the source, `1` to UTF-8 text in the string pool, and `3` to WTF-8 text in the string pool (only string values with lone surrogates); `start` counts from the start of the pool, and `pool_bytes` covers both parts. An optional text uses origin `2` when absent. Unused payload words are zero.
+The original source is supplied separately. Text payloads use `[origin, start, byte_length]`, where origin `0` refers to the source, `1` to UTF-8 text in the string pool, and `3` to WTF-8 text in the string pool (only string values with lone surrogates); `start` counts from the start of the pool, and `pool_bytes` covers all three parts. An optional text uses origin `2` when absent. Unused payload words are zero.
 
 Comments are in source order; the section is empty unless they were collected. `kind` is `1` (`//`), `2` (`/* … */`), `3` (`<!--`), or `4` (`-->`). Their content is not written separately: it follows from `kind` and the span.
+
+Diagnostics are sorted by position. `message_start` counts from the start of the pool, and messages are UTF-8 text of `message_length` bytes.
 
 | Tag | Node | Payload |
 |---|---|---|

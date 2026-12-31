@@ -11,7 +11,8 @@ use crate::parser::TokenFinder;
 use crate::position::Utf16Offsets;
 use crate::wire::schema::{FieldKind, LAYOUT, NodeLayout};
 use crate::wire::{
-  COMMENT_WORDS, COOKED_ABSENT, HEADER_SIZE, NO_NODE, RECORD_WORDS, WTF8_ORIGIN, WireTag,
+  COMMENT_WORDS, COOKED_ABSENT, DIAGNOSTIC_WORDS, HEADER_SIZE, NO_NODE, RECORD_WORDS, WTF8_ORIGIN,
+  WireTag,
 };
 use crate::{SourceType, syntax::Parsed};
 use std::fmt::Write as _;
@@ -120,10 +121,11 @@ impl<'a> Wire<'a> {
     let (words, _) = bytes.as_chunks::<4>();
     let count = |at: usize| u32::from_le_bytes(words[at]) as usize;
     let extras = HEADER_SIZE / 4 + count(2) * RECORD_WORDS;
+    let pool = extras + count(3) + count(6) * COMMENT_WORDS + count(7) * DIAGNOSTIC_WORDS;
     Self {
       words,
       extras,
-      pool: &bytes[(extras + count(3) + count(6) * COMMENT_WORDS) * 4..],
+      pool: &bytes[pool * 4..],
       source,
     }
   }

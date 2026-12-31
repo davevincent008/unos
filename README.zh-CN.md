@@ -282,6 +282,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - 括号输出为 `ParenthesizedExpression`。赋值目标外层的括号除外：ESTree 的 Pattern 不含该节点，`(a) = 1` 的 `left` 是 `Identifier`。类型外层的括号输出为 `TSParenthesizedType`。
 - TypeScript 中的共用节点另有 TypeScript-ESTree 的字段，例如 `Identifier` 的 `optional` 与 `typeAnnotation`；JavaScript 与 JSX 没有这些字段。TypeScript-ESTree 中为 `undefined` 的字段写成 `null`，已弃用的别名字段不输出。
 - `Program` 不含注释。以 `CommentMode::Collect` 或 `CommentMode::Attach` 解析后，注释由 `estree::comments_to_json(ast)` 或 `js/estree.mjs` 的 `toComments(bytes, source)` 单独输出为 `{ type, value, start, end }` 的列表，`type` 为 `"Line"` 或 `"Block"`，HTML 风格的注释也是 `"Line"`。
+- `Program` 也不含诊断。`js/estree.mjs` 的 `toDiagnostics(bytes, source)` 把 `Recovered::to_wire_bytes()` 中的诊断输出为 `{ message, start, end }` 的列表。诊断的范围是所在位置的 token，在源码末尾时为空。
 - JSON 表示不了的值：正则与 BigInt 的 `value` 为 `null`，内容见 `regex` 与 `bigint`；超出双精度范围的数写成 `1e400`；孤立代理项写成 `\ud800` 形式的转义。`toEstree` 直接给出 `RegExp`（引擎不支持时为 `null`）、`bigint` 与 `Infinity`。
 
 ## 运行示例和测试
@@ -403,12 +404,12 @@ Lexer 按字节偏移扫描 UTF-8 源码，按需提供 token。Parser 只保留
 
 ## Wire 格式（版本 1）
 
-`Ast::to_wire_bytes()` 写入显式的小端协议，使用 magic `RYA1` 和独立的版本字段 **1**。`js/wire.mjs` 要求版本 1，给出的位置是源码字符串中的 UTF-16 偏移。发布到 crates.io 或 npm 之前，布局做不兼容修改时版本仍保持 1，更新代码后需重新运行 Rust 示例生成 `out/`；发布后，不兼容修改会递增版本。读取端依赖“子节点的编号小于父节点”和与源码一致的 Span，修改过的语法树不保证这些，编码时返回 `WireError::Edited`。
+`Ast::to_wire_bytes()` 写入显式的小端协议，使用 magic `RYA1` 和独立的版本字段 **1**。`syntax::parse_recovering` 的结果用 `Recovered::to_wire_bytes()` 编码，格式相同，另含诊断。`js/wire.mjs` 要求版本 1，给出的位置是源码字符串中的 UTF-16 偏移。发布到 crates.io 或 npm 之前，布局做不兼容修改时版本仍保持 1，更新代码后需重新运行 Rust 示例生成 `out/`；发布后，不兼容修改会递增版本。读取端依赖“子节点的编号小于父节点”和与源码一致的 Span，修改过的语法树不保证这些，编码时返回 `WireError::Edited`。
 
 ```text
-28 字节头部：
+32 字节头部：
   magic[4], version:u32, node_count:u32, extras_count:u32,
-  pool_bytes:u32, root_id:u32, comment_count:u32
+  pool_bytes:u32, root_id:u32, comment_count:u32, diagnostic_count:u32
 
 node_count 条记录，每条 36 字节：
   tag:u32, span_start:u32, span_end:u32, payload[6]:u32
@@ -418,12 +419,17 @@ extras_count 个 u32 子节点 ID
 comment_count 条注释，每条 12 字节：
   kind:u32, span_start:u32, span_end:u32
 
-字符串池：先是 UTF-8 池字节，再是 WTF-8 池字节
+diagnostic_count 条诊断，每条 16 字节：
+  span_start:u32, span_end:u32, message_start:u32, message_length:u32
+
+字符串池：先是 UTF-8 池字节，再是 WTF-8 池字节，最后是诊断文案
 ```
 
-原始源码单独提供。文本 payload 使用 `[origin, start, byte_length]`，其中 origin 为 `0` 时引用源码，为 `1` 时引用字符串池中的 UTF-8 文本，为 `3` 时引用字符串池中的 WTF-8 文本（只用于含孤立代理项的字符串值）；`start` 从池的起点算起，`pool_bytes` 包含两部分。可选文本缺省时 origin 为 `2`。未使用的 payload 字均为零。
+原始源码单独提供。文本 payload 使用 `[origin, start, byte_length]`，其中 origin 为 `0` 时引用源码，为 `1` 时引用字符串池中的 UTF-8 文本，为 `3` 时引用字符串池中的 WTF-8 文本（只用于含孤立代理项的字符串值）；`start` 从池的起点算起，`pool_bytes` 包含全部三部分。可选文本缺省时 origin 为 `2`。未使用的 payload 字均为零。
 
 注释按源码顺序排列，解析时没有收集就没有这一段。`kind` 为 `1`（`//`）、`2`（`/* … */`）、`3`（`<!--`）或 `4`（`-->`）；内容不另外写出，由 `kind` 与范围取得。
+
+诊断按位置排序。`message_start` 从池的起点算起，文案是 `message_length` 字节的 UTF-8 文本。
 
 | Tag | 节点 | Payload |
 |---|---|---|

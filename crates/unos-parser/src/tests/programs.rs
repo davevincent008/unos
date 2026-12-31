@@ -36,7 +36,7 @@ fn parses_example() {
   assert_eq!(ast.children(body).len(), 2);
   let bytes = ast.to_wire_bytes().unwrap();
   assert_eq!(&bytes[..4], b"RYA1");
-  assert_eq!(bytes.len(), 28 + 13 * 36 + 6 * 4);
+  assert_eq!(bytes.len(), 32 + 13 * 36 + 6 * 4);
 }
 
 #[test]

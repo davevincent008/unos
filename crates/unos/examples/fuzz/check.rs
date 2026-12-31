@@ -182,6 +182,14 @@ fn check_language(
   enter("恢复解析");
   let recovered = syntax::parse_recovering(source, arena, options);
   check_diagnostics(source, &recovered.diagnostics, checked.err(), language)?;
+  if !recovered.diagnostics.is_empty() {
+    enter("编码诊断");
+    let wire = recovered
+      .to_wire_bytes()
+      .map_err(|error| Failure::new("编码诊断失败", format!("{language:?}：{error}")))?;
+    check_encoded_diagnostics(source, &recovered.diagnostics, &wire)
+      .map_err(|detail| Failure::new("诊断段错误", format!("{language:?}：{detail}")))?;
+  }
   if let Some(expected) = accepted_tree {
     if format!("{:?}", recovered.parsed.ast().tree()) != expected {
       return Err(Failure::new(
@@ -336,10 +344,10 @@ fn check_error(source: &str, error: &ParseError, language: Language) -> Result<(
   .map_err(|_| Failure::new("输出诊断失败", format!("{language:?}：{error:?}")))
 }
 
-/// 核对 wire 数据中每个节点的位置。布局见 README 的“Wire 格式”：28 字节的头部，第 2 个字是节点数；之后
+/// 核对 wire 数据中每个节点的位置。布局见 README 的“Wire 格式”：32 字节的头部，第 2 个字是节点数；之后
 /// 每条记录 9 个字，第 1、2 个字是 `start`、`end`。
 pub fn check_spans(source: &str, wire: &[u8]) -> Result<(), String> {
-  const HEADER_WORDS: usize = 7;
+  const HEADER_WORDS: usize = 8;
   const RECORD_WORDS: usize = 9;
   let word = |bytes: &[u8; 4]| u32::from_le_bytes(*bytes) as usize;
   let (words, _) = wire.as_chunks::<4>();
@@ -360,6 +368,44 @@ pub fn check_spans(source: &str, wire: &[u8]) -> Result<(), String> {
         source.len()
       ));
     }
+  }
+  Ok(())
+}
+
+/// 核对 wire 数据中的诊断段：每条的范围从诊断的位置开始，落在字符边界上，只在源码末尾为空；文案是池段中
+/// 依次相接的 UTF-8 文本，直到末尾。
+pub fn check_encoded_diagnostics(
+  source: &str,
+  diagnostics: &[ParseError],
+  wire: &[u8],
+) -> Result<(), String> {
+  let (words, _) = wire.as_chunks::<4>();
+  let word = |at: usize| u32::from_le_bytes(words[at]) as usize;
+  let records = 8 + word(2) * 9 + word(3) + word(6) * 3;
+  let pool = &wire[(records + word(7) * 4) * 4..];
+  if word(7) != diagnostics.len() || word(4) != pool.len() {
+    return Err(format!("诊断数 {}，池段长 {}", word(7), word(4)));
+  }
+  let mut message_end = None;
+  for (index, error) in diagnostics.iter().enumerate() {
+    let [start, end, from, len] = [0, 1, 2, 3].map(|field| word(records + index * 4 + field));
+    let is_valid = start == error.offset as usize
+      && source
+        .get(start..end)
+        .is_some_and(|text| text.is_empty() == (start == source.len()))
+      && message_end.is_none_or(|end| end == from)
+      && pool
+        .get(from..from + len)
+        .is_some_and(|text| !text.is_empty() && std::str::from_utf8(text).is_ok());
+    if !is_valid {
+      return Err(format!(
+        "{error:?} 编码为 {start}..{end}，文案 {from}+{len}"
+      ));
+    }
+    message_end = Some(from + len);
+  }
+  if message_end != Some(pool.len()) {
+    return Err(format!("文案止于 {message_end:?}，池段长 {}", pool.len()));
   }
   Ok(())
 }

@@ -1,11 +1,12 @@
 //! Explicit little-endian wire protocol. Not a Rust ABI dump.
 //!
 //! Header: `MAGIC`, version(u32 = `VERSION`), nodes(u32), extras(u32), pool_bytes(u32), root(u32),
-//! comments(u32).
+//! comments(u32), diagnostics(u32).
 //! Then fixed 36-byte records: tag(u32), start(u32), end(u32), payload[6](u32).
-//! Then extras as u32 IDs, then 12-byte comments: kind(u32), start(u32), end(u32).
-//! The string pool comes last: UTF-8 text, then WTF-8 text (strings with lone surrogates).
-//! `pool_bytes` counts both.
+//! Then extras as u32 IDs, then 12-byte comments: kind(u32), start(u32), end(u32), then 16-byte
+//! diagnostics: start(u32), end(u32), message_start(u32), message_len(u32).
+//! The string pool comes last: UTF-8 text, then WTF-8 text (strings with lone surrogates), then the
+//! UTF-8 diagnostic messages. `pool_bytes` counts all three.
 //! The original source is supplied separately to the decoder; source references use byte offsets.
 //! Unused payload words are zero.
 //!
@@ -26,22 +27,26 @@ use crate::ast::{
   ModuleKeyword, NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, Span, StringRef, TextRef,
   TypeMemberFlags, TypeOperatorKind, TypeParameterFlags, UnaryOp, UpdateOp, VariableKind,
 };
+use crate::{ParseError, syntax::Recovered};
 use std::collections::TryReserveError;
 use std::error::Error;
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 /// Header magic. It predates the project name and is part of the wire contract.
 const MAGIC: [u8; 4] = *b"RYA1";
 /// Wire format version; readers reject any other value.
 /// 发布到 crates.io 之前固定为 1：不兼容修改直接改布局，不递增版本。
 const VERSION: u32 = 1;
-pub(crate) const HEADER_SIZE: usize = 28;
+pub(crate) const HEADER_SIZE: usize = 32;
 const PAYLOAD_WORDS: usize = 6;
 pub(crate) const RECORD_WORDS: usize = 3 + PAYLOAD_WORDS;
 const RECORD_SIZE: usize = RECORD_WORDS * size_of::<u32>();
 /// 一条注释的字数：种类、起点与终点。
 pub(crate) const COMMENT_WORDS: usize = 3;
 const COMMENT_SIZE: usize = COMMENT_WORDS * size_of::<u32>();
+/// 一条诊断的字数：起点、终点，以及文案在池段中的起点与字节数。
+pub(crate) const DIAGNOSTIC_WORDS: usize = 4;
+const DIAGNOSTIC_SIZE: usize = DIAGNOSTIC_WORDS * size_of::<u32>();
 /// [`Ast::to_wire_bytes`] 每次补零并写入的字节数上限。
 ///
 /// 整个缓冲一次补零，输出超出缓存后，每行内存要先后载入两次；逐块补零后立即写入只载入一次。
@@ -113,6 +118,7 @@ struct WireLayout {
   nodes: u32,
   extras: u32,
   comments: u32,
+  diagnostics: u32,
   pool_bytes: u32,
   byte_len: usize,
 }
@@ -122,6 +128,7 @@ impl WireLayout {
     nodes: usize,
     extras: usize,
     comments: usize,
+    diagnostics: usize,
     pool_bytes: usize,
   ) -> Result<Self, WireError> {
     let count = |value, field| u32::try_from(value).map_err(|_| WireError::SizeOverflow { field });
@@ -129,8 +136,9 @@ impl WireLayout {
       nodes: count(nodes, "node count")?,
       extras: count(extras, "extras count")?,
       comments: count(comments, "comment count")?,
+      diagnostics: count(diagnostics, "diagnostic count")?,
       pool_bytes: count(pool_bytes, "pool byte count")?,
-      byte_len: wire_byte_len(nodes, extras, comments, pool_bytes)?,
+      byte_len: wire_byte_len(nodes, extras, comments, diagnostics, pool_bytes)?,
     })
   }
 }
@@ -139,16 +147,19 @@ fn wire_byte_len(
   nodes: usize,
   extras: usize,
   comments: usize,
+  diagnostics: usize,
   pool_bytes: usize,
 ) -> Result<usize, WireError> {
   let byte_len = || {
     let records = nodes.checked_mul(RECORD_SIZE)?;
     let ids = extras.checked_mul(size_of::<u32>())?;
     let comments = comments.checked_mul(COMMENT_SIZE)?;
+    let diagnostics = diagnostics.checked_mul(DIAGNOSTIC_SIZE)?;
     HEADER_SIZE
       .checked_add(records)?
       .checked_add(ids)?
       .checked_add(comments)?
+      .checked_add(diagnostics)?
       .checked_add(pool_bytes)
   };
   byte_len().ok_or(WireError::SizeOverflow {
@@ -418,8 +429,58 @@ fn write_comments(comments: &[Comment], out: &mut Vec<u8>) {
   }
 }
 
+/// 编码好的诊断段。文案在池段中排在最后。
+#[derive(Default)]
+struct Diagnostics {
+  records: Vec<[u32; DIAGNOSTIC_WORDS]>,
+  messages: String,
+}
+
+impl Diagnostics {
+  /// `pool_bytes` 是池段中文案之前的字节数。
+  #[cold]
+  fn new(source: &str, errors: &[ParseError], pool_bytes: usize) -> Result<Self, WireError> {
+    let word = |value: usize| {
+      u32::try_from(value).map_err(|_| WireError::SizeOverflow {
+        field: "pool byte count",
+      })
+    };
+    let mut messages = String::new();
+    let records = errors.iter().map(|error| {
+      let start = messages.len();
+      // 写入 `String` 不会失败
+      let _ = write!(messages, "{}", error.message(source));
+      let span = error.span(source);
+      Ok([
+        span.start,
+        span.end,
+        word(pool_bytes + start)?,
+        word(messages.len() - start)?,
+      ])
+    });
+    let records = records.collect::<Result<_, _>>()?;
+    Ok(Self { records, messages })
+  }
+}
+
+impl Recovered<'_, '_> {
+  /// Encodes the tree like [`Ast::to_wire_bytes`], together with the diagnostics: their spans and
+  /// messages.
+  ///
+  /// A diagnostic only has an offset, so its span covers the token that starts there. It covers one
+  /// character if no token does, and nothing at the end of the source.
+  ///
+  /// # Errors
+  ///
+  /// Same as [`Ast::to_wire_bytes`].
+  pub fn to_wire_bytes(&self) -> Result<Vec<u8>, WireError> {
+    self.parsed.ast().encode(&self.diagnostics)
+  }
+}
+
 impl<'src, 'arena> Ast<'src, 'arena> {
-  /// Encodes the AST in the explicit little-endian wire format.
+  /// Encodes the AST in the explicit little-endian wire format, with no diagnostics. See
+  /// [`Recovered::to_wire_bytes`] to include them.
   ///
   /// # Errors
   ///
@@ -428,14 +489,24 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   /// relies on the AST invariants established by [`crate::parse`]; it is not a
   /// general AST validator.
   pub fn to_wire_bytes(&self) -> Result<Vec<u8>, WireError> {
+    self.encode(&[])
+  }
+
+  fn encode(&self, errors: &[ParseError]) -> Result<Vec<u8>, WireError> {
     if self.is_edited() {
       return Err(WireError::Edited);
     }
-    let pool_bytes = self.pool().len() + self.wtf8_pool().len();
+    let mut pool_bytes = self.pool().len() + self.wtf8_pool().len();
+    let mut diagnostics = Diagnostics::default();
+    if !errors.is_empty() {
+      diagnostics = Diagnostics::new(self.source(), errors, pool_bytes)?;
+      pool_bytes += diagnostics.messages.len();
+    }
     let layout = WireLayout::new(
       self.node_count(),
       self.extras().len(),
       self.comments().len(),
+      diagnostics.records.len(),
       pool_bytes,
     )?;
     let mut out = allocate_output(layout.byte_len)?;
@@ -447,14 +518,19 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       layout.pool_bytes,
       self.root().index(),
       layout.comments,
+      layout.diagnostics,
     ];
     out.extend_from_slice(header_words.map(u32::to_le_bytes).as_flattened());
     self.write_nodes(&mut out);
     write_comments(self.comments(), &mut out);
+    for record in &diagnostics.records {
+      out.extend_from_slice(record.map(u32::to_le_bytes).as_flattened());
+    }
     out.extend_from_slice(self.pool());
     if !self.wtf8_pool().is_empty() {
       self.write_wtf8_pool(&mut out);
     }
+    out.extend_from_slice(diagnostics.messages.as_bytes());
     debug_assert_eq!(out.len(), layout.byte_len);
     Ok(out)
   }
@@ -481,7 +557,7 @@ impl<'src, 'arena> Ast<'src, 'arena> {
   }
 
   /// 写入 WTF-8 池，并给 origin 3 的 `start` 加上 UTF-8 池的长度，使它从池段起点算起（见
-  /// [`StringRef`] 的 [`WireField`] 实现）。`out` 已写好其余各段，池段在最后。
+  /// [`StringRef`] 的 [`WireField`] 实现）。`out` 已写好池段之前的各段与 UTF-8 池。
   ///
   /// 只在含孤立代理项的输入中调用，在节点记录写完之后另行遍历，编码循环因此与不含孤立代理项时
   /// 相同：把这一步并进循环、或让它用到循环之外的值，`bench_parse` 的编码 Ir 都会多出约 2500 万

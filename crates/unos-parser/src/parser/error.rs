@@ -2,6 +2,7 @@ use super::identifier::{decode_identifier_into, is_name_token};
 use super::lexer::Lexer;
 use super::string_literal::{CodeUnitSink, LoneSurrogate, decode_string_into};
 use super::{ParseErrorKind, TokenKind};
+use crate::ast::Span;
 use crate::position::{self, Location};
 use bumpalo::collections::String as ArenaString;
 use std::borrow::Cow;
@@ -106,21 +107,60 @@ impl ParseError {
   /// 需要行列号时用 [`Self::location`]。
   #[must_use]
   pub fn display_with<'a>(&'a self, source: &'a str) -> impl fmt::Display + 'a {
-    struct WithSource<'a> {
-      error: &'a ParseError,
-      source: &'a str,
-    }
-    impl fmt::Display for WithSource<'_> {
+    struct WithOffset<'a>(Message<'a>);
+    impl fmt::Display for WithOffset<'_> {
       fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "at byte {}: ", self.error.offset)?;
-        let name = self.error.name(self.source);
-        self.error.kind.fmt_name(f, name.as_deref())
+        write!(f, "at byte {}: {}", self.0.error.offset, self.0)
       }
     }
-    WithSource {
+    WithOffset(self.message(source))
+  }
+
+  /// 同 [`Self::display_with`]，但不带位置。
+  pub(crate) fn message<'a>(&'a self, source: &'a str) -> Message<'a> {
+    Message {
       error: self,
       source,
     }
+  }
+
+  /// 诊断涉及的范围：从 [`Self::offset`] 开始的 token。那里不是 token 的起点（空白、注释、正则与模板的
+  /// 内部等）或 token 有错时是一个字符，在源码末尾时是空范围。
+  ///
+  /// 诊断通常位于 parser 扫描过的 token，重扫与解析同阶。空白与注释不重扫：它们不是诊断涉及的内容，
+  /// 却可能很长。
+  #[cold]
+  pub(crate) fn span(&self, source: &str) -> Span {
+    let start = self.offset as usize;
+    let rest = source.get(start..).unwrap_or_default();
+    let is_comment = rest.starts_with("//") || rest.starts_with("/*");
+    let Some(first) = rest.chars().next() else {
+      return Span::from_source_offsets(start, start);
+    };
+    if !is_comment
+      && !first.is_whitespace()
+      && let Ok(token) = Lexer::new(source)
+        .with_decorators(true)
+        .at_offset(start)
+        .next()
+      && token.span.start == self.offset
+    {
+      return token.span;
+    }
+    Span::from_source_offsets(start, start + first.len_utf8())
+  }
+}
+
+/// [`ParseError::message`] 的结果。
+pub(crate) struct Message<'a> {
+  error: &'a ParseError,
+  source: &'a str,
+}
+
+impl fmt::Display for Message<'_> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let name = self.error.name(self.source);
+    self.error.kind.fmt_name(f, name.as_deref())
   }
 }
 
@@ -316,6 +356,42 @@ mod tests {
       error.display_with("var = 1;").to_string(),
       error.to_string()
     );
+  }
+
+  #[test]
+  fn spans_cover_the_token_at_the_offset() {
+    let cases = [
+      // 整个 token，含转义、私有名称与没有内插的模板
+      ("let foo;", 4, "foo"),
+      (r"\u0061b + 1", 0, r"\u0061b"),
+      ("this.#x;", 5, "#x"),
+      ("a 'b c' d", 2, "'b c'"),
+      ("`a b` c", 0, "`a b`"),
+      ("a >>= b", 2, ">"),
+      ("@a class B {}", 0, "@"),
+      // 有错误的 token、空白与注释只取一个字符
+      ("'汉字", 0, "'"),
+      ("a\u{3000}b", 1, "\u{3000}"),
+      ("a  b", 1, " "),
+      ("/* a */ b", 0, "/"),
+      ("// a", 0, "/"),
+      // 源码末尾
+      ("let a =", 7, ""),
+      ("", 0, ""),
+    ];
+    for (source, offset, expected) in cases {
+      let error = ParseError {
+        offset,
+        kind: ParseErrorKind::ExpectedExpression,
+      };
+      let span = error.span(source);
+      assert_eq!(span.start, offset, "{source:?}");
+      assert_eq!(
+        &source[span.start as usize..span.end as usize],
+        expected,
+        "{source:?}"
+      );
+    }
   }
 
   #[test]
