@@ -26,7 +26,6 @@
 //!   文件照常计入。
 
 use bumpalo::Bump;
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
@@ -40,6 +39,8 @@ use unos_parser::{
 #[path = "conformance/mod.rs"]
 #[expect(dead_code, reason = "接受与拒绝的判定只用于 test262 与 ts_cases")]
 mod conformance;
+#[path = "conformance/node.rs"]
+mod process;
 
 #[path = "estree_snapshots/compare.rs"]
 mod compare;
@@ -57,7 +58,6 @@ mod tests;
 use compare::{Comparison, Mismatch, compare};
 use conformance::{Tally, catch_panic, checkout_commit, run_all, sorted_desc};
 use json::Json;
-use node::NodeProcess;
 
 /// `AGENTS.md` 固定的 parser-test-suite 基准提交。
 const SUITE_COMMIT: &str = "6be67a6d6ca54e98b7e97ce574713ea8f0b8816a";
@@ -307,7 +307,7 @@ fn check(
     }
   };
   let output = if javascript {
-    thread_node(|node| node.estree(&parsed, source, options))
+    node::estree(&parsed, source, options)
   } else {
     let comments = estree::comments_to_json(parsed.ast());
     estree::to_json(&parsed)
@@ -345,22 +345,6 @@ fn has_invalid_regexp(value: &Json<'_>) -> bool {
     }
     _ => false,
   }
-}
-
-/// 使用当前线程的 Node 进程，首次使用时启动；出错后丢弃，下次重新启动。
-fn thread_node<T>(run: impl FnOnce(&mut NodeProcess) -> Result<T, String>) -> Result<T, String> {
-  thread_local! {
-    static NODE: RefCell<Option<NodeProcess>> = const { RefCell::new(None) };
-  }
-  NODE.with_borrow_mut(|slot| {
-    let mut node = match slot.take() {
-      Some(node) => node,
-      None => NodeProcess::start()?,
-    };
-    let result = run(&mut node)?;
-    *slot = Some(node);
-    Ok(result)
-  })
 }
 
 struct Report<'a> {

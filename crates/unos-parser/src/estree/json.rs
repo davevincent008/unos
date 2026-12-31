@@ -22,8 +22,10 @@ enum Step {
   Value(&'static Value, u32),
   /// 一个子节点，由它自己在表中的一项决定写成什么。
   Child(u32),
-  /// 作赋值目标或绑定的子节点，见 [`Value::Target`]、[`Value::Binding`]。
+  /// 作赋值目标的子节点，见 [`Value::Target`]。
   Target(u32),
+  /// TypeScript 中作绑定的子节点，见 [`Value::Binding`]。
+  Binding(u32),
   /// 按所在位置取形状的子节点，见 [`Value::As`]。
   As(Place, u32),
   /// 指令语句，写法同 [`Self::Child`]，多一个 `directive`。
@@ -238,6 +240,10 @@ impl<'a> Writer<'a> {
           let (shape, id) = self.target(id)?;
           self.value(shape, id)?;
         }
+        Step::Binding(id) => {
+          let (shape, id) = self.binding(id)?;
+          self.value(shape, id)?;
+        }
         Step::As(place, id) => {
           let shape = match find(place.shapes(), self.wire.tag(id)).or(place.other()) {
             Some(shape) => shape,
@@ -266,7 +272,7 @@ impl<'a> Writer<'a> {
     self.shapes[tag as usize].ok_or_else(|| EstreeError::Node(NodeLayout::of(tag).tag.name()))
   }
 
-  /// 赋值目标或绑定的形状，以及去掉括号后的节点。
+  /// 赋值目标的形状，以及去掉括号后的节点。
   fn target(&self, mut id: u32) -> Result<(&'static Value, u32), EstreeError> {
     while self.wire.tag(id) == WireTag::ParenthesizedExpression as u32 {
       id = self.wire.scalar(id, "expression");
@@ -274,19 +280,25 @@ impl<'a> Writer<'a> {
     let tag = self.wire.tag(id);
     let shape = if tag == WireTag::Property as u32 {
       &TARGET_PROPERTY
-    } else if let Some(shape) = find(BINDINGS, tag) {
-      shape
     } else {
       self.shape(id)?
     };
     Ok((shape, id))
   }
 
+  /// 绑定的形状与节点。[`BINDINGS`] 只用于绑定：参数 `this` 是名称，而赋值目标 `this` 是（非法的）表达式。
+  fn binding(&self, id: u32) -> Result<(&'static Value, u32), EstreeError> {
+    match find(BINDINGS, self.wire.tag(id)) {
+      Some(shape) => Ok((shape, id)),
+      None => self.target(id),
+    }
+  }
+
   fn value(&mut self, value: &'static Value, id: u32) -> Result<(), EstreeError> {
     match *value {
       Value::Field(name) | Value::Copy(name) => self.field(id, name, Step::Child),
       Value::Target(name) => self.field(id, name, Step::Target),
-      Value::Binding(name) if self.ts => self.field(id, name, Step::Target),
+      Value::Binding(name) if self.ts => self.field(id, name, Step::Binding),
       Value::Binding(name) => self.field(id, name, Step::Child),
       Value::As(place, name) => self.field(id, name, |child| Step::As(place, child)),
       Value::Unused => unreachable!("the parent writes this node"),
@@ -353,7 +365,7 @@ impl<'a> Writer<'a> {
   /// 字段；外层的改写优先。
   fn merge(&mut self, name: &str, patches: &[(Patch, u32)]) -> Result<(), EstreeError> {
     let (_, parent) = patches[0];
-    let (mut shape, child) = self.target(self.wire.scalar(parent, name))?;
+    let (mut shape, child) = self.binding(self.wire.scalar(parent, name))?;
     while let Value::If(cond, yes, no) = *shape {
       shape = if self.test(cond, child) { yes } else { no };
     }
