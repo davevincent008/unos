@@ -21,7 +21,6 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
@@ -33,6 +32,8 @@ mod case;
 #[path = "conformance/mod.rs"]
 #[expect(dead_code, reason = "按目录与按原因的汇总只用于官方用例")]
 mod conformance;
+#[path = "conformance/files.rs"]
+mod files;
 #[path = "real_projects/projects.rs"]
 mod projects;
 
@@ -104,7 +105,7 @@ fn main() -> ExitCode {
   let mut files = Vec::new();
   for project in PROJECTS {
     let root = args.dir.join(project.name);
-    if let Err(error) = collect(&root, project.name, &mut files) {
+    if let Err(error) = files::collect(&root, project.name, &mut files) {
       eprintln!(
         "无法读取 {}：{error}\n加上 --fetch 获取全部项目的检出（约 250 MB）",
         root.display()
@@ -180,25 +181,6 @@ fn fetch(project: &Project, dir: &Path) -> Result<(), String> {
     project.commit,
   ])?;
   git(&["checkout", "--quiet", "--detach", project.commit])
-}
-
-/// 递归收集 `dir` 中的源文件，路径以 `prefix/` 开头；跳过隐藏目录，不跟随符号链接。
-fn collect(dir: &Path, prefix: &str, out: &mut Vec<String>) -> io::Result<()> {
-  for entry in fs::read_dir(dir)? {
-    let entry = entry?;
-    let name = entry.file_name();
-    let name = name.to_string_lossy();
-    let path = format!("{prefix}/{name}");
-    let kind = entry.file_type()?;
-    if kind.is_dir() {
-      if !name.starts_with('.') {
-        collect(&entry.path(), &path, out)?;
-      }
-    } else if kind.is_file() && Line::of(&name).is_some() {
-      out.push(path);
-    }
-  }
-  Ok(())
 }
 
 /// `file` 所属的项目；`file` 是 `项目名/路径`。

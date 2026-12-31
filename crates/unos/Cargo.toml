@@ -39,6 +39,10 @@ name = "real_projects"
 test = true
 
 [[example]]
+name = "npm_consistency"
+test = true
+
+[[example]]
 name = "rule_coverage"
 test = true
 
