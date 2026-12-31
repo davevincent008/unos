@@ -42,7 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The source and arena must outlive the AST. `Ast::node_count()` returns the number of AST nodes; even an empty source produces a `Program` root node. All three packages currently disable publishing to crates.io.
+The source and arena must outlive the AST. `Ast::node_count()` returns the number of AST nodes; even an empty source produces a `Program` root node. Only `unos-parser` can be published to crates.io; the other two packages disable publishing.
 
 `parse` and `ParseOptions::default()` select TypeScript mode and the Script goal. `ParseOptions` gains fields over time, so build it from `Default` with the `with_*` methods: pass `ParseOptions::default().with_language(Language::JavaScript)` to `parse_with_options` to use JavaScript mode (`Language::Jsx` and `Language::Tsx` add JSX to JavaScript and TypeScript), and add `.with_source_type(SourceType::Module)` to parse Module code, or `SourceType::CommonJs` to parse a CommonJS module. `.with_proposals(Proposals::DECORATORS)` (or any union of `EXPLICIT_RESOURCE_MANAGEMENT`, `DECORATORS`, `SOURCE_PHASE_IMPORTS`, and `IMPORT_DEFER`, or `Proposals::ALL`) enables proposals after ES2026 in JavaScript mode; TypeScript mode ignores the switch, because tsc always parses that syntax. `.with_comments(CommentMode::Collect)` collects comments, which is off by default; see [Collecting comments](#collecting-comments). `.with_tokens(true)` keeps every token; see [Keeping tokens](#keeping-tokens).
 
