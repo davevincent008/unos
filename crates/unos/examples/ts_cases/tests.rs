@@ -1,11 +1,11 @@
 use super::case::{
-  Case, Diagnostic, Unit, baseline_names, decode, in_comment, looks_like_module, mask,
+  Case, Diagnostic, Line, Unit, baseline_names, decode, in_comment, looks_like_module, mask,
   parse_errors, parse_types, same_file, split,
 };
 use super::codes::{Class, Codes, TYPESCRIPT_COMMIT};
 use super::verdicts::{self, Verdict};
 use super::{
-  Baseline, Expected, Line, LineReport, Outcome, Record, Report, Skip, Source, Tally, combine,
+  Baseline, Expected, LineReport, Outcome, Record, Report, Skip, Source, Tally, combine,
   differences, excuse, gate, render_failures, stale_differences, stale_verdicts,
 };
 

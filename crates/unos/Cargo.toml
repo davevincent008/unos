@@ -31,6 +31,10 @@ name = "fuzz"
 test = true
 
 [[example]]
+name = "real_projects"
+test = true
+
+[[example]]
 name = "rule_coverage"
 test = true
 

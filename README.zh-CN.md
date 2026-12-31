@@ -318,7 +318,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 ```
 
-GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发时运行。它使用 Node.js 26，在 Linux 和 Windows 上运行 workspace 测试，包括 Rust/JavaScript wire 验证。还会检查格式、将 Clippy 和 rustdoc 警告视为错误，依次运行 demo、JavaScript 读取器和 TypeScript 接口示例，并运行固定提交的 Test262 与 TypeScript 官方用例、统计规则覆盖，再把 Rust 与 JavaScript 两端的 ESTree 输出与固定提交的快照比较；适用用例未全部通过、有规则未覆盖或有快照不一致即失败。`fuzz` 示例再以固定的种子变异这两套用例，在全部语言模式下解析，有 panic、耗尽线程栈、超时或各入口结果不一致即失败；用法与检查项见该示例的模块注释。工作流缓存 Cargo 构建结果，并取消同一分支上已被新运行取代的任务。目前没有配置自动发布。另有 CodSpeed 工作流，触发条件相同，以 simulation 模式（Valgrind 指令计数）按 workload 分别测量解析与 wire 编码；历史记录和 PR 评论由 CodSpeed 提供。
+GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发时运行。它使用 Node.js 26，在 Linux 和 Windows 上运行 workspace 测试，包括 Rust/JavaScript wire 验证。还会检查格式、将 Clippy 和 rustdoc 警告视为错误，依次运行 demo、JavaScript 读取器和 TypeScript 接口示例，并运行固定提交的 Test262 与 TypeScript 官方用例、统计规则覆盖，再把 Rust 与 JavaScript 两端的 ESTree 输出与固定提交的快照比较；适用用例未全部通过、有规则未覆盖或有快照不一致即失败。另有一项运行 `real_projects` 示例：9 个开源项目固定提交的指定目录中，除名单列出的确有语法错误的文件外，源文件必须全部接受。`fuzz` 示例以固定的种子变异 Test262 与 TypeScript 官方用例，在全部语言模式下解析，有 panic、耗尽线程栈、超时或各入口结果不一致即失败；用法与检查项见该示例的模块注释。工作流缓存 Cargo 构建结果，并取消同一分支上已被新运行取代的任务。目前没有配置自动发布。另有 CodSpeed 工作流，触发条件相同，以 simulation 模式（Valgrind 指令计数）按 workload 分别测量解析与 wire 编码；历史记录和 PR 评论由 CodSpeed 提供。
 
 ## 当前支持的语法
 
