@@ -61,8 +61,6 @@ const LANGUAGES = ["js", "jsx", "ts", "tsx", "dts"];
 const SOURCE_TYPES = ["script", "module", "commonjs"];
 const PROPOSALS = ["decorators", "explicit-resource-management", "import-defer", "source-phase-imports"];
 for (;;) {
-  // 原生插件返回的内存要等回到事件循环才能回收，一直同步执行会越积越多
-  await new Promise(setImmediate);
   const { words, parts } = readRequest(4, 5);
   const [language, sourceType, proposals, withResult] = words;
   const [source, wire, program, comments, diagnostics] = parts;
