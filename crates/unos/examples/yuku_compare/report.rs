@@ -12,12 +12,10 @@ unos 做得更多，带“检查”的终点最接近。
 - 模型内容不同：Yuku 含每个绑定的声明与引用列表，unos 要另建 `SymbolIndex`，这里没有计入。
 - 内存是两边保留的容量，含预留而未写入的部分。Yuku 按源码长度预留得更多，模型也放进这块余量，所以各终点\
 的内存相同；这一比值主要反映预留策略，不是实际写入量。
-- 编码与 JS 读取的分工不同：Yuku 编码时把位置换算成 UTF-16，unos 写 UTF-8 偏移，到 JS 读取时才换算；纯 ASCII \
-源码不需要换算。两项应看合计。
-- JS 读取的产物不同：Yuku 先把整棵树解码成 ESTree 对象，之后可以反复使用；unos 直接读二进制视图，不建对象，\
-每次访问都重新取值。只读一部分节点时 unos 的工作量随之减少，Yuku 的解码不变。
-- 稳定后的 JS 读取包含摊到每次的 GC，重复采集相差不到 0.02%，但随取样区间变化：`checker.ts` 上第 10～30 次与第 \
-20～40 次相比，Yuku 差约 15%，unos 不到 1%。首次读取没有这个问题。
+- 编码与生成 ESTree 的分工不同：Yuku 编码时把位置换算成 UTF-16，unos 写 UTF-8 偏移，到生成对象时才换算；\
+纯 ASCII 源码不需要换算。两项应看合计。
+- 稳定后的每次生成包含摊到每次的 GC：它随取样区间变化，重复采集也会相差，实测最多 2.7%。首次生成重复采集相差不到 \
+0.04%，以它为准。
 - 编译器与 SIMD 用法不同，Ir 之比不等于耗时之比。
 ";
 
@@ -37,19 +35,23 @@ pub struct Sample {
 
 pub type Row = Pair<Sample>;
 
-/// JS 读取的 Ir。
+/// 在 JavaScript 中生成 ESTree 对象的 Ir。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JsSample {
-  pub nodes: u64,
-  /// 首次读取，含 JIT 预热。
+  /// 首次生成，含 JIT 预热。
   pub first: u64,
-  /// 稳定后的每次读取。
+  /// 稳定后的每次生成。
   pub steady: u64,
 }
 
-pub type JsRow = Pair<JsSample>;
+#[derive(Clone, Copy, Debug)]
+pub struct JsRow {
+  /// ESTree 节点数，两边相同。
+  pub nodes: u64,
+  pub irs: Pair<JsSample>,
+}
 
-/// JS 读取的耗时（纳秒）。
+/// 生成 ESTree 对象的耗时（纳秒）。
 #[derive(Clone, Copy, Debug)]
 pub struct JsTime {
   pub first: Pair<u128>,
@@ -113,8 +115,8 @@ impl Report {
       out,
       "## 与 Yuku 的对比\n\n\
        - unos `{}`，{}\n- Yuku `{}`，Zig {}\n- Node.js {}\n\n\
-       比值为 unos ÷ Yuku，小于 1 表示 unos 更少。语法树、检查、模型从源码开始累计；编码与 JS 读取\
-       只计自身。",
+       比值为 unos ÷ Yuku，小于 1 表示 unos 更少。语法树、检查、模型从源码开始累计；编码与生成 \
+       ESTree 只计自身。",
       self.unos,
       self.rustc,
       &YUKU_COMMIT[..8],
@@ -183,8 +185,8 @@ impl Report {
       let rows = self.js.iter();
       rows
         .map(|row| Pair {
-          unos: get(row.unos),
-          yuku: get(row.yuku),
+          unos: get(row.irs.unos),
+          yuku: get(row.irs.yuku),
         })
         .collect()
     };
@@ -198,39 +200,38 @@ impl Report {
       })
       .collect();
     for (title, rows) in [
-      ("JS 读取：首次（含 JIT 预热）", first),
-      ("JS 读取：稳定后每次", map(|sample| sample.steady)),
-      ("编码 + JS 首次读取", total),
+      ("生成 ESTree：首次（含 JIT 预热）", first),
+      ("生成 ESTree：稳定后每次", map(|sample| sample.steady)),
+      ("编码 + 首次生成 ESTree", total),
     ] {
       let _ = write!(
         out,
         "\n### {title}\n\n\
-         | 场景 | unos 节点 | Yuku 节点 | unos Ir | Yuku Ir | 比值 |\n\
-         |---|---:|---:|---:|---:|---:|\n",
+         | 场景 | 节点 | unos Ir | Yuku Ir | 比值 |\n\
+         |---|---:|---:|---:|---:|\n",
       );
       for ((name, js), &ir) in self.names.iter().zip(&self.js).zip(&rows) {
         let _ = writeln!(
           out,
-          "| `{name}` | {} | {} | {} | {} | {:.2} |",
-          js.unos.nodes,
-          js.yuku.nodes,
+          "| `{name}` | {} | {} | {} | {:.2} |",
+          js.nodes,
           ir.unos,
           ir.yuku,
           ratio(ir)
         );
       }
       let ratios: Vec<f64> = rows.iter().map(|&ir| ratio(ir)).collect();
-      let _ = writeln!(out, "| 几何平均 | | | | | {:.2} |", geomean(&ratios));
+      let _ = writeln!(out, "| 几何平均 | | | | {:.2} |", geomean(&ratios));
     }
   }
 
   fn render_js_times(&self, out: &mut String, times: &[JsTime]) {
     for (title, get) in [
       (
-        "JS 首次读取",
+        "首次生成 ESTree",
         (|time| time.first) as fn(&JsTime) -> Pair<u128>,
       ),
-      ("JS 稳定后每次", |time| time.steady),
+      ("稳定后每次生成 ESTree", |time| time.steady),
     ] {
       let times: Vec<_> = times.iter().map(get).collect();
       self.render_time_group(out, title, &times);

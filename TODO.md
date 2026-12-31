@@ -28,11 +28,11 @@
 - **解析核心**：`Checkpoint` 与 `Parser::try_parse` 的 O(1) 回滚；16 字节且为 `Copy` 的 `ParseError`，行列号按需换算（`position` 模块）；函数签名放在 extras 中参数列表之前；子节点遍历由 `nodes!` 清单生成；每个函数边界计一层嵌套深度；`ParseOptions` 用 `Default` 加 `with_*` 设置。
 - **语义模型**：`Symbol`、`Name::access`、`SymbolIndex`、`implicit_writes`，含 `var arguments` 与 Annex B 块级函数的 var 绑定。声明种类（`let`、`const`、import 等）尚未记录。
 - **class 字段初始值中的 `await`、`yield`**：JavaScript 按 `[~Yield, ~Await]` 解析并报语法错误，TypeScript 按 tsc 处理。规范缺陷 tc39/ecma262 #2437、#3333 尚未修正，规范若作出不同的修正再同步。
-- **性能**：`yuku_compare` 在 7 份真实代码上的 Ir 几何平均（unos ÷ Yuku `22cd8216`，小于 1 表示 unos 更少）如下。语义阶段的剩余思路都已实测为更慢，不再单列待办。JS 读取两列不是同等工作量：Yuku 生成了 ESTree 对象，unos 只读二进制视图，阶段八会重新对比。
+- **性能**：`yuku_compare` 在 7 份真实代码上的 Ir 几何平均（unos `7aa7ddd` ÷ Yuku `22cd8216`，小于 1 表示 unos 更少）如下，2027-01-01 重测。语义阶段的剩余思路都已实测为更慢，不再单列待办。生成 ESTree 是在 JavaScript 中由 wire 数据建出整棵树，两边的树完全相同；unos 更慢，见阶段八。
 
-  | 语法树 | 检查 | 模型 | 检查加模型 | wire 编码 | JS 首次读取 | JS 稳定后读取 | 编码加首次读取 |
+  | 语法树 | 检查 | 模型 | 检查加模型 | wire 编码 | 首次生成 ESTree | 稳定后每次生成 ESTree | 编码加首次生成 |
   |---:|---:|---:|---:|---:|---:|---:|---:|
-  | 1.08 | 0.70 | 0.99 | 0.93 | 0.31 | 0.61 | 0.49 | 0.60 |
+  | 1.07 | 0.70 | 1.01 | 0.95 | 0.31 | 1.50 | 2.27 | 1.47 |
 
 ### 阶段三：ES2026 之后的提案（2026-12-17 完成）
 
@@ -124,7 +124,10 @@
 - [x] **真实浏览器。** 在 CI 中用 Chrome 加载 `js/browser.mjs`，结果与 Node.js 一致，含嵌套到上限的写法。在本机运行：`UNOS_BROWSER=<Chrome 的路径> npm test`。
 - [ ] **JS 端的遍历与修改。** 对应 Yuku 的 `walk` 与节点构造函数。
 - [ ] **JS 端的 token 列表。** 对应 Yuku 的 `tokens` 选项；先定 wire 中的布局，不保留时不增加体积。
-- [ ] **重新对比 JS 读取。** 两边都生成 ESTree 对象后再比较，结论取代上面里程碑中的 JS 读取数据。
+- [x] **重新对比 JS 读取。** 两边都生成 ESTree 对象后再比较，结论见阶段二的性能表：unos 的 Ir 首次多 50%，稳定后是 Yuku 的 2.27 倍。
+- [ ] **加快生成 ESTree。** 目标是不慢于 Yuku。已找到的原因，按影响排列：
+  - 垃圾回收：`checker.ts` 上占 `toEstree` 时间的 46%。来源包括存放全部节点的数组与每个子节点列表都靠 `push` 逐步扩容，以及 `f64` 每读一个数字就新建 `ArrayBuffer`。在副本上改掉这三处，树不变，耗时粗测 177 → 103 ms（Yuku 87 ms）；`react-dom` 47 → 41 ms（Yuku 21 ms）。
+  - 逐字段的边界检查，以及每个节点两次 UTF-8 到 UTF-16 的位置换算；Yuku 在编码时已换算好。
 
 ## 阶段九：打印与 source map
 

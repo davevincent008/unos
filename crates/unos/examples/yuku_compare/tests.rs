@@ -1,6 +1,6 @@
 //! 不依赖 Zig、Valgrind 与 Yuku 检出的部分。
 
-use super::js::{JS_ROUNDS, JsOutput, check_identifiers, js_sample, parse_js_output};
+use super::js::{JS_ROUNDS, Tree, js_sample, parse_tree, same_tree};
 use super::report::JsSample;
 use super::*;
 
@@ -139,45 +139,36 @@ fn encoding_is_measured_from_the_parsed_tree() {
 
 #[test]
 fn js_driver_output() {
-  let output = JsOutput {
+  let tree = Tree {
     nodes: 12,
     checksum: -3,
-    nanos: 45,
   };
-  assert_eq!(parse_js_output("12\t-3\t45\n"), Ok(output));
-  for text in ["", "12\t-3", "12\t-3\tx", "12\t-3\t45\t6"] {
-    assert!(parse_js_output(text).is_err(), "{text:?}");
+  assert_eq!(parse_tree("12\t-3\n"), Ok(tree));
+  for text in ["", "12", "12\tx", "12\t-3\t45"] {
+    assert!(parse_tree(text).is_err(), "{text:?}");
   }
 }
 
 #[test]
-fn js_readings_are_differences_between_round_counts() {
+fn js_samples_are_differences_between_round_counts() {
   let steps = JS_ROUNDS[3] - JS_ROUNDS[2];
-  let sample = js_sample([100, 350, 1000, 1000 + 20 * steps], 7);
+  let sample = js_sample([100, 350, 1000, 1000 + 20 * steps]);
   let expected = JsSample {
-    nodes: 7,
     first: 250,
     steady: 20,
   };
   assert_eq!(sample, Ok(expected));
-  assert!(js_sample([100, 100, 1000, 2000], 7).is_err());
-  assert!(js_sample([100, 200, 1000, 900], 7).is_err());
+  assert!(js_sample([100, 100, 1000, 2000]).is_err());
+  assert!(js_sample([100, 200, 1000, 900]).is_err());
 }
 
 #[test]
-fn different_identifiers_are_rejected() {
-  let output = |nodes, checksum| JsOutput {
-    nodes,
-    checksum,
-    nanos: 1,
-  };
+fn different_trees_are_rejected() {
+  let tree = |nodes, checksum| Tree { nodes, checksum };
   let pair = |unos, yuku| Pair { unos, yuku };
-  // 节点划分不同，数量可以不等；标识符必须一致。
-  assert_eq!(
-    check_identifiers("a", pair(output(1, 5), output(2, 5))),
-    Ok(())
-  );
-  assert!(check_identifiers("a", pair(output(1, 5), output(1, 6))).is_err());
+  assert_eq!(same_tree("a", pair(tree(1, 5), tree(1, 5))), Ok(1));
+  assert!(same_tree("a", pair(tree(1, 5), tree(2, 5))).is_err());
+  assert!(same_tree("a", pair(tree(1, 5), tree(1, 6))).is_err());
 }
 
 #[test]
@@ -203,16 +194,17 @@ fn report_lists_ratios_per_endpoint() {
       .collect(),
     times: None,
     js: vec![
-      Pair {
-        unos: JsSample {
-          nodes: 3,
-          first: 100,
-          steady: 10,
-        },
-        yuku: JsSample {
-          nodes: 4,
-          first: 300,
-          steady: 40,
+      JsRow {
+        nodes: 3,
+        irs: Pair {
+          unos: JsSample {
+            first: 100,
+            steady: 10,
+          },
+          yuku: JsSample {
+            first: 300,
+            steady: 40,
+          },
         },
       };
       2
@@ -235,11 +227,11 @@ fn report_lists_ratios_per_endpoint() {
   );
   assert!(text.contains("### 编码\n\n| 场景 | unos Ir | Yuku Ir | 比值 | unos 输出（KiB）"));
   for row in [
-    "| `a` | 3 | 4 | 100 | 300 | 0.33 |\n",
-    "| `b` | 3 | 4 | 10 | 40 | 0.25 |\n",
-    // 编码与首次读取之和。
-    "| `a` | 3 | 4 | 200 | 700 | 0.29 |\n",
-    "| `b` | 3 | 4 | 500 | 400 | 1.25 |\n",
+    "| `a` | 3 | 100 | 300 | 0.33 |\n",
+    "| `b` | 3 | 10 | 40 | 0.25 |\n",
+    // 编码与首次生成之和。
+    "| `a` | 3 | 200 | 700 | 0.29 |\n",
+    "| `b` | 3 | 500 | 400 | 1.25 |\n",
   ] {
     assert!(text.contains(row), "{row}");
   }
@@ -263,6 +255,6 @@ fn report_lists_ratios_per_endpoint() {
   ]);
   let text = report.render();
   assert!(text.contains("| 检查 + 模型 | `b` | 1.500 | 3.000 | 0.50 |\n"));
-  assert!(text.contains("| JS 首次读取 | `a` | 4.000 | 2.000 | 2.00 |\n"));
-  assert!(text.contains("| JS 稳定后每次 | `b` | 1.000 | 4.000 | 0.25 |\n"));
+  assert!(text.contains("| 首次生成 ESTree | `a` | 4.000 | 2.000 | 2.00 |\n"));
+  assert!(text.contains("| 稳定后每次生成 ESTree | `b` | 1.000 | 4.000 | 0.25 |\n"));
 }
