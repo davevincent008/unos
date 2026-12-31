@@ -60,7 +60,7 @@ mod verdicts;
 #[path = "ts_cases/tests.rs"]
 mod tests;
 
-use case::{Case, Diagnostic, Unit};
+use case::{Case, Diagnostic, Line, Unit};
 use codes::{Class, Codes, TYPESCRIPT_COMMIT};
 use conformance::{Outcome, Pipeline, Tally, checkout_commit, dir_key, run_all, sorted_desc};
 use verdicts::Verdict;
@@ -116,51 +116,6 @@ fn parse_args() -> Result<Args, String> {
     }
   }
   Ok(args)
-}
-
-/// 验收线，由源文件的扩展名决定。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Line {
-  TypeScript,
-  Jsx,
-  Declaration,
-  JavaScript,
-}
-
-impl Line {
-  const ALL: [Self; 4] = [
-    Self::TypeScript,
-    Self::Jsx,
-    Self::Declaration,
-    Self::JavaScript,
-  ];
-
-  fn of(name: &str) -> Option<Self> {
-    let name = name.to_ascii_lowercase();
-    let ends = |suffixes: &[&str]| suffixes.iter().any(|s| name.ends_with(s));
-    // `a.d.css.ts` 也是声明文件（tspath/extension.go `getDeclarationFileExtensionFromNormalized`）。
-    let base = name.rsplit('/').next().unwrap_or(&name);
-    if ends(&[".d.ts", ".d.mts", ".d.cts"]) || (base.ends_with(".ts") && base.contains(".d.")) {
-      Some(Self::Declaration)
-    } else if ends(&[".ts", ".mts", ".cts"]) {
-      Some(Self::TypeScript)
-    } else if ends(&[".tsx", ".jsx"]) {
-      Some(Self::Jsx)
-    } else if ends(&[".js", ".mjs", ".cjs"]) {
-      Some(Self::JavaScript)
-    } else {
-      None
-    }
-  }
-
-  fn label(self) -> &'static str {
-    match self {
-      Self::TypeScript => "TypeScript",
-      Self::Jsx => "JSX/TSX",
-      Self::Declaration => "声明文件",
-      Self::JavaScript => "JavaScript",
-    }
-  }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

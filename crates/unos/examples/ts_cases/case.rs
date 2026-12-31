@@ -6,6 +6,51 @@
 
 use std::collections::BTreeMap;
 
+/// 验收线，由源文件的扩展名决定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Line {
+  TypeScript,
+  Jsx,
+  Declaration,
+  JavaScript,
+}
+
+impl Line {
+  pub const ALL: [Self; 4] = [
+    Self::TypeScript,
+    Self::Jsx,
+    Self::Declaration,
+    Self::JavaScript,
+  ];
+
+  pub fn of(name: &str) -> Option<Self> {
+    let name = name.to_ascii_lowercase();
+    let ends = |suffixes: &[&str]| suffixes.iter().any(|s| name.ends_with(s));
+    // `a.d.css.ts` 也是声明文件（tspath/extension.go `getDeclarationFileExtensionFromNormalized`）。
+    let base = name.rsplit('/').next().unwrap_or(&name);
+    if ends(&[".d.ts", ".d.mts", ".d.cts"]) || (base.ends_with(".ts") && base.contains(".d.")) {
+      Some(Self::Declaration)
+    } else if ends(&[".ts", ".mts", ".cts"]) {
+      Some(Self::TypeScript)
+    } else if ends(&[".tsx", ".jsx"]) {
+      Some(Self::Jsx)
+    } else if ends(&[".js", ".mjs", ".cjs"]) {
+      Some(Self::JavaScript)
+    } else {
+      None
+    }
+  }
+
+  pub fn label(self) -> &'static str {
+    match self {
+      Self::TypeScript => "TypeScript",
+      Self::Jsx => "JSX/TSX",
+      Self::Declaration => "声明文件",
+      Self::JavaScript => "JavaScript",
+    }
+  }
+}
+
 /// 测试文件中的一个源文件。
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unit {
