@@ -1,7 +1,7 @@
 use crate::ast::{NodeData, StringRef};
 use crate::parser::{parse, parse_with_options};
 use crate::wire::WireTag;
-use crate::{Language, ParseOptions};
+use crate::{Language, ParseOptions, syntax::parse_recovering};
 use bumpalo::Bump;
 use std::fs;
 use std::io::ErrorKind;
@@ -85,9 +85,9 @@ fn fixture() -> (Vec<u8>, usize, usize, usize) {
     .unwrap();
   (
     ast.to_wire_bytes().unwrap(),
-    28 + binary_id * 36,
-    28 + unary_id * 36,
-    28 + declaration_id * 36,
+    32 + binary_id * 36,
+    32 + unary_id * 36,
+    32 + declaration_id * 36,
   )
 }
 
@@ -245,7 +245,7 @@ fn javascript_rejects_unknown_update_operator_codes() {
     .position(|data| matches!(data, NodeData::UpdateExpression { .. }))
     .unwrap();
   let mut bytes = ast.to_wire_bytes().unwrap();
-  let operator_offset = 28 + update_id * 36 + 16;
+  let operator_offset = 32 + update_id * 36 + 16;
   bytes[operator_offset..operator_offset + 4].copy_from_slice(&99_u32.to_le_bytes());
 
   let directory = TempDir::new();
@@ -262,8 +262,9 @@ fn javascript_rejects_unknown_versions_and_invalid_records() {
   let cases = [
     (4, 0_u32, "unknown AST wire format"),
     (4, 2, "unknown AST wire format"),
-    // 头部的最后一个字是注释数。
+    // 头部的最后两个字是注释数与诊断数。
     (24, 1, "invalid AST length/root"),
+    (28, 1, "invalid AST length/root"),
     (binary_record + 20, 0, "unknown BinaryOp code"),
     (binary_record + 20, 99, "unknown BinaryOp code"),
     (unary_record + 16, 0, "unknown UnaryOp code"),
@@ -302,7 +303,7 @@ fn javascript_rejects_out_of_range_initializer_ids() {
     .unwrap();
   let mut bytes = ast.to_wire_bytes().unwrap();
   // payload[1] is the initializer ID; the node count is the first invalid ID.
-  let initializer_offset = 28 + declarator_id * 36 + 16;
+  let initializer_offset = 32 + declarator_id * 36 + 16;
   let invalid_id = u32::try_from(ast.node_count()).unwrap();
   bytes[initializer_offset..initializer_offset + 4].copy_from_slice(&invalid_id.to_le_bytes());
 
@@ -738,7 +739,7 @@ fn javascript_reads_every_binary_operator() {
     let nodes = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     let record = (0..nodes)
-      .map(|id| 28 + id * 36)
+      .map(|id| 32 + id * 36)
       .find(|&record| word(record) == WireTag::BinaryExpression as u32)
       .unwrap();
     assert_eq!(word(record + 20), code, "{operator}");
@@ -765,7 +766,7 @@ fn javascript_reads_every_assignment_operator() {
     let nodes = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     let record = (0..nodes)
-      .map(|id| 28 + id * 36)
+      .map(|id| 32 + id * 36)
       .find(|&record| word(record) == WireTag::AssignmentExpression as u32)
       .unwrap();
     assert_eq!(word(record + 20), code, "{operator}");
@@ -899,7 +900,7 @@ fn javascript_reads_every_wire_tag() {
     let nodes = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     (0..nodes)
       .map(|id| {
-        let record = 28 + id * 36;
+        let record = 32 + id * 36;
         u32::from_le_bytes(bytes[record..record + 4].try_into().unwrap())
       })
       .collect::<std::collections::BTreeSet<u32>>()
@@ -2003,4 +2004,62 @@ fn assert_generated(file: &str, generated: &str) {
     text[start..end] == *generated,
     "js/{file} is out of date; rerun the tests with UNOS_BLESS=1"
   );
+}
+
+/// `js/estree.mjs` 的 `toDiagnostics`：文案带名称，位置是 UTF-16 偏移。
+#[test]
+fn javascript_reads_diagnostics() {
+  let cases = [
+    ("let a;", r#"[]"#),
+    // 汉字占一个 UTF-16 码元，表情占两个
+    (
+      "'汉字😀'; let 名; let 名;",
+      r#"[{"message":"identifier '名' has already been declared","start":19,"end":20}]"#,
+    ),
+    // 源码末尾是空范围，BOM 计入位置
+    (
+      "\u{FEFF}'😀' +",
+      r#"[{"message":"expected expression","start":7,"end":7}]"#,
+    ),
+    // 文案按位置依次取自池段，它之前是解码后的字符串
+    (
+      "'\\x41\\ud800'; let a = ;\nlet bb; let bb;",
+      r#"[{"message":"expected expression","start":22,"end":23},{"message":"identifier 'bb' has already been declared","start":36,"end":38}]"#,
+    ),
+  ];
+  let directory = TempDir::new();
+  for (index, (source, _)) in cases.iter().enumerate() {
+    let arena = Bump::new();
+    let options = ParseOptions::default().with_language(Language::JavaScript);
+    let wire = parse_recovering(source, &arena, options)
+      .to_wire_bytes()
+      .unwrap();
+    fs::write(directory.path().join(format!("{index}.bin")), wire).unwrap();
+    fs::write(directory.path().join(format!("{index}.js")), source).unwrap();
+  }
+  let script = r#"
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const { toDiagnostics } = await import(pathToFileURL(process.argv[1]));
+const utf8 = new TextDecoder("utf-8", { ignoreBOM: true });
+for (let i = 0; i < Number(process.argv[2]); i++) {
+    const source = utf8.decode(readFileSync(`${i}.js`));
+    console.log(JSON.stringify(toDiagnostics(readFileSync(`${i}.bin`), source)));
+}
+"#;
+  let output = Command::new("node")
+    .args(["--input-type=module", "--eval", script, "--"])
+    .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../js/estree.mjs"))
+    .arg(cases.len().to_string())
+    .current_dir(directory.path())
+    .output()
+    .expect("Node.js must be installed and available as 'node'");
+  assert!(
+    output.status.success(),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  let actual = String::from_utf8(output.stdout).unwrap();
+  let expected = cases.map(|(_, diagnostics)| diagnostics);
+  assert_eq!(actual.lines().collect::<Vec<_>>(), expected);
 }

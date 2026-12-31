@@ -1,4 +1,5 @@
-// `Ast::to_wire_bytes()` 输出的读取器。只在二进制视图上按需取字段，不为节点创建对象。
+// `Ast::to_wire_bytes()` 与 `Recovered::to_wire_bytes()` 输出的读取器。只在二进制视图上按需取字段，不为节点
+// 创建对象。
 //
 // Mirrors `MAGIC` and `VERSION` in crates/unos-parser/src/wire. The tables between the GENERATED
 // markers come from the node list in crates/unos-parser/src/nodes.rs; the Rust test
@@ -352,10 +353,12 @@ export const ABSENT_TEXT = 2;
 const WTF8_TEXT = 3;
 
 // 以下长度都以 4 字节的字为单位：整个协议按 4 字节对齐。
-const HEADER_WORDS = 7;
+const HEADER_WORDS = 8;
 const RECORD_WORDS = 9;
 // 一条注释是 kind、start、end 三个字。
 const COMMENT_WORDS = 3;
+// 一条诊断是 start、end，以及文案在池段中的起点与字节数四个字。
+const DIAGNOSTIC_WORDS = 4;
 // 记录中 payload 之前是 tag、start、end 三个字。
 const PAYLOAD = 3;
 
@@ -525,11 +528,12 @@ export class WireReader {
     #extraCount;
     #extraStart;
     #commentStart;
+    #diagnosticStart;
     #poolBytes;
     #poolStart;
 
     /**
-     * @param {Uint8Array} bytes `Ast::to_wire_bytes()` 的输出
+     * @param {Uint8Array} bytes `Ast::to_wire_bytes()` 或 `Recovered::to_wire_bytes()` 的输出
      * @param {string} source 解析时的源码
      */
     constructor(bytes, source) {
@@ -546,8 +550,11 @@ export class WireReader {
         this.root = words[5];
         this.#extraStart = HEADER_WORDS + this.nodeCount * RECORD_WORDS;
         this.commentCount = words[6];
+        this.diagnosticCount = words[7];
         this.#commentStart = this.#extraStart + this.#extraCount;
-        this.#poolStart = (this.#commentStart + this.commentCount * COMMENT_WORDS) * 4;
+        this.#diagnosticStart = this.#commentStart + this.commentCount * COMMENT_WORDS;
+        this.#poolStart =
+            (this.#diagnosticStart + this.diagnosticCount * DIAGNOSTIC_WORDS) * 4;
         if (
             this.#poolStart + this.#poolBytes !== bytes.length ||
             this.root >= this.nodeCount
@@ -647,6 +654,22 @@ export class WireReader {
             opening: enumName("CommentKind", this.#words[at]),
             start: this.#units.at(this.#words[at + 1]),
             end: this.#units.at(this.#words[at + 2]),
+        };
+    }
+
+    /** 第 `index` 条诊断，按位置排序；位置是 UTF-16 偏移。 */
+    diagnostic(index) {
+        if (index < 0 || index >= this.diagnosticCount)
+            throw new RangeError("invalid diagnostic index");
+        const at = this.#diagnosticStart + index * DIAGNOSTIC_WORDS;
+        const from = this.#words[at + 2],
+            len = this.#words[at + 3];
+        if (from + len > this.#poolBytes) throw new RangeError("pool reference out of bounds");
+        const messageAt = this.#poolStart + from;
+        return {
+            message: utf8.decode(this.#bytes.subarray(messageAt, messageAt + len)),
+            start: this.#units.at(this.#words[at]),
+            end: this.#units.at(this.#words[at + 1]),
         };
     }
 

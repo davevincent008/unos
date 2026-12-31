@@ -1,5 +1,6 @@
 use super::check::{
-  Failure, Setup, check, check_attachment, check_comments, check_spans, check_tokens,
+  Failure, Setup, check, check_attachment, check_comments, check_encoded_diagnostics, check_spans,
+  check_tokens,
 };
 use super::corpus::Corpus;
 use super::minimize::{Budget, minimize};
@@ -153,6 +154,28 @@ fn spans_must_lie_on_character_boundaries() {
   assert!(check_spans("'''é", &wire).is_err());
   assert!(check_spans(source, &wire[..30]).is_err());
   assert!(check_spans(source, &[]).is_err());
+}
+
+#[test]
+fn encoded_diagnostics_must_match() {
+  let source = "'\\x41'; let a = ; /* é */ let b; let b; let c =";
+  let arena = Bump::new();
+  let options = ParseOptions::default()
+    .with_language(Language::JavaScript)
+    .with_comments(CommentMode::Collect);
+  let recovered = syntax::parse_recovering(source, &arena, options);
+  let diagnostics = &recovered.diagnostics;
+  assert_eq!(diagnostics.len(), 3);
+  let wire = recovered.to_wire_bytes().unwrap();
+  assert_eq!(
+    check_encoded_diagnostics(source, diagnostics, &wire),
+    Ok(())
+  );
+  // 少一条、位置不同、源码不同
+  assert!(check_encoded_diagnostics(source, &diagnostics[1..], &wire).is_err());
+  let swapped = [diagnostics[1], diagnostics[0], diagnostics[2]];
+  assert!(check_encoded_diagnostics(source, &swapped, &wire).is_err());
+  assert!(check_encoded_diagnostics(&source[1..], diagnostics, &wire).is_err());
 }
 
 #[test]

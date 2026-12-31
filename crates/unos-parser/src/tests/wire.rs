@@ -1,5 +1,6 @@
 use crate::ast::NodeData;
 use crate::parser::{parse, parse_with_options};
+use crate::syntax::parse_recovering;
 use crate::wire::WireTag;
 use crate::wire::schema::LAYOUT;
 use crate::{CommentMode, Language, ParseOptions, SourceType};
@@ -36,7 +37,7 @@ fn encodes_number_values_as_little_endian_f64() {
     assert_eq!(read_u32(&bytes, 20), ast.root().index());
 
     let extras = read_u32(&bytes, 12) as usize;
-    assert_eq!(bytes.len(), 28 + ast.node_count() * 36 + extras * 4);
+    assert_eq!(bytes.len(), 32 + ast.node_count() * 36 + extras * 4);
 
     let number_id = ast
       .node_data()
@@ -44,7 +45,7 @@ fn encodes_number_values_as_little_endian_f64() {
       .position(|data| matches!(data, NodeData::NumberLiteral { .. }))
       .unwrap();
 
-    let record = 28 + number_id * 36;
+    let record = 32 + number_id * 36;
 
     assert_eq!(read_u32(&bytes, record), 8);
     assert_eq!(read_u32(&bytes, record + 4) as usize, prefix.len());
@@ -91,8 +92,8 @@ fn encodes_function_with_variable_declaration() {
 
   let mut expected = b"RYA1".to_vec();
 
-  // version、nodes、extras、pool bytes、root、comments。
-  for word in [1u32, 12, 5, 0, 11, 0] {
+  // version、nodes、extras、pool bytes、root、comments、diagnostics。
+  for word in [1u32, 12, 5, 0, 11, 0, 0] {
     expected.extend_from_slice(&word.to_le_bytes());
   }
 
@@ -107,7 +108,7 @@ fn encodes_function_with_variable_declaration() {
     expected.extend_from_slice(&id.to_le_bytes());
   }
 
-  assert_eq!(expected.len(), 480);
+  assert_eq!(expected.len(), 484);
   assert_eq!(ast.to_wire_bytes().unwrap(), expected);
 }
 
@@ -118,7 +119,7 @@ fn encodes_return_without_argument_as_no_node() {
   let ast = parse(source, &arena).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
   let record =
-    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 28 + id * 36 + i * 4)) };
+    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 32 + id * 36 + i * 4)) };
 
   assert_eq!(read_u32(&bytes, 8), 4);
   assert_eq!(record(1), [7, 15, 22, u32::MAX, 0, 0, 0, 0, 0]);
@@ -130,7 +131,7 @@ fn encodes_multiple_declarators_with_optional_initializers() {
   let ast = parse("var x, y = 1;", &arena).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
   let record =
-    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 28 + id * 36 + i * 4)) };
+    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 32 + id * 36 + i * 4)) };
 
   assert_eq!(&bytes[..4], b"RYA1");
   assert_eq!(
@@ -141,7 +142,7 @@ fn encodes_multiple_declarators_with_optional_initializers() {
   assert_eq!(record(4), [17, 7, 12, 2, 3, 0, 0, 0, 0]);
   assert_eq!(record(5), [5, 0, 13, 1, 0, 2, 0, 0, 0]);
   assert_eq!(record(6), [1, 0, 13, 2, 1, 0, 0, 0, 0]);
-  let extras = 28 + 7 * 36;
+  let extras = 32 + 7 * 36;
   assert_eq!(
     [0, 4, 8].map(|offset| read_u32(&bytes, extras + offset)),
     [1, 4, 5]
@@ -162,7 +163,7 @@ fn encodes_every_variable_declaration_kind() {
     .enumerate()
     .filter(|(_, data)| matches!(data, NodeData::VariableDeclaration { .. }))
     .map(|(id, _)| {
-      let record = 28 + id * 36;
+      let record = 32 + id * 36;
       assert_eq!(
         read_u32(&bytes, record),
         WireTag::VariableDeclaration as u32
@@ -184,13 +185,13 @@ fn encodes_interface_members_and_primitive_types() {
   let ast = crate::parse_with_options(source, &arena, options).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
   let record =
-    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 28 + id * 36 + i * 4)) };
+    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 32 + id * 36 + i * 4)) };
   assert_eq!(record(2), [15, 17, 23, 1, 0, 0, 0, 0, 0]);
   assert_eq!(record(5), [15, 28, 34, 2, 0, 0, 0, 0, 0]);
   assert_eq!(record(8), [15, 39, 46, 3, 0, 0, 0, 0, 0]);
   assert_eq!(record(3), [14, 14, 24, 1, 2, 0, 0, 0, 0]);
   assert_eq!(record(10), [13, 0, 48, 0, u32::MAX, u32::MAX, 0, 3, 0]);
-  let extras = 28 + ast.node_count() * 36;
+  let extras = 32 + ast.node_count() * 36;
   for (i, id) in [3, 6, 9, 10].into_iter().enumerate() {
     assert_eq!(read_u32(&bytes, extras + i * 4), id);
   }
@@ -205,7 +206,7 @@ fn encodes_type_member_flags_and_signatures() {
   let ast = crate::parse_with_options(source, &arena, options).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
   let record =
-    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 28 + id * 36 + i * 4)) };
+    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 32 + id * 36 + i * 4)) };
   // 0 I、1 J、2 TypeReference、3 HeritageClause、4 a、5 PropertySignature、6 b、7 T、
   // 8 TypeReference、9 MethodSignature、10 InterfaceDeclaration。
   assert_eq!(record(3), [115, 12, 21, 0, 1, 0, 0, 0, 0]);
@@ -213,7 +214,7 @@ fn encodes_type_member_flags_and_signatures() {
   // 方法签名：key、参数列表（返回类型在 extras 中参数之前）、kind method、computed | optional、
   // FunctionFlags::RETURN_TYPE。
   assert_eq!(record(9), [110, 37, 46, 6, 2, 0, 2, 5, 8]);
-  assert_eq!(read_u32(&bytes, 28 + ast.node_count() * 36 + 4), 8);
+  assert_eq!(read_u32(&bytes, 32 + ast.node_count() * 36 + 4), 8);
   assert_eq!(record(10), [13, 0, 48, 0, u32::MAX, 3, 2, 2, 0]);
 }
 
@@ -226,7 +227,7 @@ fn encodes_accessor_signature_modifiers() {
   let ast = crate::parse_with_options(source, &arena, options).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
   let modifiers: Vec<u32> = (0..ast.node_count())
-    .map(|id| 28 + id * 36)
+    .map(|id| 32 + id * 36)
     .filter(|&record| read_u32(&bytes, record) == 110)
     .map(|record| read_u32(&bytes, record + 7 * 4))
     .collect();
@@ -248,7 +249,7 @@ fn encodes_null_with_zero_payload() {
   assert_eq!(read_u32(&bytes, 20), ast.root().index());
 
   let extras = read_u32(&bytes, 12) as usize;
-  assert_eq!(bytes.len(), 28 + ast.node_count() * 36 + extras * 4);
+  assert_eq!(bytes.len(), 32 + ast.node_count() * 36 + extras * 4);
 
   let null_id = ast
     .node_data()
@@ -256,7 +257,7 @@ fn encodes_null_with_zero_payload() {
     .position(|data| matches!(data, NodeData::NullLiteral))
     .unwrap();
 
-  let record = 28 + null_id * 36;
+  let record = 32 + null_id * 36;
 
   assert_eq!(read_u32(&bytes, record), 9);
   assert_eq!(read_u32(&bytes, record + 4) as usize, prefix.len());
@@ -278,7 +279,7 @@ fn encodes_booleans_with_zero_or_one_and_zero_padding() {
       .iter()
       .position(|data| matches!(data, NodeData::BooleanLiteral { .. }))
       .unwrap();
-    let record = 28 + boolean_id * 36;
+    let record = 32 + boolean_id * 36;
 
     assert_eq!(read_u32(&bytes, record), 10);
     assert_eq!(read_u32(&bytes, record + 4), 12);
@@ -320,7 +321,7 @@ fn encodes_arithmetic_nodes_spans_and_payloads() {
   ];
 
   let mut expected = b"RYA1".to_vec();
-  for word in [1_u32, 18, 2, 0, 17, 0] {
+  for word in [1_u32, 18, 2, 0, 17, 0, 0] {
     expected.extend_from_slice(&word.to_le_bytes());
   }
   for record in records {
@@ -332,7 +333,7 @@ fn encodes_arithmetic_nodes_spans_and_payloads() {
     expected.extend_from_slice(&id.to_le_bytes());
   }
 
-  assert_eq!(expected.len(), 684);
+  assert_eq!(expected.len(), 688);
   assert_eq!(ast.to_wire_bytes().unwrap(), expected);
 }
 
@@ -343,7 +344,7 @@ fn encodes_update_operands_positions_and_spans() {
   let ast = parse(source, &arena).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
   let record =
-    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 28 + id * 36 + i * 4)) };
+    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 32 + id * 36 + i * 4)) };
 
   assert_eq!(read_u32(&bytes, 4), 1);
   assert_eq!(record(2), [16, 8, 11, 1, 1, 0, 0, 0, 0]);
@@ -359,7 +360,7 @@ fn encodes_every_unary_operator_code() {
   let ast = parse(source, &arena).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
   let record =
-    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 28 + id * 36 + i * 4)) };
+    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 32 + id * 36 + i * 4)) };
 
   // 节点 0–3 是 `a`、`b`、`c` 和 `b.c`；一元表达式从内到外依次是 delete、void、typeof、`~`、`!`。
   assert_eq!(record(3)[0], 18);
@@ -393,8 +394,8 @@ fn encodes_member_and_call_expressions() {
   ];
 
   let mut expected = b"RYA1".to_vec();
-  // version、nodes、extras、pool bytes、root、comments。
-  for word in [1u32, 12, 4, 0, 11, 0] {
+  // version、nodes、extras、pool bytes、root、comments、diagnostics。
+  for word in [1u32, 12, 4, 0, 11, 0, 0] {
     expected.extend_from_slice(&word.to_le_bytes());
   }
   for word in records.into_iter().flatten() {
@@ -414,14 +415,14 @@ fn encodes_switch_cases_with_no_node_for_default() {
   let ast = parse(source, &arena).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
   let record =
-    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 28 + id * 36 + i * 4)) };
+    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 32 + id * 36 + i * 4)) };
 
   // 节点 0–3 依次是 `a`、`1`、`b` 和 `b;`。`case` 子句的语句列表是 extras[0..1]，`default`
   // 子句为空（`0xFFFFFFFF` 表示没有测试），`switch` 的子句列表是 extras[1..3]。
   assert_eq!(record(4), [36, 13, 23, 1, 0, 1, 0, 0, 0]);
   assert_eq!(record(5), [36, 24, 32, u32::MAX, 1, 0, 0, 0, 0]);
   assert_eq!(record(6), [35, 0, 34, 0, 1, 2, 0, 0, 0]);
-  let extras = 28 + 8 * 36;
+  let extras = 32 + 8 * 36;
   assert_eq!(
     [0, 4, 8].map(|offset| read_u32(&bytes, extras + offset)),
     [3, 4, 5]
@@ -431,7 +432,7 @@ fn encodes_switch_cases_with_no_node_for_default() {
 #[test]
 fn encodes_try_statements_with_no_node_for_absent_parts() {
   let record = |bytes: &[u8], id: usize| -> [u32; 9] {
-    std::array::from_fn(|i| read_u32(bytes, 28 + id * 36 + i * 4))
+    std::array::from_fn(|i| read_u32(bytes, 32 + id * 36 + i * 4))
   };
   let arena = Bump::new();
   // 节点 0、1、3 依次是 try 块、catch 块和 finally 块；省略绑定的 catch 参数为 `0xFFFFFFFF`。
@@ -470,7 +471,7 @@ fn encodes_with_statement_object_and_body() {
     .unwrap()
     .to_wire_bytes()
     .unwrap();
-  let record: [u32; 9] = std::array::from_fn(|i| read_u32(&bytes, 28 + 2 * 36 + i * 4));
+  let record: [u32; 9] = std::array::from_fn(|i| read_u32(&bytes, 32 + 2 * 36 + i * 4));
   assert_eq!(record, [39, 0, 10, 0, 1, 0, 0, 0, 0]);
 }
 
@@ -478,7 +479,7 @@ fn encodes_with_statement_object_and_body() {
 fn encodes_for_statements_with_no_node_for_absent_parts() {
   let arena = Bump::new();
   let record = |bytes: &[u8], id: usize| -> [u32; 9] {
-    std::array::from_fn(|i| read_u32(bytes, 28 + id * 36 + i * 4))
+    std::array::from_fn(|i| read_u32(bytes, 32 + id * 36 + i * 4))
   };
   // 节点 0、1 是 `a` 和空语句 `;`，节点 2 是 ForStatement。
   let bytes = parse("for (; a;) ;", &arena)
@@ -513,7 +514,7 @@ fn record_of(
     .nth(n)
     .unwrap()
     .0;
-  let record = 28 + id * 36;
+  let record = 32 + id * 36;
   std::array::from_fn(|word| read_u32(bytes, record + word * 4))
 }
 
@@ -672,14 +673,14 @@ fn encodes_records_extras_and_pool_across_write_blocks() {
     let ast = parse(&source, &arena).unwrap();
     let bytes = ast.to_wire_bytes().unwrap();
 
-    let extras_at = 28 + ast.node_count() * 36;
+    let extras_at = 32 + ast.node_count() * 36;
     let pool_at = extras_at + ast.extras().len() * 4;
     assert_eq!(ast.extras().len(), statements + 2);
     assert_eq!(&bytes[pool_at..], b"Ab\xED\xA0\x80");
 
     let mut expected = 1.0_f64;
     for (id, (data, span)) in ast.node_data().iter().zip(ast.node_spans()).enumerate() {
-      let record = &bytes[28 + id * 36..][..36];
+      let record = &bytes[32 + id * 36..][..36];
       assert_eq!(read_u32(record, 4), span.start, "node {id}");
       assert_eq!(read_u32(record, 8), span.end, "node {id}");
       if matches!(data, NodeData::NumberLiteral { .. }) {
@@ -708,7 +709,7 @@ fn encodes_comments_between_extras_and_the_pool() {
   let bytes = ast.to_wire_bytes().unwrap();
 
   assert_eq!(read_u32(&bytes, 24), 4, "comment count");
-  let comments_at = 28 + ast.node_count() * 36 + ast.extras().len() * 4;
+  let comments_at = 32 + ast.node_count() * 36 + ast.extras().len() * 4;
   let words: Vec<u32> = (0..4 * 3)
     .map(|word| read_u32(&bytes, comments_at + word * 4))
     .collect();
@@ -721,4 +722,54 @@ fn encodes_comments_between_extras_and_the_pool() {
   ];
   assert_eq!(words, expected.as_flattened());
   assert_eq!(&bytes[comments_at + 4 * 12..], b"A", "the pool comes last");
+}
+
+#[test]
+fn encodes_diagnostics_after_comments() {
+  // 每条诊断是 [起点, 终点, 文案起点, 文案字节数]。文案在池段的最后，前面是 UTF-8 池（`A`）与 WTF-8 池
+  // （`\ud800` 的三个字节）。
+  let source = "'\\x41'; '\\ud800'; /* é */ let b; let b; let = 1;";
+  let options = ParseOptions::default()
+    .with_language(Language::JavaScript)
+    .with_source_type(SourceType::Module)
+    .with_comments(CommentMode::Collect);
+  let arena = Bump::new();
+  let recovered = parse_recovering(source, &arena, options);
+  let bytes = recovered.to_wire_bytes().unwrap();
+  let ast = recovered.parsed.ast();
+
+  let messages = [
+    "identifier 'b' has already been declared",
+    "reserved word 'let' cannot be used as an identifier",
+  ];
+  let count = |value: usize| u32::try_from(value).unwrap();
+  let second_b = count(source.rfind("b;").unwrap());
+  let last_let = count(source.rfind("let").unwrap());
+  let pool_bytes = 1 + 3 + messages[0].len() + messages[1].len();
+  assert_eq!(read_u32(&bytes, 16), count(pool_bytes), "pool bytes");
+  assert_eq!(read_u32(&bytes, 24), 1, "comment count");
+  assert_eq!(read_u32(&bytes, 28), 2, "diagnostic count");
+  let records_at = 32 + ast.node_count() * 36 + ast.extras().len() * 4 + 12;
+  let words: Vec<u32> = (0..2 * 4)
+    .map(|word| read_u32(&bytes, records_at + word * 4))
+    .collect();
+  let expected = [
+    [second_b, second_b + 1, 4, count(messages[0].len())],
+    [
+      last_let,
+      last_let + 3,
+      count(4 + messages[0].len()),
+      count(messages[1].len()),
+    ],
+  ];
+  assert_eq!(words, expected.as_flattened());
+  let mut pool = b"A\xED\xA0\x80".to_vec();
+  pool.extend_from_slice(messages.concat().as_bytes());
+  assert_eq!(&bytes[records_at + 2 * 16..], pool);
+
+  // 除头部与诊断之外，与不带诊断的编码相同。
+  let tree = ast.to_wire_bytes().unwrap();
+  assert_eq!(read_u32(&tree, 28), 0);
+  assert_eq!(tree[32..records_at], bytes[32..records_at]);
+  assert_eq!(tree[records_at..], pool[..4]);
 }

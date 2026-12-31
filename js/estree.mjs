@@ -2578,3 +2578,17 @@ export function toComments(bytes, source) {
         };
     });
 }
+
+/**
+ * 解析时的全部诊断，按位置排序；为空就表示源码合法。
+ *
+ * 位置是 UTF-16 偏移。范围是诊断所在的 token，在源码末尾时为空。
+ *
+ * @param {Uint8Array} bytes `Recovered::to_wire_bytes()` 的输出；`Ast::to_wire_bytes()` 不含诊断
+ * @param {string} source 解析时的源码
+ * @returns {{ message: string, start: number, end: number }[]}
+ */
+export function toDiagnostics(bytes, source) {
+    const reader = new WireReader(bytes, source);
+    return Array.from({ length: reader.diagnosticCount }, (_, index) => reader.diagnostic(index));
+}
