@@ -121,7 +121,7 @@
 - [x] **最小入口。** `js/` 是 npm 包，只提供 `parse`，返回 ESTree、注释与诊断；绑定在 `crates/unos-js`，Node.js 用原生插件，其他环境用 WASM。构建：`cargo run --release --locked -p unos --example build_npm`；测试：在 `js/` 中运行 `npm test`。
 - [ ] **发布到 npm。** 各平台的预编译插件包，随包附上 README、LICENSE 与依赖的许可；`package.json` 的 `private` 防止误发布，届时去掉。何时发布由仓库所有者决定。
 - [x] **一致性。** 同一批输入在 Rust、原生插件与 WASM 中的语法树、注释和诊断一致，已接入 CI。运行命令：先运行 `build_npm`，再运行 `cargo run --release --locked -p unos --example npm_consistency`。
-- [ ] **真实浏览器。** 在 CI 中用 Chrome 加载 `js/browser.mjs`，结果与 Node.js 一致，含嵌套到上限的写法。
+- [x] **真实浏览器。** 在 CI 中用 Chrome 加载 `js/browser.mjs`，结果与 Node.js 一致，含嵌套到上限的写法。在本机运行：`UNOS_BROWSER=<Chrome 的路径> npm test`。
 - [ ] **JS 端的遍历与修改。** 对应 Yuku 的 `walk` 与节点构造函数。
 - [ ] **JS 端的 token 列表。** 对应 Yuku 的 `tokens` 选项；先定 wire 中的布局，不保留时不增加体积。
 - [ ] **重新对比 JS 读取。** 两边都生成 ESTree 对象后再比较，结论取代上面里程碑中的 JS 读取数据。
