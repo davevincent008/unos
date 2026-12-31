@@ -10,7 +10,7 @@ use super::identifier::Contextual;
 use super::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind};
 use crate::ast::{ModuleKeyword, NodeData, NodeId, NodeRange, TypeMemberFlags};
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// `module "m"` 之后的 `with { … }`，当前 token 是 `with`，可以在换行之后，返回其中的 TypeLiteral。
   ///
   /// 名称是否符合要求见 [`Self::module_name_error`]；模块增强上的 attributes（TS1551）是普通诊断。
@@ -41,7 +41,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         TokenKind::RBrace | TokenKind::Eof
       ) {
         let checkpoint = parser.checkpoint();
-        match parser.type_member(context, first) {
+        // 成员的错误要与 attribute 的错误比较先后，不能先报告
+        match parser.speculate(|parser| parser.type_member(context, first)) {
           Ok(member) => {
             attribute_error = attribute_error.or_else(|| parser.module_attribute_error(member));
             parser.scratch.list.push(member);
@@ -53,7 +54,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
             }
             if attribute_error.is_none() {
               parser.rewind(checkpoint);
-              attribute_error = parser.failed_module_attribute_error(context);
+              attribute_error =
+                parser.speculate(|parser| parser.failed_module_attribute_error(context));
             }
             let error = match attribute_error {
               Some(error) if !precedes(member_error, error) => error,
@@ -65,6 +67,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       parser.expect(TokenKind::RBrace)?;
       match attribute_error {
+        // 成员在 ESTree 中写成 ImportAttribute，不合规则的没有对应的形状，所以不留下
         Some(error) => Err(parser.fail(error)),
         None => Ok(parser.flush_list(top)),
       }
@@ -251,7 +254,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     } = self.ast.data(declaration)
     {
       if !augmentation && let Some(kind) = self.module_name_error(name, attributes.is_some()) {
-        return Err(self.error_at(name, kind));
+        self.report_at(name, kind)?;
       }
       ambient_module = keyword == ModuleKeyword::Global
         || matches!(self.ast.data(name), NodeData::StringLiteral { .. });
@@ -278,8 +281,8 @@ fn precedes(member: ParseError, attribute: ParseError) -> bool {
     || (member.offset == attribute.offset && member.kind != ParseErrorKind::MappedTypeMember)
 }
 
-/// 成员中的错误 `kind` 是否由 tsc 的 checker 报告；其余按解析错误处理，优先于 attribute 错误。尚未
-/// 支持的写法不确定有没有错误，而 attribute 错误是确定的，因此也算在内。
+/// 成员中的错误 `kind` 是否由 tsc 的 checker 报告；其余按解析错误处理，优先于 attribute 错误。
+/// `Unsupported` 不确定有没有错误，而 attribute 错误是确定的，因此也算在内。
 fn is_checker_error(kind: ParseErrorKind) -> bool {
   use ParseErrorKind::{
     DuplicateParameter, DynamicTypeMemberName, EmptyTypeParameterList,

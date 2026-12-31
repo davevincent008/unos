@@ -412,6 +412,12 @@ fn mapped_types() {
     15,
     ParseErrorKind::MappedTypeMember,
   );
+  // 表达式中的类型实参同样成立，报类型中的错误。
+  assert_error(
+    "f<{ [a in b]: c; d: e }>(x);",
+    "d:",
+    ParseErrorKind::MappedTypeMember,
+  );
   assert_type_error(
     "{ [K in A]: B\n c: D }",
     15,

@@ -29,7 +29,7 @@ pub(super) enum MethodShape {
   Setter,
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 方法、getter 或 setter 的 `( 参数 ) { 函数体 }`，当前 token 应为 `(`，TypeScript 中也可以是
   /// 类型参数的 `<`（ES2026 §15.4 MethodDefinition、§15.8 AsyncMethod）。返回没有名称的
   /// FunctionExpression，Span 从 `(` 或 `<` 开始。对象字面量与 class 共用。
@@ -60,13 +60,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let (parameters, body, signature) = self.function_context(flags, inherited, |parser| {
       parser.parameters_and_body(None, declaration, true)
     })?;
+    if self.state.await_type_name {
+      self.check_type_parameter_names(parameters, signature)?;
+    }
     if shape != MethodShape::Method {
       self.check_no_type_parameters(parameters, signature)?;
       if !self.accessor_parameters_are_valid(shape, parameters) {
-        return Err(self.fail(ParseError {
+        self.report(ParseError {
           offset: function_start,
           kind: ParseErrorKind::InvalidAccessorParameters,
-        }));
+        })?;
       }
       if shape == MethodShape::Setter {
         self.check_no_return_type(parameters, signature)?;
@@ -124,7 +127,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     flags: FunctionFlags,
   ) -> Result<(), Failed> {
     match self.ast.signature_before(parameters, flags).type_parameters {
-      Some(list) => Err(self.error_at(list, ParseErrorKind::TypeParametersNotAllowed)),
+      Some(list) => self.report_at(list, ParseErrorKind::TypeParametersNotAllowed),
       None => Ok(()),
     }
   }
@@ -136,7 +139,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     flags: FunctionFlags,
   ) -> Result<(), Failed> {
     match self.ast.signature_before(parameters, flags).return_type {
-      Some(ty) => Err(self.error_at(ty, ParseErrorKind::ReturnTypeNotAllowed)),
+      Some(ty) => self.report_at(ty, ParseErrorKind::ReturnTypeNotAllowed),
       None => Ok(()),
     }
   }
@@ -198,12 +201,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let (parameters, body, signature) = self.in_function(flags, |parser| {
       parser.parameters_and_body(name, true, false)
     })?;
-    // 重载签名不能是 generator（grammarchecks.go `checkGrammarForGenerator`，TS1222）。
-    if signature.contains(FunctionFlags::NO_BODY) && flags.is_generator() {
-      return Err(self.fail(ParseError {
+    if self.state.await_type_name {
+      self.check_type_parameter_names(parameters, signature)?;
+    }
+    // 重载签名不能是 generator（grammarchecks.go `checkGrammarForGenerator`，TS1222）。ambient 上下文中的
+    // 已由 `check_ambient_function` 报告。
+    if signature.contains(FunctionFlags::NO_BODY)
+      && flags.is_generator()
+      && !self.state.context.contains(Context::AMBIENT)
+    {
+      self.report(ParseError {
         offset: start,
         kind: ParseErrorKind::GeneratorOverload,
-      }));
+      })?;
     }
     Ok(self.finish(
       start,
@@ -220,14 +230,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// token 是 `function` 之后的 token。
   #[cold]
   fn check_ambient_function(&self, start: u32, flags: FunctionFlags) -> Result<(), Failed> {
-    if flags.is_async() {
-      return Err(self.fail(ParseError {
+    // `declare async function` 已由 `Parser::declare_declaration` 在 `async` 处报告
+    if flags.is_async() && !flags.contains(FunctionFlags::DECLARE) {
+      return self.report(ParseError {
         offset: start,
         kind: ParseErrorKind::AsyncInAmbientContext,
-      }));
+      });
     }
     if self.state.current_token.kind == TokenKind::Star {
-      return Err(self.error(ParseErrorKind::GeneratorInAmbientContext));
+      return self.report_here(ParseErrorKind::GeneratorInAmbientContext);
     }
     Ok(())
   }
@@ -250,7 +261,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let flags = self.generator_star(flags)?;
     let token = self.state.current_token;
     if (token.kind == TokenKind::Await || token.contains_escape) && self.is_ts() {
-      self.ts_await_function_name(flags)?;
+      self.ts_await_function_name(flags.is_async())?;
     }
     let (name, parameters, body, signature) = self.in_function(flags, |parser| {
       let name = if is_name_token(parser.state.current_token.kind) {
@@ -261,6 +272,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let (parameters, body, signature) = parser.parameters_and_body(name, false, false)?;
       Ok((name, parameters, body, signature))
     })?;
+    if self.state.await_type_name {
+      self.check_type_parameter_names(parameters, signature)?;
+    }
     Ok(self.finish(
       start,
       NodeData::FunctionExpression {
@@ -270,24 +284,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         flags: flags.with(signature),
       },
     ))
-  }
-
-  /// TypeScript：当前 token 是函数表达式的名称，拼写可能是 `await`；不消费。
-  ///
-  /// 与 ES2026 §15.2 FunctionExpression 的 `BindingIdentifier[~Yield, ~Await]` 不同，parser.go
-  /// `parseFunctionExpression` 只为 async、generator 加上相应的上下文，不清除外层的，所以 async
-  /// 函数、static 块与模块顶层中的 `(function await() {})` 由 binder.go `checkContextualIdentifier`
-  /// 报 TS1359。这里在外层上下文中校验并记录，async 箭头函数的参数与 `reparseTopLevelAwait` 也据此判定。
-  #[cold]
-  #[inline(never)]
-  fn ts_await_function_name(&mut self, flags: FunctionFlags) -> Result<(), Failed> {
-    let mut context = self.state.context;
-    if flags.is_async() {
-      context = context.with(Context::AWAIT);
-    }
-    self
-      .with_context(context, |parser| parser.unusual_name(NameRole::Binding))
-      .map(|_| ())
   }
 
   /// `function` 之后可选的 `*`：有时消费它，并在 `flags` 中加上 generator。
@@ -337,7 +333,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     inherited: Context,
     parse: impl FnOnce(&mut Self) -> Result<T, Failed>,
   ) -> Result<T, Failed> {
-    // 函数边界只保留严格模式、JavaScript Module 与 TypeScript 的 ambient 三位，再设置 FUNCTION：
+    // 函数边界只保留严格模式、JavaScript Module 与 TypeScript 的 ambient 三位，再设置 FUNCTION 与
+    // RETURN：
     // - `break`、`continue` 不能跨越函数边界（ES2026 §14.8.1、§14.9.1 的
     //   ContainsUndefinedContinueTarget / ContainsUndefinedBreakTarget 不进入函数体）。
     // - 参数与函数体回到 `[+In]`；普通函数不在 `[Await]`、`[Yield]` 中，async 与 generator
@@ -348,7 +345,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       .state
       .context
       .only(Context::STRICT.with(Context::MODULE).with(Context::AMBIENT))
-      .with(Context::FUNCTION)
+      .with(Context::FUNCTION.with(Context::RETURN))
       .with(inherited);
     if flags.is_async() {
       inner = inner.with(Context::AWAIT);
@@ -385,8 +382,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     unique: bool,
   ) -> Result<(NodeRange, NodeRange, FunctionFlags), Failed> {
     let typescript = self.is_ts();
-    let type_parameters = if typescript {
-      self.optional_type_parameters(TypeParameterOwner::Function)?
+    let type_parameters = if typescript && self.state.current_token.kind == TokenKind::Less {
+      // 类型参数不在函数自身的 await 上下文中，名称另由调用方在外层上下文中检查，见
+      // `Self::check_type_parameter_names`。
+      let context = self.state.context.without(Context::AWAIT);
+      let marks = self.take_parameter_marks();
+      let list = self.with_context(context, |parser| {
+        parser.type_parameter_list(TypeParameterOwner::Function)
+      })?;
+      self.restore_parameter_marks(marks);
+      Some(list)
     } else {
       None
     };
@@ -493,13 +498,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///   处报 TS1183。
   /// - 其他位置以分号结束的是重载签名，或 `abstract` 方法；分号也可以由换行、`}` 或源码末尾自动
   ///   插入。之后有没有实现由 checker 以普通诊断报告（TS2391），接受。
-  /// - 其余情形返回 `None`，由调用方按缺少 `{` 报错。
+  /// - 其余情形返回 `None`，由调用方按缺少 `{` 报错；带恢复时，ambient 上下文中的函数体也由调用方
+  ///   解析。
   #[cold]
   fn missing_function_body(&mut self) -> Result<Option<NodeRange>, Failed> {
     let token = self.state.current_token;
     if self.state.context.contains(Context::AMBIENT) {
       if token.kind == TokenKind::LBrace {
-        return Err(self.error(ParseErrorKind::ImplementationInAmbientContext));
+        self.report_here(ParseErrorKind::ImplementationInAmbientContext)?;
+        return Ok(None);
       }
       self.statement_semicolon()?;
       return Ok(Some(self.ast.add_children(&[])));
@@ -524,7 +531,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - async 函数与 async 方法的参数之后（ES2026 §15.8.1、§15.4.1：FormalParameters Contains
   ///   AwaitExpression）。函数边界清空记录，参数中的记录只能来自本函数的参数。
   /// - 箭头函数改写参数时：async 箭头头在 `[+Await]` 中重新解析（§15.9.1），任何 `await`
-  ///   都是错误，包括嵌套箭头参数中的 `await` 名称；`[+Await]` 中的普通箭头参数不能含
+  ///   都是错误，包括嵌套箭头参数中的 `await` 名称（TypeScript 例外，见
+  ///   [`Self::release_arrow_await_names`]）；`[+Await]` 中的普通箭头参数不能含
   ///   AwaitExpression（§15.3.1）。cover 括号进入时保存外层记录、结束时并回，见
   ///   [`Self::with_parameter_segment`]。
   ///
@@ -592,7 +600,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if await_offset == u32::MAX && yield_offset == u32::MAX {
       return Ok(());
     }
-    Err(self.parameter_mark_error(await_offset, yield_offset))
+    self.tolerate(self.parameter_mark_error(await_offset, yield_offset))
   }
 
   /// 参数中的 `await` 或 `yield` 已确定是早期错误，位置是较早的一处。
@@ -666,7 +674,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     };
     self.statement_list(body_kind)?;
     self.exit_function_scope(scope)?;
-    self.expect(TokenKind::RBrace)?;
+    self.close_brace()?;
     Ok(self.flush_list(top))
   }
 
@@ -683,13 +691,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[cold]
   pub(super) fn check_strict_function_head(&mut self, head: FunctionHead) -> Result<(), Failed> {
     let ast = &self.ast;
-    let check = |id: NodeId| {
-      validate_strict_binding(ast.identifier_name(id)).map_err(|kind| {
-        self.fail(ParseError {
-          offset: ast.span(id).start,
-          kind,
-        })
-      })
+    let check = |id: NodeId| match validate_strict_binding(ast.identifier_name(id)) {
+      Ok(()) => Ok(()),
+      Err(kind) => self.report_at(id, kind),
     };
     if let Some(name) = head.name {
       check(name)?;
@@ -699,10 +703,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       check(parameter)?;
     }
     match first_duplicate_identifier(ast, parameters, &mut self.scratch.names) {
-      Some(id) => Err(self.fail(ParseError {
-        offset: ast.span(id).start,
-        kind: ParseErrorKind::DuplicateParameter,
-      })),
+      Some(id) => self.report_duplicate_parameters(id, parameters),
       None => Ok(()),
     }
   }
@@ -714,13 +715,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 有多组重名时报告源码中最早出现的第二个同名参数。Module 代码里每个函数都会调用它，不标 `#[cold]`。
   pub(super) fn check_duplicate_parameters(&mut self, top: usize) -> Result<(), Failed> {
     let ast = &self.ast;
-    match first_duplicate_identifier(ast, &self.scratch.list[top..], &mut self.scratch.names) {
-      Some(id) => Err(self.fail(ParseError {
-        offset: ast.span(id).start,
-        kind: ParseErrorKind::DuplicateParameter,
-      })),
+    let names = &self.scratch.list[top..];
+    match first_duplicate_identifier(ast, names, &mut self.scratch.names) {
+      Some(id) => self.report_duplicate_parameters(id, names),
       None => Ok(()),
     }
+  }
+
+  /// `names`（Identifier 节点）中有重名的参数，`first` 是最早的重复项。
+  #[cold]
+  fn report_duplicate_parameters(&self, first: NodeId, names: &[NodeId]) -> Result<(), Failed> {
+    self.report_duplicate_names(first, names, ParseErrorKind::DuplicateParameter, |id| {
+      self.ast.identifier_name(id).as_bytes()
+    })
   }
 
   /// 解析一个参数：BindingElement（标识符或绑定模式，可带默认值）或剩余参数

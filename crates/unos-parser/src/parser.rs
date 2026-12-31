@@ -15,9 +15,11 @@ mod jsx_entities;
 mod lexer;
 mod module_attributes;
 pub(crate) mod names;
+mod next_declaration;
 mod numeric_literal;
 mod pattern;
 mod private_names;
+mod recovery;
 mod regexp;
 pub(crate) mod scope;
 mod script_await;
@@ -33,17 +35,21 @@ mod typescript;
 
 use crate::DEFAULT_MAX_NESTING_DEPTH;
 use crate::ast::{Ast, NodeData, NodeId, NodeRange, Span, TextRef};
-use bumpalo::Bump;
+use crate::comments;
+use bumpalo::{Bump, collections::Vec as ArenaVec};
+use checkpoint::Checkpoint;
 pub use error::{ParseError, UnsupportedSyntax};
 pub use error_kind::{ContextualKeyword, ParseErrorKind};
 use failure::{Failed, FailureSlot};
 use function::FunctionHead;
 use identifier::{Contextual, NameRole, decode_identifier_into, is_name_token, validate_name};
-use lexer::{Lexer, Rescan, Token};
+use lexer::{CommentSink, Lexer, Rescan, Token};
 use names::NameKey;
 use pattern::CoverError;
+use recovery::{Attempt, Recovery};
 pub use regexp::RegExpError;
 use scope::Declarations;
+use script_await::{AwaitPass, AwaitReparse};
 use statement::BodyKind;
 use string_literal::{LoneSurrogate, Wtf8Sink, decode_string_into};
 pub use token_kind::TokenKind;
@@ -90,7 +96,7 @@ impl Language {
   }
 }
 
-/// 整份源码要按普通脚本（Script）还是 ES 模块（Module）来解析
+/// 整份源码要按普通脚本（Script）、ES 模块（Module）还是 CommonJS 模块来解析
 ///
 /// 由 [`ParseOptions::source_type`] 指定；默认 Script。
 ///
@@ -106,6 +112,16 @@ pub enum SourceType {
   /// `.mts` 文件）。tsc 只在模块顶层保留 `await`，函数参数和函数体内仍可用作名称
   /// （`tsc/internal/binder/binder.go` 的 `checkContextualIdentifier`）。
   Module,
+  /// CommonJS 模块。ECMA-262 没有定义它，以 Node.js 的模块包装函数为准
+  /// （<https://nodejs.org/api/modules.html#the-module-wrapper>）：整份源码是一个普通函数的函数体，形参是
+  /// `exports`、`require`、`module`、`__filename` 与 `__dirname`，默认是非严格代码。
+  ///
+  /// 所以与 [`Self::Script`] 相比，顶层可以有 `return`、`new.target` 与 `using` 声明，而 `let`、`const`、
+  /// `class` 不能与这五个形参同名（ES2026 §15.2.1）。其余规则相同，`import`、`export` 声明仍是错误。
+  ///
+  /// 只对 JavaScript 起作用。TypeScript 模式与 [`Self::Script`] 相同：不论模块格式，tsc 都拒绝顶层的
+  /// `return`（TS1108，`tsc/internal/checker/checker.go` 的 `checkReturnStatement`）。
+  CommonJs,
 }
 
 /// ES2026 之后的语言提案，由 [`ParseOptions::proposals`] 选择；默认都不开启。
@@ -165,6 +181,36 @@ impl Proposals {
   }
 }
 
+/// 怎样处理注释，由 [`ParseOptions::comments`] 选择。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CommentMode {
+  /// 不收集。
+  #[default]
+  None,
+  /// 收集到 [`Ast::comments`]。
+  Collect,
+  /// 同 [`Self::Collect`]，另外把每条注释附到一个节点上，由 [`Ast::comments_of`] 取得。
+  ///
+  /// 一条注释在某个节点之内、在它的两个相邻子节点之间时，按以下顺序选择，写入
+  /// [`Comment::position`](crate::ast::Comment::position)：
+  ///
+  /// 1. 与后一个子节点在同一行，附在它之前；
+  /// 2. 与前一个子节点在同一行，附在它之后；
+  /// 3. 有后一个子节点，附在它之前；
+  /// 4. 有前一个子节点，附在它之后；
+  /// 5. 两边都没有，附在所在的节点之内。
+  ///
+  /// 括号限制了选择的范围，因为函数体与参数列表等没有单独的节点：
+  ///
+  /// - 花括号把两边隔开：`function f(a) { /* b */ }` 中的注释不附到 `a` 上，而是在函数之内；
+  /// - `)` 之前有前一个子节点时，不附到 `)` 之后：`function f(a /* b */): T {}` 中的注释在 `a` 之后。
+  ///
+  /// 数组的空位、模板的文本与 JSX 文本不承载注释；`< /* a */ >…</>` 这样写在标签中的注释在 Fragment
+  /// 之内。
+  Attach,
+}
+
 /// 解析配置；[`Default`] 给出 [`parse`] 使用的默认值。
 ///
 /// 以后会增加字段，crate 外从 [`Default`] 开始用 `with_*` 方法设置。
@@ -199,6 +245,19 @@ pub struct ParseOptions {
 
   /// JavaScript 模式开启的 ES2026 之后的提案，默认 [`Proposals::NONE`]。
   pub proposals: Proposals,
+
+  /// 怎样处理注释，默认 [`CommentMode::None`]。
+  pub comments: CommentMode,
+
+  /// 是否保留全部 token，默认 `false`。保留时由 [`Ast::tokens`] 取得。
+  pub tokens: bool,
+}
+
+impl ParseOptions {
+  /// 顶层是否为 CommonJS 包装函数的函数体，见 [`SourceType::CommonJs`]。
+  pub(crate) fn has_module_wrapper(self) -> bool {
+    self.source_type == SourceType::CommonJs && !self.language.is_typescript()
+  }
 }
 
 impl Default for ParseOptions {
@@ -208,6 +267,8 @@ impl Default for ParseOptions {
       language: Language::default(),
       source_type: SourceType::default(),
       proposals: Proposals::NONE,
+      comments: CommentMode::None,
+      tokens: false,
     }
   }
 }
@@ -238,6 +299,20 @@ impl ParseOptions {
   #[must_use]
   pub const fn with_proposals(mut self, proposals: Proposals) -> Self {
     self.proposals = proposals;
+    self
+  }
+
+  /// 设置 [`Self::comments`]。
+  #[must_use]
+  pub const fn with_comments(mut self, comments: CommentMode) -> Self {
+    self.comments = comments;
+    self
+  }
+
+  /// 设置 [`Self::tokens`]。
+  #[must_use]
+  pub const fn with_tokens(mut self, tokens: bool) -> Self {
+    self.tokens = tokens;
     self
   }
 }
@@ -306,34 +381,226 @@ pub(crate) fn parse_source<'src, 'arena, const CHECK: bool>(
       kind: ParseErrorKind::SourceTooLarge,
     });
   }
-  let mut parser = Parser::<CHECK>::new(source, arena, options);
-  // 因为初始化的token是eof，所以这里先前进一步
-  parser
-    .advance()
-    .and_then(|()| parser.program())
-    .map_err(|failed| parser.failure.take(failed))?;
-  Ok((parser.ast, parser.state.facts))
+  if options.tokens {
+    parse_source_as::<CHECK, true>(source, arena, options)
+  } else {
+    parse_source_as::<CHECK, false>(source, arena, options)
+  }
 }
 
-impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
+/// [`parse_source`] 按 [`ParseOptions::tokens`] 分派之后的部分，`source` 的长度已检查。
+fn parse_source_as<'src, 'arena, const CHECK: bool, const TOKENS: bool>(
+  source: &'src str,
+  arena: &'arena Bump,
+  options: ParseOptions,
+) -> Result<(Ast<'src, 'arena>, SemanticFacts), ParseError> {
+  let mut parser = Parser::<CHECK, TOKENS>::new(source, arena, options);
+  let start = parser.checkpoint();
+  match parser.run(start) {
+    Ok(()) => Ok(parser.into_output(arena)),
+    Err(failed) => Err(parser.failure.take(failed)),
+  }
+}
+
+/// 解析源码，总是返回语法树，并返回全部诊断，见 [`crate::syntax::parse_recovering`]。
+pub(crate) fn parse_source_recovering<'src, 'arena>(
+  source: &'src str,
+  arena: &'arena Bump,
+  options: ParseOptions,
+) -> (Ast<'src, 'arena>, SemanticFacts, Vec<ParseError>) {
+  if source.len() > u32::MAX as usize {
+    // 位置放不进 `u32`，语法树建立在空的源码上
+    let (ast, facts, mut diagnostics) = parse_source_recovering(&source[..0], arena, options);
+    diagnostics.push(ParseError {
+      offset: 0,
+      kind: ParseErrorKind::SourceTooLarge,
+    });
+    return (ast, facts, diagnostics);
+  }
+  if options.tokens {
+    parse_source_recovering_as::<true>(source, arena, options)
+  } else {
+    parse_source_recovering_as::<false>(source, arena, options)
+  }
+}
+
+/// [`parse_source_recovering`] 按 [`ParseOptions::tokens`] 分派之后的部分：先照常解析，失败后才从头
+/// 再走带恢复的一遍，合法的源码因此没有额外开销。
+fn parse_source_recovering_as<'src, 'arena, const TOKENS: bool>(
+  source: &'src str,
+  arena: &'arena Bump,
+  options: ParseOptions,
+) -> (Ast<'src, 'arena>, SemanticFacts, Vec<ParseError>) {
+  let mut parser = Parser::<true, TOKENS>::new(source, arena, options);
+  let start = parser.checkpoint();
+  let Err(failed) = parser.run(start) else {
+    let (ast, facts) = parser.into_output(arena);
+    return (ast, facts, Vec::new());
+  };
+  let first = parser.failure.take(failed);
+  let mut parser = parser.into_recovering(start);
+  let mut diagnostics = parser.run_recovering();
+  debug_assert!(
+    !diagnostics.is_empty(),
+    "the recovering pass finds an error whenever the first pass does: {first:?}"
+  );
+  if diagnostics.is_empty() {
+    diagnostics.push(first);
+  }
+  let (mut ast, facts) = parser.into_output(arena);
+  if !options.tokens {
+    ast.discard_tokens_from(0);
+  }
+  (ast, facts, diagnostics)
+}
+
+/// 解析之后从任意 token 边界起查找下一个 token：[`crate::estree`] 由此得到 AST 没有记录的位置。
+pub(crate) struct TokenFinder<'src> {
+  lexer: Lexer<'src, 'src>,
+  source_len: usize,
+}
+
+impl<'src> TokenFinder<'src> {
+  /// `source` 与 `options` 须与解析时相同。
+  pub(crate) fn new(source: &'src str, options: ParseOptions) -> Self {
+    Self {
+      lexer: source_lexer(source, options, None),
+      source_len: source.len(),
+    }
+  }
+
+  /// `offset` 之后第一个 token 的范围，跳过空白与注释；没有时是源码末尾的空范围。
+  pub(crate) fn next(&self, offset: u32) -> Span {
+    match self.lexer.at_offset(offset as usize).next() {
+      Ok(token) => token.span,
+      Err(_) => Span::from_source_offsets(self.source_len, self.source_len),
+    }
+  }
+}
+
+/// `comments` 是收集注释的位置，不收集时为 `None`。
+fn source_lexer<'src, 'arena>(
+  source: &'src str,
+  options: ParseOptions,
+  comments: Option<&'arena CommentSink<'arena>>,
+) -> Lexer<'src, 'arena> {
+  Lexer::new(source)
+    .with_comments(comments)
+    .with_html_comments(
+      options.language == Language::JavaScript && options.source_type != SourceType::Module,
+    )
+    .with_decorators(
+      options.language.is_typescript() || options.proposals.contains(Proposals::DECORATORS),
+    )
+}
+
+impl<'src, 'arena, const CHECK: bool, const TOKENS: bool> Parser<'src, 'arena, CHECK, TOKENS> {
   /// 位于源码开头、尚未读入首个 token 的解析器。调用方已检查源码长度不超过 `u32::MAX`。
   fn new(source: &'src str, arena: &'arena Bump, options: ParseOptions) -> Self {
+    let comments = match options.comments {
+      CommentMode::None => None,
+      CommentMode::Collect | CommentMode::Attach => {
+        Some(&*arena.alloc(CommentSink::new(ArenaVec::new_in(arena))))
+      }
+    };
+    let mut ast = Ast::new(source, arena);
+    if TOKENS {
+      ast.reserve_tokens();
+    }
     Self {
-      lexer: Lexer::new(source)
-        .with_html_comments(
-          options.language == Language::JavaScript && options.source_type == SourceType::Script,
-        )
-        .with_decorators(
-          options.language.is_typescript() || options.proposals.contains(Proposals::DECORATORS),
-        ),
+      lexer: source_lexer(source, options, comments),
       state: State::initial(options),
-      ast: Ast::new(source, arena),
+      ast,
       scratch: Scratch::default(),
       options,
       failure: FailureSlot::default(),
+      reparse: AwaitReparse::default(),
+      recovery: None,
       #[cfg(test)]
       hooks: checkpoint::Hooks::default(),
     }
+  }
+
+  /// 从源码开头 `start` 照常解析，遇到首个错误就停止。
+  #[cfg_attr(not(debug_assertions), inline(always))]
+  fn run(&mut self, start: Checkpoint) -> Result<(), Failed> {
+    // 因为初始化的token是eof，所以这里先前进一步
+    let result = self.advance().and_then(|()| self.program());
+    if self.reparse.requested || (result.is_err() && self.options.language.is_typescript()) {
+      return self.reparse_top_level_await(start, result);
+    }
+    result
+  }
+
+  /// 照常解析失败后，换成带恢复的解析器，回到源码开头 `start`。AST 与暂存栈的缓冲继续使用，不重复
+  /// 占用 arena。
+  #[cold]
+  fn into_recovering(mut self, start: Checkpoint) -> Parser<'src, 'arena, true, true> {
+    self.rewind(start);
+    self.forget_failed_speculation();
+    if !TOKENS {
+      self.ast.reserve_tokens();
+    }
+    Parser {
+      lexer: self.lexer,
+      state: self.state,
+      ast: self.ast,
+      scratch: self.scratch,
+      options: self.options,
+      failure: self.failure,
+      reparse: AwaitReparse::default(),
+      recovery: Some(Box::default()),
+      #[cfg(test)]
+      hooks: self.hooks,
+    }
+  }
+
+  /// 从源码开头解析整个文件，记下全部诊断，见 [`recovery`]。超出实现上限时语法树是空的 `Program`。
+  #[cold]
+  fn run_recovering(&mut self) -> Vec<ParseError> {
+    let start = self.checkpoint();
+    let mut result = self.first_token().and_then(|()| self.program());
+    // 与 `Parser::reparse_top_level_await` 相同的各遍，诊断以最后一遍为准
+    while result.is_ok() && self.reparse.requested {
+      let pass = match self.reparse.pass {
+        AwaitPass::Normal => AwaitPass::Detect,
+        AwaitPass::Detect | AwaitPass::Reparse => AwaitPass::Reparse,
+      };
+      self.restart_recovery();
+      result = self.await_pass(start, pass);
+    }
+    let mut diagnostics = self.take_diagnostics();
+    if let Err(failed) = result {
+      let limit = self.failure.take(failed);
+      debug_assert!(
+        !limit.kind.is_syntax_error(),
+        "syntax errors are settled by the statement list: {limit:?}"
+      );
+      let index = diagnostics.partition_point(|error| error.offset <= limit.offset);
+      diagnostics.insert(index, limit);
+      self.rewind(start);
+      self.skip_to_end();
+      self.finish_program(self.scratch.list.len());
+    }
+    diagnostics
+  }
+
+  /// 解析成功后取出结果，附上注释与 token。
+  #[cfg_attr(not(debug_assertions), inline(always))]
+  fn into_output(mut self, arena: &'arena Bump) -> (Ast<'src, 'arena>, SemanticFacts) {
+    if let Some(comments) = self.lexer.comments() {
+      let mut comments = comments.replace(ArenaVec::new_in(arena));
+      if self.options.comments == CommentMode::Attach {
+        let attached = comments::attach(&self.ast, &mut comments, arena);
+        self.ast.set_node_comments(attached);
+      }
+      self.ast.set_comments(comments);
+    }
+    if TOKENS {
+      // `Eof` 不会被消费
+      self.ast.push_token(self.state.current_token.into());
+    }
+    (self.ast, self.state.facts)
   }
 }
 
@@ -347,7 +614,7 @@ struct Context(u32);
 
 impl Context {
   /// 位于函数的参数或函数体内。TypeScript 枚举的成员也置位：tsc 把枚举看作非顶层的容器，见
-  /// [`Parser::script_await`]；成员只有表达式，不受 `return` 等其他用途影响。
+  /// [`Parser::script_await`]。
   const FUNCTION: Self = Self(1);
   /// 位于循环体内、且中间没有函数边界：不带标签的 `break`、`continue` 只在此时合法。
   const ITERATION: Self = Self(1 << 1);
@@ -417,6 +684,13 @@ impl Context {
   /// `global`，ast/utilities.go `IsAmbientModule`）。grammarchecks.go `checkGrammarModifiers` 只在
   /// 这里允许带 `default` 修饰符的声明，其他命名空间的体中报 TS1319。每个模块体按自己的名称重新设置。
   const AMBIENT_MODULE: Self = Self(1 << 19);
+  /// TypeScript：不在函数体中，但也不在模块顶层（`IsInTopLevelContext` 为假）的位置：类型成员、箭头
+  /// 函数的参数与表达式体、class 的索引签名。这里作绑定名或类型名的 `await` 在模块中不一定是错误，见
+  /// [`Parser::record_await_name`]。
+  const INNER_CONTAINER: Self = Self(1 << 20);
+  /// `[Return]`（ES2026 §5.1.5 文法参数）：可以有 `return` 语句。在函数体与 CommonJS 的顶层
+  /// （[`SourceType::CommonJs`]）中设置。
+  const RETURN: Self = Self(1 << 21);
   /// 箭头函数从外层沿用的位：箭头函数没有自己的 `new.target`、`arguments` 与 `super`（ES2026
   /// §15.3；Contains 进入箭头函数查找 NewTarget、SuperProperty 与 SuperCall）。
   const ARROW_INHERITED: Self =
@@ -424,6 +698,10 @@ impl Context {
 
   /// 解析开始时顶层的上下文，由语言和目标符号决定。
   fn initial(options: ParseOptions) -> Self {
+    if options.has_module_wrapper() {
+      // 与 `Parser::function_context` 相同，但不设 `FUNCTION`：声明仍在顶层，见 `Gaps::DECLARATIONS`。
+      return Self::RETURN.with(Self::NEW_TARGET);
+    }
     let module = options.source_type == SourceType::Module;
     let mut context = Self::default();
     if options.language.is_typescript() || module {
@@ -520,7 +798,7 @@ struct State {
   /// 当前函数的第一个标签在 [`Scratch::labels`] 中的下标：标签的查找不跨越函数边界。
   label_base: usize,
   /// TypeScript：条件表达式 `?` 分支中，可作箭头参数的 `( … )` 后紧跟的 `:` 的位置，只在没能确定
-  /// 它是否开始返回类型时写入（类型或函数体含尚未支持的语法）；没有时为 `u32::MAX`。
+  /// 它是否开始返回类型时写入（类型或函数体超出实现上限）；没有时为 `u32::MAX`。
   /// 由条件表达式在解析完 `:` 分支后检查，见 `Parser::ambiguous_arrow`。
   ambiguous_return_colon: u32,
   /// 字面量中只在它没有成为解构模式时才成立的早期错误，见 [`pattern`] 模块。
@@ -536,18 +814,15 @@ struct State {
   /// [`Parser::check_script_top_level_await`]。
   top_level_await: Option<ParseError>,
   /// TypeScript：最早一处命名空间体中（函数之外）的 AwaitExpression、`for await` 或 `await using`，
-  /// 诊断是 TS1308、TS1103、TS2852，与文件是否为模块无关；文件是模块而有作名称的 `await` 时，tsc
-  /// 会重新解析，也在结尾判定，见 [`Parser::check_script_top_level_await`]。
+  /// 诊断是 TS1308、TS1103、TS2852，与文件是否为模块无关；与 `top_level_await` 比较先后之后在结尾
+  /// 报告，见 [`Parser::check_script_top_level_await`]。
   namespace_await: Option<ParseError>,
-  /// TypeScript：最外层命名空间声明开始以来最早一处作名称（IdentifierName 除外）的 `await`，不论是否
-  /// 在函数或类型中；没有时为 `u32::MAX`。tsc 的 `statementHasAwaitIdentifier` 也不区分这些位置，
-  /// 文件是模块时据此重新解析整条顶层语句，见 `Parser::module_declaration`。
-  namespace_await_name: u32,
-  /// TypeScript：最早一处 `[~Await]` 中、函数之外作名称的 `await` 的位置（[`crate::SourceType::Module`]
-  /// 中只有命名空间的体在 `[~Await]` 中），或命名空间体中有 AwaitExpression 等写法的顶层语句中任意
-  /// 位置作名称的 `await`；没有时为 `u32::MAX`。文件是模块时 tsc 会在 await 上下文中重新解析这些
-  /// 语句，见 [`Parser::check_script_top_level_await`]。
-  await_name_offset: u32,
+  /// TypeScript `[~Await]`：函数与命名空间之外、使 tsc 重新解析所在顶层语句的名称 `await` 的个数
+  /// （`statementHasAwaitIdentifier`），见 [`Parser::record_await_name`]。
+  await_names: u32,
+  /// TypeScript `[~Await]`：最早一处文件是模块时必为保留字的 `await`（顶层的绑定名、类型名与
+  /// `import x = …` 中的名称），没有时为 `u32::MAX`，见 [`Parser::record_await_name`]。
+  module_await_name: u32,
   /// TypeScript：最近一处 `[~Await]` 顶层的 AwaitExpression 中 `await` 的位置；没有时为
   /// `u32::MAX`。cover 括号成为普通箭头的参数时，若它在括号之内，这处 `await` 就在箭头函数中，
   /// 见 [`Parser::check_script_await_in_arrow_parameters`]。
@@ -564,6 +839,9 @@ struct State {
   /// 多个 `*`。是否为模块增强取决于文件是否为模块，由 [`Parser::program`] 在结尾判定，见
   /// `Parser::check_module_names`。
   suspicious_module_name: bool,
+  /// TypeScript：是否出现过名为 `await` 的类型名（含类型参数）。为假时签名不必检查类型参数的名称，见
+  /// [`Parser::check_type_parameter_names`]。
+  await_type_name: bool,
   /// 外层类体的层数（不含 `extends` 子句），为 0 时私有名称不可能有声明，见 [`private_names`]。
   class_depth: u32,
   /// 正在解析的函数体所属函数的名称与参数，供函数体中的严格模式指令追溯校验
@@ -572,8 +850,11 @@ struct State {
   /// TypeScript：试探表达式中的类型实参时，类型中第一处可以推迟的错误，见
   /// `Parser::defer_type_error`。最外层的类型实参成立后才报告，不成立时随回退丢弃。
   deferred_type_error: Option<ParseError>,
-  /// TypeScript：正在试探表达式中的类型实参，可以嵌套（见 `Parser::type_arguments_in_expression`）。
-  in_type_arguments: bool,
+  /// 是否正在试探。
+  attempt: Attempt,
+  /// TypeScript：已知 tsc 按表达式语句解析的语句开头，没有时为 `u32::MAX`，见
+  /// `Parser::declare_ends_statement`。
+  expression_statement: u32,
 }
 
 impl State {
@@ -590,20 +871,22 @@ impl State {
       yield_offset: u32::MAX,
       top_level_await: None,
       namespace_await: None,
-      namespace_await_name: u32::MAX,
-      await_name_offset: u32::MAX,
+      await_names: 0,
+      module_await_name: u32::MAX,
       last_script_await_expression: u32::MAX,
       unique_symbol_offset: u32::MAX,
       pending_extends: None,
       facts: SemanticFacts::default(),
       suspicious_module_name: false,
+      await_type_name: false,
       class_depth: 0,
       function_head: FunctionHead {
         name: None,
         parameters: NodeRange { start: 0, len: 0 },
       },
       deferred_type_error: None,
-      in_type_arguments: false,
+      attempt: Attempt::None,
+      expression_statement: u32::MAX,
     }
   }
 }
@@ -617,8 +900,8 @@ struct Scratch {
   /// 把 `top` 之后的部分连续写入 extras 并截断回 `top`。递归下降保证内层列表先于
   /// 外层完成，所以各层只用自己 `top` 之上的部分，互不覆盖。
   ///
-  /// 出错时不截断：parser 遇到第一个错误就返回并丢弃 Parser；试探回溯由
-  /// [`Parser::rewind`] 截断回快照时的长度。
+  /// 出错时不截断：照常解析遇到第一个错误就返回并丢弃 Parser；试探回溯由 [`Parser::rewind`]、丢弃
+  /// 出错的列表项由 [`Parser::abandon`] 截断回快照时的长度。
   list: Vec<NodeId>,
   /// 长名称列表查重时的（散列、节点）暂存，见 [`names`]。
   names: Vec<NameKey>,
@@ -647,7 +930,7 @@ struct Scratch {
 /// 试探后已判定不开始箭头函数的位置（`(`、`<` 或 `async`），升序，对应 parser.go 的
 /// `notParenthesizedArrow`。外层试探失败、重新解析同一段源码时不再试探，所以每个位置至多失败一次。
 ///
-/// 每项另记这个判定是否不确定：试探因尚未支持的语法或实现上限而停下，见 `Parser::ambiguous_arrow`。
+/// 每项另记这个判定是否不确定：试探因实现上限而停下，见 `Parser::ambiguous_arrow`。
 #[derive(Default)]
 struct FailedArrows(Vec<(u32, bool)>);
 
@@ -666,8 +949,10 @@ impl FailedArrows {
   }
 }
 
-struct Parser<'src, 'arena, const CHECK: bool> {
-  lexer: Lexer<'src>,
+/// `CHECK` 是否检查重复声明，见 [`scope`]；`TOKENS` 即 [`ParseOptions::tokens`]。两者都在编译期选定，
+/// 关闭时不留下判断。出错后的恢复也只在 `TOKENS` 为真时存在，见 [`recovery`]。
+struct Parser<'src, 'arena, const CHECK: bool, const TOKENS: bool> {
+  lexer: Lexer<'src, 'arena>,
   /// 解析位置上的标量状态，见 [`State`]。
   state: State,
   ast: Ast<'src, 'arena>,
@@ -676,15 +961,32 @@ struct Parser<'src, 'arena, const CHECK: bool> {
   options: ParseOptions,
   /// 失败时的诊断，见 [`failure`]。
   failure: FailureSlot,
+  /// TypeScript 模块顶层 `await` 的重新解析，见 [`script_await`]。
+  reparse: AwaitReparse,
+  /// 带恢复的一遍所用的状态，照常解析时为 `None`，见 [`recovery`]。
+  recovery: Option<Box<Recovery>>,
   /// 测试用的试探钩子与计数，见 [`checkpoint`] 的测试。
   #[cfg(test)]
   hooks: checkpoint::Hooks,
 }
 
-impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
+impl<'src, 'arena, const CHECK: bool, const TOKENS: bool> Parser<'src, 'arena, CHECK, TOKENS> {
+  /// 消费当前 token，记下它的结尾；`TOKENS` 为真时另存入 [`Ast::tokens`]。调用方随后换入下一个。
+  ///
+  /// `>` 的合并、`<<` 的拆分、正则、模板与 JSX 名称都在消费之前改写当前 token，存入的就是最终的写法。
+  /// 读第一个 token 之前的占位值是空的，不存入。
+  #[inline]
+  fn commit_token(&mut self) {
+    let token = &self.state.current_token;
+    self.state.prev_token_end = token.span.end;
+    if TOKENS && token.kind != TokenKind::Eof {
+      self.ast.push_token((*token).into());
+    }
+  }
+
   /// 前进到下一个词法token
   fn advance(&mut self) -> Result<(), Failed> {
-    self.state.prev_token_end = self.state.current_token.span.end;
+    self.commit_token();
     self
       .lexer
       .next_into(&mut self.state.current_token)
@@ -703,6 +1005,9 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   /// 核对类型,返回当前Span,再向Lexer要下一枚Token
   fn expect(&mut self, kind: TokenKind) -> Result<Span, Failed> {
     if self.state.current_token.kind != kind {
+      if TOKENS && self.closes_unclosed_list(kind) {
+        return Ok(self.state.current_token.span);
+      }
       return Err(self.error(ParseErrorKind::UnexpectedToken {
         expected: kind,
         found: self.state.current_token.kind,
@@ -754,11 +1059,6 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     self.ast.add_node(data, span)
   }
 
-  #[cold]
-  fn unsupported(&self, syntax: UnsupportedSyntax) -> Failed {
-    self.error(ParseErrorKind::Unsupported(syntax))
-  }
-
   /// 预读下一个 token，不改变解析位置。Lexer 只有源码引用和游标，克隆没有堆分配。
   fn peek_token(&self) -> Result<Token, Failed> {
     self.lexer.clone().next().map_err(|error| self.fail(error))
@@ -803,14 +1103,20 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
     // 再把顶层列表连续写入 AST。
     let top = self.scratch.list.len();
     let scope = self.enter_scope();
-    self.statement_list(BodyKind::Program)?;
+    if self.reparse.pass == AwaitPass::Normal {
+      self.statement_list(BodyKind::Program)?;
+    } else {
+      self.await_statement_list()?;
+    }
     self.exit_module_scope(scope, top)?;
     if self.is_declaration_file() {
       self.check_declaration_file(top)?;
     }
     if self.state.top_level_await.is_some()
       || self.state.namespace_await.is_some()
-      || self.state.await_name_offset != u32::MAX
+      || self.state.await_names != 0
+      || self.state.module_await_name != u32::MAX
+      || self.reparse.pass != AwaitPass::Normal
     {
       self.check_script_top_level_await(top)?;
     }
@@ -818,18 +1124,24 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
       self.check_module_names(top)?;
     }
     if self.state.unique_symbol_offset != u32::MAX {
-      return Err(self.fail(ParseError {
+      self.report(ParseError {
         offset: self.state.unique_symbol_offset,
         kind: ParseErrorKind::MisplacedUniqueSymbol,
-      }));
+      })?;
     }
+    self.finish_program(top);
+    Ok(())
+  }
+
+  /// 以顶层语句 `scratch.list[top..]` 加入 `Program` 节点。
+  #[inline]
+  fn finish_program(&mut self, top: usize) {
     let range = self.flush_list(top);
     let root = self.ast.add_node(
       NodeData::Program { statements: range },
       Span::from_source_offsets(0, self.ast.source().len()),
     );
     self.ast.set_root(root);
-    Ok(())
   }
 
   /// 识别标识符
@@ -875,10 +1187,10 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
   }
 
   /// `.` 之后的属性名。`token` 是当前 token，调用方已确认它是名称 token；任何 IdentifierName 都
-  /// 合法，不需要校验，只有含转义与拼写为 `await` 的名称要走慢路径。
+  /// 合法，不需要校验，只有含转义的名称要走慢路径。
   #[cfg_attr(not(debug_assertions), inline(always))]
   fn property_name(&mut self, token: Token) -> Result<NodeId, Failed> {
-    let text = if token.contains_escape || token.kind == TokenKind::Await {
+    let text = if token.contains_escape {
       self.unusual_name(NameRole::IdentifierName)?
     } else {
       TextRef::Source(token.span)
@@ -889,8 +1201,8 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
 
   /// 校验当前 token 能否作 `role` 的名称，返回名称的文本；不消费 token。
   ///
-  /// 不含转义的名称直接引用源码；含转义的名称先解码进字符串池，再按解码值校验。校验失败时整次
-  /// 解析中止，池里多出的文本不会被使用。
+  /// 不含转义的名称直接引用源码；含转义的名称先解码进字符串池，再按解码值校验。含转义的名称与关键字
+  /// 校验失败时不能继续，池里多出的文本不会被使用；其余的（如严格模式的 `let`）带恢复时只报告。
   #[inline(never)]
   fn unusual_name(&mut self, role: NameRole) -> Result<TextRef, Failed> {
     let token = self.state.current_token;
@@ -910,20 +1222,21 @@ impl<'src, 'arena, const CHECK: bool> Parser<'src, 'arena, CHECK> {
       TextRef::Source(token.span)
     };
     let name = self.ast.text(text);
-    validate_name(name, role, self.state.context).map_err(|kind| {
-      self.fail(ParseError {
-        offset: token.span.start,
-        kind,
-      })
-    })?;
+    if let Err(kind) = validate_name(name, role, self.state.context) {
+      // 关键字更可能开始了下一条语句（如 `var` 之后的 `if (a) {}`），不能当作名称。
+      if token.contains_escape
+        || !matches!(
+          token.kind,
+          TokenKind::Ident | TokenKind::Yield | TokenKind::Await
+        )
+      {
+        return Err(self.error(kind));
+      }
+      self.report_here(kind)?;
+      return Ok(text);
+    }
     if name == "await" {
-      // 作名称的 `await`（含转义写法）若最终位于 async 箭头的参数中就是早期错误。
-      if role != NameRole::TypeReference {
-        self.record_await(token.span.start);
-      }
-      if role != NameRole::IdentifierName {
-        self.record_await_name(token.span.start);
-      }
+      self.record_await_role(role, token.span.start);
     }
     Ok(text)
   }

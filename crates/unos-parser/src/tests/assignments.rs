@@ -403,10 +403,6 @@ fn reports_missing_operands_and_colons() {
         },
       ),
     ] {
-      if language == Language::TypeScript && tail == "a ? : b;" {
-        // TS 中 `(a?:` 是可选参数的开头，见 typescript_optional_parameters_are_pending。
-        continue;
-      }
       assert_error_with_options(options(language), tail, offset, kind);
     }
     for (source, offset) in [("a, ;", 3), ("(a, , b);", 4), ("a[b, ];", 5)] {

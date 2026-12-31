@@ -23,11 +23,27 @@ name = "ts_cases"
 test = true
 
 [[example]]
+name = "estree_snapshots"
+test = true
+
+[[example]]
+name = "fuzz"
+test = true
+
+[[example]]
+name = "real_projects"
+test = true
+
+[[example]]
 name = "rule_coverage"
 test = true
 
 [[example]]
 name = "ts_rule_coverage"
+test = true
+
+[[example]]
+name = "tsc_compare"
 test = true
 
 [[example]]

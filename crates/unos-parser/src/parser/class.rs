@@ -16,6 +16,7 @@ use super::class_modifiers::{ModifierTarget, Modifiers};
 use super::function::MethodShape;
 use super::identifier::Contextual;
 use super::private_names::PrivateKind;
+use super::recovery::{ItemList, Settled};
 use super::type_parameters::TypeParameterOwner;
 use super::{
   BodyKind, Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, is_name_token,
@@ -28,13 +29,25 @@ use crate::ast::{
 
 /// [`Parser::class`] 解析的形式：类名是否可以省略、是否声明到所在作用域、生成哪种节点。
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ClassForm {
+pub(super) enum ClassForm {
   /// 语句列表中的 ClassDeclaration：必须有类名，类名是所在作用域的词法名。
   Declaration,
+  /// `export` 之后的 ClassDeclaration，规则同 [`Self::Declaration`]。
+  Exported,
   /// `export default` 之后的 `ClassDeclaration[+Default]`：类名可以省略，有类名时同样是词法名。
   DefaultExport,
   /// ClassExpression：类名可以省略，只在 class 内绑定。
   Expression,
+}
+
+impl ClassForm {
+  fn requires_name(self) -> bool {
+    matches!(self, Self::Declaration | Self::Exported)
+  }
+
+  fn is_exported(self) -> bool {
+    matches!(self, Self::Exported | Self::DefaultExport)
+  }
 }
 
 /// 解析一个类体时跨元素保留的状态。
@@ -71,12 +84,17 @@ struct ElementHead {
   flags: ClassElementFlags,
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// ClassDeclaration（ES2026 §15.7），当前 token 是 `class`。类名是所在作用域的词法声明
   /// （§8.2.4 LexicallyScopedDeclarations 包含 ClassDeclaration）。`decorators` 是 class 之前的
   /// DecoratorList。
   pub(super) fn class_declaration(&mut self, decorators: Option<NodeId>) -> Result<NodeId, Failed> {
     self.class(ClassForm::Declaration, decorators, None)
+  }
+
+  /// `export` 之后的 ClassDeclaration（ES2026 §16.2.3），当前 token 是 `class`。
+  pub(super) fn exported_class(&mut self, decorators: Option<NodeId>) -> Result<NodeId, Failed> {
+    self.class(ClassForm::Exported, decorators, None)
   }
 
   /// `export default` 之后的 ClassDeclaration（ES2026 §16.2.3 `ClassDeclaration[+Default]`），
@@ -94,18 +112,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 带 `abstract`、`declare` 修饰符的 TypeScript class 声明，修饰符已消费，当前 token 是 `class`。
-  /// `default_export` 为真时位于 `export default` 之后。`declare class` 由调用方进入 ambient 上下文。
+  /// `declare class` 由调用方进入 ambient 上下文，`export declare class` 的 await 上下文也由它决定。
   pub(super) fn modified_class(
     &mut self,
     decorators: Option<NodeId>,
     modifiers: ClassModifiers,
-    default_export: bool,
+    form: ClassForm,
   ) -> Result<NodeId, Failed> {
-    let form = if default_export {
-      ClassForm::DefaultExport
-    } else {
-      ClassForm::Declaration
-    };
     self.class(form, decorators, Some(modifiers))
   }
 
@@ -136,12 +149,23 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         .with(Context::STRICT)
         .without(Context::DISALLOW_IN);
       parser.with_context(context, |parser| {
+        if modifiers.contains(ClassFlags::DECLARE) {
+          // 名称与类型参数不在 await 上下文中，其余部分见 `Parser::declare_context`。
+          parser.state.context = context.without(Context::AWAIT);
+        }
         let name = parser.class_name(form)?;
         // parser.go 的 `parseClassDeclarationOrExpression` 调用 `parseTypeParameters`。
         let mut signature = ClassSignature::default();
         if parser.is_ts() {
           signature.type_parameters = parser.optional_type_parameters(TypeParameterOwner::Class)?;
         }
+        // tsc 的 `parseClassDeclarationOrExpression` 从这里起总在 await 上下文中解析模块顶层的
+        // `export class`，不论是否重新解析所在的语句。JavaScript 的 export 只能出现在 `[+Await]` 中。
+        parser.state.context = if form.is_exported() && !context.contains(Context::NAMESPACE) {
+          context.with(Context::AWAIT)
+        } else {
+          context
+        };
         // ClassHeritage：`extends LeftHandSideExpression`。
         let super_class = if parser.state.current_token.kind == TokenKind::Extends {
           parser.advance()?;
@@ -170,13 +194,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         Ok(parser.finish(
           start,
           match form {
-            ClassForm::Declaration | ClassForm::DefaultExport => NodeData::ClassDeclaration {
-              decorators,
-              name,
-              super_class,
-              body,
-              flags,
-            },
+            ClassForm::Declaration | ClassForm::Exported | ClassForm::DefaultExport => {
+              NodeData::ClassDeclaration {
+                decorators,
+                name,
+                super_class,
+                body,
+                flags,
+              }
+            }
             ClassForm::Expression => NodeData::ClassExpression {
               decorators,
               name,
@@ -198,8 +224,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 这里再按类型实参解析。
   fn super_class_rest(&mut self, super_class: NodeId) -> Result<NodeId, Failed> {
     let result = self.heritage_expression_rest(super_class)?;
-    if self.state.current_token.kind == TokenKind::Comma {
-      return Err(self.error(ParseErrorKind::InvalidClassHeritage));
+    // AST 没有位置存放其余的基类，带恢复时丢弃
+    while self.state.current_token.kind == TokenKind::Comma {
+      self.report_here(ParseErrorKind::InvalidClassHeritage)?;
+      self.advance()?;
+      self.discard(|parser| {
+        let expression = parser.with_nesting_depth(Self::left_hand_side)?;
+        parser.heritage_expression_rest(expression)
+      })?;
     }
     Ok(result)
   }
@@ -214,13 +246,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     } else {
       None
     };
-    let token = self.state.current_token;
-    if token.kind == TokenKind::Extends && (derived || implements.is_some())
-      || token.contextual == Contextual::Implements
-    {
-      return Err(self.error(ParseErrorKind::InvalidClassHeritage));
+    loop {
+      let token = self.state.current_token;
+      if token.contextual != Contextual::Implements
+        && !(token.kind == TokenKind::Extends && (derived || implements.is_some()))
+      {
+        return Ok(implements);
+      }
+      self.report_here(ParseErrorKind::InvalidClassHeritage)?;
+      self.discard(Self::heritage_clause)?;
     }
-    Ok(implements)
   }
 
   /// 类名，作为声明时声明为所在作用域的词法名。普通声明必须有类名；表达式与 `export default` 之后
@@ -235,7 +270,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       && is_name_token(self.peek_token()?.kind)
     {
       // 声明没有类名时是 checker.go `checkClassDeclaration` 的 TS1211。
-      return if form == ClassForm::Declaration {
+      return if form.requires_name() {
         Err(self.error(ParseErrorKind::UnexpectedToken {
           expected: TokenKind::Ident,
           found: self.state.current_token.kind,
@@ -244,7 +279,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         Ok(None)
       };
     }
-    if form != ClassForm::Declaration && (!is_name_token(kind) || kind == TokenKind::Extends) {
+    if !form.requires_name() && (!is_name_token(kind) || kind == TokenKind::Extends) {
       return Ok(None);
     }
     let name = self.identifier(NameRole::Binding)?;
@@ -265,23 +300,38 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.expect(TokenKind::LBrace)?;
     let top = self.scratch.list.len();
     let private_scope = self.enter_private_scope();
+    let recovering = self.recovering();
     loop {
       match self.state.current_token.kind {
-        TokenKind::RBrace => break,
-        TokenKind::Semi => self.advance()?,
-        TokenKind::Eof => {
-          return Err(self.error(ParseErrorKind::UnexpectedToken {
-            expected: TokenKind::RBrace,
-            found: TokenKind::Eof,
-          }));
-        }
+        TokenKind::RBrace | TokenKind::Eof => break,
+        TokenKind::Semi => self.advance_past_separator()?,
         _ => {
-          let element = self.class_element(&mut body)?;
+          let start = self.state.current_token.span.start;
+          let constructor_seen = body.constructor_seen;
+          if recovering {
+            if body.is_declaration && self.starts_next_declaration(start) {
+              // 由 `close_brace` 报告缺少 `}`
+              break;
+            }
+            self.begin_item();
+          }
+          let element = self.class_element(&mut body);
+          let element = if recovering {
+            let Settled::Item(element) = self.settle(element, ItemList::ClassMembers)? else {
+              // 丢弃的 constructor 不算
+              body.constructor_seen = constructor_seen;
+              continue;
+            };
+            element
+          } else {
+            element.map_err(|failed| self.class_element_failed(&body, start, failed))?
+          };
+          debug_assert!(recovering || !body.is_declaration || !self.starts_next_declaration(start));
           self.scratch.list.push(element);
         }
       }
     }
-    self.expect(TokenKind::RBrace)?;
+    self.close_brace()?;
     self.exit_private_scope(private_scope)?;
     if signature == ClassSignature::default() {
       return Ok((self.flush_list(top), ClassFlags::NONE));
@@ -291,6 +341,18 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       .add_class_body(signature, &self.scratch.list[top..]);
     self.scratch.list.truncate(top);
     Ok(result)
+  }
+
+  /// 从 `start` 开始的元素解析失败，见 [`Self::member_failed`]。class 表达式不提前结束：外层的 `)` 之类
+  /// 会随之缺少，带恢复时丢弃整条语句。
+  #[cold]
+  #[inline(never)]
+  fn class_element_failed(&self, body: &ClassBody, start: u32, failed: Failed) -> Failed {
+    if body.is_declaration {
+      self.member_failed(start, failed)
+    } else {
+      failed
+    }
   }
 
   /// ClassElement（ES2026 §15.7）：可选的装饰器与 `static`，再是方法（含 `get`、`set`、`async`、`*` 前缀）
@@ -331,10 +393,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
             return Err(self.decorator_not_allowed(decorators));
           }
           if let Some(offset) = modifiers.first() {
-            return Err(self.fail(ParseError {
+            self.report(ParseError {
               offset,
               kind: ParseErrorKind::ModifierNotAllowedHere,
-            }));
+            })?;
           }
           return self.class_static_block(start);
         }
@@ -416,6 +478,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let private = self.state.current_token.kind == TokenKind::PrivateName;
     let (key, computed) = if private {
       (self.private_identifier()?, false)
+    } else if element_flags.contains(ClassElementFlags::DECLARE) {
+      self.declare_field_key()?
     } else {
       self.property_key()?
     };
@@ -450,7 +514,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         _ => false,
       }
     {
-      return Err(self.invalid_accessor(start));
+      self.report_invalid_accessor(start)?;
+      if self.state.current_token.kind != TokenKind::Question {
+        element_flags = element_flags.without(ClassElementFlags::ACCESSOR);
+      }
     }
     let shape = match shape {
       None
@@ -517,6 +584,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
+  /// `declare` 字段的名称，在 ambient 上下文中（parser.go `parseClassElement`）：计算属性名可以是
+  /// `[let]`、`[await.a]` 之类。`declare` 用在其他成员上时随后由 [`Self::check_modifiers`] 拒绝，它要看
+  /// class 自身是否在 ambient 上下文中，所以不能给整个成员置位。
+  #[cold]
+  #[inline(never)]
+  fn declare_field_key(&mut self) -> Result<(NodeId, bool), Failed> {
+    let context = self.state.context.with(Context::AMBIENT);
+    self.with_context(context, Self::property_key)
+  }
+
   /// ClassStaticBlock `static { ClassStaticBlockStatementList }`（ES2026 §15.7），当前 token 是
   /// `static`，其后是 `{`。
   ///
@@ -551,7 +628,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let scope = parser.enter_scope();
       parser.statement_list(BodyKind::StaticBlock)?;
       parser.exit_function_scope(scope)?;
-      parser.expect(TokenKind::RBrace)?;
+      parser.close_brace()?;
       Ok(parser.flush_list(top))
     });
     self.state.label_base = label_base;
@@ -562,7 +639,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if self.state.context.contains(Context::AMBIENT)
       && let Some(&statement) = self.ast.children(body).first()
     {
-      return Err(self.error_at(statement, ParseErrorKind::StatementInAmbientContext));
+      self.report_at(statement, ParseErrorKind::StatementInAmbientContext)?;
     }
     Ok(self.finish(start, NodeData::StaticBlock { body }))
   }
@@ -605,29 +682,30 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
             || function_flags.is_async()
             || element_flags.contains(ClassElementFlags::OVERRIDE)
           {
-            return Err(self.error_at(key, ParseErrorKind::InvalidConstructor));
+            self.report_at(key, ParseErrorKind::InvalidConstructor)?;
           }
           kind = MethodKind::Constructor;
         }
       } else if !is_static {
         if shape != MethodShape::Method || !function_flags.is_plain() {
-          return Err(self.error_at(key, ParseErrorKind::InvalidConstructor));
+          self.report_at(key, ParseErrorKind::InvalidConstructor)?;
+        } else {
+          if body.constructor_seen {
+            self.report_at(key, ParseErrorKind::DuplicateConstructor)?;
+          }
+          body.constructor_seen = true;
+          kind = MethodKind::Constructor;
         }
-        if body.constructor_seen {
-          return Err(self.error_at(key, ParseErrorKind::DuplicateConstructor));
-        }
-        body.constructor_seen = true;
-        kind = MethodKind::Constructor;
       }
     }
     if is_static && literal_name && !self.is_ts() && self.property_name_is(key, "prototype") {
-      return Err(self.error_at(key, ParseErrorKind::StaticPrototype));
+      self.report_at(key, ParseErrorKind::StaticPrototype)?;
     }
     // 提案 decorators 的 Method Decorators 早期错误；tsc 的 TS1206。
     if kind == MethodKind::Constructor
       && let Some(decorators) = decorators
     {
-      return Err(self.decorator_not_allowed(decorators));
+      self.tolerate(self.decorator_not_allowed(decorators))?;
     }
     let mut extra = Context::default();
     if kind == MethodKind::Constructor && body.derived {
@@ -660,7 +738,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         .function_signature(value)
         .and_then(|signature| signature.return_type)
     {
-      return Err(self.error_at(ty, ParseErrorKind::ReturnTypeNotAllowed));
+      self.report_at(ty, ParseErrorKind::ReturnTypeNotAllowed)?;
     }
     Ok(self.finish(
       start,
@@ -702,7 +780,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     else {
       unreachable!("methods hold function expressions")
     };
-    let error = |offset, kind| Err(self.fail(ParseError { offset, kind }));
+    let error = |offset, kind| self.report(ParseError { offset, kind });
     if !function.contains(FunctionFlags::NO_BODY) {
       if shape != MethodShape::Method && flags.contains(ClassElementFlags::ABSTRACT) {
         return error(key_start, ParseErrorKind::AbstractAccessorImplementation);
@@ -710,7 +788,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Ok(());
     }
     if let Some(decorators) = decorators {
-      return Err(self.decorator_not_allowed(decorators));
+      return self.tolerate(self.decorator_not_allowed(decorators));
     }
     // 参数装饰器同样要求有方法体（utilities.go `NodeCanBeDecorated`）。
     for &parameter in self.ast.children(parameters) {
@@ -719,7 +797,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         ..
       } = self.ast.data(parameter)
       {
-        return Err(self.decorator_not_allowed(decorators));
+        return self.tolerate(self.decorator_not_allowed(decorators));
       }
     }
     if function.is_generator() {
@@ -755,8 +833,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let context = self
       .state
       .context
-      .without(Context::AWAIT)
-      .without(Context::YIELD);
+      .without(Context::AWAIT.with(Context::YIELD))
+      .with(Context::INNER_CONTAINER);
     self.with_context(context, |parser| parser.index_signature(start, flags))
   }
 
@@ -777,18 +855,18 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     } = head;
     if !element_flags.is_computed() {
       if self.property_name_is(key, "constructor") {
-        return Err(self.error_at(key, ParseErrorKind::ClassFieldNamedConstructor));
+        self.report_at(key, ParseErrorKind::ClassFieldNamedConstructor)?;
       }
       if element_flags.is_static() && !self.is_ts() && self.property_name_is(key, "prototype") {
-        return Err(self.error_at(key, ParseErrorKind::StaticPrototype));
+        self.report_at(key, ParseErrorKind::StaticPrototype)?;
       }
     }
     let key = if self.is_ts() {
       if element_flags.is_computed() && !self.is_static_field_name(key) {
-        return Err(self.fail(ParseError {
+        self.report(ParseError {
           offset: key_start,
           kind: ParseErrorKind::DynamicClassFieldName,
-        }));
+        })?;
       }
       self.annotated_field_name(key_start, key, element_flags)?
     } else {
@@ -796,7 +874,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     };
     let value = if self.state.current_token.kind == TokenKind::Equal {
       self.advance()?;
-      let value = self.class_field_initializer()?;
+      let value = self.class_field_initializer(element_flags)?;
       // ambient class 的字段与 `declare` 字段（checker.go `checkAmbientInitializer`）。
       if self.state.context.contains(Context::AMBIENT)
         || element_flags.contains(ClassElementFlags::DECLARE)
@@ -866,13 +944,18 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// [`Context::AWAIT`] 之外的前瞻，见 `Parser::ts_await_expression`。外层 static 块的
   /// [`Context::STATIC_BLOCK`] 保留：grammarchecks.go `checkGrammarAwaitOrAwaitUsing` 按
   /// `getContainingFunctionOrClassStaticBlock` 找容器，它不停在 class，报 TS18037。
-  fn class_field_initializer(&mut self) -> Result<NodeId, Failed> {
+  ///
+  /// `declare` 字段的初始值在 ambient 上下文中（parser.go `parseClassElement`），可以引用名称是保留词的
+  /// 枚举，如 `let.a`。
+  fn class_field_initializer(&mut self, element: ClassElementFlags) -> Result<NodeId, Failed> {
     let outer = self.state.context.without(
       Context::SUPER_CALL
         .with(Context::YIELD)
         .with(Context::AWAIT),
     );
-    let base = if self.is_ts() {
+    let base = if element.contains(ClassElementFlags::DECLARE) {
+      outer.with(Context::AMBIENT)
+    } else if self.is_ts() {
       outer
     } else {
       outer
@@ -928,8 +1011,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   #[cold]
-  pub(super) fn invalid_accessor(&self, start: u32) -> Failed {
-    self.fail(ParseError {
+  pub(super) fn report_invalid_accessor(&self, start: u32) -> Result<(), Failed> {
+    self.report(ParseError {
       offset: start,
       kind: ParseErrorKind::InvalidAccessorModifier,
     })

@@ -6,10 +6,13 @@
 //! 但 `declare` 例外（tsc 认为 `declare` 开始的声明解析失败时已经报过错，不再报）。
 //!
 //! 合法的组合（`declare class`、`export declare abstract class` 等）由各声明的解析函数处理。这里只在
-//! 它们之外的冷路径上调用：重新按 tsc 扫描，确定的语法错误照常报告，无法判定的仍报尚未支持。
+//! 它们之外的冷路径上调用：重新按 tsc 扫描，报告 tsc 的第一个语法类诊断。
 
+use std::borrow::Cow;
+
+use super::error::decode_name;
 use super::identifier::is_name_token;
-use super::{BodyKind, Context, ParseError, ParseErrorKind, Parser, TokenKind};
+use super::{BodyKind, Context, ParseError, ParseErrorKind, Parser, Token, TokenKind};
 
 /// `scanStartOfDeclaration` 循环中跳过的修饰符。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +47,11 @@ pub(super) enum DeclarationKind {
   /// `export *`、`export { … }`、`export as namespace`、`export type { … }`：不能有修饰符（TS1193、
   /// TS1184）。
   ExportDeclaration,
+  /// `using`、`await using` 声明：不能带 `declare`（TS1491、TS1495）与 `export`。
+  Using,
+  /// 修饰符之后是 `defer x`、`source x`：扫描认为开始声明，`parseDeclarationWorker` 却不认识，报
+  /// TS1146。
+  Missing,
   /// 变量、枚举、接口、类型别名与模块声明。
   Other,
 }
@@ -58,25 +66,57 @@ pub(super) enum DeclarationStart {
   },
   /// tsc 按表达式语句解析。
   Expression,
-  /// 无法判定：`using` 声明、装饰器、lexer 报错等。
-  Unknown,
+  /// lexer 报错，源码一定非法。
+  Invalid(ParseError),
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 从语句开头 `start`（token 边界）按 tsc parser.go `scanStartOfDeclaration` 扫描。只用于冷路径：
   /// 克隆 lexer 逐个预读，修饰符记在堆上。
+  ///
+  /// 与 tsc 一样按解码后的拼写识别关键字；按声明解析时，`nextToken` 在第一个含转义的关键字处报
+  /// TS1260。`global` 作为名称解析，不报。
   pub(super) fn scan_declaration_start(&self, start: u32) -> DeclarationStart {
+    if start == self.state.expression_statement {
+      return DeclarationStart::Expression;
+    }
+    let mut escaped = None;
+    match (self.scan_declaration(start, &mut escaped), escaped) {
+      (DeclarationStart::Declaration { .. }, Some(offset)) => {
+        DeclarationStart::Invalid(ParseError {
+          offset,
+          kind: ParseErrorKind::EscapedKeyword,
+        })
+      }
+      (result, _) => result,
+    }
+  }
+
+  /// 标识符 `token` 解码后的拼写，其他 token 为 `None`。
+  pub(super) fn identifier_word(&self, token: Token) -> Option<Cow<'_, str>> {
+    (token.kind == TokenKind::Ident)
+      .then(|| decode_name(self.ast.source_text(token.span), token.contains_escape))
+  }
+
+  /// [`Self::scan_declaration_start`] 的扫描；`escaped` 是经过的第一个含转义的关键字。
+  fn scan_declaration(&self, start: u32, escaped: &mut Option<u32>) -> DeclarationStart {
     let mut lexer = self.lexer.at_offset(start as usize);
     let mut modifiers = Vec::new();
-    let Ok(mut token) = lexer.next() else {
-      return DeclarationStart::Unknown;
+    let mut token = match lexer.next() {
+      Ok(token) => token,
+      Err(error) => return DeclarationStart::Invalid(error),
     };
     let declaration = |modifiers, kind| DeclarationStart::Declaration { modifiers, kind };
     loop {
-      let word = (token.kind == TokenKind::Ident && !token.contains_escape)
-        .then(|| self.ast.source_text(token.span));
-      let Ok(next) = lexer.clone().next() else {
-        return DeclarationStart::Unknown;
+      let word = self.identifier_word(token);
+      let word = word.as_deref();
+      if token.contains_escape && word != Some("global") {
+        escaped.get_or_insert(token.span.start);
+      }
+      let mut following = lexer.clone();
+      let next = match following.next() {
+        Ok(next) => next,
+        Err(error) => return DeclarationStart::Invalid(error),
       };
       // tsc `isIdentifier`：标识符与上下文关键字；`yield`、`await` 只在相应上下文之外。
       let identifier = match next.kind {
@@ -91,10 +131,42 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         (TokenKind::Var | TokenKind::Const | TokenKind::Enum, _) | (_, Some("let")) => {
           return declaration(modifiers, DeclarationKind::Other);
         }
-        (TokenKind::Await, _) | (_, Some("using")) => return DeclarationStart::Unknown,
-        (_, Some("interface" | "type" | "defer" | "source")) => {
+        // `isUsingDeclaration` 与 `isAwaitUsingDeclaration`。
+        (TokenKind::Await, _) | (_, Some("using")) => {
+          let binding = if token.kind != TokenKind::Await {
+            Ok(next)
+          } else if self.identifier_word(next).as_deref() == Some("using") {
+            if next.contains_escape {
+              escaped.get_or_insert(next.span.start);
+            }
+            following.next()
+          } else {
+            return DeclarationStart::Expression;
+          };
+          return match binding {
+            Ok(binding)
+              if !binding.line_break_before
+                && matches!(
+                  binding.kind,
+                  TokenKind::Ident | TokenKind::Yield | TokenKind::Await | TokenKind::LBrace
+                ) =>
+            {
+              declaration(modifiers, DeclarationKind::Using)
+            }
+            Ok(_) => DeclarationStart::Expression,
+            Err(error) => DeclarationStart::Invalid(error),
+          };
+        }
+        (_, Some(word @ ("interface" | "type" | "defer" | "source"))) => {
           return if identifier && !next.line_break_before {
-            declaration(modifiers, DeclarationKind::Other)
+            declaration(
+              modifiers,
+              if matches!(word, "defer" | "source") {
+                DeclarationKind::Missing
+              } else {
+                DeclarationKind::Other
+              },
+            )
           } else {
             DeclarationStart::Expression
           };
@@ -107,10 +179,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           };
         }
         (_, Some("global")) => {
-          return if matches!(
-            next.kind,
-            TokenKind::LBrace | TokenKind::Ident | TokenKind::Export
-          ) {
+          return if self.follows_global(next) {
             declaration(modifiers, DeclarationKind::Other)
           } else {
             DeclarationStart::Expression
@@ -128,16 +197,27 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           };
         }
         (TokenKind::Export, _) => {
-          let next_word = (next.kind == TokenKind::Ident && !next.contains_escape)
-            .then(|| self.ast.source_text(next.span));
-          match (next.kind, next_word) {
+          let next_word = self.identifier_word(next);
+          match (next.kind, next_word.as_deref()) {
             (TokenKind::Equal | TokenKind::Default, _) => {
               return declaration(modifiers, DeclarationKind::ExportAssignment);
             }
             (TokenKind::Star | TokenKind::LBrace, _) | (_, Some("as")) => {
               return declaration(modifiers, DeclarationKind::ExportDeclaration);
             }
-            (TokenKind::At, _) | (_, Some("type")) => return DeclarationStart::Unknown,
+            // 装饰器之后只能是 class；它前面的 `export` 与各修饰符照常检查。
+            (TokenKind::At, _) => {
+              modifiers.push((Modifier::Export, token.span.start));
+              return declaration(modifiers, DeclarationKind::Class);
+            }
+            (_, Some("type")) => match following.next() {
+              Ok(after) if matches!(after.kind, TokenKind::Star | TokenKind::LBrace) => {
+                return declaration(modifiers, DeclarationKind::ExportDeclaration);
+              }
+              // 类型别名，或者表达式语句，由下一轮循环判断。
+              Ok(_) => Modifier::Export,
+              Err(error) => return DeclarationStart::Invalid(error),
+            },
             _ => Modifier::Export,
           }
         }
@@ -158,11 +238,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           if next.line_break_before {
             return DeclarationStart::Expression;
           }
-          if modifier == Modifier::Declare
-            && next.kind == TokenKind::Ident
-            && !next.contains_escape
-            && self.ast.source_text(next.span) == "type"
+          if modifier == Modifier::Declare && self.identifier_word(next).as_deref() == Some("type")
           {
+            if next.contains_escape {
+              escaped.get_or_insert(next.span.start);
+            }
             modifiers.push((modifier, token.span.start));
             return declaration(modifiers, DeclarationKind::Other);
           }
@@ -173,16 +253,34 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       modifiers.push((modifier, token.span.start));
       token = match lexer.next() {
         Ok(next) => next,
-        Err(_) => return DeclarationStart::Unknown,
+        Err(error) => return DeclarationStart::Invalid(error),
       };
     }
   }
 
   /// tsc 按声明解析时，修饰符的第一个语法类诊断（grammarchecks.go `checkGrammarModifiers`，先经
   /// `reportObviousModifierErrors`；export 声明另见 checker.go `checkExportAssignment`、
-  /// `checkExportDeclaration`）。`body_kind` 是语句所在的列表。没有确定的诊断时返回 `None`，由调用方
-  /// 报尚未支持。
+  /// `checkExportDeclaration`）。`start` 是语句开头，`body_kind` 是语句所在的列表，子句与标签之后按
+  /// [`BodyKind::Block`]。
+  ///
+  /// 合法的组合不会到这里，所以没有找到诊断时也是非法的声明：子句与块中的 import、export 与模块声明等，
+  /// 报 [`ParseErrorKind::DeclarationInStatementPosition`]。
   pub(super) fn statement_modifier_error(
+    &self,
+    start: u32,
+    modifiers: &[(Modifier, u32)],
+    kind: DeclarationKind,
+    body_kind: BodyKind,
+  ) -> ParseError {
+    self
+      .first_modifier_error(modifiers, kind, body_kind)
+      .unwrap_or(ParseError {
+        offset: start,
+        kind: ParseErrorKind::DeclarationInStatementPosition,
+      })
+  }
+
+  fn first_modifier_error(
     &self,
     modifiers: &[(Modifier, u32)],
     kind: DeclarationKind,
@@ -194,6 +292,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let error = |offset, kind| Some(ParseError { offset, kind });
     let invalid = |offset| error(offset, ParseErrorKind::InvalidModifier);
     let top_level = matches!(body_kind, BodyKind::Program | BodyKind::ModuleBlock);
+    if kind == DeclarationKind::Missing {
+      return modifiers.first().and_then(|&(_, offset)| invalid(offset));
+    }
     // `findFirstIllegalModifier`：模块与命名空间体之外，第一个修饰符须是函数的 `async` 或 class 的
     // `abstract`，变量、枚举、接口与类型别名不能带修饰符（TS1184）；模块、import 与 export 声明不在这里
     // 检查。
@@ -201,7 +302,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let allowed = match kind {
         DeclarationKind::Function => first == Async,
         DeclarationKind::Class => first == Abstract,
-        DeclarationKind::Other => false,
+        DeclarationKind::Using | DeclarationKind::Other => false,
         _ => true,
       };
       if !allowed {
@@ -229,7 +330,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         Static => has(seen, &[Static, Readonly, Async, Accessor]) || top_level,
         // TS1275、TS1024：语句不是属性声明。
         Accessor | Readonly => true,
-        Export => has(seen, &[Export, Declare, Abstract, Async]),
+        Export => has(seen, &[Export, Declare, Abstract, Async]) || kind == DeclarationKind::Using,
         Declare => {
           if has(seen, &[Declare, Abstract]) {
             return invalid(offset);
@@ -239,6 +340,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           }
           if ambient_module {
             return error(offset, ParseErrorKind::DeclareInAmbientContext);
+          }
+          if kind == DeclarationKind::Using {
+            return error(offset, ParseErrorKind::UsingInAmbientContext);
           }
           has(seen, &[Accessor])
         }
@@ -279,19 +383,15 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
   }
 
-  /// 语句开头的修饰符组合不是已支持的声明时（冷路径）：tsc 按声明解析就报告修饰符的诊断，没有确定的
-  /// 诊断时报尚未支持。`start` 是语句开头（含 `export`），`body_kind` 是语句所在的列表。返回 `None`
+  /// 语句开头的修饰符组合不是合法的声明时（冷路径）：tsc 按声明解析就报告修饰符的诊断。`start` 是语句开头（含 `export`），`body_kind` 是语句所在的列表。返回 `None`
   /// 表示 tsc 按表达式语句解析。
   pub(super) fn unusual_modifiers(&self, start: u32, body_kind: BodyKind) -> Option<super::Failed> {
     match self.scan_declaration_start(start) {
       DeclarationStart::Expression => None,
-      DeclarationStart::Declaration { modifiers, kind } => Some(
-        match self.statement_modifier_error(&modifiers, kind, body_kind) {
-          Some(error) => self.fail(error),
-          None => self.unsupported_statement(),
-        },
-      ),
-      DeclarationStart::Unknown => Some(self.unsupported_statement()),
+      DeclarationStart::Declaration { modifiers, kind } => {
+        Some(self.fail(self.statement_modifier_error(start, &modifiers, kind, body_kind)))
+      }
+      DeclarationStart::Invalid(error) => Some(self.fail(error)),
     }
   }
 }

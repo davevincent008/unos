@@ -7,36 +7,12 @@ use bumpalo::collections::String as ArenaString;
 use std::borrow::Cow;
 use std::fmt;
 
-/// 解析器尚未实现、因而无法判断合法性的语法。
+/// 解析器无法判断合法性的输入。
 ///
-/// 支持对应语法后，相应变体会被移除：输入改为生成 AST，或报告确定的语法错误。
+/// 目前没有这样的输入，枚举为空，保留给以后尚未实现的语法。支持对应语法后，相应变体会被移除：输入改为
+/// 生成 AST，或报告确定的语法错误。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UnsupportedSyntax {
-  /// 函数之外尚未支持的语句或声明，例如 TypeScript 的 `declare class`、`abstract class`，以及子句
-  /// 位置的 `type`、`enum` 声明。块内的语句按所在位置归类。
-  TopLevelStatement,
-  /// 函数体内尚未支持的语句或声明，包括嵌套的函数声明。
-  Statement,
-  /// TypeScript Script 中函数之外作名称的 `await`，而文件按 tsc 的模块检测是模块：tsc 会在 await
-  /// 上下文中重新解析所在的顶层语句（`reparseTopLevelAwait`），一遍解析做不到。按
-  /// [`crate::SourceType::Module`] 解析同一文件即可。
-  TopLevelAwaitReparse,
-
-  /// 尚未实现的运算符。
-  Operator(TokenKind),
-
-  /// TypeScript 的类型注解。
-  TypeAnnotation,
-  /// TypeScript 表达式中的类型实参，如 `f<T>(x)`、`a<T>`；包括有界前瞻无法排除类型实参的 `<`。
-  TypeArguments,
-
-  /// TypeScript 的 `import.defer?.(…)`。提案文法不允许可选调用；tsc 对 `import.source?.(…)` 报语法类
-  /// 诊断，对 `import.defer?.(…)` 没有（grammarchecks.go 的 `checkGrammarImportCallExpression`），
-  /// 意图待核对。
-  OptionalImportDefer,
-  /// TypeScript ambient 上下文中作名称的 `await`：模块顶层是否保留取决于 tsc 对顶层 await 的重新解析。
-  AmbientAwait,
-}
+pub enum UnsupportedSyntax {}
 
 /// 解析诊断：种类加字节偏移。
 ///
@@ -148,7 +124,7 @@ impl ParseError {
   }
 }
 
-fn decode_name(raw: &str, escaped: bool) -> Cow<'_, str> {
+pub(super) fn decode_name(raw: &str, escaped: bool) -> Cow<'_, str> {
   if !escaped {
     return Cow::Borrowed(raw);
   }
@@ -183,23 +159,8 @@ fn decode_string(raw: &str, escaped: bool) -> Cow<'_, str> {
 }
 
 impl fmt::Display for UnsupportedSyntax {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    match self {
-      Self::TopLevelStatement => f.write_str("this top-level statement is not supported yet"),
-      Self::Statement => f.write_str("this statement is not supported inside functions yet"),
-      Self::TopLevelAwaitReparse => f.write_str(
-        "'await' as a top-level name in a file detected as a module is not supported yet; parse it as a module",
-      ),
-      Self::Operator(operator) => write!(f, "operator {operator} is not supported yet"),
-      Self::TypeAnnotation => f.write_str("type annotations are not supported yet"),
-      Self::TypeArguments => f.write_str("type arguments are not supported yet"),
-      Self::OptionalImportDefer => {
-        f.write_str("optional 'import.defer' calls are not supported yet")
-      }
-      Self::AmbientAwait => {
-        f.write_str("'await' as a name in ambient contexts is not supported yet")
-      }
-    }
+  fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match *self {}
   }
 }
 
@@ -213,7 +174,7 @@ impl std::error::Error for ParseError {}
 
 #[cfg(test)]
 mod tests {
-  use super::{ParseError, ParseErrorKind, TokenKind, UnsupportedSyntax};
+  use super::{ParseError, ParseErrorKind, TokenKind};
   use crate::{Language, ParseOptions, SourceType, parse_with_options};
 
   #[test]
@@ -391,10 +352,6 @@ mod tests {
         r"at byte 7: legacy escape sequence `\1` is not allowed in strict mode code",
       ),
       (
-        ParseErrorKind::Unsupported(UnsupportedSyntax::Operator(TokenKind::EqualEqual)),
-        "at byte 7: operator `==` is not supported yet",
-      ),
-      (
         ParseErrorKind::InvalidCharacter { character: '\u{1}' },
         r"at byte 7: invalid character '\u{1}'",
       ),
@@ -415,8 +372,6 @@ mod tests {
     for kind in [
       ParseErrorKind::SourceTooLarge,
       ParseErrorKind::NestingTooDeep { limit: 1 },
-      ParseErrorKind::Unsupported(UnsupportedSyntax::Statement),
-      ParseErrorKind::Unsupported(UnsupportedSyntax::TopLevelAwaitReparse),
     ] {
       assert!(!kind.is_syntax_error(), "{kind:?}");
     }

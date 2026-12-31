@@ -16,10 +16,14 @@
 use super::exports;
 use super::names::{
   NameKey, Named, SHORT_NAME_LIST, contains_name, first_duplicate_name, name_groups, name_hash,
-  sort_by_name,
+  name_hash_bytes, sort_by_name,
 };
 use super::{Failed, ParseError, ParseErrorKind, Parser};
 use crate::ast::{Ast, NodeId};
+
+/// CommonJS 包装函数的形参，见 [`SourceType::CommonJs`](crate::SourceType::CommonJs)。
+pub(crate) const WRAPPER_PARAMETERS: [&str; 5] =
+  ["exports", "require", "module", "__filename", "__dirname"];
 
 /// 声明名表中的一项：绑定名的 `Identifier` 节点、名称的哈希值，以及它是否为词法声明。
 ///
@@ -213,6 +217,8 @@ impl Declarations {
   /// 结束 Module 的顶层（ES2026 §16.2.1.1）：先与 [`Self::exit_function_scope`] 一样检查声明
   /// 冲突，出现过 export 声明时再检查 ExportedNames 不重复、ExportedBindings 都在模块顶层声明过。
   ///
+  /// `wrapped` 表示顶层是 CommonJS 包装函数的函数体，词法名还不能与它的形参同名（ES2026 §15.2.1）。
+  ///
   /// `statements` 是 Module 的顶层语句。退出前 `bindings[mark..]` 恰好是模块的 VarDeclaredNames
   /// （含块中提升上来的 var 名）与 LexicallyDeclaredNames（块中的词法名已在退出块时丢弃）。
   pub(crate) fn exit_module_scope(
@@ -220,9 +226,19 @@ impl Declarations {
     ast: &Ast<'_, '_>,
     mark: ScopeMark,
     statements: &[NodeId],
+    wrapped: bool,
   ) -> Result<(), ParseError> {
     if self.lexical_bindings != mark.lexical {
-      self.check_redeclarations(ast, mark.bindings)?;
+      let redeclared = self.check_redeclarations(ast, mark.bindings);
+      if wrapped {
+        let parameter = self.wrapper_redeclarations(ast, mark).next();
+        let first = redeclared.err().into_iter().chain(parameter);
+        if let Some(error) = first.min_by_key(|error| error.offset) {
+          return Err(error);
+        }
+      } else {
+        redeclared?;
+      }
     }
     if std::mem::take(&mut self.exports) {
       self.check_exported_names(ast, statements)?;
@@ -231,6 +247,20 @@ impl Declarations {
     self.bindings.truncate(mark.bindings);
     self.lexical_bindings = mark.lexical;
     Ok(())
+  }
+
+  /// 顶层与 [`WRAPPER_PARAMETERS`] 同名的词法声明，按源码顺序。块中的词法名已在退出块时丢弃。
+  fn wrapper_redeclarations(
+    &self,
+    ast: &Ast<'_, '_>,
+    mark: ScopeMark,
+  ) -> impl Iterator<Item = ParseError> {
+    self.bindings[mark.bindings..]
+      .iter()
+      .filter(|binding| {
+        binding.lexical && WRAPPER_PARAMETERS.contains(&ast.identifier_name(binding.name))
+      })
+      .map(|&binding| self.redeclaration(ast, binding))
   }
 
   /// ExportedNames 不能重复，按 StringValue 比较；有多处重复时报告源码中最早出现的后项。
@@ -323,7 +353,7 @@ impl Declarations {
       let conflict = name_groups(sorted, |a, b| {
         ast.identifier_name(a) == ast.identifier_name(b)
       })
-      .filter_map(first_conflict)
+      .filter_map(|group| conflicts(group).next())
       .min_by_key(|binding| binding.name.index());
       self.bindings.truncate(end);
       conflict
@@ -332,6 +362,98 @@ impl Declarations {
       Some(binding) => Err(self.redeclaration(ast, binding)),
       None => Ok(()),
     }
+  }
+
+  /// 作用域有冲突，但解析要继续（见 `recovery` 模块）：移除本层与前面某项冲突的各个声明，返回它们的
+  /// 诊断，之后就能照常退出。`catch_param` 是 catch 子句的参数，与它同名的词法名也冲突。
+  ///
+  /// 移除后 var 名不再传给外层，同一处冲突只报告一次。
+  #[cold]
+  fn remove_redeclarations(
+    &mut self,
+    ast: &Ast<'_, '_>,
+    mark: ScopeMark,
+    catch_param: Option<NodeId>,
+  ) -> Vec<ParseError> {
+    let mut sorted = self.bindings[mark.bindings..].to_vec();
+    sort_by_name(&mut sorted, |a, b| {
+      ast.identifier_name(a).cmp(ast.identifier_name(b))
+    });
+    let mut conflicting: Vec<NodeId> = name_groups(&sorted, |a, b| {
+      ast.identifier_name(a) == ast.identifier_name(b)
+    })
+    .flat_map(conflicts)
+    .map(|binding| binding.name)
+    .collect();
+    conflicting.sort_unstable_by_key(|name| name.index());
+    let catch_name = catch_param.map(|param| ast.identifier_name(param));
+    let removed: Vec<Binding> = self
+      .bindings
+      .extract_if(mark.bindings.., |binding| {
+        conflicting
+          .binary_search_by_key(&binding.name.index(), |name| name.index())
+          .is_ok()
+          || (binding.lexical && catch_name == Some(ast.identifier_name(binding.name)))
+      })
+      .collect();
+    self.lexical_bindings -= removed.iter().filter(|binding| binding.lexical).count();
+    removed
+      .into_iter()
+      .map(|binding| self.redeclaration(ast, binding))
+      .collect()
+  }
+
+  /// 顶层有冲突或导出错误，但解析要继续：与 [`Self::exit_module_scope`] 相同，但返回全部诊断。
+  /// `complete` 为假时有的声明没有记录，不检查导出的本地名是否声明过。
+  #[cold]
+  fn exit_module_scope_with_errors(
+    &mut self,
+    ast: &Ast<'_, '_>,
+    mark: ScopeMark,
+    statements: &[NodeId],
+    wrapped: bool,
+    complete: bool,
+  ) -> Vec<ParseError> {
+    let mut errors = self.remove_redeclarations(ast, mark, None);
+    if wrapped {
+      errors.extend(self.wrapper_redeclarations(ast, mark));
+    }
+    let mut nodes = Vec::new();
+    exports::exported_names(ast, statements, &mut nodes);
+    let name = |id: NodeId| exports::exported_name(ast, id);
+    let mut names: Vec<NameKey> = nodes
+      .iter()
+      .map(|&id| NameKey {
+        hash: name_hash_bytes(name(id)),
+        id,
+      })
+      .collect();
+    sort_by_name(&mut names, |a, b| name(a).cmp(name(b)));
+    errors.extend(
+      name_groups(&names, |a, b| name(a) == name(b))
+        .flat_map(|group| &group[1..])
+        .map(|key| exports::duplicate_export(ast, key.id)),
+    );
+    if complete {
+      nodes.clear();
+      exports::export_references(ast, statements, &mut nodes);
+      let compare = |a: NodeId, b: NodeId| ast.identifier_name(a).cmp(ast.identifier_name(b));
+      let mut declared: Vec<NameKey> = self.bindings[mark.bindings..]
+        .iter()
+        .map(Named::key)
+        .collect();
+      sort_by_name(&mut declared, compare);
+      errors.extend(
+        nodes
+          .iter()
+          .filter(|&&local| !contains_name(&declared, NameKey::identifier(ast, local), compare))
+          .map(|&local| exports::undeclared_export(ast, local)),
+      );
+    }
+    self.bindings.truncate(mark.bindings);
+    self.lexical_bindings = mark.lexical;
+    self.exports = false;
+    errors
   }
 
   #[cold]
@@ -343,11 +465,11 @@ impl Declarations {
   }
 }
 
-/// 一组按出现顺序排列的同名声明中，第一个与前面某项冲突的声明（[`Binding::conflicts_with`]）。
+/// 一组按出现顺序排列的同名声明中，与前面某项冲突的各个声明（[`Binding::conflicts_with`]）。
 /// 只需记住前面出现过的种类，`O(n)`。
-fn first_conflict(group: &[Binding]) -> Option<Binding> {
+fn conflicts(group: &[Binding]) -> impl Iterator<Item = Binding> {
   let (mut var, mut lexical, mut annex_b) = (false, false, false);
-  group.iter().copied().find(|binding| {
+  group.iter().copied().filter(move |binding| {
     let conflict = if binding.annex_b {
       var || lexical
     } else if binding.lexical {
@@ -366,7 +488,7 @@ fn first_conflict(group: &[Binding]) -> Option<Binding> {
   })
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   #[inline]
   pub(super) fn checks_redeclaration(&self) -> bool {
     CHECK && !self.is_ts()
@@ -398,36 +520,75 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   pub(super) fn exit_block_scope(&mut self, mark: ScopeMark) -> Result<(), Failed> {
-    if CHECK {
-      self
-        .scratch
-        .declarations
-        .exit_block_scope(&self.ast, mark)
-        .map_err(|error| self.fail(error))?;
+    if CHECK && let Err(error) = self.scratch.declarations.exit_block_scope(&self.ast, mark) {
+      self.redeclared(error, mark, None)?;
+      return self.exit_block_scope(mark);
     }
+    Ok(())
+  }
+
+  /// 退出作用域时有冲突，`error` 是其中第一处。带恢复时报告并移除全部冲突，调用方可以再退出一次；
+  /// 否则返回 `error`。
+  #[inline]
+  fn redeclared(
+    &mut self,
+    error: ParseError,
+    mark: ScopeMark,
+    catch_param: Option<NodeId>,
+  ) -> Result<(), Failed> {
+    if !self.recovering() {
+      return Err(self.fail(error));
+    }
+    self
+      .scratch
+      .declarations
+      .remove_redeclarations(&self.ast, mark, catch_param)
+      .into_iter()
+      .for_each(|error| self.record(error));
     Ok(())
   }
 
   pub(super) fn exit_function_scope(&mut self, mark: ScopeMark) -> Result<(), Failed> {
-    if CHECK {
-      self
+    if CHECK
+      && let Err(error) = self
         .scratch
         .declarations
         .exit_function_scope(&self.ast, mark)
-        .map_err(|error| self.fail(error))?;
+    {
+      self.redeclared(error, mark, None)?;
+      return self.exit_function_scope(mark);
     }
     Ok(())
   }
 
-  /// 结束 Script 或 Module 的顶层，`top` 是顶层语句在 `scratch.list` 中的起点。没有出现 export
+  /// 结束 Script、Module 或 CommonJS 的顶层，`top` 是顶层语句在 `scratch.list` 中的起点。没有出现 export
   /// 声明时与 [`Self::exit_function_scope`] 相同，见 [`Declarations::exit_module_scope`]。
   pub(super) fn exit_module_scope(&mut self, mark: ScopeMark, top: usize) -> Result<(), Failed> {
-    if CHECK {
+    let wrapped = self.options.has_module_wrapper();
+    if CHECK
+      && let Err(error) = self.scratch.declarations.exit_module_scope(
+        &self.ast,
+        mark,
+        &self.scratch.list[top..],
+        wrapped,
+      )
+    {
+      let Some(recovery) = self.active_recovery() else {
+        return Err(self.fail(error));
+      };
+      let complete = !recovery.dropped();
       self
         .scratch
         .declarations
-        .exit_module_scope(&self.ast, mark, &self.scratch.list[top..])
-        .map_err(|error| self.fail(error))?;
+        .exit_module_scope_with_errors(
+          &self.ast,
+          mark,
+          &self.scratch.list[top..],
+          wrapped,
+          complete,
+        )
+        .into_iter()
+        .for_each(|error| self.record(error));
     }
     Ok(())
   }
@@ -442,12 +603,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   pub(super) fn exit_catch_scope(&mut self, mark: ScopeMark, param: NodeId) -> Result<(), Failed> {
-    if self.checks_redeclaration() {
-      self
+    if self.checks_redeclaration()
+      && let Err(error) = self
         .scratch
         .declarations
         .exit_catch_scope(&self.ast, mark, param)
-        .map_err(|error| self.fail(error))?;
+    {
+      self.redeclared(error, mark, Some(param))?;
+      return self.exit_catch_scope(mark, param);
     }
     Ok(())
   }

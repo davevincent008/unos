@@ -1,5 +1,5 @@
-/// 由 [`crate::nodes`] 的清单生成 [`WireTag`]，测试构建下另外生成 `ALL` 和 `name()`，供 wire
-/// 一致性测试逐项核对 JavaScript 读取器和 README 的 tag 表。
+/// 由 [`crate::nodes`] 的清单生成 [`WireTag`]。测试构建下另外生成 `ALL`，供 wire 一致性测试逐项
+/// 核对 JavaScript 读取器和 README 的 tag 表。
 macro_rules! define_wire_tags {
   (
     $(
@@ -14,9 +14,9 @@ macro_rules! define_wire_tags {
       $($name = $tag),*
     }
 
-    #[cfg(test)]
     impl WireTag {
       /// 全部 tag，按清单顺序排列。
+      #[cfg(test)]
       pub(crate) const ALL: &[WireTag] = &[$(WireTag::$name),*];
 
       /// 与 AST 节点同名的 tag 名称。

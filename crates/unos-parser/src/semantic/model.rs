@@ -1,6 +1,6 @@
 use super::walk::Role;
 use crate::ast::{Ast, NodeId};
-use crate::parser::names::name_hash;
+use crate::parser::{names::name_hash, scope::WRAPPER_PARAMETERS};
 use std::{
   collections::HashMap,
   hash::{BuildHasherDefault, Hash, Hasher},
@@ -87,8 +87,9 @@ impl SymbolId {
 pub enum SymbolKind {
   /// 显式声明，以其中最早的声明的标识符节点表示。
   Declaration,
-  /// 该函数隐式的 `arguments` 绑定。函数没有形参表达式，也没有同名的形参、函数声明或词法声明时，
-  /// `var arguments` 不另建绑定，声明自身与引用都是这个结果（ES2026 §10.2.11）。
+  /// 该函数隐式的 `arguments` 绑定；[`SourceType::CommonJs`](crate::SourceType::CommonJs) 的顶层也有，属于
+  /// 包装函数。函数没有形参表达式，也没有同名的形参、函数声明或词法声明时，`var arguments` 不另建绑定，
+  /// 声明自身与引用都是这个结果（ES2026 §10.2.11）。
   ImplicitArguments,
   /// 非严格代码中的块级函数声明在函数或全局作用域中另有的 var 绑定（Annex B.3.2，ES2026
   /// §10.2.11、§16.1.7），以其中最早的函数名节点表示。块内的引用绑定到该节点的
@@ -101,7 +102,7 @@ pub enum SymbolKind {
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct Symbol {
-  /// 声明的标识符节点；[`SymbolKind::ImplicitArguments`] 是所属的函数节点。
+  /// 声明的标识符节点；[`SymbolKind::ImplicitArguments`] 是所属的函数节点，CommonJS 的顶层则是 `Program`。
   pub node: NodeId,
   pub scope: ScopeId,
   pub space: NameSpace,
@@ -315,7 +316,8 @@ struct ScopeState {
   arguments: Option<ScopeId>,
   with_scope: Option<ScopeId>,
   parameter_expressions: bool,
-  /// 有名为 `arguments` 的形参或函数声明，`var arguments` 因而不与隐式绑定共用。
+  /// 有名为 `arguments` 的形参或函数声明，`var arguments` 因而不与隐式绑定共用。CommonJS 的顶层还包括
+  /// 词法声明：它与 var 在同一个作用域中，不像函数那样分成两层。
   own_arguments: bool,
   /// 最后出现的名称的下标，没有名称时是 [`END`]。
   first: u32,
@@ -452,6 +454,8 @@ pub(super) struct Builder<'tree> {
   catch_parameters: Vec<CatchParameter>,
   /// 写入 catch 参数的 var 声明：`(catch 参数, 声明)`，都是 `names` 中的下标。
   catch_writes: Vec<(usize, usize)>,
+  /// 见 [`Self::wrap_program`]。
+  wrapped: bool,
 }
 
 impl<'tree> Builder<'tree> {
@@ -504,6 +508,13 @@ impl<'tree> Builder<'tree> {
       kind,
     });
     self.current = Some(id);
+  }
+  /// 刚进入的 `Program` 作用域是 CommonJS 包装函数的函数体：有隐式的 `arguments`。包装函数的形参没有
+  /// 声明节点，对它们的引用仍是 [`BindingResolution::Unresolved`]。
+  pub fn wrap_program(&mut self) {
+    let id = self.current();
+    self.states[id.index()].arguments = Some(id);
+    self.wrapped = true;
   }
   pub fn exit(&mut self) {
     let id = self.current();
@@ -604,6 +615,16 @@ impl<'tree> Builder<'tree> {
     if self.block_functions.is_empty() {
       return hoisted;
     }
+    // CommonJS 的顶层：包装函数的形参不为同名的块级函数另建绑定，只在 `wrapped` 时使用。
+    let is_wrapper_parameter = |j: usize| {
+      let name = &self.model.names[j];
+      let var_scope = self.states[name.scope.index()].var_scope;
+      self.model.scopes[var_scope.index()].kind == ScopeKind::Program
+        && WRAPPER_PARAMETERS.iter().any(|parameter| {
+          let key = SpellingKey::new(NameSpace::Value, parameter);
+          self.spellings.get(&key) == Some(&self.occurrences[j].spelling)
+        })
+    };
     let mut candidates = std::mem::take(&mut self.block_functions);
     let key = |&j: &usize| (self.model.names[j].scope, self.occurrences[j].spelling);
     candidates.sort_unstable_by_key(key);
@@ -648,14 +669,15 @@ impl<'tree> Builder<'tree> {
                 || self.states[outermost.index()].arguments != Some(outermost)
                 || (var_scope == outermost && self.states[var_scope.index()].own_arguments))
           }
-          // 函数代码不为 `arguments` 新建绑定，全局代码没有这个例外。
+          // 函数代码（包括 CommonJS 的顶层）不为 `arguments` 新建绑定，全局代码没有这个例外。
           binding => {
             binding.is_none_or(|(id, _)| id < outermost)
               && (spelling != arguments
-                || self.model.scopes[var_scope.index()].kind == ScopeKind::Program)
+                || (!self.wrapped
+                  && self.model.scopes[var_scope.index()].kind == ScopeKind::Program))
           }
         };
-        if writes {
+        if writes && !(self.wrapped && is_wrapper_parameter(j)) {
           hoisted.push((var_scope, j));
         }
       }
@@ -692,6 +714,18 @@ impl<'tree> Builder<'tree> {
       .spellings
       .get(&SpellingKey::new(NameSpace::Value, "arguments"))
       .map_or(usize::MAX, |&spelling| spelling as usize);
+    if self.wrapped && arguments != usize::MAX {
+      let root = ScopeId::new(0);
+      self.states[root.index()].own_arguments |= self
+        .occurrences
+        .iter()
+        .zip(&self.model.names)
+        .any(|(occ, name)| {
+          name.scope == root
+            && occ.spelling() == arguments
+            && matches!(occ.role, Role::Lexical { .. })
+        });
+    }
     // 每个绑定都由一处名称建立（隐式 `arguments` 由首次引用建立），名称数是上界。
     self.model.symbols.reserve_exact(self.model.names.len());
     let hoisted = self.hoisted_functions(arguments);

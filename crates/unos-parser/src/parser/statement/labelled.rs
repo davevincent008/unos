@@ -3,7 +3,7 @@ use crate::ast::FunctionFlags;
 use crate::ast::{NodeData, NodeId, Span};
 use crate::parser::{Failed, ParseError, ParseErrorKind, Parser, TokenKind};
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// ES2026 §14.13 LabelledStatement：`LabelIdentifier : LabelledItem`。
   ///
   /// `first` 是已按表达式解析的第一个标签，当前 token 是它之后的 `:`。紧随其后的一串
@@ -54,12 +54,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       label = self.label_identifier()?;
     }
     if self.is_ts() && self.at_labelled_declaration()? {
-      return Err(self.fail(ParseError {
-        offset: self.ast.span(label).start,
-        kind: ParseErrorKind::LabelNotAllowedHere,
-      }));
+      self.report_at(label, ParseErrorKind::LabelNotAllowedHere)?;
+      let body = self.scoped_declaration(position)?;
+      return Ok(self.finish_labels(body, chain));
     }
-    let mut body = match self.state.current_token.kind {
+    let body = match self.state.current_token.kind {
       TokenKind::Function => self.labelled_function(position)?,
       kind => {
         // 循环的 label set 包含直接标记它的整串标签（§14.7.1.2 LoopEvaluation、§14.13.4
@@ -72,6 +71,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         self.statement(position)?
       }
     };
+    Ok(self.finish_labels(body, chain))
+  }
+
+  /// 由内到外为 `scratch.labels[chain..]` 的各个标签生成 LabeledStatement，最内层的体是 `body`。
+  #[inline]
+  fn finish_labels(&mut self, mut body: NodeId, chain: usize) -> NodeId {
     let end = self.ast.span(body).end;
     for label in self.scratch.labels[chain..].iter().rev() {
       let start = self.ast.span(label.label).start;
@@ -83,7 +88,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         Span { start, end },
       );
     }
-    Ok(body)
+    body
   }
 
   /// 检查 §14.13.1 ContainsDuplicateLabels 后压入一个标签，并加一层嵌套深度。
@@ -93,7 +98,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       .iter()
       .any(|outer| self.ast.identifier_name(outer.label) == name)
     {
-      return Err(self.duplicate_label(label));
+      self.report_at(label, ParseErrorKind::DuplicateLabel)?;
     }
     let limit = self.options.max_nesting_depth;
     if self.state.depth == limit {
@@ -108,14 +113,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       iteration: false,
     });
     Ok(())
-  }
-
-  #[cold]
-  fn duplicate_label(&self, label: NodeId) -> Failed {
-    self.fail(ParseError {
-      offset: self.ast.span(label).start,
-      kind: ParseErrorKind::DuplicateLabel,
-    })
   }
 
   /// TypeScript 中标签之后是否是声明或 `var` 语句。
@@ -162,6 +159,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let start = self.state.current_token.span.start;
       return self.function_declaration(start, FunctionFlags::NONE, body_kind, false);
     }
-    Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
+    self.misplaced_declaration(position)
   }
 }

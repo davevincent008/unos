@@ -7,11 +7,10 @@
 //! `checkAmbientInitializer`）。
 
 use super::types::describe;
-use crate::ast::{Ast, FunctionFlags, NodeData, NodeId, NodeRange};
+use crate::ast::{Ast, FunctionFlags, ModuleKeyword, NodeData, NodeId, NodeRange};
 use crate::semantic::{self, AnalyzeOptions, NameSpace, ScopeKind};
 use crate::{
-  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, UnsupportedSyntax,
-  parse_with_options, syntax,
+  Language, ParseErrorKind, ParseOptions, SourceType, TokenKind, estree, parse_with_options, syntax,
 };
 use bumpalo::Bump;
 
@@ -1048,7 +1047,8 @@ fn declare_errors() {
     ("declare let a!: number;", "!", InvalidDefiniteAssignment),
     // 变量名仍不能是 `eval`、`arguments`（`bindVariableDeclarationOrBindingElement`）
     ("declare var eval;", "eval", RestrictedBindingIdentifier),
-    // `checkGrammarModifiers`（TS2668）
+    // binder.go `bindModuleDeclaration`（TS2668）
+    ("export global {}", "export", ExportOnAmbientModule),
     (
       "export declare module 'm' {}",
       "export",
@@ -1091,29 +1091,417 @@ fn ambient_enum_references() {
   }
 }
 
+/// `declare` 字段的初始值也在 ambient 上下文中（parser.go `parseClassElement`），binder.go
+/// `checkContextualIdentifier` 不检查其中的名称，所以可以引用名称是保留词的枚举。没有 `declare` 的字段照常
+/// 检查（TS1212）。预期与 TypeScript 7.1.2 的 `tsc` 输出逐条核对。
 #[test]
-fn pending_declarations() {
-  // conformance/externalModules/topLevelAwait.2.ts：Module 中 ambient 声明里作名称的 `await`。
-  // 模块顶层的报 AmbientAwait；命名空间的体首次解析时不在 await 上下文中，名称合法，但 tsc 会在
-  // await 上下文中重新解析整条语句（parser.go `reparseTopLevelAwait`），报 TopLevelAwaitReparse。
+fn declare_field_initializers_are_ambient() {
+  use ParseErrorKind::{
+    AmbientConstInitializer, AmbientInitializer, ImplementationInAmbientContext,
+    ReservedWordAsIdentifier,
+  };
   let arena = Bump::new();
-  let options = options(Language::TypeScript).with_source_type(SourceType::Module);
-  for (source, syntax) in [
-    ("declare const await: any;", UnsupportedSyntax::AmbientAwait),
+  let script = options(Language::TypeScript);
+  let module = script.with_source_type(SourceType::Module);
+  for source in [
+    "class A { declare readonly b = let.c; }",
+    "class A { declare static readonly b = let['c']; declare readonly d = static?.e; }",
+    "class A { declare readonly b = public.E.c; }",
+    "class A { declare readonly b = yield.c; }",
+    "function* f() { class A { declare readonly b = yield.c; } }",
+    "class A { declare readonly b = await.c; }",
+    "async function f() { class A { declare readonly b = await.c; } }",
+    "x = class { declare readonly b = interface.c; };",
+    // 剩余参数之后的逗号同样只在 ambient 上下文之外检查（TS1013）
+    "class A { declare readonly b = f((...a,) => let).c; }",
+  ] {
+    for (source, options) in [
+      (source.to_owned(), script),
+      (source.to_owned(), module),
+      (format!("{source} export {{}};"), script),
+    ] {
+      let result = parse_with_options(&source, &arena, options);
+      assert!(result.is_ok(), "{source}: {result:?}");
+    }
+    assert_js_rejects(source);
+  }
+  for (source, needle, kind) in [
     (
-      "declare namespace N { const await: any; }",
-      UnsupportedSyntax::TopLevelAwaitReparse,
+      "class A { readonly b = let.c; }",
+      "let",
+      ReservedWordAsIdentifier,
+    ),
+    // `declare` 只影响它修饰的字段
+    (
+      "class A { declare readonly a = B.c; readonly b = let.c; }",
+      "let",
+      ReservedWordAsIdentifier,
+    ),
+    // 初始值的形式照常检查（TS1254、TS1039）
+    (
+      "class A { declare readonly b = let; }",
+      "let",
+      AmbientConstInitializer,
+    ),
+    ("class A { declare b = let.c; }", "let", AmbientInitializer),
+    // 其中的方法不能有方法体（TS1183）
+    (
+      "class A { declare readonly b = f(class { m() {} }).c; }",
+      "{} })",
+      ImplementationInAmbientContext,
     ),
   ] {
-    let error = parse_with_options(source, &arena, options).unwrap_err();
+    assert_ts_error(source, needle, kind);
+  }
+}
+
+/// ambient 上下文中剩余参数之后可以有尾逗号：grammarchecks.go `checkGrammarParameterList` 只在
+/// `NodeFlagsAmbient` 没有置位时才检查它（TS1013）。JavaScript 总是不允许（ES2026 §15.1）。
+#[test]
+fn rest_parameter_trailing_comma_in_ambient_contexts() {
+  use ParseErrorKind::{
+    InvalidIndexSignatureParameter, RestElementNotLast, RestElementTrailingComma,
+  };
+  let arena = Bump::new();
+  let typescript = options(Language::TypeScript);
+  let declaration_file = options(Language::TypeScriptDeclaration);
+  let tree = |source: &str, options: ParseOptions| {
+    let parsed =
+      syntax::parse_checked(source, &arena, options).unwrap_or_else(|e| panic!("{source:?}: {e}"));
+    estree::to_json(&parsed).unwrap()
+  };
+  for (source, options) in [
+    ("declare function f(...a: any[],): void;", typescript),
+    (
+      "declare function f(b, ...[a]: any[] /* , */ , /* ) */);",
+      typescript,
+    ),
+    (
+      "declare class A { constructor(...a: B[],); c(...d: B[],): E; }",
+      typescript,
+    ),
+    (
+      "declare namespace N { function f(...a: any[],): void }",
+      typescript,
+    ),
+    (
+      "declare module 'm' { function f(...a: any[],): void }",
+      typescript,
+    ),
+    (
+      "declare global { function f(...a: any[],): void }",
+      typescript,
+    ),
+    ("export declare function f(...a: any[],): void;", typescript),
+    // 类型中的参数列表
+    ("declare let f: (...a: any[],) => void;", typescript),
+    (
+      "declare let f: abstract new (...a: any[],) => void;",
+      typescript,
+    ),
+    (
+      "declare let f: { (...a: any[],): void; new (...b: any[],): C; d(...e: any[],): void };",
+      typescript,
+    ),
+    (
+      "declare type A<B extends (...c: any[],) => void> = B;",
+      typescript,
+    ),
+    // 箭头函数
+    ("declare class A extends f((...a,) => 1) {}", typescript),
+    ("declare class A extends f((b, ...a,) => 1) {}", typescript),
+    (
+      "declare class A extends f((...a: any[],): any => 1) {}",
+      typescript,
+    ),
+    // parser.go `parseClassElement`：`declare` 字段也在 ambient 上下文中
+    ("class A { declare b: (...c: any[],) => void; }", typescript),
+    (
+      "class A { static declare readonly b?: { c(...d: any[],): void }; }",
+      typescript,
+    ),
+    // 声明文件整个是 ambient 上下文
+    ("export function f(...a: any[],): void;", declaration_file),
+    ("interface A { b(...c: any[],): void }", declaration_file),
+  ] {
+    // 逗号换成空格后，语法树与各节点的位置都不变
+    let spaced = source.replace(",)", " )").replace(", /* )", "  /* )");
+    assert_ne!(source, spaced);
+    assert_eq!(tree(source, options), tree(&spaced, options), "{source:?}");
+  }
+
+  for (source, needle, kind) in [
+    // ambient 上下文之外
+    ("function f(...a,) {}", ",)", RestElementTrailingComma),
+    (
+      "type A = (...b: any[],) => void;",
+      ",)",
+      RestElementTrailingComma,
+    ),
+    (
+      "interface A { b(...c: any[],): void }",
+      ",)",
+      RestElementTrailingComma,
+    ),
+    ("(...a,) => 1;", ",)", RestElementTrailingComma),
+    (
+      "class A { b: (...c: any[],) => void; }",
+      ",)",
+      RestElementTrailingComma,
+    ),
+    // `declare` 只影响它修饰的声明或字段
+    (
+      "declare function f(...a: B[]): void; function g(...a: C[],) {}",
+      ",)",
+      RestElementTrailingComma,
+    ),
+    (
+      "class A { declare b: (...c: D[]) => void; e(...f: D[],) {} }",
+      ",)",
+      RestElementTrailingComma,
+    ),
+    // 绑定模式照常检查（grammarchecks.go `checkGrammarBindingElement`）
+    (
+      "declare function f([...a,]: any): void;",
+      ",]",
+      RestElementTrailingComma,
+    ),
+    (
+      "declare function f({ ...a, }: any): void;",
+      ", }",
+      RestElementTrailingComma,
+    ),
+    // 只能有一个逗号，剩余参数仍须是最后一项（TS1014）
+    (
+      "declare function f(...a: B[],,): void;",
+      "...a",
+      RestElementNotLast,
+    ),
+    (
+      "declare function f(...a: B[], b: C): void;",
+      "...a",
+      RestElementNotLast,
+    ),
+    // 索引签名的参数列表另有规则（TS1025）
+    (
+      "declare class A { [b: string,]: any }",
+      ",]",
+      InvalidIndexSignatureParameter,
+    ),
+  ] {
+    assert_ts_error(source, needle, kind);
+  }
+  assert_js_rejects("function f(...a,) {}");
+}
+
+/// `declare` 字段的名称与类型在 ambient 上下文中（parser.go `parseClassElement`），binder.go
+/// `checkContextualIdentifier` 不检查其中的名称；没有 `declare` 的字段照常检查（TS1212、TS1100）。
+/// 类型也不沿用外层 generator 的 `[Yield]`（`parseType`），计算属性名沿用（`parseComputedPropertyName`）。
+#[test]
+fn reserved_names_in_declare_fields() {
+  use ParseErrorKind::{ReservedWordAsIdentifier, RestrictedBindingIdentifier};
+  let arena = Bump::new();
+  for source in [
+    "class A { declare b: (yield: string, let: any) => void; }",
+    "class A { declare b: typeof yield; }",
+    "class A { declare b: (arguments: any, eval: any) => void; }",
+    "class A { declare [let]: any; declare static readonly [static.b]?: any; }",
+    "class A { declare [yield]: any; declare [yield.b]: any; }",
+    "function* f() { class A { declare b: yield; } }",
+    "function* f() { class A { declare b: typeof yield; } }",
+    "function* f() { class A { declare b: yield.c<yield>[]; } }",
+    "function* f() { class A { declare b: { c: yield; [yield]: (yield: any) => yield }; } }",
+    "function* f() { class A { declare [let]: yield; } }",
+  ] {
+    let result = parse_with_options(source, &arena, options(Language::TypeScript));
+    assert!(result.is_ok(), "{source}: {result:?}");
+    assert_js_rejects(source);
+  }
+  assert_ts_error(
+    "class A { b: (yield: string) => void; }",
+    "yield",
+    ReservedWordAsIdentifier,
+  );
+  assert_ts_error(
+    "class A { b: (eval: any) => void; }",
+    "eval",
+    RestrictedBindingIdentifier,
+  );
+  for (source, needle) in [
+    ("class A { [let]: any; }", "let"),
+    ("class A { declare a: any; [let]: any; }", "let"),
+    ("function* f() { class A { b: yield; } }", "yield"),
+    ("function* f() { class A { b: typeof yield; } }", "yield"),
+    (
+      "function* f() { class A { declare a: any; b: yield; } }",
+      "yield",
+    ),
+  ] {
+    assert_ts_error(source, needle, ReservedWordAsIdentifier);
+  }
+  // generator 中 `[yield]` 是 YieldExpression，不能作字段的计算属性名（TS1166）
+  assert_ts_error(
+    "function* f() { class A { declare [yield]: any; } }",
+    "[yield]",
+    ParseErrorKind::DynamicClassFieldName,
+  );
+}
+
+/// ambient 上下文中计算属性名 `[await]` 在模块中也合法：binder 不检查它，parser.go `parsePropertyName`
+/// 又恢复 `statementHasAwaitIdentifier`，不使 tsc 重新解析所在的语句。语句在 await 上下文中解析时，
+/// `await` 之后缺少操作数（TS1109）。预期与 TypeScript 7.1.2 的 `tsc` 输出逐条核对。
+#[test]
+fn computed_await_names_in_ambient_contexts() {
+  let arena = Bump::new();
+  let script = options(Language::TypeScript);
+  let module = script.with_source_type(SourceType::Module);
+  let parse = |source: &str, options: ParseOptions| {
+    parse_with_options(source, &arena, options)
+      .map(|_| ())
+      .map_err(|error| error.kind)
+  };
+  for source in [
+    "class A { declare [await]: any; }",
+    "class A { declare static readonly [await.b]?: any; }",
+    "x = class { declare [await]: any; };",
+    "{ class A { declare [await]: any; } }",
+    "await(1); class A { declare [await]: any; }",
+    "class A { b = class { declare [await]: any; }; }",
+    "(a = class { declare [await]: any; }) => 1;",
+    "namespace N { export class A { declare [await]: any; } }",
+    "declare let { [await]: a }: any;",
+    "declare function f({ [await]: a }: any): await;",
+  ] {
+    assert_eq!(parse(source, script), Ok(()), "{source}");
+    assert_eq!(parse(source, module), Ok(()), "{source}");
+    let detected = format!("{source} export {{}};");
+    assert_eq!(parse(&detected, script), Ok(()), "{source}");
+  }
+  let exported = "export const a = class { declare [await]: any; };";
+  assert_eq!(parse(exported, script), Ok(()));
+
+  // 文件是模块时才是错误
+  for source in [
+    "class A { [await]: any; }",
+    "class A { declare b: any; [await]: any; }",
+    // 同一条语句的其他 `await` 使它重新解析，包括合法的类型名
+    "class A { declare [await]: any; b = await(1); }",
+    "class A { declare [await]: await; }",
+    "class A { declare b: await; declare [await]: any; }",
+    "class A extends f(function await() {}) { declare b: await; }",
+    "declare let { [await]: a }: await;",
+  ] {
+    assert_eq!(parse(source, script), Ok(()), "{source}");
+    for (source, options) in [
+      (source.to_owned(), module),
+      (format!("{source} export {{}};"), script),
+    ] {
+      let error = parse(&source, options).unwrap_err();
+      assert!(error.is_syntax_error(), "{source}: {error:?}");
+    }
+  }
+  // 总在 await 上下文中
+  for source in [
+    "async function f() { class A { declare [await]: any; } }",
+    "class A { static { class B { declare [await]: any; } } }",
+    "async () => class { declare [await]: any; };",
+  ] {
+    for options in [script, module] {
+      let error = parse(source, options).unwrap_err();
+      assert!(error.is_syntax_error(), "{source}: {error:?}");
+    }
+  }
+}
+
+/// `declare` 声明中作名称的 `await`。binder.go `checkContextualIdentifier` 跳过 ambient 上下文；parser.go
+/// 的 `reparseTopLevelAwait` 只重新解析 `statementHasAwaitIdentifier` 仍为真的语句，绑定名、class、
+/// 枚举与命名空间都会恢复它，所以在模块中也合法（TypeScript main
+/// `89f33179f4362995cc4a9d523e49493f52127b31`；conformance/externalModules/topLevelAwait.2.ts 与
+/// topLevelAwait.3.ts）。
+#[test]
+fn await_names_in_ambient_declarations() {
+  let arena = Bump::new();
+  let script = options(Language::TypeScript);
+  let module = script.with_source_type(SourceType::Module);
+  for source in [
+    "declare const await: any;",
+    "declare var a, await: any;",
+    "declare let { await, a: [b] }: any;",
+    "declare let [await]: any;",
+    r"declare const aw\u0061it: any;",
+    "declare function await(): void;",
+    "declare function f(await: any, ...{ await: b }: any): void;",
+    "declare enum await {}",
+    "declare const enum await { await, a = await }",
+    "declare namespace await {}",
+    "declare namespace await.await {}",
+    "declare class await {}",
+    "declare class C<await> extends await {}",
+    "declare abstract class C<T> extends await<T> implements await { [await]: await; await(await: await): await; }",
+    "declare var a: await, b: await.c, c: typeof await;",
+    "declare namespace N { const await: any; class C extends await {} interface await {} type T<await> = await; }",
+    "declare module 'm' { function await(): await; import await = N.await; }",
+    "declare global { enum await {} var a: await; }",
+    "export declare const await: any;",
+    "export declare class await<await> {}",
+    "export declare namespace N { export class C extends await {} }",
+  ] {
+    for (source, options) in [
+      (source.to_owned(), script),
+      (source.to_owned(), module),
+      (format!("{source} export {{}};"), script),
+    ] {
+      let result = parse_with_options(&source, &arena, options);
+      assert!(result.is_ok(), "{source}: {result:?}");
+    }
+  }
+}
+
+/// 接口与类型别名的名称、类型参数按 `parseIdentifier` 解析：在模块中重新解析时 `await` 不是标识符。
+/// `export declare class` 的 `extends` 与类体总在 await 上下文中（`parseClassDeclarationOrExpression`）。
+#[test]
+fn await_names_rejected_in_ambient_module_declarations() {
+  let arena = Bump::new();
+  let script = options(Language::TypeScript);
+  let module = script.with_source_type(SourceType::Module);
+  for source in [
+    "declare interface await {}",
+    "declare interface I<await> {}",
+    "declare type await = any;",
+    "declare type T<await> = any;",
+    "declare function f<await>(): void;",
+  ] {
+    let offset = u32::try_from(source.find("await").unwrap()).unwrap();
+    let error = parse_with_options(source, &arena, module).unwrap_err();
     assert_eq!(
-      (error.offset as usize, error.kind),
-      (
-        source.find("await").unwrap(),
-        ParseErrorKind::Unsupported(syntax)
-      )
+      (error.offset, error.kind),
+      (offset, ParseErrorKind::ReservedWordAsIdentifier),
+      "{source}"
+    );
+    assert!(
+      parse_with_options(source, &arena, script).is_ok(),
+      "{source}"
+    );
+    let detected = format!("{source} export {{}};");
+    let error = parse_with_options(&detected, &arena, script).unwrap_err();
+    assert_eq!(
+      (error.offset, error.kind),
+      (offset, ParseErrorKind::ReservedWordAsIdentifier),
+      "{source}"
     );
   }
+  for source in [
+    "export declare class C extends await {}",
+    "export declare class C { [await]: any; }",
+  ] {
+    for options in [script, module] {
+      let error = parse_with_options(source, &arena, options).unwrap_err();
+      assert!(error.kind.is_syntax_error(), "{source}: {error:?}");
+    }
+  }
+  // 其他语句照常重新解析，不影响 `declare` 声明
+  let source = "await(a); declare class await {} export {};";
+  assert!(parse_with_options(source, &arena, script).is_ok());
 }
 
 /// parser.go `parseAmbientExternalModuleDeclaration`：`module "m"` 之后可以有 `with` 与对象类型。
@@ -1362,7 +1750,7 @@ fn module_attribute_error_order() {
     // 解析错误优先
     ("{ a: b c: 'd' }", "c", ExpectedMemberSeparator),
     ("{ readonly a: 'x'; b: }", "}", ExpectedType),
-    // 尚未支持的写法不掩盖确定的错误
+    // 成员的 `export` 修饰符由 checker 报告，attribute 错误优先
     ("{ a: b; export c: 'd' }", "b", ModuleAttributeTypeNotString),
   ] {
     let prefix = "declare module '*' with ";
@@ -1633,6 +2021,10 @@ fn words_that_do_not_start_declarations() {
   assert_ts("declare foo;", "declare foo;");
   assert_ts("declare declare foo;", "declare declare foo;");
   assert_ts("declare x = 1;", "declare x = 1;");
+  // 每条语句都要判断是否开始声明，总耗时仍是线性的。
+  let chain = "declare ".repeat(50_000);
+  let source = format!("{chain}foo;");
+  assert!(parse_with_options(&source, &Bump::new(), options(Language::TypeScript)).is_ok());
   // 之后的语句照常解析：`override x` 不能插入分号（tsc 的 TS1434）。
   assert_ts_error(
     "declare override x;",
@@ -1653,4 +2045,279 @@ fn words_that_do_not_start_declarations() {
   );
   // JavaScript 没有这一例外。
   assert_js_rejects("declare foo;");
+}
+
+/// 修饰符之后是 `using`、装饰器、`export type`、`defer`、`source` 或子句位置的声明。预期与 TypeScript
+/// 7.1.2 的 `tsc` 输出逐条核对。
+#[test]
+fn unusual_statement_modifiers() {
+  use ParseErrorKind::{
+    DeclareInAmbientContext, ExportWithModifiers, InvalidModifier, ModifierNotAllowedHere,
+    UsingInAmbientContext,
+  };
+  for (source, needle, kind) in [
+    // TS1491、TS1495
+    (
+      "declare public using x = a;",
+      "declare",
+      UsingInAmbientContext,
+    ),
+    (
+      "declare abstract await using x = a;",
+      "declare",
+      UsingInAmbientContext,
+    ),
+    ("export abstract using x = a;", "export", InvalidModifier),
+    // TS1242
+    ("abstract using x = a;", "abstract", InvalidModifier),
+    // TS1184
+    (
+      "{ abstract using x = a; }",
+      "abstract",
+      ModifierNotAllowedHere,
+    ),
+    (
+      "if (a) abstract using x = a;",
+      "abstract",
+      ModifierNotAllowedHere,
+    ),
+    // TS1029
+    ("declare export @d class C {}", "export", InvalidModifier),
+    ("abstract export @d class C {}", "export", InvalidModifier),
+    // TS1193
+    ("declare export type { a };", "declare", ExportWithModifiers),
+    // TS1038
+    (
+      "declare namespace Q { declare export type { a }; }",
+      "declare export",
+      DeclareInAmbientContext,
+    ),
+    // TS1146
+    ("declare defer x", "declare", InvalidModifier),
+    ("if (a) declare source x", "declare", InvalidModifier),
+  ] {
+    assert_ts_error(source, needle, kind);
+  }
+  // `using`、`await` 之后没有绑定名时不开始声明，`declare` 单独成为表达式语句。
+  assert_ts("declare using;", "declare using;");
+  assert_ts("declare using\nx;", "declare using x;");
+  let ts = ParseOptions::default().with_language(Language::TypeScript);
+  let arena = Bump::new();
+  assert!(parse_with_options("declare await x; export {};", &arena, ts).is_ok());
+  // 其余情形在 tsc 中是 TS1128、TS1434 等缺少分号或声明的错误。
+  for source in [
+    "export type;",
+    "export type\nT = 1",
+    "abstract using",
+    "abstract await x",
+    "if (a) abstract global x",
+    "while (a) abstract import 'a';",
+    "l: declare export type { a };",
+    "declare declare '\n",
+  ] {
+    let error = parse_with_options(source, &arena, ts).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+  }
+}
+
+/// parser.go `isStartOfStatement`：`readonly`、`accessor` 之后同一行是名称或关键字，又不开始声明时，
+/// 不能开始语句列表中的语句，在该词处报 TS1128。后接二元运算符关键字的写法在 JavaScript 中合法。
+#[test]
+fn modifier_words_before_keyword_operators() {
+  for word in ["readonly", "accessor"] {
+    for rest in ["in class C {}", "instanceof x", "as any", "satisfies any"] {
+      for (before, after) in [
+        ("", ";"),
+        ("a;\n", ""),
+        ("{ ", " }"),
+        ("function f() { ", " }"),
+        ("namespace N { ", " }"),
+        ("switch (a) { case 0: ", " }"),
+      ] {
+        let source = format!("{before}{word} {rest}{after}");
+        assert_ts_error(&source, word, ParseErrorKind::InvalidModifier);
+      }
+    }
+    // 换行之后，或者不在语句开头时是普通的标识符。子句与标签的体直接由 `parseStatement` 解析，
+    // 不经过列表的检查。
+    let arena = Bump::new();
+    for source in [
+      format!("{word}\nin x;"),
+      format!("({word} in x);"),
+      format!("a = {word} in x;"),
+      format!("{word} + 1;"),
+      format!("if (a) {word} in b;"),
+      format!("l: {word} in b;"),
+    ] {
+      if let Err(error) = parse_with_options(&source, &arena, options(Language::TypeScript)) {
+        panic!("{source:?}: {error}");
+      }
+    }
+    let source = format!("{word} in x; {word} instanceof x;");
+    assert!(parse_with_options(&source, &arena, options(Language::JavaScript)).is_ok());
+  }
+}
+
+/// `word` 的两种转义写法：转义第 3 个字符，与用 `\u{…}` 转义首字符。
+fn escaped_spellings(word: &str) -> [String; 2] {
+  let code = |at: usize| u32::from(word.as_bytes()[at]);
+  [
+    format!("{}\\u{:04x}{}", &word[..2], code(2), &word[3..]),
+    format!("\\u{{{:x}}}{}", code(0), &word[1..]),
+  ]
+}
+
+fn assert_ts_accepts(source: &str) {
+  let arena = Bump::new();
+  if let Err(error) = parse_with_options(source, &arena, options(Language::TypeScript)) {
+    panic!("{source:?}: {error}");
+  }
+}
+
+/// scanner.go `GetIdentifierToken` 按解码后的拼写分类，语句开头转义的上下文关键字仍是关键字。
+/// JavaScript 中它们只是标识符（ES2026 §12.7.2）。
+#[test]
+fn escaped_contextual_keywords_at_statement_start() {
+  // parser.go `isStartOfStatement`：与未转义的写法一样报 TS1128，只限语句列表。
+  for word in ["readonly", "accessor"] {
+    for word in escaped_spellings(word) {
+      for rest in ["in x", "instanceof x", "as any", "satisfies any"] {
+        for (before, after) in [("", ";"), ("a;\n", ""), ("{ ", " }")] {
+          let source = format!("{before}{word} {rest}{after}");
+          assert_ts_error(&source, &word, ParseErrorKind::InvalidModifier);
+        }
+        assert_ts_accepts(&format!("if (a) {word} {rest};"));
+        assert_ts_accepts(&format!("l: {word} {rest};"));
+        assert_ts_accepts(&format!("({word} {rest});"));
+      }
+      assert_ts_accepts(&format!("{word}\nin x;"));
+    }
+  }
+  // 开始声明的关键字由 parser.go `nextToken` 报 TS1260，基线 conformance/
+  // scannerUnicodeEscapeInKeyword1、scannerUnicodeEscapeInKeyword2。
+  for word in ["type", "namespace", "module", "using"] {
+    for word in escaped_spellings(word) {
+      for rest in ["as any", "satisfies any", "T = 1"] {
+        for before in ["", "{ } ", "if (a) ", "l: "] {
+          let source = format!("{before}{word} {rest};");
+          assert_ts_error(&source, &word, ParseErrorKind::EscapedKeyword);
+        }
+      }
+      for source in ["{}\nas", "{} in x", "{}.a as any", "({} as any)"] {
+        assert_ts_accepts(&source.replacen("{}", &word, 1));
+      }
+      let arena = Bump::new();
+      let source = format!("{word} in x; {word} instanceof x;");
+      assert!(parse_with_options(&source, &arena, options(Language::JavaScript)).is_ok());
+    }
+  }
+  for (source, needle) in [
+    (r"ab\u0073tract class C {}", "ab"),
+    (r"declare ab\u0073tract class C {}", "ab"),
+    (r"declare ty\u0070e T = 1", "ty"),
+    (r"de\u0063lare var x", "de"),
+    (r"de\u0063lare global {}", "de"),
+  ] {
+    assert_ts_error(source, needle, ParseErrorKind::EscapedKeyword);
+  }
+  assert_ts_accepts(r"ab\u0073tract as any;");
+  // `declare` 不开始声明时语句就此结束（parser.go `parseErrorForMissingSemicolonAfter`）。
+  for word in escaped_spellings("declare") {
+    for rest in ["{}", "foo", "1", "in x", "\nvar x"] {
+      assert_ts_accepts(&format!("{word} {rest}"));
+    }
+  }
+}
+
+/// 源码中模块声明的个数。
+#[track_caller]
+fn module_declarations(source: &str) -> usize {
+  let arena = Bump::new();
+  let ast = parse_with_options(source, &arena, options(Language::TypeScript))
+    .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+  let is_module = |node: &&NodeData| matches!(node, NodeData::ModuleDeclaration { .. });
+  ast.node_data().iter().filter(is_module).count()
+}
+
+/// parser.go `scanStartOfDeclaration`：`global` 之后须是 `{`、`export` 或 `KindIdentifier` 才开始模块
+/// 声明。scanner.go `textToKeyword` 中的上下文关键字不是 `KindIdentifier`，`global` 此时是标识符。
+#[test]
+fn global_before_contextual_keywords() {
+  for word in ["global", r"gl\u006fbal"] {
+    for rest in [
+      " as any",
+      " satisfies any",
+      "\nas",
+      "\ntype T = 1",
+      "\nof",
+      "\nundefined",
+      "\n\\u0061s",
+    ] {
+      for (before, after) in [
+        ("", ";"),
+        ("{ ", " }"),
+        ("function f() { ", " }"),
+        ("if (a) ", ";"),
+        ("l: ", ";"),
+        ("declare ", ";"),
+        ("{ declare ", " }"),
+      ] {
+        let source = format!("{before}{word}{rest}{after}");
+        assert_eq!(module_declarations(&source), 0, "{source:?}");
+      }
+    }
+    // 其他标识符仍开始声明，换行也是；`eval`、`arguments` 不是 tsc 的关键字。
+    for rest in [" {}", "\n{}", "\nfoo", "\neval", "\narguments"] {
+      for before in ["", "declare "] {
+        let source = format!("{before}{word}{rest}");
+        assert_eq!(module_declarations(&source), 1, "{source:?}");
+      }
+      let source = format!("{{ {word}{rest} }}");
+      assert_ts_error(&source, word, ParseErrorKind::NamespaceNotAtTopLevel);
+    }
+  }
+}
+
+/// parser.go `parseAmbientExternalModuleDeclaration`：`global` 由 `parseIdentifier` 解析，可以含转义。
+#[test]
+fn escaped_global_declarations() {
+  for word in escaped_spellings("global") {
+    for rest in [" {}", "\n{}", " { var x: number }"] {
+      for (before, after, declare) in [
+        ("", "", false),
+        ("declare ", "", true),
+        ("namespace N { ", " }", false),
+      ] {
+        let arena = Bump::new();
+        let source = format!("{before}{word}{rest}{after}");
+        let ast = match parse_with_options(&source, &arena, options(Language::TypeScript)) {
+          Ok(ast) => ast,
+          Err(error) => panic!("{source:?}: {error}"),
+        };
+        let found = ast.node_data().iter().any(|node| {
+          matches!(*node, NodeData::ModuleDeclaration {
+            name, keyword: ModuleKeyword::Global, declare: d, ..
+          } if d == declare && matches!(ast.data(name), NodeData::Identifier { text } if ast.text(text) == "global"))
+        });
+        assert!(found, "{source:?}");
+      }
+      // checker.go `checkModuleDeclaration`：TS1234。标签另由 TS1344 报告。
+      for before in ["{ ", "if (a) "] {
+        let source = format!(
+          "{before}{word}{rest}{}",
+          if before == "{ " { " }" } else { "" }
+        );
+        assert_ts_error(&source, &word, ParseErrorKind::NamespaceNotAtTopLevel);
+      }
+      let arena = Bump::new();
+      let source = format!("l: {word}{rest}");
+      assert!(parse_with_options(&source, &arena, options(Language::TypeScript)).is_err());
+      let source = format!("export {word}{rest}");
+      assert_ts_error(&source, "export", ParseErrorKind::ExportOnAmbientModule);
+    }
+    for rest in [" as any", " satisfies any", "\nas", " in x", ".a", ": ;"] {
+      assert_ts_accepts(&format!("{word}{rest}"));
+    }
+    assert_ts_accepts(&format!("declare {word} as any"));
+  }
 }

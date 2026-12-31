@@ -1,8 +1,9 @@
 use super::BodyKind;
 use crate::ast::{NodeData, NodeId, NodeRange};
-use crate::parser::{Context, Failed, ParseErrorKind, Parser, TokenKind};
+use crate::parser::recovery::{ItemList, Settled};
+use crate::parser::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind};
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// ES2026 §14.12 SwitchStatement：`switch ( Expression ) CaseBlock`，CaseBlock 为
   /// `{ CaseClauses? DefaultClause? CaseClauses? }`。
   ///
@@ -24,7 +25,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       parser.expect(TokenKind::LBrace)?;
       let cases =
         parser.with_context(parser.state.context.with(Context::SWITCH), Self::case_block)?;
-      parser.expect(TokenKind::RBrace)?;
+      parser.close_brace()?;
       Ok(parser.finish(
         start,
         NodeData::SwitchStatement {
@@ -35,53 +36,74 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     })
   }
 
-  /// CaseBlock 中 `{` 与 `}` 之间的子句，不消费 `}`。
+  /// CaseBlock 中 `{` 与 `}` 之间的子句，不消费 `}`。带恢复时丢弃出错的子句，见 `recovery` 模块。
   fn case_block(&mut self) -> Result<NodeRange, Failed> {
     let top = self.scratch.list.len();
     let scope = self.enter_scope();
     let mut has_default = false;
-    loop {
-      let keyword = self.state.current_token;
-      let test = match keyword.kind {
-        TokenKind::Case => {
-          self.advance()?;
-          let test = self.expression_before_colon()?;
-          self.expect_after_expression(TokenKind::Colon)?;
-          Some(test)
+    let recovering = self.recovering();
+    while self.state.current_token.kind != TokenKind::RBrace {
+      if recovering {
+        self.begin_item();
+      }
+      let clause = self.switch_clause(&mut has_default);
+      let clause = if recovering {
+        match self.settle(clause, ItemList::Clauses)? {
+          Settled::Item(clause) => clause,
+          Settled::Dropped => continue,
+          Settled::Unclosed => break,
         }
-        TokenKind::Default => {
-          if has_default {
-            return Err(self.duplicate_default_clause());
-          }
-          has_default = true;
-          self.advance()?;
-          self.expect(TokenKind::Colon)?;
-          None
-        }
-        TokenKind::RBrace => break,
-        found => {
-          return Err(self.error(ParseErrorKind::UnexpectedToken {
-            expected: TokenKind::Case,
-            found,
-          }));
-        }
+      } else {
+        clause?
       };
-      // 子句结束于最后一条语句；空子句结束于 `:`。
-      let statements = self.scratch.list.len();
-      self.statement_list(BodyKind::CaseClause)?;
-      let consequent = self.flush_list(statements);
-      let clause = self.finish(
-        keyword.span.start,
-        NodeData::SwitchCase { test, consequent },
-      );
       self.scratch.list.push(clause);
     }
     self.exit_block_scope(scope)?;
     Ok(self.flush_list(top))
   }
 
+  /// 一个 `case` 或 `default` 子句。`has_default` 记下是否已有 `default`。
+  fn switch_clause(&mut self, has_default: &mut bool) -> Result<NodeId, Failed> {
+    let keyword = self.state.current_token;
+    let test = match keyword.kind {
+      TokenKind::Case => {
+        self.advance()?;
+        let test = self.expression_before_colon()?;
+        self.expect_after_expression(TokenKind::Colon)?;
+        Some(test)
+      }
+      TokenKind::Default => {
+        if *has_default {
+          self.duplicate_default_clause()?;
+        }
+        self.advance()?;
+        self.expect(TokenKind::Colon)?;
+        // 没有 `:` 的子句会被丢弃，不算
+        *has_default = true;
+        None
+      }
+      found => {
+        return Err(self.error(ParseErrorKind::UnexpectedToken {
+          expected: TokenKind::Case,
+          found,
+        }));
+      }
+    };
+    // 子句结束于最后一条语句；空子句结束于 `:`。
+    let statements = self.scratch.list.len();
+    self.statement_list(BodyKind::CaseClause)?;
+    let consequent = self.flush_list(statements);
+    Ok(self.finish(
+      keyword.span.start,
+      NodeData::SwitchCase { test, consequent },
+    ))
+  }
+
   #[cold]
-  fn duplicate_default_clause(&self) -> Failed {
-    self.error(ParseErrorKind::DuplicateDefaultClause)
+  fn duplicate_default_clause(&self) -> Result<(), Failed> {
+    self.report(ParseError {
+      offset: self.state.current_token.span.start,
+      kind: ParseErrorKind::DuplicateDefaultClause,
+    })
   }
 }

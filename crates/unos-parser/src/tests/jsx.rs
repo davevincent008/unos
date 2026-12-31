@@ -286,7 +286,7 @@ fn invalid_character_references_stay_as_written() {
     // 只有小写 `x` 表示十六进制。
     "&#X7D;",
     "&#+1;",
-    // §1.5.2：but only if MV ≤ 0x10FFFF。tsc 对不超过 `int32` 的值输出 U+FFFD，这里按草案保持原文。
+    // 草案 §1.5.2：but only if MV ≤ 0x10FFFF。tsc 对不超过 `int32` 的值输出 U+FFFD，这里保持原文。
     "&#x110000;",
     "&#99999999999999999999;",
   ] {
@@ -808,6 +808,23 @@ fn nesting_depth_counts_elements() {
     17,
     ParseErrorKind::NestingTooDeep { limit: 4 },
   );
+}
+
+/// 标签名 `A.b.b…` 的长度不受嵌套深度限制，比较首尾标签的名称时不能递归（tsc
+/// `tsc/internal/ast/utilities.go` `TagNamesAreEquivalent`）。
+#[test]
+fn long_tag_names_do_not_recurse() {
+  let members = ".b".repeat(100_000);
+  for options in [jsx(), tsx()] {
+    assert_accepts(&format!("<A{members}></A{members}>;"), options);
+    // 只有最左的名称不同，要比较到最后一段。
+    assert_error(
+      &format!("<A{members}></B{members}>;"),
+      options,
+      "<A></".len() + members.len(),
+      ParseErrorKind::JsxClosingTagMismatch,
+    );
+  }
 }
 
 #[test]

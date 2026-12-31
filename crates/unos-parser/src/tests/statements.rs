@@ -6,7 +6,7 @@
 use crate::ast::{Ast, NodeData, NodeId};
 use crate::{
   DEFAULT_MAX_NESTING_DEPTH, Language, ParseErrorKind, ParseOptions, SourceType, TokenKind,
-  UnsupportedSyntax, parse_with_options,
+  parse_with_options,
 };
 use bumpalo::Bump;
 
@@ -332,9 +332,4 @@ fn blocks_share_the_nesting_limit_with_expressions() {
       },
     );
   }
-}
-
-#[test]
-fn unsupported_statement_variants_are_not_syntax_errors() {
-  assert!(!ParseErrorKind::Unsupported(UnsupportedSyntax::Statement).is_syntax_error());
 }

@@ -11,7 +11,7 @@ use crate::ast::{
   VariableKind,
 };
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 可选的 `: T`（parser.go `parseTypeAnnotation`）。
   #[inline]
   pub(super) fn type_annotation(&mut self) -> Result<Option<NodeId>, Failed> {
@@ -52,10 +52,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       NodeData::AnnotatedBinding { ty: Some(_), .. }
     );
     if !allowed || !typed || self.state.current_token.kind == TokenKind::Equal {
-      return Err(self.fail(ParseError {
+      self.report(ParseError {
         offset,
         kind: ParseErrorKind::InvalidDefiniteAssignment,
-      }));
+      })?;
     }
     Ok(annotated)
   }
@@ -95,6 +95,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// `!` 不能用于 static、`abstract`、`declare` 字段与 ambient class（grammarchecks.go
   /// `checkGrammarProperty` 的 TS1255）；`static readonly` 字段的类型可以是 `unique symbol`。
+  ///
+  /// `declare` 字段的类型在 ambient 上下文中（parser.go `parseClassElement`）。类型不沿用外层
+  /// generator 的 `[Yield]`（`parseType` 清除 `NodeFlagsTypeExcludesFlags`）。
   #[inline]
   pub(super) fn annotated_field_name(
     &mut self,
@@ -109,7 +112,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Ok(key);
     }
     // 类成员中的类型不在模块顶层，见 `Context::await_reserved_in_type`。
-    let context = self.state.context.without(Context::AWAIT);
+    let mut context = self
+      .state
+      .context
+      .without(Context::AWAIT.with(Context::YIELD))
+      .with(Context::INNER_CONTAINER);
+    if element.contains(ClassElementFlags::DECLARE) {
+      context = context.with(Context::AMBIENT);
+    }
     self.with_context(context, |parser| {
       if parser.at_definite_mark() {
         let allowed = !element.is_static()
@@ -157,7 +167,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         _ => false,
       };
       if invalid {
-        return Err(self.error_at(ty, ParseErrorKind::CatchTypeAnnotation));
+        self.report_at(ty, ParseErrorKind::CatchTypeAnnotation)?;
       }
     }
     Ok(param)
@@ -172,12 +182,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let mut argument = self.binding_target()?;
     if self.is_ts() {
       if self.state.current_token.kind == TokenKind::Question {
-        return Err(self.error(ParseErrorKind::OptionalRestElement));
+        self.report_here(ParseErrorKind::OptionalRestElement)?;
+        self.advance()?;
       }
       argument = self.annotated_binding(argument_start, argument, BindingFlags::NONE)?;
     }
     if self.state.current_token.kind == TokenKind::Equal {
-      return Err(self.error(ParseErrorKind::RestElementInitializer));
+      self.report_here(ParseErrorKind::RestElementInitializer)?;
+      argument = self.binding_initializer(argument_start, argument)?;
     }
     Ok(self.finish(start, NodeData::RestElement { argument }))
   }
@@ -221,7 +233,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let flags = self.optional_mark()?;
       binding = self.annotated_binding(start, binding, flags)?;
       if flags.is_optional() && self.state.current_token.kind == TokenKind::Equal {
-        return Err(self.error_at(binding, ParseErrorKind::OptionalParameterInitializer));
+        self.report_at(binding, ParseErrorKind::OptionalParameterInitializer)?;
       }
     }
     self.binding_initializer(start, binding)
@@ -249,7 +261,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Ok(binding);
     }
     if flags.is_optional() && self.state.current_token.kind == TokenKind::Equal {
-      return Err(self.error_at(binding, ParseErrorKind::OptionalParameterInitializer));
+      self.report_at(binding, ParseErrorKind::OptionalParameterInitializer)?;
     }
     // 之前各项留下的 cover 记录与默认值无关。
     let outer = self.take_cover_error();
@@ -274,7 +286,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         | NodeData::RestElement { .. }
         | NodeData::SpreadElement { .. } => {}
         _ if seen_optional => {
-          return Err(self.error_at(parameter, ParseErrorKind::RequiredElementAfterOptional));
+          self.report_at(parameter, ParseErrorKind::RequiredElementAfterOptional)?;
         }
         _ => {}
       }

@@ -8,9 +8,10 @@
 use super::class_modifiers::Modifiers;
 use super::function::MethodShape;
 use super::identifier::{Contextual, NameRole, is_name_token};
+use super::recovery::{ItemList, Settled};
 use super::{Context, Failed, ParseError, ParseErrorKind, Parser, TokenKind};
 use crate::ast::{
-  BinaryOp, BindingFlags, KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange,
+  BinaryOp, BindingFlags, FunctionFlags, KeywordTypeKind, MethodKind, NodeData, NodeId, NodeRange,
   TypeMemberFlags, UnaryOp,
 };
 use crate::parser::Token;
@@ -36,36 +37,80 @@ mod key_union {
   pub(super) const UNKNOWN: u8 = 16;
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// `{ members }`（parser.go `parseObjectTypeMembers`），当前 token 是 `{`。
   ///
   /// 成员不在表达式上下文中（parser.go：“Method signatures don't exist in expression contexts”），
   /// 签名与类型在 `[~Yield, ~Await]` 中解析；binder.go 的 `checkContextualIdentifier` 也不把成员中的
   /// `await` 视为模块顶层（ast/utilities.go `GetThisContainer` 在各种签名处停止）。接口成员的计算
   /// 属性名仍在外层上下文中求值（`GetThisContainer` 越过 ComputedPropertyName 与成员）。
+  ///
+  /// 强制内联，也不用 `with_context`：加上 [`Self::type_member_failed`] 之后它的闭包不再内联到两个调用方，
+  /// `bench_parse` 的 interface-ts 的解析 Ir 多 1.07%。
+  #[cfg_attr(not(debug_assertions), inline(always))]
   pub(super) fn type_members(&mut self, owner: TypeMemberOwner) -> Result<NodeRange, Failed> {
     self.expect(TokenKind::LBrace)?;
     let outer = self.state.context;
-    let context = outer.without(Context::AWAIT).without(Context::YIELD);
+    let context = outer
+      .without(Context::AWAIT.with(Context::YIELD))
+      .with(Context::INNER_CONTAINER);
     let key_context = match owner {
       TypeMemberOwner::Interface => outer,
       TypeMemberOwner::TypeLiteral => context,
     };
-    self.with_context(context, |parser| {
-      let top = parser.scratch.list.len();
-      let mut first = None;
-      while !matches!(
-        parser.state.current_token.kind,
-        TokenKind::RBrace | TokenKind::Eof
-      ) {
-        let start = parser.state.current_token.span.start;
-        let first = *first.get_or_insert(start);
-        let member = parser.type_member(key_context, first)?;
-        parser.scratch.list.push(member);
+    self.state.context = context;
+    let members = self.type_member_list(owner, key_context);
+    self.state.context = outer;
+    members
+  }
+
+  /// [`Self::type_members`] 中 `{` 之后的部分。
+  #[cfg_attr(not(debug_assertions), inline(always))]
+  fn type_member_list(
+    &mut self,
+    owner: TypeMemberOwner,
+    key_context: Context,
+  ) -> Result<NodeRange, Failed> {
+    let top = self.scratch.list.len();
+    let mut first = None;
+    let recovering = self.recovering();
+    while !matches!(
+      self.state.current_token.kind,
+      TokenKind::RBrace | TokenKind::Eof
+    ) {
+      let start = self.state.current_token.span.start;
+      let first = *first.get_or_insert(start);
+      if recovering {
+        if owner == TypeMemberOwner::Interface && self.starts_next_declaration(start) {
+          break;
+        }
+        self.begin_item();
       }
-      parser.expect(TokenKind::RBrace)?;
-      Ok(parser.flush_list(top))
-    })
+      let member = self.type_member(key_context, first);
+      let member = if recovering {
+        let Settled::Item(member) = self.settle(member, ItemList::TypeMembers)? else {
+          continue;
+        };
+        member
+      } else {
+        member.map_err(|failed| self.type_member_failed(owner, start, failed))?
+      };
+      debug_assert!(recovering || !self.starts_next_declaration(start));
+      self.scratch.list.push(member);
+    }
+    self.close_brace()?;
+    Ok(self.flush_list(top))
+  }
+
+  /// 从 `start` 开始的成员解析失败，见 [`Self::member_failed`]。类型字面量不提前结束：外层的 `)`、`>` 之类
+  /// 会随之缺少，带恢复时丢弃整条语句。
+  #[cold]
+  #[inline(never)]
+  fn type_member_failed(&self, owner: TypeMemberOwner, start: u32, failed: Failed) -> Failed {
+    match owner {
+      TypeMemberOwner::Interface => self.member_failed(start, failed),
+      TypeMemberOwner::TypeLiteral => failed,
+    }
   }
 
   /// 一个成员连同其后的分隔符（parser.go `parseTypeMember`）。`first` 是所在列表首个成员的位置。
@@ -74,13 +119,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let start = token.span.start;
     match token.kind {
       TokenKind::LParen | TokenKind::Less => {
-        let (parameters, flags) = self.signature(TokenKind::Colon)?;
+        let (parameters, flags) = self.member_signature(key_context)?;
         self.type_member_separator()?;
         return Ok(self.finish(start, NodeData::CallSignature { parameters, flags }));
       }
       TokenKind::New if matches!(self.peek_token()?.kind, TokenKind::LParen | TokenKind::Less) => {
         self.advance()?;
-        let (parameters, flags) = self.signature(TokenKind::Colon)?;
+        let (parameters, flags) = self.member_signature(key_context)?;
         self.type_member_separator()?;
         return Ok(self.finish(start, NodeData::ConstructSignature { parameters, flags }));
       }
@@ -107,7 +152,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     if token.kind == TokenKind::LBracket && self.at_index_signature()? {
       if let Some(offset) = self.invalid_type_member_modifier(modifiers) {
-        return Err(self.type_member_modifier_error(offset));
+        self.report_type_member_modifier(offset)?;
       }
       let mut flags = TypeMemberFlags::NONE;
       if modifiers.is_readonly() {
@@ -116,6 +161,22 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return self.index_signature(start, flags);
     }
     self.property_or_method_signature(start, key_context, first, modifiers)
+  }
+
+  /// 成员的签名。类型参数的名称在 `key_context` 中检查：接口成员的在接口外层的 await 上下文中，见
+  /// [`Self::check_type_parameter_names`]。
+  #[inline]
+  fn member_signature(
+    &mut self,
+    key_context: Context,
+  ) -> Result<(NodeRange, FunctionFlags), Failed> {
+    let (parameters, flags) = self.signature(TokenKind::Colon)?;
+    if self.state.await_type_name {
+      self.with_context(key_context, |parser| {
+        parser.check_type_parameter_names(parameters, flags)
+      })?;
+    }
+    Ok((parameters, flags))
   }
 
   /// 当前 token 是否为词表外的修饰符 `declare`、`accessor`、`out`。多数成员名不是上下文关键字，
@@ -171,7 +232,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ) -> Result<NodeId, Failed> {
     let (key, computed) = self.type_member_key(key_context)?;
     let signature_start = self.state.current_token.span.start;
-    let (parameters, flags) = self.signature(TokenKind::Colon)?;
+    let (parameters, flags) = self.member_signature(key_context)?;
     let mut member_flags = TypeMemberFlags::NONE;
     if !modifiers.is_empty() {
       let private = matches!(self.ast.data(key), NodeData::PrivateIdentifier { .. });
@@ -182,10 +243,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     self.check_no_type_parameters(parameters, flags)?;
     if !self.accessor_parameters_are_valid(shape, parameters) {
-      return Err(self.fail(ParseError {
+      self.report(ParseError {
         offset: signature_start,
         kind: ParseErrorKind::InvalidAccessorParameters,
-      }));
+      })?;
     }
     if shape == MethodShape::Setter {
       self.check_no_return_type(parameters, flags)?;
@@ -236,9 +297,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.state.current_token.kind,
       TokenKind::LParen | TokenKind::Less
     ) {
-      let (parameters, signature) = self.signature(TokenKind::Colon)?;
-      if let Some(offset) = modifiers.first() {
-        return Err(self.type_member_modifier_error(offset));
+      let (parameters, signature) = self.member_signature(key_context)?;
+      // 试探类型实参时，`{ async m() { … } }` 只能是对象字面量，由分隔符的检查报错并回退。
+      if let Some(offset) = modifiers.first()
+        && self.state.current_token.kind != TokenKind::LBrace
+      {
+        self.report_type_member_modifier(offset)?;
       }
       if let Some(bracket) = computed {
         self.check_type_member_name(key, bracket)?;
@@ -263,7 +327,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.allow_unique_symbol(ty);
     }
     if let Some(offset) = self.invalid_type_member_modifier(modifiers) {
-      return Err(self.type_member_modifier_error(offset));
+      self.report_type_member_modifier(offset)?;
     }
     if let Some(bracket) = computed {
       if matches!(
@@ -273,16 +337,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           ..
         }
       ) {
-        return Err(self.fail(ParseError {
+        self.report(ParseError {
           offset: first,
           kind: ParseErrorKind::MappedTypeMember,
-        }));
+        })?;
+      } else {
+        self.check_type_member_name(key, bracket)?;
       }
-      self.check_type_member_name(key, bracket)?;
     }
     if self.state.current_token.kind == TokenKind::Equal {
       self.advance()?;
-      return Err(self.error(ParseErrorKind::PropertySignatureInitializer));
+      self.report_here(ParseErrorKind::PropertySignatureInitializer)?;
+      // AST 没有位置存放初始值
+      self.discard(Self::assignment_expression)?;
     }
     self.type_member_separator()?;
     Ok(self.finish(
@@ -301,7 +368,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if self.is_static_field_name(key) {
       return Ok(());
     }
-    self.defer_type_error(bracket, ParseErrorKind::DynamicTypeMemberName)
+    self.report_type_error(bracket, ParseErrorKind::DynamicTypeMemberName)
   }
 
   /// 当前的 `[` 是否开始索引签名（parser.go `isIndexSignature` 与
@@ -372,12 +439,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     };
     self.scratch.list.truncate(top);
     if let Some(comma) = trailing_comma {
-      return Err(self.invalid_index_parameter(comma));
+      self.tolerate(self.invalid_index_parameter(comma))?;
     }
     let (binding, ty) = match self.ast.data(parameter) {
-      NodeData::AnnotatedBinding { binding, ty, flags }
-        if !modifier && !flags.contains(BindingFlags::OPTIONAL) =>
-      {
+      NodeData::AnnotatedBinding { binding, ty, flags } => {
+        if modifier || flags.contains(BindingFlags::OPTIONAL) {
+          self.tolerate(self.invalid_index_parameter(offset))?;
+        }
         (binding, ty)
       }
       // 剩余参数、修饰符、`?`、初始值（AssignmentPattern）与缺少类型注解的参数。
@@ -387,10 +455,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return Err(self.invalid_index_parameter(offset));
     };
     if !self.may_be_index_key(ty) {
-      return Err(self.fail(ParseError {
-        offset: self.ast.span(binding).start,
-        kind: ParseErrorKind::InvalidIndexSignatureParameterType,
-      }));
+      self.report_at(binding, ParseErrorKind::InvalidIndexSignatureParameterType)?;
     }
     let value = self.type_annotation()?;
     self.type_member_separator()?;
@@ -487,10 +552,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   fn type_member_separator(&mut self) -> Result<(), Failed> {
     let token = self.state.current_token;
     match token.kind {
-      TokenKind::Comma | TokenKind::Semi => self.advance(),
+      TokenKind::Comma | TokenKind::Semi => self.advance_past_separator(),
       TokenKind::RBrace | TokenKind::Eof => Ok(()),
       _ if token.line_break_before => Ok(()),
-      _ => Err(self.error(ParseErrorKind::ExpectedMemberSeparator)),
+      _ => self.report_here(ParseErrorKind::ExpectedMemberSeparator),
     }
   }
 }
@@ -505,7 +570,7 @@ pub(super) fn can_follow_modifier(token: Token) -> bool {
 
 /// parser.go `isLiteralPropertyName`：标识符或关键字、字符串、数字与 BigInt。私有名称在 tsc 中同样算
 /// 标识符（`tokenIsIdentifierOrKeyword`）。
-fn is_literal_property_name(kind: TokenKind) -> bool {
+pub(super) fn is_literal_property_name(kind: TokenKind) -> bool {
   matches!(
     kind,
     TokenKind::String | TokenKind::Number | TokenKind::BigInt | TokenKind::PrivateName

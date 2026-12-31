@@ -1,17 +1,18 @@
 //! Explicit little-endian wire protocol. Not a Rust ABI dump.
 //!
-//! Header: `MAGIC`, version(u32 = `VERSION`), nodes(u32), extras(u32), pool_bytes(u32), root(u32).
+//! Header: `MAGIC`, version(u32 = `VERSION`), nodes(u32), extras(u32), pool_bytes(u32), root(u32),
+//! comments(u32).
 //! Then fixed 36-byte records: tag(u32), start(u32), end(u32), payload[6](u32).
-//! Then extras as u32 IDs, followed by the string pool: UTF-8 text, then WTF-8 text (strings with
-//! lone surrogates). `pool_bytes` counts both.
+//! Then extras as u32 IDs, then 12-byte comments: kind(u32), start(u32), end(u32).
+//! The string pool comes last: UTF-8 text, then WTF-8 text (strings with lone surrogates).
+//! `pool_bytes` counts both.
 //! The original source is supplied separately to the decoder; source references use byte offsets.
 //! Unused payload words are zero.
 //!
 //! `crate::nodes` is the single source of tags and payload layouts: `WireTag`, the encoder
-//! below and the test-only layout table in `schema` are all generated from it. The README's
+//! below and the layout table in `schema` are all generated from it. The README's
 //! "Wire format" section lists every tag with its payload words, and `js/wire.mjs` decodes a
 //! table generated from the same layout; the wire tests check both.
-#[cfg(test)]
 pub(crate) mod schema;
 mod wire_tag;
 
@@ -20,9 +21,9 @@ mod tests;
 
 pub(crate) use self::wire_tag::WireTag;
 use crate::ast::{
-  AssignmentOp, Ast, BinaryOp, BindingFlags, ClassElementFlags, ClassFlags, Cooked, CookedText,
-  FunctionFlags, ImportPhase, KeywordTypeKind, MappedTypeModifier, MethodKind, ModuleKeyword,
-  NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, Span, StringRef, TextRef,
+  AssignmentOp, Ast, BinaryOp, BindingFlags, ClassElementFlags, ClassFlags, Comment, Cooked,
+  CookedText, FunctionFlags, ImportPhase, KeywordTypeKind, MappedTypeModifier, MethodKind,
+  ModuleKeyword, NodeData, NodeId, NodeRange, PropertyKind, RegExpFlags, Span, StringRef, TextRef,
   TypeMemberFlags, TypeOperatorKind, TypeParameterFlags, UnaryOp, UpdateOp, VariableKind,
 };
 use std::collections::TryReserveError;
@@ -34,10 +35,13 @@ const MAGIC: [u8; 4] = *b"RYA1";
 /// Wire format version; readers reject any other value.
 /// 发布到 crates.io 之前固定为 1：不兼容修改直接改布局，不递增版本。
 const VERSION: u32 = 1;
-const HEADER_SIZE: usize = 24;
+pub(crate) const HEADER_SIZE: usize = 28;
 const PAYLOAD_WORDS: usize = 6;
-const RECORD_WORDS: usize = 3 + PAYLOAD_WORDS;
+pub(crate) const RECORD_WORDS: usize = 3 + PAYLOAD_WORDS;
 const RECORD_SIZE: usize = RECORD_WORDS * size_of::<u32>();
+/// 一条注释的字数：种类、起点与终点。
+pub(crate) const COMMENT_WORDS: usize = 3;
+const COMMENT_SIZE: usize = COMMENT_WORDS * size_of::<u32>();
 /// [`Ast::to_wire_bytes`] 每次补零并写入的字节数上限。
 ///
 /// 整个缓冲一次补零，输出超出缓存后，每行内存要先后载入两次；逐块补零后立即写入只载入一次。
@@ -72,7 +76,7 @@ impl Payload<'_> {
 }
 /// Marks an absent optional child. [`WireLayout`] requires the node count to fit
 /// `u32`, so the largest node ID is `u32::MAX - 1` and never equals this value.
-const NO_NODE: u32 = u32::MAX;
+pub(crate) const NO_NODE: u32 = u32::MAX;
 
 /// An AST could not be represented or allocated in the wire format.
 #[derive(Debug)]
@@ -81,6 +85,9 @@ pub enum WireError {
   SizeOverflow { field: &'static str },
   /// Reserving the complete output buffer failed.
   AllocationFailed(TryReserveError),
+  /// The AST was edited after parsing. Readers rely on children being numbered before their
+  /// parents and on spans that match the source, which an edited AST does not guarantee.
+  Edited,
 }
 
 impl fmt::Display for WireError {
@@ -88,6 +95,7 @@ impl fmt::Display for WireError {
     match self {
       Self::SizeOverflow { field } => write!(f, "wire {field} exceeds its size limit"),
       Self::AllocationFailed(error) => write!(f, "could not allocate wire output: {error}"),
+      Self::Edited => f.write_str("an edited AST cannot be encoded in the wire format"),
     }
   }
 }
@@ -96,7 +104,7 @@ impl Error for WireError {
   fn source(&self) -> Option<&(dyn Error + 'static)> {
     match self {
       Self::AllocationFailed(error) => Some(error),
-      Self::SizeOverflow { .. } => None,
+      Self::SizeOverflow { .. } | Self::Edited => None,
     }
   }
 }
@@ -104,35 +112,48 @@ impl Error for WireError {
 struct WireLayout {
   nodes: u32,
   extras: u32,
+  comments: u32,
   pool_bytes: u32,
   byte_len: usize,
 }
 
 impl WireLayout {
-  fn new(nodes: usize, extras: usize, pool_bytes: usize) -> Result<Self, WireError> {
+  fn new(
+    nodes: usize,
+    extras: usize,
+    comments: usize,
+    pool_bytes: usize,
+  ) -> Result<Self, WireError> {
     let count = |value, field| u32::try_from(value).map_err(|_| WireError::SizeOverflow { field });
     Ok(Self {
       nodes: count(nodes, "node count")?,
       extras: count(extras, "extras count")?,
+      comments: count(comments, "comment count")?,
       pool_bytes: count(pool_bytes, "pool byte count")?,
-      byte_len: wire_byte_len(nodes, extras, pool_bytes)?,
+      byte_len: wire_byte_len(nodes, extras, comments, pool_bytes)?,
     })
   }
 }
 
-fn wire_byte_len(nodes: usize, extras: usize, pool_bytes: usize) -> Result<usize, WireError> {
-  nodes
-    .checked_mul(RECORD_SIZE)
-    .and_then(|records| {
-      extras
-        .checked_mul(4)
-        .and_then(|ids| records.checked_add(ids))
-    })
-    .and_then(|body| body.checked_add(pool_bytes))
-    .and_then(|body| HEADER_SIZE.checked_add(body))
-    .ok_or(WireError::SizeOverflow {
-      field: "output byte length",
-    })
+fn wire_byte_len(
+  nodes: usize,
+  extras: usize,
+  comments: usize,
+  pool_bytes: usize,
+) -> Result<usize, WireError> {
+  let byte_len = || {
+    let records = nodes.checked_mul(RECORD_SIZE)?;
+    let ids = extras.checked_mul(size_of::<u32>())?;
+    let comments = comments.checked_mul(COMMENT_SIZE)?;
+    HEADER_SIZE
+      .checked_add(records)?
+      .checked_add(ids)?
+      .checked_add(comments)?
+      .checked_add(pool_bytes)
+  };
+  byte_len().ok_or(WireError::SizeOverflow {
+    field: "output byte length",
+  })
 }
 
 fn allocate_output(byte_len: usize) -> Result<Vec<u8>, WireError> {
@@ -147,8 +168,7 @@ fn allocate_output(byte_len: usize) -> Result<Vec<u8>, WireError> {
 pub(crate) trait WireField: Copy {
   /// 占用的 payload 字数。
   const WORDS: usize;
-  /// 供测试生成 README 与 JavaScript 布局表。
-  #[cfg(test)]
+  /// 供 `schema` 生成布局表。
   const KIND: schema::FieldKind;
   /// 从 `payload[at]` 起写入 `WORDS` 个字。
   fn encode(self, payload: &mut Payload<'_>, at: usize);
@@ -156,7 +176,6 @@ pub(crate) trait WireField: Copy {
 
 impl WireField for NodeId {
   const WORDS: usize = 1;
-  #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::Node;
   #[inline]
   fn encode(self, payload: &mut Payload<'_>, at: usize) {
@@ -167,7 +186,6 @@ impl WireField for NodeId {
 /// 缺省的子节点写作 [`NO_NODE`]。
 impl WireField for Option<NodeId> {
   const WORDS: usize = 1;
-  #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::OptionalNode;
   #[inline]
   fn encode(self, payload: &mut Payload<'_>, at: usize) {
@@ -178,7 +196,6 @@ impl WireField for Option<NodeId> {
 /// `[start, count]`，指向 extras 中的一段。
 impl WireField for NodeRange {
   const WORDS: usize = 2;
-  #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::List;
   #[inline]
   fn encode(self, payload: &mut Payload<'_>, at: usize) {
@@ -190,7 +207,6 @@ impl WireField for NodeRange {
 /// `[origin, start, byte_length]`：origin 为 0 时引用源码，为 1 时引用池段中的 UTF-8 文本。
 impl WireField for TextRef {
   const WORDS: usize = 3;
-  #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::Text;
   #[inline(always)]
   fn encode(self, payload: &mut Payload<'_>, at: usize) {
@@ -210,7 +226,6 @@ impl WireField for TextRef {
 /// 输入中非空，每个节点的编码因此不必多带一个参数。
 impl WireField for StringRef {
   const WORDS: usize = 3;
-  #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::Text;
   #[inline(always)]
   fn encode(self, payload: &mut Payload<'_>, at: usize) {
@@ -226,7 +241,7 @@ impl WireField for StringRef {
 }
 
 /// [`StringRef::Wtf8`] 的 `origin` 字。
-const WTF8_ORIGIN: u32 = 3;
+pub(crate) const WTF8_ORIGIN: u32 = 3;
 
 /// 与 [`StringRef`] 同形的 `[origin, start, byte_length]`，`origin` 为 2 表示缺省。
 ///
@@ -234,7 +249,6 @@ const WTF8_ORIGIN: u32 = 3;
 /// raw 的三个字已写在它前面。
 impl WireField for CookedText {
   const WORDS: usize = 3;
-  #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::OptionalText;
   #[inline]
   fn encode(self, payload: &mut Payload<'_>, at: usize) {
@@ -247,12 +261,11 @@ impl WireField for CookedText {
 }
 
 /// [`CookedText`] 缺省时 `origin` 字的值；0、1、3 见 [`StringRef`]。
-const COOKED_ABSENT: u32 = 2;
+pub(crate) const COOKED_ABSENT: u32 = 2;
 
 /// `f64` 的位模式拆成两个字，低 32 位在前，高 32 位在后。
 impl WireField for f64 {
   const WORDS: usize = 2;
-  #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::F64;
   #[inline]
   fn encode(self, payload: &mut Payload<'_>, at: usize) {
@@ -262,7 +275,6 @@ impl WireField for f64 {
 
 impl WireField for bool {
   const WORDS: usize = 1;
-  #[cfg(test)]
   const KIND: schema::FieldKind = schema::FieldKind::Bool;
   #[inline]
   fn encode(self, payload: &mut Payload<'_>, at: usize) {
@@ -276,7 +288,6 @@ macro_rules! flags_wire_fields {
     $(
       impl WireField for $name {
         const WORDS: usize = 1;
-        #[cfg(test)]
         const KIND: schema::FieldKind = schema::FieldKind::Flags {
           name: stringify!($name),
           bits: $name::WIRE_BITS,
@@ -306,7 +317,6 @@ macro_rules! enum_wire_fields {
     $(
       impl WireField for $name {
         const WORDS: usize = 1;
-        #[cfg(test)]
         const KIND: schema::FieldKind = schema::FieldKind::Enum {
           name: stringify!($name),
           codes: $name::WIRE_CODES,
@@ -400,18 +410,34 @@ fn encode_records(nodes: &[NodeData], spans: &[Span], out: &mut [u8]) {
   }
 }
 
+/// 每条注释写入 [`COMMENT_WORDS`] 个字。
+fn write_comments(comments: &[Comment], out: &mut Vec<u8>) {
+  for &Comment { kind, span, .. } in comments {
+    let words: [u32; COMMENT_WORDS] = [kind.wire_code(), span.start, span.end];
+    out.extend_from_slice(words.map(u32::to_le_bytes).as_flattened());
+  }
+}
+
 impl<'src, 'arena> Ast<'src, 'arena> {
   /// Encodes the AST in the explicit little-endian wire format.
   ///
   /// # Errors
   ///
   /// Returns [`WireError`] if a count or the output length exceeds its size
-  /// limit, or reserving the output buffer fails. This method relies on the
-  /// AST invariants established by [`crate::parse`]; it is not a general AST
-  /// validator.
+  /// limit, reserving the output buffer fails, or the AST was edited. This method
+  /// relies on the AST invariants established by [`crate::parse`]; it is not a
+  /// general AST validator.
   pub fn to_wire_bytes(&self) -> Result<Vec<u8>, WireError> {
+    if self.is_edited() {
+      return Err(WireError::Edited);
+    }
     let pool_bytes = self.pool().len() + self.wtf8_pool().len();
-    let layout = WireLayout::new(self.node_count(), self.extras().len(), pool_bytes)?;
+    let layout = WireLayout::new(
+      self.node_count(),
+      self.extras().len(),
+      self.comments().len(),
+      pool_bytes,
+    )?;
     let mut out = allocate_output(layout.byte_len)?;
     let header_words = [
       u32::from_le_bytes(MAGIC),
@@ -420,9 +446,25 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       layout.extras,
       layout.pool_bytes,
       self.root().index(),
+      layout.comments,
     ];
     out.extend_from_slice(header_words.map(u32::to_le_bytes).as_flattened());
-    // 容量已一次预留，下面的 `resize` 只补零，不会重新分配。
+    self.write_nodes(&mut out);
+    write_comments(self.comments(), &mut out);
+    out.extend_from_slice(self.pool());
+    if !self.wtf8_pool().is_empty() {
+      self.write_wtf8_pool(&mut out);
+    }
+    debug_assert_eq!(out.len(), layout.byte_len);
+    Ok(out)
+  }
+
+  /// 写入节点记录与 extras。`out` 已预留全部容量，`resize` 只补零，不会重新分配。
+  ///
+  /// 不内联：与写头部、注释段的代码在同一个函数中时寄存器不够用，每块多出约 4 条指令，`bench_parse` 的
+  /// 编码 Ir +0.26%。
+  #[inline(never)]
+  fn write_nodes(&self, out: &mut Vec<u8>) {
     let nodes = self.node_data().chunks(BLOCK_RECORDS);
     for (nodes, spans) in nodes.zip(self.node_spans().chunks(BLOCK_RECORDS)) {
       let block = out.len();
@@ -436,12 +478,6 @@ impl<'src, 'arena> Ast<'src, 'arena> {
         *dst = node.index().to_le_bytes();
       }
     }
-    out.extend_from_slice(self.pool());
-    if !self.wtf8_pool().is_empty() {
-      self.write_wtf8_pool(&mut out);
-    }
-    debug_assert_eq!(out.len(), layout.byte_len);
-    Ok(out)
   }
 
   /// 写入 WTF-8 池，并给 origin 3 的 `start` 加上 UTF-8 池的长度，使它从池段起点算起（见

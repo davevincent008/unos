@@ -799,12 +799,13 @@ fn nested_return_types_in_conditionals() {
     "a ? (b): T[] => <T>b : c;",
     "(? a (b=>(array (ref T)) <T>b) c)",
   );
-  // 函数体含尚未支持的语法：不能确定，不误报语法错误
+  // 函数体超出深度上限：不能确定，不误报语法错误
+  let deep = format!("{}b{}", "[".repeat(300), "]".repeat(300));
   for source in [
-    "a ? (b): T => import.defer?.(c) : d;",
-    "a ? (b): T => c ? (d): U => import.defer?.(d) : e : f;",
+    format!("a ? (b): T => {deep} : d;"),
+    format!("a ? (b): T => c ? (d): U => {deep} : e : f;"),
   ] {
-    let error = shape_of(source, Language::TypeScript).unwrap_err();
+    let error = shape_of(&source, Language::TypeScript).unwrap_err();
     assert!(!error.kind.is_syntax_error(), "{source:?}: {error}");
   }
 }
@@ -831,8 +832,9 @@ fn long_chains_of_ambiguous_arrows_stay_fast() {
     assert!(shape.starts_with("(? a (b) (T=> "), "{shape}");
     assert_eq!(shape.matches("(b=>(ref T) ").count(), depth - 1);
     // 不确定的判定同样只试探一次
-    let unsupported = nested.replacen("x :", "import.defer?.(x) :", 1);
-    let error = shape_of(&unsupported, Language::TypeScript).unwrap_err();
+    let deep = format!("{}x{} :", "[".repeat(300), "]".repeat(300));
+    let too_deep = nested.replacen("x :", &deep, 1);
+    let error = shape_of(&too_deep, Language::TypeScript).unwrap_err();
     assert!(!error.kind.is_syntax_error(), "{error}");
   }
   // 深度达到上限时返回结构化错误，不耗尽栈

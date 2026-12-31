@@ -42,15 +42,13 @@ fn scan_scope_rules(parsed: &Parsed<'_, '_>) -> bool {
   arrow_bodies.sort_unstable();
   // 块与 `case` 子句中的函数声明是词法声明；catch 块也是块语句节点。Annex B.3.1 的带标签
   // 函数声明按标签链所在的列表声明。
-  let has_function = |list| {
-    ast.children(list).iter().any(|&item| {
-      let mut item = item;
-      while let NodeData::LabeledStatement { body, .. } = ast.data(item) {
-        item = body;
-      }
-      matches!(ast.data(item), NodeData::FunctionDeclaration { .. })
-    })
+  let is_function = |mut item| {
+    while let NodeData::LabeledStatement { body, .. } = ast.data(item) {
+      item = body;
+    }
+    matches!(ast.data(item), NodeData::FunctionDeclaration { .. })
   };
+  let has_function = |list| ast.children(list).iter().any(|&item| is_function(item));
   ast
     .node_data()
     .iter()
@@ -82,15 +80,15 @@ fn scan_scope_rules(parsed: &Parsed<'_, '_>) -> bool {
       } => [Some(consequent), alternate]
         .into_iter()
         .flatten()
-        .any(|clause| matches!(ast.data(clause), NodeData::FunctionDeclaration { .. })),
-      // TypeScript 的循环体可以是函数声明，与 `if` 子句中的一样按块中的函数记录。
+        .any(is_function),
+      // TypeScript 的循环体可以是函数声明，与 `if` 子句中的一样按块中的函数记录。`with` 的体与带标签的
+      // 函数只出现在带恢复解析的树中。
       NodeData::WhileStatement { body, .. }
       | NodeData::DoWhileStatement { body, .. }
       | NodeData::ForStatement { body, .. }
       | NodeData::ForInStatement { body, .. }
-      | NodeData::ForOfStatement { body, .. } => {
-        matches!(ast.data(body), NodeData::FunctionDeclaration { .. })
-      }
+      | NodeData::ForOfStatement { body, .. }
+      | NodeData::WithStatement { body, .. } => is_function(body),
       _ => false,
     })
 }
@@ -123,7 +121,7 @@ fn scan_heritage_expressions(parsed: &Parsed<'_, '_>) -> bool {
 /// 检查 JS 声明名的作用域冲突。TS 的语法类诊断已由语法入口处理。
 ///
 /// # Errors
-/// 返回首个作用域规则的诊断，包括尚未实现的 Annex B 情形。
+/// 返回首个作用域规则的诊断。
 pub fn check(parsed: &Parsed<'_, '_>) -> Result<(), ParseError> {
   if needs_scope_check(parsed) {
     walk::run::<true, false>(parsed)?;

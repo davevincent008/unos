@@ -29,7 +29,7 @@ impl ContextualKeyword {
 /// 变体分三类：
 /// - 实现上限：[`Self::SourceTooLarge`]、[`Self::NestingTooDeep`]。
 /// - 语法错误：输入确实违反 ECMAScript 规范或 TypeScript 的语法规则，包括早期错误。
-/// - 尚未支持：[`Self::Unsupported`]，输入用到了尚未实现的语法，解析器没有判断它是否合法。
+/// - 无法判定：[`Self::Unsupported`]，解析器不能确定输入是否合法。
 ///
 /// 只有第二类的 [`Self::is_syntax_error`] 返回 `true`。统计一致性测试时，其余两类的拒绝
 /// 不能算作“正确拒绝”。
@@ -251,7 +251,7 @@ pub enum ParseErrorKind {
   ResolutionModeModuleAttribute,
   /// 模块声明的 import attribute 的类型不是字符串字面量（同上，TS1555）；位置是类型。
   ModuleAttributeTypeNotString,
-  /// `export` 修饰以字符串命名的模块或 `global`（tsc grammarchecks.go `checkGrammarModifiers`，
+  /// `export` 修饰以字符串命名的模块或 `global`（tsc binder.go `bindModuleDeclaration`，
   /// TS2668）。
   ExportOnAmbientModule,
   /// 命名空间的体中带 `default` 修饰符的声明，例如 `namespace N { export default class C {} }`
@@ -338,7 +338,8 @@ pub enum ParseErrorKind {
   AmbientConstInitializer,
   /// 函数体在源码末尾仍未闭合。
   UnterminatedFunctionBody,
-  /// `return` 出现在函数体之外。
+  /// `return` 出现在函数体之外；[`SourceType::CommonJs`](crate::SourceType::CommonJs) 的 JavaScript 顶层
+  /// 算作函数体。
   ReturnOutsideFunction,
   /// 未加括号的一元表达式作为 `**` 的左操作数。
   UnaryBeforeExponentiation,
@@ -513,8 +514,8 @@ pub enum ParseErrorKind {
   /// TS17012）；位置是 `.` 之后的名称。TypeScript 按解码后的名称比较，接受 `new.t\u0061rget`。
   InvalidMetaProperty,
   /// 普通函数之外的 `new.target`，包括顶层箭头函数中的（ES2026 §16.1.1、§16.2.1）；位置是
-  /// `new`。只有 JavaScript 报告：tsc 由 checker 的 `checkNewTargetMetaProperty` 以普通诊断
-  /// 报告 TS17013，不是语法诊断。
+  /// `new`。[`SourceType::CommonJs`](crate::SourceType::CommonJs) 的顶层算作函数体。只有 JavaScript
+  /// 报告：tsc 由 checker 的 `checkNewTargetMetaProperty` 以普通诊断报告 TS17013，不是语法诊断。
   NewTargetOutsideFunction,
   /// `import.` 之后不是未转义的 `meta`，例如 `import.foo`（ES2026 §13.3 ImportMeta 的文法；tsc 的
   /// TS17012）；位置是 `.` 之后的名称。TypeScript 按解码后的名称比较，接受 `import.m\u0065ta`。
@@ -523,8 +524,8 @@ pub enum ParseErrorKind {
   /// TypeScript 不报告：tsc 的模块检测把含 `import.meta` 的文件当作模块，checker 的
   /// `checkImportMetaProperty` 按 `module` 选项报普通诊断。
   ImportMetaOutsideModule,
-  /// JavaScript Script 中的 import 或 export 声明（ES2026 §16.1 ScriptBody 只含 StatementList，
-  /// ImportDeclaration 与 ExportDeclaration 只出现在 §16.2 的 ModuleItem 中）；位置是 `import` 或
+  /// JavaScript Script 或 CommonJS 中的 import 或 export 声明（ES2026 §16.1 ScriptBody 只含
+  /// StatementList，ImportDeclaration 与 ExportDeclaration 只出现在 §16.2 的 ModuleItem 中）；位置是 `import` 或
   /// `export`。TypeScript 不报告：tsc 的模块检测把含 import、export 声明的文件当作模块。
   ModuleDeclarationOutsideModule,
   /// 顶层之外的 import 或 export 声明：函数体、块、子句或标签语句中（ES2026 §16.2 ModuleItem 只在
@@ -572,9 +573,14 @@ pub enum ParseErrorKind {
   DuplicateConstructor,
   /// TypeScript：class 成员、参数或语句的修饰符不能用在这里、重复、顺序不对或不能组合（tsc grammarchecks.go
   /// `checkGrammarModifiers` 的 TS1024、TS1028–TS1031、TS1042、TS1044、TS1071、TS1079、TS1090、
-  /// TS1242–TS1244、TS1248、TS1253、TS1274、TS1275、TS18010、TS18019），例如 `declare declare var x`、
+  /// TS1146、TS1242–TS1244、TS1248、TS1253、TS1274、TS1275、TS18010、TS18019），例如 `declare declare var x`、
   /// `abstract declare class C {}`、`abstract interface I {}`、`declare import a = b`；位置是修饰符。
+  /// 语句列表中的 `readonly in x`、`accessor as T` 等也报这个错误（parser.go `isStartOfStatement`，
+  /// TS1128）。
   InvalidModifier,
+  /// TypeScript：开始声明的上下文关键字含 Unicode 转义，例如 `ty\u0070e T = 1`（tsc parser.go
+  /// `nextToken`，TS1260）；位置是该关键字。`global` 作为模块声明的名称解析，可以含转义。
+  EscapedKeyword,
   /// TypeScript：`export =`、`export default` 或 `export { … }` 之类的 export 声明前有修饰符，例如
   /// `declare export = x`（tsc checker.go `checkExportAssignment` 的 TS1120、`checkExportDeclaration` 的
   /// TS1193，`export as namespace` 为 grammarchecks.go `findFirstIllegalModifier` 的 TS1184）；位置是
@@ -659,7 +665,7 @@ pub enum ParseErrorKind {
   /// 私有名称只能出现在 `.` 之后、成员名位置，或直接作关系运算 `#x in o` 的左项（ES2026
   /// §13.10）；例如 `#x;`、`(#x) in o`、`1 + #x in o`。
   UnexpectedPrivateName,
-  /// 输入用到了尚未实现的语法，合法与否未知。
+  /// 解析器无法判断输入是否合法，见 [`UnsupportedSyntax`]。
   Unsupported(UnsupportedSyntax),
 }
 
@@ -673,8 +679,8 @@ impl ParseErrorKind {
   /// use unos_parser::parse;
   ///
   /// let arena = Bump::new();
-  /// // 尚未支持，是否合法待核对
-  /// assert!(!parse("import.defer?.('m');", &arena).unwrap_err().kind.is_syntax_error());
+  /// // 超出深度上限，是否合法未知
+  /// assert!(!parse(&"(".repeat(300), &arena).unwrap_err().kind.is_syntax_error());
   /// // 确定非法的输入
   /// assert!(parse("var a = ;", &arena).unwrap_err().kind.is_syntax_error());
   /// ```
@@ -1191,6 +1197,7 @@ impl fmt::Display for ParseErrorKind {
       Self::InvalidModifier => {
         f.write_str("this modifier cannot be used here or in this order with the other modifiers")
       }
+      Self::EscapedKeyword => f.write_str("keywords cannot contain escape characters"),
       Self::InvalidParameterModifier => f.write_str(
         "modifiers cannot be applied to 'this' parameters, binding patterns, or rest parameters",
       ),

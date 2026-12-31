@@ -184,6 +184,8 @@ fn await_is_not_allowed_in_parameters() {
     "async(a = (await) => {}) => {};",
     "async(a = (...await) => {}) => {};",
     "async(a = [await]) => {};",
+    "async(a = { await }) => {};",
+    "async(a = ({ await }) => {}) => {};",
     "async(a = aw\\u0061it) => {};",
   ] {
     let needle = if source.contains("aw\\u") {
@@ -221,6 +223,15 @@ fn await_outside_parameters_is_unrestricted() {
     // 箭头参数中的 `await` 名称只在 async 箭头中受限。
     "(a = await) => a;",
     "(await) => await;",
+    // §15.9.1 只限制作名称的 `await`；属性名是 IdentifierName（§13.2.5、§13.3），不是引用。
+    "async (a = b.await) => {};",
+    "async (a = b?.await) => {};",
+    "async (a = b.\\u0061wait) => {};",
+    "async (a = { await: 1 }) => {};",
+    "async (a = { await() {} }) => {};",
+    "async (a = class { await() {} }) => {};",
+    "async ({ await: x }) => {};",
+    "async (a = ({ await: x }) => {}) => {};",
     // 先前出现过的 `await` 不影响之后的箭头函数。
     "await; async(a) => a;",
     "async(await, (a) => a);",
@@ -632,57 +643,223 @@ fn typescript_await_in_namespace_bodies() {
   }
 }
 
-/// 文件是模块而命名空间声明这条顶层语句中有作名称的 `await` 时，tsc 在 await 上下文中重新解析整条
-/// 语句（parser.go `parseToplevelStatement` 的 `statementHasAwaitIdentifier` 与 `reparseTopLevelAwait`），
-/// 体中的 `await x` 随之合法、`var await` 随之成为错误；名称在函数或类型中也算。一遍解析做不到，报
-/// 尚未支持，位置是最早的名称。文件不是模块时不重新解析，照常报错或接受。
+/// `source` 在 TypeScript 的 Module 与由 `export {}` 判定为模块的 Script 中都在 `needle` 处报 `kind`。
+fn assert_rejects_in_modules(source: &str, needle: &str, kind: ParseErrorKind) {
+  let ts = Language::TypeScript;
+  assert_rejects(source, needle, kind, module(ts));
+  let detected = format!("{source} export {{}};");
+  assert_rejects(&detected, needle, kind, script(ts));
+}
+
+/// `source` 在 TypeScript 的 Module、由 `export {}` 判定为模块的 Script 与非模块 Script 中都接受。
+fn assert_accepts_everywhere(source: &str) {
+  let ts = Language::TypeScript;
+  assert_accepts(source, script(ts));
+  assert_accepts(source, module(ts));
+  assert_accepts(&format!("{source} export {{}};"), script(ts));
+}
+
+/// 命名空间的体不在顶层，其中的 `await` 总可以作名称；parser.go `parseModuleOrNamespaceDeclaration`
+/// 结束时恢复 `statementHasAwaitIdentifier`，`reparseTopLevelAwait` 不会重新解析这条语句，所以体中的
+/// `await x` 总是 TS1308（TypeScript main `89f33179f4362995cc4a9d523e49493f52127b31`）。
 #[test]
 fn typescript_await_names_in_namespace_bodies() {
-  let ts = Language::TypeScript;
-  let reparse = ParseErrorKind::Unsupported(crate::UnsupportedSyntax::TopLevelAwaitReparse);
-  for (source, needle) in [
-    (
-      "namespace N { await x; function f() { await(1); } }",
-      "await(",
-    ),
-    ("namespace N { let y: await; await x; }", "await;"),
-    ("namespace N { var await; }", "await"),
-    ("namespace A { namespace B { f(await); } }", "await"),
-  ] {
-    assert_rejects(source, needle, reparse, module(ts));
-    assert_rejects(
-      &format!("{source} export {{}};"),
-      needle,
-      reparse,
-      script(ts),
-    );
-  }
-  assert_rejects(
-    "namespace N { await x; function f() { await(1); } }",
-    "await x",
-    ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
-    script(ts),
-  );
   for source in [
-    "namespace N { var await; }",
-    "namespace N { function f() { var await; } }",
+    "namespace N { var await; f(await); await(1); }",
+    "namespace N { let y: await; class await<await> {} interface await {} }",
+    "namespace N { function f<await>() { var await; } enum await {} }",
+    "namespace A { namespace B { f(await); ({ await }); } }",
+    "namespace A.B { export const { await } = x; }",
+  ] {
+    assert_accepts_everywhere(source);
+  }
+  let kind = ParseErrorKind::AwaitExpressionOutsideAsyncFunction;
+  for source in [
+    "namespace N { await x; function f() { await(1); } }",
+    "namespace N { let y: await; await x; }",
+    "function f() { await(1); } namespace N { await x; }",
+    "namespace N { a.await; ({ await: 1 }); await x; }",
+  ] {
+    assert_rejects_in_modules(source, "await x", kind);
+    assert_rejects(source, "await x", kind, script(Language::TypeScript));
+  }
+}
+
+/// 名称的位置上是含转义的字符串或模板时照常报语法错误：判断它是不是转义的 `await` 之前先看 token 的
+/// 种类，不能按标识符解码。
+#[test]
+fn escaped_strings_are_not_await_names() {
+  for (source, needle) in [
+    (r#"enum "\"" {}"#, r#""\"""#),
+    (r"enum `\`` {}", r"`\``"),
+    (r#"import x = A."\"";"#, r#""\"""#),
+    (r#"x = function "\"" () {};"#, r#""\"""#),
+  ] {
+    for options in [script(Language::TypeScript), module(Language::TypeScript)] {
+      let error = parse_with_options(source, &Bump::new(), options).unwrap_err();
+      assert_eq!(error.offset as usize, at(source, needle), "{source}");
+      assert!(error.kind.is_syntax_error(), "{source}: {error}");
+    }
+  }
+}
+
+/// 枚举与命名空间的名称：parser.go `parseEnumDeclaration`、`parseModuleOrNamespaceDeclaration` 恢复
+/// `statementHasAwaitIdentifier`，utilities.go `GetThisContainer` 停在声明自身，binder 不报 TS1262。
+/// await 上下文中的由 `parseIdentifier` 拒绝。
+#[test]
+fn typescript_containers_named_await() {
+  let ts = Language::TypeScript;
+  for source in [
+    "enum await {}",
+    "const enum await { a = 1 }",
+    r"enum aw\u0061it {}",
+    "namespace await {}",
+    "namespace await.await {}",
+    "module await {}",
+    "export enum await {}",
+    "export const enum await {}",
+    "export namespace await {}",
+    "function f() { enum await {} }",
+  ] {
+    assert_accepts_everywhere(source);
+  }
+  for source in [
+    "async function f() { enum await {} }",
+    "class C { static { enum await {} } }",
+  ] {
+    let kind = ParseErrorKind::ReservedWordAsIdentifier;
+    assert_rejects(source, "await", kind, script(ts));
+    assert_rejects_in_modules(source, "await", kind);
+  }
+  // 同一条语句中的其他名称触发重新解析，嵌套的枚举名才不合法
+  for source in [
+    "{ enum await {} }",
+    "if (a) enum await {}",
+    "await(1); { enum await {} }",
+  ] {
+    assert_accepts_everywhere(source);
+  }
+  assert_rejects_in_modules(
+    "{ enum await {} await(1); }",
+    "await",
+    ParseErrorKind::ReservedWordAsIdentifier,
+  );
+}
+
+/// 类型参数的名称在函数外层的 await 上下文中解析（parser.go `parseFunctionDeclaration`、
+/// `parseFunctionExpression`、`parseMethodDeclaration` 与 `parseSignatureMember` 都先调用
+/// `parseTypeParameters`），模块顶层的重新解析时不是标识符。约束由 `parseType` 清除 await 上下文。
+#[test]
+fn typescript_type_parameters_named_await() {
+  let ts = Language::TypeScript;
+  let kind = ParseErrorKind::ReservedWordAsIdentifier;
+  for source in [
+    "function f<await>() {}",
+    "function f<T, await extends T>(): void;",
+    "async function f<await>() {}",
+    "(function <await>() {});",
+    "class C { m<await>() {} }",
+    "class C<await> {}",
+    "({ m<await>() {} });",
+    "interface I { m<await>(): void }",
+    "interface I { <await>(): void }",
+    "interface I { new <await>(): void }",
+    "interface I<await> {}",
+    "type T<await> = 1;",
   ] {
     assert_accepts(source, script(ts));
+    assert_rejects_in_modules(source, "await", kind);
   }
-  // 别的顶层语句中的名称不影响：那条语句重新解析，命名空间这条不会。
-  assert_rejects(
-    "function f() { await(1); } namespace N { await x; }",
-    "await x",
-    ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
-    module(ts),
-  );
-  // 属性名不是名称（`parseIdentifierName` 不置 `statementHasAwaitIdentifier`）。
-  assert_rejects(
-    "namespace N { a.await; ({ await: 1 }); await x; }",
-    "await x",
-    ParseErrorKind::AwaitExpressionOutsideAsyncFunction,
-    module(ts),
-  );
+  for source in [
+    "async function f() { function g<await>() {} }",
+    "async function f() { class C { m<await>() {} } }",
+    "class C { static { (function <await>() {}); } }",
+  ] {
+    assert_rejects(source, "await", kind, script(ts));
+    assert_rejects_in_modules(source, "await", kind);
+  }
+  for source in [
+    "function f() { function g<await>() {} }",
+    "function f<T extends await>() {}",
+    "async function f<T extends await>() {}",
+  ] {
+    assert_accepts_everywhere(source);
+  }
+  // 对象类型的成员不在 await 上下文中（`parseType`）
+  assert_accepts("var v: { m<await>(): void };", module(ts));
+}
+
+/// `export default` 与 `export =` 的表达式总在 await 上下文中（parser.go `parseExportAssignment`）。
+#[test]
+fn typescript_export_expressions_are_in_await_context() {
+  let ts = Language::TypeScript;
+  for source in [
+    "export default await (x);",
+    "export default await [x];",
+    "export = await (x);",
+  ] {
+    assert_accepts(source, script(ts));
+    assert_accepts(source, module(ts));
+  }
+  for source in [
+    "export default await;",
+    "export = await;",
+    "declare module 'm' { export default await; }",
+    "declare module 'm' { export = await; }",
+  ] {
+    for options in [script(ts), module(ts)] {
+      let arena = Bump::new();
+      let error = parse_with_options(source, &arena, options).unwrap_err();
+      assert_eq!(error.offset as usize, at(source, "await") + 5, "{source}");
+      assert!(error.kind.is_syntax_error(), "{source}: {error:?}");
+    }
+  }
+}
+
+/// 模块顶层的 `export class` 从 `extends` 起总在 await 上下文中，不论是否重新解析所在的语句（parser.go
+/// `parseClassDeclarationOrExpression`）；命名空间中的不是。预期与 TypeScript 7.1.2 的 `tsc` 输出逐条
+/// 核对。
+#[test]
+fn typescript_exported_classes_are_in_await_context() {
+  let ts = Language::TypeScript;
+  for prefix in [
+    "export",
+    "export default",
+    "export abstract",
+    "export default abstract",
+    "@d export",
+    "export @d",
+    "export @d abstract",
+  ] {
+    // `await(1)` 是 AwaitExpression，不是对 `await` 的调用
+    let source = format!("{prefix} class A {{ [await(1)]() {{}} }}");
+    assert_accepts(&source, script(ts));
+    assert_accepts(&source, module(ts));
+    for tail in [
+      "{ declare [await]: any }",
+      "{ [await]() {} }",
+      // `extends` 之后是 LeftHandSideExpression，不能是 AwaitExpression
+      "extends await(B) {}",
+      "{ [(function await() {}, 1)]() {} }",
+      "extends f((await) => 1) {}",
+      "extends f(class { declare [await]: any }) {}",
+    ] {
+      let source = format!("{prefix} class A {tail}");
+      for options in [script(ts), module(ts)] {
+        let arena = Bump::new();
+        let error = parse_with_options(&source, &arena, options).unwrap_err();
+        assert!(error.kind.is_syntax_error(), "{source}: {error:?}");
+      }
+    }
+  }
+  for source in [
+    // 字段的类型与初始值、方法的参数与函数体不沿用
+    "export class A { a: await; b(await: any): await { await; } }",
+    "namespace N { export class A { [await]() {} } } export {};",
+  ] {
+    assert_accepts(source, script(ts));
+    assert_accepts(source, module(ts));
+  }
 }
 
 /// 后面不是同一行的标识符、关键字或字面量时，TypeScript `[~Await]` 中的 `await` 仍是标识符
@@ -709,25 +886,48 @@ fn typescript_await_names_in_scripts() {
   );
 }
 
-/// 文件是模块时，tsc 在 await 上下文中重新解析含作名称的 `await` 的顶层语句（parser.go
-/// `reparseTopLevelAwait`）：`await (x)` 成为 AwaitExpression，`var await` 成为错误。一遍解析做不到，
-/// 报尚未支持，位置是该 `await`；函数中的名称、属性名与方法名不受影响。
+/// 文件由语法判定为模块时，顶层的绑定名与类型名 `await` 总是错误（binder.go
+/// `checkContextualIdentifier` 的 TS1262；conformance/externalModules/topLevelAwaitErrors.2.ts 至
+/// topLevelAwaitErrors.6.ts）。引用所在的语句由 parser.go `reparseTopLevelAwait` 在 await 上下文中
+/// 重新解析，见 [`typescript_reparses_top_level_await`]。
 #[test]
 fn typescript_await_names_in_detected_modules() {
   let script = script(Language::TypeScript);
-  for (source, needle) in [
-    ("export {}; await(x);", "await"),
-    ("var await; export {};", "await"),
-    ("export {}; ({ await });", "await"),
-    ("await x; await [y]; export {};", "await ["),
+  let reserved = ParseErrorKind::ReservedWordAsIdentifier;
+  for source in [
+    "var await = 1;",
+    "var { await } = { await: 1 };",
+    "var { a: await } = b;",
+    "var [await] = [1];",
+    "for (const await of a) ;",
+    "try {} catch (await) {}",
+    "function await() {}",
+    "class await {}",
+    "(class await {});",
+    "interface await {}",
+    "type await = 1;",
+    "let x: await;",
+    r"var aw\u0061it;",
   ] {
-    assert_rejects(
-      source,
-      needle,
-      ParseErrorKind::Unsupported(crate::UnsupportedSyntax::TopLevelAwaitReparse),
-      script,
-    );
+    assert_accepts(source, script);
+    let needle = if source.contains('\\') { "aw" } else { "await" };
+    let needle = if source.starts_with("var { await }") {
+      "await }"
+    } else {
+      needle
+    };
+    assert_rejects_in_modules(source, needle, reserved);
   }
+  for source in ["export class await {}", "export function await() {}"] {
+    assert_rejects(source, "await", reserved, script);
+  }
+  // 重新解析的语句之外仍有确定的错误
+  assert_rejects(
+    "export {}; await(x); var await;",
+    "await;",
+    reserved,
+    script,
+  );
   for source in [
     "export {}; function f() { var await; return await; }",
     "export {}; class C { await() {} }",
@@ -737,6 +937,167 @@ fn typescript_await_names_in_detected_modules() {
   }
 }
 
+/// 由 `export {}` 判定为模块的 TypeScript Script 与 Module 中都接受 `source`。
+fn assert_accepts_in_modules(source: &str) {
+  let ts = Language::TypeScript;
+  assert_accepts(source, module(ts));
+  assert_accepts(&format!("{source}\nexport {{}};"), script(ts));
+  assert_accepts(&format!("export {{}};\n{source}"), script(ts));
+}
+
+/// 模块中含名称 `await` 的顶层语句由 parser.go `reparseTopLevelAwait` 在 await 上下文中重新解析，
+/// `await (x)` 成为 AwaitExpression。预期与 TypeScript 7.1.2 的 `tsc` 输出逐条核对。
+#[test]
+fn typescript_reparses_top_level_await() {
+  let ts = Language::TypeScript;
+  for (source, expected) in [
+    ("await(x);", "AwaitExpression"),
+    ("await [x];", "AwaitExpression"),
+    ("await `a`;", "AwaitExpression"),
+    ("await + 1;", "AwaitExpression"),
+    ("await<T>(x);", "AwaitExpression"),
+    // 在 `[~Await]` 中是语法错误，重新解析后合法
+    ("await /re/.test(x);", "AwaitExpression"),
+    ("await { a: 1 };", "AwaitExpression"),
+  ] {
+    assert_accepts_in_modules(source);
+    let detected = format!("{source} export {{}};");
+    assert_eq!(
+      first_expression(&detected, script(ts)),
+      expected,
+      "{source}"
+    );
+  }
+  for source in [
+    "await x; await [y];",
+    "f(await(1), await(2));",
+    "export const z = await(1);",
+    "class C { x = await; }",
+    "(a) => await(1);",
+  ] {
+    assert_accepts_in_modules(source);
+  }
+  for source in [
+    "await;",
+    "f(await);",
+    "await.x;",
+    "await => 1;",
+    "await = 1;",
+    "new await(1);",
+  ] {
+    let arena = Bump::new();
+    assert_accepts(source, script(ts));
+    for (source, options) in [
+      (source.to_owned(), module(ts)),
+      (format!("{source} export {{}};"), script(ts)),
+    ] {
+      let error = parse_with_options(&source, &arena, options).unwrap_err();
+      assert!(error.kind.is_syntax_error(), "{source}: {error:?}");
+    }
+  }
+  // 文件不是模块时，只有 await 上下文中才合法的语句仍报原来的错误
+  for source in ["await /re/.test(x);", "await { a: 1 };"] {
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, script(ts)).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{source}: {error:?}");
+  }
+}
+
+/// 只重新解析含名称 `await` 的语句。重新解析的语句吞并了下一条时，tsc 继续到下一段的终点，没有下一段
+/// 就到文件末尾（`reparseTopLevelAwait` 的内层循环），其间的函数表达式名与嵌套枚举名不能是 `await`。
+#[test]
+fn typescript_await_reparse_ranges() {
+  let kind = ParseErrorKind::ReservedWordAsIdentifier;
+  assert_accepts_in_modules("await(1); { enum await {} }");
+  assert_accepts_in_modules("{ enum await {} } await\nx; y;");
+  // 相邻的两条合为一段，终点对齐
+  assert_accepts_in_modules("await\nawait(x); (function await() {});");
+  for source in [
+    "await\nx; (function await() {});",
+    "await\nx; (function await() {}); await(1); (function await() {});",
+    "await\nx; { enum await {} }",
+  ] {
+    for (source, options) in [
+      (source.to_owned(), module(Language::TypeScript)),
+      (
+        format!("{source} export {{}};"),
+        script(Language::TypeScript),
+      ),
+    ] {
+      let arena = Bump::new();
+      let error = parse_with_options(&source, &arena, options).unwrap_err();
+      let offset = source.match_indices("await").nth(1).unwrap().0;
+      assert_eq!(
+        (error.offset as usize, error.kind),
+        (offset, kind),
+        "{source}"
+      );
+    }
+  }
+}
+
+/// 箭头函数的参数名、简写属性与计算属性名中的 `await` 不使语句重新解析（parser.go
+/// `parseBindingIdentifier`、`parsePropertyName` 恢复 `statementHasAwaitIdentifier`）；非 async 箭头函数
+/// 的参数总在 `[~Await]` 中（`parseParametersWorker`）。
+#[test]
+fn typescript_await_names_that_do_not_reparse() {
+  for source in [
+    "(await) => 1;",
+    "(await: any) => 1;",
+    "(...await) => 1;",
+    "({ await }) => 1;",
+    "([await]) => 1;",
+    "(a = await(1)) => 1;",
+    "(<T>(await) => 1);",
+    "f((await) => 1, function await() {});",
+    "f(({ await }) => 1, function await() {});",
+    "interface I { m(await: any): void }",
+    "class C { [await: string]: any }",
+    "class C { x: await; }",
+    // 重新解析的语句中，箭头函数的参数仍在 `[~Await]` 中
+    "f(await(1), (a, await) => 1);",
+    "f(await(1), ({ await }) => 1);",
+    "f(await(1), <T,>(await: T) => 1);",
+    "f(await(1), { [await(1)]: 1 });",
+  ] {
+    assert_accepts_in_modules(source);
+  }
+  let ts = Language::TypeScript;
+  let kind = ParseErrorKind::ReservedWordAsIdentifier;
+  for source in ["({ await }); export {};", "({ [await]: 1 }); export {};"] {
+    assert_rejects(source, "await", kind, script(ts));
+  }
+  // 默认值中的引用使整条语句重新解析
+  let source = "f((a = await) => 1, function await() {}); export {};";
+  assert_rejects(source, "await() {}", kind, script(ts));
+}
+
+/// 重新解析至多两遍，不留下前一遍的节点与声明；嵌套的括号每处至多失败一次。
+#[test]
+fn typescript_await_reparse_is_linear_and_clean() {
+  let ts = script(Language::TypeScript);
+  let arena = Bump::new();
+  let reparsed = parse_with_options("let a = await(x); export { a };", &arena, ts).unwrap();
+  let direct = parse_with_options(
+    "let a = await(x); export { a };",
+    &arena,
+    module(Language::TypeScript),
+  )
+  .unwrap();
+  assert_eq!(reparsed.node_data(), direct.node_data());
+
+  let long = "await(x); await [z];\n";
+  assert_accepts(&format!("{}export {{}};", long.repeat(20_000)), ts);
+  let nested = format!("await{}x{}; export {{}};", "(".repeat(200), ")".repeat(200));
+  assert_accepts(&nested, ts);
+  let arrows = format!(
+    "await({}await{}); export {{}};",
+    "((a, await) => ".repeat(60),
+    ")".repeat(60)
+  );
+  assert_accepts(&arrows, ts);
+}
+
 /// 函数表达式的名称 `await`。ES2026 §15.2 FunctionExpression 的名称是
 /// `BindingIdentifier[~Yield, ~Await]`，JavaScript Script 中合法；tsc parser.go
 /// `parseFunctionExpression` 沿用外层的 await 上下文，binder.go `checkContextualIdentifier` 报 TS1359
@@ -744,7 +1105,7 @@ fn typescript_await_names_in_detected_modules() {
 /// classStaticBlock22.ts）。
 #[test]
 fn function_expressions_named_await() {
-  use ParseErrorKind::{AwaitInParameters, ReservedWordAsIdentifier, Unsupported};
+  use ParseErrorKind::{AwaitInParameters, ReservedWordAsIdentifier};
   let ts = script(Language::TypeScript);
   for (source, kind) in [
     (
@@ -789,19 +1150,168 @@ fn function_expressions_named_await() {
   ] {
     assert_accepts(source, ts);
   }
-  // 模块顶层：tsc 在 await 上下文中重新解析（`reparseTopLevelAwait`）；由语法判定为模块时尚未支持。
-  let top_level = "(function await() {});";
-  assert_rejects(
-    top_level,
+  // 模块顶层：`parseBindingIdentifier` 恢复 `statementHasAwaitIdentifier`，`GetThisContainer` 停在函数
+  // 表达式自身，所以合法，除非语句因其他名称重新解析。
+  for source in ["(function await() {});", "x = function* await() {};"] {
+    assert_accepts_everywhere(source);
+  }
+  assert_rejects_in_modules(
+    "(function await() {}, await(1));",
     "await",
     ReservedWordAsIdentifier,
-    module(Language::TypeScript),
   );
-  assert_rejects(
-    "(function await() {}); export {};",
+  assert_rejects_in_modules(
+    "(async function await() {});",
     "await",
-    Unsupported(crate::UnsupportedSyntax::TopLevelAwaitReparse),
-    ts,
+    ReservedWordAsIdentifier,
   );
   assert_accepts("function g() { (function await() {}); } export {};", ts);
+}
+
+/// 带注解的 async 箭头参数中的解构简写 `await`：parser.go `parseParametersWorker` 在 await 上下文中
+/// 解析 async 函数的参数，binder.go `checkContextualIdentifier` 报 TS1359。
+#[test]
+fn async_arrow_shorthand_parameters_named_await() {
+  let ts = script(Language::TypeScript);
+  let arena = Bump::new();
+  for source in [
+    "async ({ await }: any) => 1;",
+    "async <T>({ await }: any) => 1;",
+    "async ({ await }) => 1;",
+  ] {
+    let error = parse_with_options(source, &arena, ts).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{source}: {error:?}");
+  }
+  assert_accepts("({ await }: any) => 1;", ts);
+}
+
+/// 以 `await` 开头的操作数不能直接作 `**` 的左操作数，不论 `await` 是名称还是 AwaitExpression：parser.go
+/// `isUpdateExpression` 对它总返回假，`reportInvalidExponentiationLeftOperand` 报 TS17006。JavaScript 的
+/// `[~Await]` 中它是标识符，合法（ES2026 §13.6 ExponentiationExpression）。
+#[test]
+fn typescript_await_names_before_exponentiation() {
+  let kind = ParseErrorKind::UnaryBeforeExponentiation;
+  for source in [
+    "await(1) ** 2;",
+    "await ** 2;",
+    "await[0] ** 2;",
+    "await++ ** 2;",
+    "2 ** await(1) ** 2;",
+    "function f() { await(1) ** 2; }",
+  ] {
+    let offset = source.rfind("**").unwrap();
+    let ts = script(Language::TypeScript);
+    assert_error_with_options(ts, source, offset, kind);
+    assert_accepts(source, script(Language::JavaScript));
+  }
+  for (source, options) in [
+    (
+      "namespace N { await(1) ** 2; }",
+      script(Language::TypeScript),
+    ),
+    ("await(1) ** 2; export {};", script(Language::TypeScript)),
+    ("await(1) ** 2;", module(Language::TypeScript)),
+  ] {
+    assert_rejects(source, "** 2", kind, options);
+  }
+  for source in [
+    "2 ** await(1);",
+    "(await(1)) ** 2;",
+    // `as` 之后只看 AwaitExpression，这里的 `await` 是名称
+    "await(1) as any ** 2;",
+  ] {
+    assert_accepts(source, script(Language::TypeScript));
+  }
+}
+
+/// 模块中与 tsc 不一致的写法，固定现状；改正后把用例移到相应的测试。tsc 的结论与 TypeScript 7.1.2 的
+/// 输出核对过，都要求名称就叫 `await`，在实际代码中几乎不会出现。
+#[test]
+fn typescript_known_await_differences() {
+  let module = module(Language::TypeScript);
+  for source in [
+    // TS1262：tsc 不因属性名重新解析，其中的 `await` 仍是名称。这里直接在 `[+Await]` 中解析，与
+    // ES2026 一致；判定它要给每个计算属性名加一次比较。
+    "({ [await(1)]: 1 });",
+    "({ [await(1)]: a } = b);",
+    // TS1109：重新解析时 `[await: string]` 是计算属性名。
+    "f(await(1), class { [await: string]: any });",
+    // TS1359：类型注解中的 `await` 使整条语句重新解析，函数表达式名随之不合法。
+    "f((a: await) => 1, function await() {});",
+    // TS1003：第一条语句在 `[~Await]` 中出错，错误恢复得到的语句边界使重新解析延伸到第二条。
+    "await { a: 1 }; { enum await {} }",
+  ] {
+    assert_accepts(source, module);
+  }
+}
+
+/// async 函数与 async 箭头函数的参数中，嵌套的非 async 箭头函数可以用 `await` 作参数名：parser.go
+/// `parseParametersWorker` 按箭头函数自身是否为 async 设置 await 上下文。ES2026 §15.3 的
+/// ArrowParameters 沿用外层的 `[Await]`，JavaScript 中是错误。预期与 TypeScript 7.1.2 的 `tsc` 输出
+/// 逐条核对。
+#[test]
+fn typescript_await_names_in_nested_arrow_parameters() {
+  for source in [
+    "async (a = (b, await) => 1) => 1;",
+    "async (a = (...await) => 1) => 1;",
+    "async (a = ({ await }) => 1) => 1;",
+    "async (a = ([await]) => 1) => 1;",
+    "async (a = (b, await = 1) => 1) => 1;",
+    "async (a = (b, c = await) => 1) => 1;",
+    "async (a = (b, c = await(1)) => 1) => 1;",
+    "async (a = (b, c = (await) => 1) => 1) => 1;",
+    "async (a = (b, await) => await) => 1;",
+    "async (a = [(b, await) => 1]) => 1;",
+    "async (a = (b, aw\\u0061it) => 1) => 1;",
+    "f(await(1), async (a = (b, await) => 1) => 1);",
+    "function g() { async (a = (b, await) => 1) => 1; }",
+    "async function f(a = (b, await) => 1) {}",
+    "async function f(a = (...await) => 1) {}",
+    "async function f() { async (a = (b, await) => 1) => 1; }",
+    "class C { async m(a = (b, await) => 1) {} }",
+  ] {
+    assert_accepts_everywhere(source);
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, script(Language::JavaScript)).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{source:?}: {error:?}");
+  }
+  for source in [
+    "async (a = (b, await: any) => 1) => 1;",
+    "async (a = (b, await): any => 1) => 1;",
+    // 泛型箭头函数的 `(` 之后可以就是 `await`
+    "async (a = <T>(await) => 1) => 1;",
+    "f(await(1), async (a = <T>(await) => 1) => 1);",
+    "async <T>(a = (b, await) => 1) => 1;",
+    "async function f(a = <T>(await) => 1) {}",
+  ] {
+    assert_accepts_everywhere(source);
+  }
+  // `(` 之后就是 `await` 时，tsc 在 await 上下文中判定不是箭头函数；AwaitExpression、async 箭头函数与
+  // 没有成为箭头函数的括号中的 `await` 仍是错误，已通过的嵌套箭头函数不影响其他位置。
+  for source in [
+    "async (a = (await) => 1) => 1;",
+    "async (a = (await, b) => 1) => 1;",
+    "async (a = (await = 1) => 1) => 1;",
+    "async (a = await => 1) => 1;",
+    "async (a = (b, c = await 1) => 1) => 1;",
+    "async (a = (b, await) => await 1) => 1;",
+    "async (a = <T>(b, c = await 1) => 1) => 1;",
+    "async (a = async (b, await) => 1) => 1;",
+    "async (a = (b, await)) => 1;",
+    "async (a = (b, (await) => 1)) => 1;",
+    "async (a = (b, await) => 1, await) => 1;",
+    "async (a = (b, await) => 1, c = await) => 1;",
+    "async (await, a = (b, await) => 1) => 1;",
+    "async function f(a = (await) => 1) {}",
+    "async function f(a = (b, c = await 1) => 1) {}",
+  ] {
+    for language in BOTH {
+      let arena = Bump::new();
+      if source.contains("<T>") && language == Language::JavaScript {
+        continue;
+      }
+      let error = parse_with_options(source, &arena, script(language)).unwrap_err();
+      assert!(error.kind.is_syntax_error(), "{source:?}: {error:?}");
+    }
+  }
 }

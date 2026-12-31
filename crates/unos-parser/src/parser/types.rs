@@ -57,7 +57,7 @@ fn keyword_type(name: &str) -> Option<KeywordTypeKind> {
   })
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 解析一个类型（parser.go `parseType`）。每层计一层嵌套深度，数组后缀、联合的各项与条件类型
   /// `:` 分支的长链不另计。
   pub(super) fn ts_type(&mut self) -> Result<NodeId, Failed> {
@@ -146,9 +146,12 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let leading = first.is_none() && self.state.current_token.kind == operator;
     if leading {
       self.advance()?;
-      self.check_parenthesized_function_type()?;
     }
-    let first = operand(self, first)?;
+    let first = if leading {
+      self.operand_or_function_type(&operand)?
+    } else {
+      operand(self, first)?
+    };
     if !leading && self.state.current_token.kind != operator {
       return Ok(first);
     }
@@ -156,17 +159,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     self.scratch.list.push(first);
     while self.state.current_token.kind == operator {
       self.advance()?;
-      self.check_parenthesized_function_type()?;
-      let next = operand(self, None)?;
+      let next = self.operand_or_function_type(&operand)?;
       self.scratch.list.push(next);
     }
     let types = self.flush_list(top);
     Ok(self.finish(start, node(types)))
   }
 
-  /// 联合或交叉的一项不能以函数类型或构造类型开头。
+  /// 联合或交叉中运算符之后的一项。它不能以函数类型或构造类型开头，带恢复时报告后按这种类型解析。
   #[inline]
-  fn check_parenthesized_function_type(&self) -> Result<(), Failed> {
+  fn operand_or_function_type(
+    &mut self,
+    operand: &impl Fn(&mut Self, Option<NodeId>) -> Result<NodeId, Failed>,
+  ) -> Result<NodeId, Failed> {
     let token = self.state.current_token;
     if (matches!(
       token.kind,
@@ -174,9 +179,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ) || token.contextual == Contextual::Abstract)
       && self.at_function_type()?
     {
-      return Err(self.error(ParseErrorKind::UnparenthesizedFunctionType));
+      self.report_here(ParseErrorKind::UnparenthesizedFunctionType)?;
+      return self.function_type();
     }
-    Ok(())
+    operand(self, None)
   }
 
   /// 类型运算符或基本类型（parser.go `parseTypeOperatorOrHigher`），不含后缀。
@@ -231,7 +237,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ) && !self.state.current_token.line_break_before
     {
       if self.state.current_token.kind == TokenKind::Bang {
-        if !self.state.in_type_arguments {
+        if !self.state.attempt.is_type_arguments() {
           break;
         }
         self.advance()?;
@@ -317,7 +323,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   #[cold]
   #[inline(never)]
   fn jsdoc_type(&mut self, token: Token) -> Result<NodeId, Failed> {
-    if self.state.in_type_arguments {
+    if self.state.attempt.is_type_arguments() {
       match token.kind {
         // `*=` 拆成 `*` 与 `=`，后者不能延续类型：不消费它，列表在此结束。
         TokenKind::StarEqual => {}
@@ -480,7 +486,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         let name = self.private_identifier()?;
         self.reference_private(name, PrivateUse::Member)?;
         name
-      } else if kind != EntityName::Module {
+      } else if kind != EntityName::Module || self.is_await_word(token) {
+        // `import a = N.await`：`.` 之后的名称是 IdentifierName（`IsIdentifierName`），binder 不检查
+        // `await`，`parseRightSideOfDot` 也恢复 `statementHasAwaitIdentifier`。
         if !is_name_token(token.kind) {
           return Err(self.error(ParseErrorKind::ExpectedPropertyName));
         }
@@ -499,7 +507,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let less = self.state.current_token.span.start;
     self.expect(TokenKind::Less)?;
     // 表达式中的类型实参试探：记下未闭合的列表，出错时留在栈上（见 `type_arguments_in_expression`）。
-    let speculating = self.state.in_type_arguments;
+    let speculating = self.state.attempt.is_type_arguments();
     if speculating {
       self.scratch.open_type_arguments.push(less);
     }
@@ -588,7 +596,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         _ => None,
       };
       if let Some(kind) = misplaced {
-        return Err(self.fail(super::ParseError { offset, kind }));
+        self.report(super::ParseError { offset, kind })?;
       }
       seen_optional |= kind == TupleElement::Optional;
       seen_rest |= kind == TupleElement::Rest;
@@ -614,7 +622,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let optional = self.state.current_token.kind == TokenKind::Question;
       if optional {
         if rest {
-          return Err(self.error(ParseErrorKind::OptionalRestElement));
+          self.report_here(ParseErrorKind::OptionalRestElement)?;
         }
         self.advance()?;
       }

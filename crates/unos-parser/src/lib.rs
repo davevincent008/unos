@@ -1,12 +1,18 @@
 //! A JavaScript and TypeScript parser with an arena-backed flat AST.
 //!
-//! [`parse`] uses TypeScript mode by default, including support for top-level
-//! interfaces with primitive property types. To use JavaScript mode, pass
+//! [`parse`] uses TypeScript mode by default. To use JavaScript mode, pass
 //! `ParseOptions::default().with_language(Language::JavaScript)` to [`parse_with_options`];
-//! use [`ParseOptions::with_source_type`] with [`SourceType::Module`] for Module code.
+//! JSX, TSX, and declaration files have their own [`Language`] variants.
+//! Use [`ParseOptions::with_source_type`] with [`SourceType::Module`] for Module code and
+//! [`SourceType::CommonJs`] for CommonJS modules.
 //! [`syntax::parse_checked`] runs the same one-pass check and returns [`syntax::Parsed`], which
-//! [`semantic::analyze`] accepts.
-//! Valid syntax outside the supported subset reports [`ParseErrorKind::Unsupported`]; see
+//! [`semantic::analyze`] accepts. [`syntax::parse_recovering`] continues after errors and returns a
+//! tree with every diagnostic.
+//! [`traverse::traverse`] visits the nodes of an AST in source order, and
+//! [`traverse::traverse_mut`] can edit them on the way.
+//! [`ParseOptions::with_comments`] keeps the comments, and [`CommentMode::Attach`] gives each one to
+//! a node. [`ParseOptions::with_tokens`] keeps the tokens.
+//! Input whose validity the parser cannot decide reports [`ParseErrorKind::Unsupported`]; see
 //! [`ParseErrorKind::is_syntax_error`].
 //! The source and the arena must both outlive the AST.
 //!
@@ -23,17 +29,21 @@
 
 pub mod ast;
 mod ast_children;
+mod ast_edit;
 mod ast_tree;
+mod comments;
+pub mod estree;
 mod nodes;
 mod parser;
 pub mod position;
 pub mod semantic;
 pub mod syntax;
+pub mod traverse;
 mod wire;
 
 pub use parser::{
-  ContextualKeyword, Language, ParseError, ParseErrorKind, ParseOptions, Proposals, RegExpError,
-  SourceType, TokenKind, UnsupportedSyntax, parse, parse_with_options,
+  CommentMode, ContextualKeyword, Language, ParseError, ParseErrorKind, ParseOptions, Proposals,
+  RegExpError, SourceType, TokenKind, UnsupportedSyntax, parse, parse_with_options,
 };
 pub use position::{LineIndex, Location};
 pub use wire::WireError;

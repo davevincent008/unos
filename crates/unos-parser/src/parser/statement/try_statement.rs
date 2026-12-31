@@ -3,7 +3,7 @@ use crate::ast::{NodeData, NodeId, VariableKind};
 use crate::parser::names::{NameKey, SHORT_NAME_LIST, contains_name, sort_by_name};
 use crate::parser::{Failed, ParseError, ParseErrorKind, Parser, TokenKind};
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// ES2026 §14.15 TryStatement：`try Block Catch`、`try Block Finally` 或
   /// `try Block Catch Finally`。
   ///
@@ -23,7 +23,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         parser.advance()?;
         Some(parser.block_statement()?)
       } else if handler.is_none() {
-        return Err(parser.missing_catch_or_finally());
+        parser.report_here(ParseErrorKind::MissingCatchOrFinally)?;
+        None
       } else {
         None
       };
@@ -36,11 +37,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         },
       ))
     })
-  }
-
-  #[cold]
-  fn missing_catch_or_finally(&self) -> Failed {
-    self.error(ParseErrorKind::MissingCatchOrFinally)
   }
 
   /// ES2026 §14.15 Catch：`catch ( CatchParameter ) Block` 或省略绑定的 `catch Block`。

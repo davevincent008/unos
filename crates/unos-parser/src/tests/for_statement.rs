@@ -515,7 +515,7 @@ fn for_heads_check_const_initializers_and_let_names() {
 #[test]
 fn for_of_left_cannot_start_with_let_or_be_async() {
   // ES2026 §14.7.5 for-of 的 `[lookahead ∉ { let, async of }]`；tsc 对 `async` 报 TS1106。
-  // `let[` 开始 `let` 声明，按解构绑定报尚未支持；这里只有 `let.x`、`let()`。
+  // `let[` 开始带解构绑定的 `let` 声明，是合法的；这里只有 `let.x`、`let()`。
   for source in ["for (let.x of xs) ;", "for (let().x of xs) ;"] {
     assert_error(source, script(), 5, ParseErrorKind::ForOfLeftStartsWithLet);
   }

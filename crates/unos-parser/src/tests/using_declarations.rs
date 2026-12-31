@@ -131,6 +131,50 @@ fn declarations_in_for_heads() {
   }
 }
 
+/// `for` 头部的 `using` 与 `of` 之间换行：提案要求同行；tsc parser.go
+/// `nextTokenIsBindingIdentifierOrStartOfDestructuringOnSameLine` 的 `disallowOf` 分支先于换行检查
+/// 返回，`of` 之后是 `=`、`;` 或 `:` 就开始声明。scanner.go `GetIdentifierToken` 按解码后的拼写
+/// 分类，含转义的 `of` 相同。
+#[test]
+fn line_break_before_of_in_for_heads() {
+  let typescript = options(Language::TypeScript, SourceType::Module);
+  let javascript = options(Language::JavaScript, SourceType::Module);
+  for of in ["of", r"o\u0066"] {
+    for gap in ["\n", " /*\n*/ "] {
+      for rest in [" = a", ": any = a", " = a, b = c"] {
+        let source = format!("for (using{gap}{of}{rest};;) ;");
+        let expected = format!("using[using{gap}{of}{rest}]");
+        assert_declarations(&source, typescript, &expected);
+        let error = parse_with_options(&source, &Bump::new(), javascript).unwrap_err();
+        assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+      }
+      // 声明必须有初始化。
+      let source = format!("for (using{gap}{of};;) ;");
+      assert_error(
+        &source,
+        typescript,
+        "for (using".len() + gap.len(),
+        ParseErrorKind::MissingUsingInitializer,
+      );
+    }
+  }
+  for options in [typescript, javascript] {
+    // `of` 开始 for-of，`using` 是标识符。
+    for source in ["for (using\nof xs) ;", "for (using\nof of) ;"] {
+      assert_declarations(source, options, "");
+    }
+    // 只有 `of` 不看换行。
+    let error = parse_with_options("for (using\nx = a;;) ;", &Bump::new(), options).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{error}");
+  }
+  // 含转义的 `of` 在 TypeScript 中仍是关键字，后面不是 `=`、`;` 或 `:` 时不能作绑定名；JavaScript
+  // 中它是普通的绑定名。
+  let source = r"for (using o\u0066 of xs) ;";
+  let error = parse_with_options(source, &Bump::new(), typescript).unwrap_err();
+  assert!(error.kind.is_syntax_error(), "{error}");
+  assert_declarations(source, javascript, r"using[using o\u0066]");
+}
+
 /// 开启提案后仍按 ES2026 解析的输入：`using`、`await using` 之后不是同一行的绑定。
 #[test]
 fn using_stays_an_identifier() {
@@ -258,6 +302,154 @@ fn positions_without_declarations() {
     assert_error(source, module(Language::JavaScript), body, kind);
     let kind = ParseErrorKind::LabelNotAllowedHere;
     assert_error(source, module(Language::TypeScript), 0, kind);
+  }
+}
+
+/// 子句中的 `using as any`：tsc parser.go `parseStatement` 先按 `isUsingDeclaration`、
+/// `isAwaitUsingDeclaration` 前瞻，`as` 是绑定名，之后的 `any` 报 TS1005，不是类型断言。JavaScript
+/// 没有类型断言，同样拒绝。
+#[test]
+fn clauses_with_keyword_operator_names() {
+  let kind = ParseErrorKind::DeclarationInStatementPosition;
+  for language in BOTH {
+    let module = options(language, SourceType::Module);
+    for source in ["if (a) using\nas;", "if (a) await using\nas;"] {
+      assert!(
+        parse_with_options(source, &Bump::new(), module).is_ok(),
+        "{source:?}"
+      );
+    }
+    for (before, after) in [
+      ("if (a) ", ";"),
+      ("if (a) ; else ", ";"),
+      ("while (a) ", ";"),
+      ("for (;;) ", ";"),
+      ("do ", "; while (a)"),
+    ] {
+      for using in ["using", "await using"] {
+        for rest in ["as any", "satisfies any", "of", "{}"] {
+          let source = format!("{before}{using} {rest}{after}");
+          assert_error(&source, module, before.len(), kind);
+        }
+        // 不开始声明时 `using` 是标识符。
+        for rest in ["", " in x", " instanceof x", "[x]", ".a"] {
+          let arena = Bump::new();
+          let source = format!("{before}{using}{rest}{after}");
+          if let Err(error) = parse_with_options(&source, &arena, module) {
+            panic!("{source:?}: {error}");
+          }
+        }
+      }
+    }
+  }
+}
+
+/// TypeScript 中 `await` 之后含转义的 `using` 仍是关键字（scanner.go `GetIdentifierToken`），
+/// parser.go `isAwaitUsingDeclaration` 成立时由 `nextToken` 报 TS1260。JavaScript 中它只是标识符，
+/// 同一行不能再接名称。
+#[test]
+fn escaped_using_after_await() {
+  let typescript = options(Language::TypeScript, SourceType::Module);
+  let javascript = options(Language::JavaScript, SourceType::Module);
+  for using in [r"us\u0069ng", r"\u{75}sing"] {
+    for (before, after) in [
+      ("", ";"),
+      ("{ ", " }"),
+      ("async function f() { ", " }"),
+      ("switch (a) { case 1: ", " }"),
+      ("if (a) ", ";"),
+      ("l: ", ";"),
+      ("for (", ";;) ;"),
+    ] {
+      for rest in ["as any", "satisfies any", "x = a", "of", "{}"] {
+        for gap in [" ", "\n"] {
+          let source = format!("{before}await{gap}{using} {rest}{after}");
+          let offset = before.len() + "await".len() + gap.len();
+          assert_error(&source, typescript, offset, ParseErrorKind::EscapedKeyword);
+        }
+        let source = format!("{before}await {using} {rest}{after}");
+        let error = parse_with_options(&source, &Bump::new(), javascript).unwrap_err();
+        assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+      }
+      // 不开始声明时是标识符。
+      for rest in ["", " in x", " instanceof x", "[x]", ".a"] {
+        // `for` 头部的 `in` 开始 for-in，左侧不能是 `await`。
+        if before == "for (" && rest == " in x" {
+          continue;
+        }
+        let source = format!("{before}await {using}{rest}{after}");
+        for options in [typescript, javascript] {
+          if let Err(error) = parse_with_options(&source, &Bump::new(), options) {
+            panic!("{source:?}: {error}");
+          }
+        }
+      }
+    }
+    for source in [
+      "await {}\nas;",
+      "(await {} as any);",
+      "a = await {} as any;",
+    ] {
+      let source = source.replacen("{}", using, 1);
+      if let Err(error) = parse_with_options(&source, &Bump::new(), typescript) {
+        panic!("{source:?}: {error}");
+      }
+    }
+  }
+}
+
+/// `for` 头部含转义的 `using`：parser.go `parseForOrForInOrForOfStatement` 按解码后的关键字前瞻
+/// （`disallowOf`），开始声明时由 `nextToken` 报 TS1260，否则是标识符。JavaScript 中它只是标识符。
+#[test]
+fn escaped_using_in_for_head() {
+  let typescript = options(Language::TypeScript, SourceType::Module);
+  let javascript = options(Language::JavaScript, SourceType::Module);
+  for using in [r"us\u0069ng", r"\u{75}sing"] {
+    for (before, rest) in [
+      ("for (", " as any;;) ;"),
+      ("for (", " satisfies any;;) ;"),
+      ("for (", " x = a;;) ;"),
+      ("for (", " x of xs) ;"),
+      ("for (", " x in xs) ;"),
+      ("for (", " {} = a;;) ;"),
+      ("for (", " of = a;;) ;"),
+      ("for (", " of: any = a;;) ;"),
+      ("for (", " as of xs) ;"),
+      ("for await (", " x of xs) ;"),
+      ("for (\n", " as any;;) ;"),
+    ] {
+      let source = format!("{before}{using}{rest}");
+      assert_error(
+        &source,
+        typescript,
+        before.len(),
+        ParseErrorKind::EscapedKeyword,
+      );
+      let error = parse_with_options(&source, &Bump::new(), javascript).unwrap_err();
+      assert!(error.kind.is_syntax_error(), "{source:?}: {error}");
+    }
+    for rest in [
+      ";;", " of xs", " of of", " in xs", "[x];;", ".a;;", ".a of xs", " = a;;", "(x);;",
+    ] {
+      let source = format!("for ({using}{rest}) ;");
+      for options in [typescript, javascript] {
+        if let Err(error) = parse_with_options(&source, &Bump::new(), options) {
+          panic!("{source:?}: {error}");
+        }
+      }
+    }
+    // 其他含转义的名称与不在头部开头的 `using` 不受影响。
+    for source in [
+      "for (({} as any);;) ;",
+      "for (a = {} as any;;) ;",
+      "for (;{} as any;) ;",
+      r"for (\u0061 as any;;) ;",
+    ] {
+      let source = source.replacen("{}", using, 1);
+      if let Err(error) = parse_with_options(&source, &Bump::new(), typescript) {
+        panic!("{source:?}: {error}");
+      }
+    }
   }
 }
 

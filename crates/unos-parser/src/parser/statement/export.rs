@@ -8,8 +8,8 @@
 //! `type` 修饰符、`export =` 与 `export import a = b`。
 
 use super::BodyKind;
-use crate::ast::source_offset;
 use crate::ast::{FunctionFlags, ModuleKeyword, NodeData, NodeId, NodeRange, VariableKind};
+use crate::parser::class::ClassForm;
 use crate::parser::identifier::{Contextual, validate_name};
 use crate::parser::{
   Context, ContextualKeyword, Failed, NameRole, ParseError, ParseErrorKind, Parser, SourceType,
@@ -28,7 +28,7 @@ const TS_EXPORT_WORDS: [&str; 6] = [
   "global",
 ];
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// ES2026 §16.2.3 ExportDeclaration，当前 token 是 `export`：
   ///
   /// - `export * from …`、`export * as name from …`，后接可选的 WithClause；
@@ -46,8 +46,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       Some(decorators) => self.ast.span(decorators).start,
       None => self.state.current_token.span.start,
     };
-    if !self.is_ts() && self.options.source_type == SourceType::Script {
-      return Err(self.error(ParseErrorKind::ModuleDeclarationOutsideModule));
+    if !self.is_ts() && self.options.source_type != SourceType::Module {
+      self.report_here(ParseErrorKind::ModuleDeclarationOutsideModule)?;
     }
     self.advance()?;
     self.state.facts.scope_rules = true;
@@ -72,13 +72,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       // binder.go 的 `bindNamespaceExportDeclaration` 只允许它出现在作为模块的声明文件的顶层；是否为
       // 模块要到文件结束才知道，见 `Parser::check_declaration_file`。
       TokenKind::Ident if self.is_ts() && self.at_unescaped_word("as") => {
-        if self.is_declaration_file() && !self.state.context.contains(Context::NAMESPACE) {
-          return self.namespace_export(start);
+        if !self.is_declaration_file() || self.state.context.contains(Context::NAMESPACE) {
+          self.report(ParseError {
+            offset: start,
+            kind: ParseErrorKind::GlobalModuleExportOutsideDeclarationFile,
+          })?;
         }
-        Err(self.fail(ParseError {
-          offset: start,
-          kind: ParseErrorKind::GlobalModuleExportOutsideDeclarationFile,
-        }))
+        self.namespace_export(start)
       }
       _ => {
         let declaration = self.exported_declaration(decorators, start)?;
@@ -114,9 +114,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 取决于 `module` 选项的 TS1203 都是普通诊断或取决于选项，接受。
   fn export_assignment(&mut self, start: u32) -> Result<NodeId, Failed> {
     self.advance()?;
-    let expression = self.assignment_expression()?;
+    let expression = self.exported_expression()?;
     self.statement_semicolon()?;
     Ok(self.finish(start, NodeData::ExportAssignment { expression }))
+  }
+
+  /// `export default` 或 `export =` 的表达式。parser.go `parseExportAssignment` 总在 await 上下文中
+  /// 解析它，声明文件、命名空间与由语法判定为模块的文件中也是，所以 `export default await;` 缺少
+  /// 操作数。ECMAScript 中只能出现在 Module 顶层，本来就在 `[+Await]` 中（ES2026 §16.2.3）。
+  fn exported_expression(&mut self) -> Result<NodeId, Failed> {
+    let context = self.state.context.with(Context::AWAIT);
+    self.with_context(context, Self::assignment_expression)
   }
 
   /// 声明文件顶层的 `export as namespace name;`（parser.go `parseNamespaceExportDeclaration`），当前
@@ -230,7 +238,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       let NodeData::ExportSpecifier { local, .. } = self.ast.data(specifier) else {
         unreachable!("export lists hold export specifiers")
       };
-      let offset = self.ast.span(local).start as usize;
       let kind = match self.ast.data(local) {
         NodeData::StringLiteral { .. } => ParseErrorKind::StringLocalExport,
         NodeData::Identifier { text } if !self.is_ts() => {
@@ -241,10 +248,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }
         _ => continue,
       };
-      return Err(self.fail(ParseError {
-        offset: source_offset(offset),
-        kind,
-      }));
+      self.report_at(local, kind)?;
     }
     Ok(())
   }
@@ -267,7 +271,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         let decorators = self.decorators()?;
         if self.at_abstract_class()? {
           let start = self.ast.span(decorators).start;
-          self.abstract_class_declaration(start, Some(decorators), true)?
+          self.abstract_class_declaration(start, Some(decorators), ClassForm::DefaultExport)?
         } else if self.state.current_token.kind == TokenKind::Class {
           self.default_export_class(Some(decorators))?
         } else {
@@ -288,16 +292,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         // `export default abstract class …` 与 `export default interface …`。
         if self.at_abstract_class()? {
           let class_start = decorators.map_or(token.span.start, |id| self.ast.span(id).start);
-          let class = self.abstract_class_declaration(class_start, decorators, true)?;
+          let class =
+            self.abstract_class_declaration(class_start, decorators, ClassForm::DefaultExport)?;
           return Ok(self.finish(
             start,
             NodeData::ExportDefaultDeclaration { declaration: class },
           ));
         }
-        if self.at_interface_declaration()? {
+        if self.is_ts() && self.at_contextual(Contextual::Interface) {
           return self.export_default_interface(start, decorators);
         }
-        let expression = self.assignment_expression()?;
+        let expression = self.exported_expression()?;
         self.statement_semicolon()?;
         expression
       }
@@ -306,8 +311,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// `export default interface I {}`，当前 token 是 `interface`（parser.go `parseDeclarationWorker`）。
-  /// 接口没有可省略名称的形式：`interface` 之后同一行不是名称时是标识符表达式（`isStartOfDeclaration`），
-  /// 由调用方按保留字报 TS1212。装饰器不能修饰接口（grammarchecks.go `checkGrammarModifiers` 的
+  /// `export default` 之后的 `interface` 总是开始声明，与名称之间可以换行
+  /// （`nextTokenCanFollowDefaultKeyword`）；接口没有可省略名称的形式。装饰器不能修饰接口（grammarchecks.go `checkGrammarModifiers` 的
   /// TS1206）。单独成函数：并入 [`Self::export_default`] 会让内联后的 [`Self::export_declaration`]
   /// 在每条 export 声明上多出约 9 条指令。
   #[inline(never)]
@@ -349,10 +354,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         | NodeData::ClassDeclaration { .. }
         | NodeData::InterfaceDeclaration { .. }
     ) {
-      return Err(self.fail(ParseError {
+      self.report(ParseError {
         offset: default,
         kind: ParseErrorKind::DefaultExportInNamespace,
-      }));
+      })?;
     }
     Ok(())
   }
@@ -371,9 +376,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Var => self.variable_declaration(VariableKind::Var),
       TokenKind::Const if self.is_ts() && self.peek_token()?.kind == TokenKind::Enum => {
         self.advance()?;
-        self.enum_declaration(token.span.start, true, false)
+        self.enum_declaration(token.span.start, true, false, false)
       }
-      TokenKind::Enum if self.is_ts() => self.enum_declaration(token.span.start, false, false),
+      TokenKind::Enum if self.is_ts() => {
+        self.enum_declaration(token.span.start, false, false, false)
+      }
       TokenKind::Const => self.variable_declaration(VariableKind::Const),
       TokenKind::Function => self.function_declaration(
         token.span.start,
@@ -381,7 +388,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         BodyKind::Program,
         false,
       ),
-      TokenKind::Class => self.class_declaration(decorators),
+      TokenKind::Class => self.exported_class(decorators),
       TokenKind::At => {
         let decorators = self.decorators()?;
         self.exported_decorated_class(decorators)
@@ -434,7 +441,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
   /// 诊断都位于 `export`（`start`）：
   ///
-  /// - `export` 不能修饰以字符串命名的模块与 `global`（tsc grammarchecks.go `checkGrammarModifiers`，
+  /// - `export` 不能修饰以字符串命名的模块与 `global`（tsc binder.go `bindModuleDeclaration`，
   ///   TS2668）；
   /// - `export` 只能修饰 `import x = …`，不能修饰 import 声明（tsc checker.go `checkImportDeclaration`，
   ///   TS1191）。
@@ -449,18 +456,23 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       NodeData::ImportDeclaration { .. } => ParseErrorKind::ImportDeclarationWithModifiers,
       _ => return Ok(()),
     };
-    Err(self.fail(ParseError {
+    self.report(ParseError {
       offset: start,
       kind,
-    }))
+    })
   }
 
-  /// TypeScript 中 `export` 之后的 `namespace`、`module`、`global` 与 `declare` 声明。
+  /// TypeScript 中 `export` 之后的 `namespace`、`module`、`global`、`abstract class` 与 `declare` 声明。
   #[inline(never)]
   fn exported_ts_declaration(&mut self, export_start: u32) -> Result<Option<NodeId>, Failed> {
     let start = self.state.current_token.span.start;
-    if self.at_module_declaration()? || self.at_abstract_class()? {
+    if self.at_module_declaration()? {
       return self.ts_declaration(Some(BodyKind::Program));
+    }
+    if self.at_abstract_class()? {
+      return self
+        .abstract_class_declaration(start, None, ClassForm::Exported)
+        .map(Some);
     }
     if self.at_unescaped_word("declare") {
       return self.declare_declaration(start, export_start, BodyKind::Program, None);
@@ -472,7 +484,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// `abstract`、`declare`。
   fn exported_decorated_class(&mut self, decorators: NodeId) -> Result<NodeId, Failed> {
     if self.state.current_token.kind == TokenKind::Class {
-      return self.class_declaration(Some(decorators));
+      return self.exported_class(Some(decorators));
+    }
+    if self.at_abstract_class()? {
+      let start = self.ast.span(decorators).start;
+      return self.abstract_class_declaration(start, Some(decorators), ClassForm::Exported);
     }
     match self.decorated_modified_class(decorators, BodyKind::Program)? {
       Some(class) => Ok(class),

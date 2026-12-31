@@ -144,3 +144,200 @@ jobs:
         env:
           DIR: ${{ steps.test262.outputs.dir }}
         run: cargo run --release --locked -p unos --example test262 -- --dir "$DIR" --require-all --staged | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Cache ECMA-262 pages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ecma262-2026
+          # 页面清单在 spec.rs 中；缺少的页面由 rule_coverage 下载。
+          key: ecma262-2026-${{ hashFiles('crates/unos/examples/rule_coverage/spec.rs') }}
+
+      - name: Check JavaScript rule coverage
+        shell: bash
+        env:
+          DIR: ${{ steps.test262.outputs.dir }}
+          SPEC_DIR: ${{ runner.temp }}/ecma262-2026
+        run: cargo run --release --locked -p unos --example rule_coverage -- --spec-dir "$SPEC_DIR" --test262 "$DIR" --require-all | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Fuzz mutated Test262 cases
+        shell: bash
+        env:
+          CORPUS: ${{ steps.test262.outputs.dir }}/test
+        # 种子与用例数固定，同一提交的结果可重复。dev 构建的栈帧最大，检查栈余量；release 构建跑更多用例。
+        run: |
+          cargo run --locked -p unos --example fuzz -- --corpus "$CORPUS" --cases 10000 | tee -a "$GITHUB_STEP_SUMMARY"
+          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo run --release --locked -p unos --example fuzz -- --corpus "$CORPUS" --cases 100000 | tee -a "$GITHUB_STEP_SUMMARY"
+
+  estree:
+    name: ESTree snapshots
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        # Rustup installs the version and components from rust-toolchain.toml.
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Read pinned parser-test-suite commit
+        id: suite
+        # 唯一来源是运行器中的 SUITE_COMMIT 常量。
+        run: |
+          commit=$(sed -n 's/^const SUITE_COMMIT: &str = "\([0-9a-f]*\)";$/\1/p' crates/unos/examples/estree_snapshots.rs)
+          test -n "$commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "dir=$RUNNER_TEMP/parser-test-suite" >> "$GITHUB_OUTPUT"
+
+      - name: Cache parser-test-suite checkout
+        id: suite-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.suite.outputs.dir }}
+          # 检出的目录变化时改动键中的目录名。
+          key: parser-test-suite-js-jsx-ts-${{ steps.suite.outputs.commit }}
+
+      - name: Fetch parser-test-suite
+        if: steps.suite-cache.outputs.cache-hit != 'true'
+        env:
+          DIR: ${{ steps.suite.outputs.dir }}
+          COMMIT: ${{ steps.suite.outputs.commit }}
+        # 同 estree_snapshots 示例打印的获取命令。
+        run: |
+          git init "$DIR"
+          git -C "$DIR" remote add origin https://github.com/yuku-toolchain/parser-test-suite
+          git -C "$DIR" sparse-checkout set --no-cone /js/pass/ /jsx/pass/ /ts/pass/
+          git -C "$DIR" fetch --depth 1 --filter=blob:none origin "$COMMIT"
+          git -C "$DIR" checkout FETCH_HEAD
+
+      - name: Compare JSON from Rust
+        shell: bash
+        env:
+          DIR: ${{ steps.suite.outputs.dir }}
+        run: cargo run --release --locked -p unos --example estree_snapshots -- --dir "$DIR" --require-all | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Compare objects from js/estree.mjs
+        shell: bash
+        env:
+          DIR: ${{ steps.suite.outputs.dir }}
+        run: cargo run --release --locked -p unos --example estree_snapshots -- --dir "$DIR" --require-all --js | tee -a "$GITHUB_STEP_SUMMARY"
+
+  typescript:
+    name: TypeScript cases
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        # Rustup installs the version and components from rust-toolchain.toml.
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Read pinned TypeScript commit
+        id: typescript
+        # 唯一来源是 ts_cases/codes.rs 中的 TYPESCRIPT_COMMIT 常量。
+        run: |
+          commit=$(sed -n 's/^pub const TYPESCRIPT_COMMIT: &str = "\([0-9a-f]*\)";$/\1/p' crates/unos/examples/ts_cases/codes.rs)
+          test -n "$commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "dir=$RUNNER_TEMP/typescript" >> "$GITHUB_OUTPUT"
+
+      - name: Cache TypeScript checkout
+        id: typescript-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.typescript.outputs.dir }}
+          key: typescript-${{ steps.typescript.outputs.commit }}
+
+      - name: Fetch TypeScript
+        if: steps.typescript-cache.outputs.cache-hit != 'true'
+        env:
+          DIR: ${{ steps.typescript.outputs.dir }}
+          COMMIT: ${{ steps.typescript.outputs.commit }}
+        # 只取 Go 源码、用例与基线，目录同 ts_cases 示例打印的获取命令。
+        run: |
+          git init "$DIR"
+          git -C "$DIR" remote add origin https://github.com/microsoft/TypeScript.git
+          git -C "$DIR" sparse-checkout set --no-cone /tsc/internal/ /tsc/testdata/tests/cases/compiler/ /tsc/testdata/tests/cases/conformance/ /tsc/testdata/baselines/reference/compiler/ /tsc/testdata/baselines/reference/conformance/
+          git -C "$DIR" fetch --depth 1 --filter=blob:none origin "$COMMIT"
+          git -C "$DIR" checkout FETCH_HEAD
+
+      - name: Run TypeScript cases (one-pass check)
+        shell: bash
+        env:
+          DIR: ${{ steps.typescript.outputs.dir }}
+        run: cargo run --release --locked -p unos --example ts_cases -- --dir "$DIR" --require-all | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Run TypeScript cases (syntax then semantic check)
+        shell: bash
+        env:
+          DIR: ${{ steps.typescript.outputs.dir }}
+        run: cargo run --release --locked -p unos --example ts_cases -- --dir "$DIR" --require-all --staged | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check TypeScript rule coverage
+        shell: bash
+        env:
+          DIR: ${{ steps.typescript.outputs.dir }}
+        run: cargo run --release --locked -p unos --example ts_rule_coverage -- --dir "$DIR" --require-all | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Fuzz mutated TypeScript cases
+        shell: bash
+        env:
+          CORPUS: ${{ steps.typescript.outputs.dir }}/tsc/testdata/tests/cases
+        # 种子与用例数固定，同一提交的结果可重复。dev 构建的栈帧最大，检查栈余量；release 构建跑更多用例。
+        run: |
+          cargo run --locked -p unos --example fuzz -- --corpus "$CORPUS" --cases 10000 | tee -a "$GITHUB_STEP_SUMMARY"
+          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo run --release --locked -p unos --example fuzz -- --corpus "$CORPUS" --cases 100000 | tee -a "$GITHUB_STEP_SUMMARY"
+
+  projects:
+    name: Real projects
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        # Rustup installs the version and components from rust-toolchain.toml.
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Cache project checkouts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/projects
+          # 提交与路径都在 projects.rs 中；缺少的检出由 real_projects 获取。
+          key: real-projects-${{ hashFiles('crates/unos/examples/real_projects/projects.rs') }}
+
+      - name: Parse pinned real projects
+        shell: bash
+        env:
+          DIR: ${{ runner.temp }}/projects
+        run: cargo run --release --locked -p unos --example real_projects -- --dir "$DIR" --fetch --require-all | tee -a "$GITHUB_STEP_SUMMARY"

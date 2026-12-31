@@ -7,18 +7,20 @@
 //! `checkGrammarStatementInAmbientContext`、`checkAmbientInitializer`）。这些声明都以上下文关键字
 //! 开始，只在 TypeScript 模式中由 [`Parser::ts_declaration`] 识别，JavaScript 的热路径不经过这里。
 
-use super::class::ClassModifiers;
+use super::class::{ClassForm, ClassModifiers};
+use super::recovery::{ItemList, Settled};
 use super::type_parameters::TypeParameterOwner;
 use super::{
-  Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, TokenKind, is_name_token,
+  Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, Token, TokenKind, is_name_token,
 };
 use crate::ast::{
   ClassFlags, FunctionFlags, KeywordTypeKind, ModuleKeyword, NodeData, NodeId, VariableKind,
   source_offset,
 };
-use crate::parser::identifier::Contextual;
+use crate::parser::identifier::{Contextual, decoded_name_is};
 use crate::parser::script_await::top_level_module_indicator;
-use crate::parser::statement::BodyKind;
+use crate::parser::statement::declaration::starts_using_binding;
+use crate::parser::statement::{BodyKind, StatementPosition};
 
 /// `declare` 之后的声明，由 [`Parser::declare_target`] 按 parser.go `scanStartOfDeclaration`
 /// 的前瞻判断。
@@ -39,11 +41,86 @@ enum DeclareTarget {
   Class {
     is_abstract: bool,
   },
-  /// 与其他修饰符、import 或 export 组合，尚未支持。
-  Unsupported,
+  /// 与其他修饰符、import 或 export 组合，总是非法，由 [`Parser::unusual_modifiers`] 报错。
+  Invalid,
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl DeclareTarget {
+  /// tsc 是否在声明结束时恢复 `statementHasAwaitIdentifier`（parser.go
+  /// `parseClassDeclarationOrExpression` 的 ambient 分支、`parseEnumDeclaration`、
+  /// `parseModuleOrNamespaceDeclaration`、`parseAmbientExternalModuleDeclaration`）：其中作名称的
+  /// `await` 不会使 `reparseTopLevelAwait` 重新解析这条语句。
+  const fn restores_await_name(self) -> bool {
+    matches!(self, Self::Enum { .. } | Self::Module | Self::Class { .. })
+  }
+}
+
+/// `name` 是否为 tsc 的上下文关键字：scanner.go `textToKeyword` 中 lexer 仍产出 [`TokenKind::Ident`]
+/// 的全部词。只用于 tsc 要求 `KindIdentifier` 的冷路径，因此不并入 lexer 的 `reserved_words!`。
+fn is_tsc_contextual_keyword(name: &str) -> bool {
+  matches!(
+    name,
+    "abstract"
+      | "accessor"
+      | "any"
+      | "as"
+      | "assert"
+      | "asserts"
+      | "async"
+      | "bigint"
+      | "boolean"
+      | "constructor"
+      | "declare"
+      | "defer"
+      | "from"
+      | "get"
+      | "global"
+      | "implements"
+      | "infer"
+      | "interface"
+      | "intrinsic"
+      | "is"
+      | "keyof"
+      | "let"
+      | "module"
+      | "namespace"
+      | "never"
+      | "number"
+      | "object"
+      | "of"
+      | "out"
+      | "override"
+      | "package"
+      | "private"
+      | "protected"
+      | "public"
+      | "readonly"
+      | "require"
+      | "satisfies"
+      | "set"
+      | "source"
+      | "static"
+      | "string"
+      | "symbol"
+      | "type"
+      | "undefined"
+      | "unique"
+      | "unknown"
+      | "using"
+  )
+}
+
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
+  /// `global` 之后的 `next` 是否使它开始模块声明（parser.go `scanStartOfDeclaration`）：`{`、
+  /// `export` 或 `KindIdentifier`，不论是否换行。上下文关键字不是 `KindIdentifier`，所以
+  /// `global as T` 是表达式，`global` 换行 `type T = 1` 是两条语句。
+  pub(super) fn follows_global(&self, next: Token) -> bool {
+    matches!(next.kind, TokenKind::LBrace | TokenKind::Export)
+      || self
+        .identifier_word(next)
+        .is_some_and(|word| !is_tsc_contextual_keyword(&word))
+  }
+
   /// 以标识符开始的 TypeScript 声明（接口除外，见 `identifier_statement`）。不是
   /// 声明时返回 `None`，由调用方按表达式语句解析。
   ///
@@ -60,13 +137,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let body_kind = body_kind.unwrap_or(BodyKind::Block);
     let token = self.state.current_token;
     if token.contains_escape {
-      return Ok(None);
+      return self.escaped_ts_declaration(clause, body_kind);
     }
     let start = token.span.start;
     match self.ast.source_text(token.span) {
-      "type" if clause && self.identifier_follows_on_same_line()? => {
-        Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
-      }
+      "type" if clause && self.identifier_follows_on_same_line()? => self
+        .misplaced_declaration(StatementPosition::Body)
+        .map(Some),
       "type" if self.identifier_follows_on_same_line()? => {
         self.type_alias_declaration(start, false).map(Some)
       }
@@ -74,17 +151,77 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         self.module_declaration(start, false, body_kind).map(Some)
       }
       "declare" => self.declare_declaration(start, start, body_kind, None),
-      "abstract" if clause && self.at_abstract_class()? => {
-        Err(self.error(ParseErrorKind::DeclarationInStatementPosition))
-      }
-      "abstract" if self.at_abstract_class()? => self
-        .abstract_class_declaration(start, None, false)
+      "abstract" if clause && self.at_abstract_class()? => self
+        .misplaced_declaration(StatementPosition::Body)
         .map(Some),
+      "abstract" if self.at_abstract_class()? => self
+        .abstract_class_declaration(start, None, ClassForm::Declaration)
+        .map(Some),
+      "readonly" | "accessor" if !clause => self.check_modifier_word_statement().map(|()| None),
       _ => Ok(None),
     }
   }
 
-  /// 当前 token 是否开始 [`Self::ts_declaration`] 处理的声明，只前瞻。`declare` 之后尚未支持的组合
+  /// 以含转义的标识符开始的语句，返回值同 [`Self::ts_declaration`]。
+  ///
+  /// scanner.go `GetIdentifierToken` 按解码后的拼写分类，转义的上下文关键字与未转义的一样参与
+  /// `isStartOfStatement`、`isStartOfDeclaration`；按声明解析时 `nextToken` 越过它并报 TS1260。
+  /// `global` 由 `parseIdentifier` 作为名称解析，不经过这项检查。其余的词（`abstract`、`declare` 等）
+  /// 之后开始声明时，按表达式语句解析也会报错，见 `scan_declaration_start`。
+  #[cold]
+  fn escaped_ts_declaration(
+    &mut self,
+    clause: bool,
+    body_kind: BodyKind,
+  ) -> Result<Option<NodeId>, Failed> {
+    let token = self.state.current_token;
+    let raw = self.ast.source_text(token.span);
+    let is = |word| decoded_name_is(raw, word);
+    if is("global") {
+      return if self.at_module_declaration()? {
+        self
+          .module_declaration(token.span.start, false, body_kind)
+          .map(Some)
+      } else {
+        Ok(None)
+      };
+    }
+    if is("readonly") || is("accessor") {
+      if !clause {
+        self.check_modifier_word_statement()?;
+      }
+      return Ok(None);
+    }
+    let declaration = if is("type") || is("namespace") || is("module") {
+      self.identifier_follows_on_same_line()?
+    } else if is("using") {
+      let next = self.peek_token()?;
+      starts_using_binding(next.kind) && !next.line_break_before
+    } else {
+      false
+    };
+    if declaration {
+      return Err(self.error(ParseErrorKind::EscapedKeyword));
+    }
+    Ok(None)
+  }
+
+  /// 语句列表中以 `readonly`、`accessor` 开头的语句。之后同一行是名称或关键字，又不开始声明时，
+  /// parser.go `isStartOfStatement` 认为它不能开始语句，报 TS1128。这里只需检查 `in`、`instanceof`、
+  /// `as`、`satisfies`：它们能延续表达式，其余的名称与关键字按表达式语句解析时已经报错。子句与标签的
+  /// 体由 `parseStatement` 直接解析，没有这项限制。
+  #[cold]
+  fn check_modifier_word_statement(&self) -> Result<(), Failed> {
+    let next = self.peek_token()?;
+    let operator = matches!(next.kind, TokenKind::In | TokenKind::Instanceof)
+      || matches!(next.contextual, Contextual::As | Contextual::Satisfies);
+    if operator && !next.line_break_before {
+      return self.report_here(ParseErrorKind::InvalidModifier);
+    }
+    Ok(())
+  }
+
+  /// 当前 token 是否开始 [`Self::ts_declaration`] 处理的声明，只前瞻。`declare` 之后非法的组合
   /// 不算，仍由 [`Self::declare_declaration`] 报告。
   pub(super) fn at_ts_declaration(&self) -> Result<bool, Failed> {
     Ok(
@@ -92,10 +229,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         || self.at_module_declaration()?
         || self.at_abstract_class()?
         || (self.at_unescaped_word("declare")
-          && !matches!(
-            self.declare_target()?,
-            None | Some(DeclareTarget::Unsupported)
-          )),
+          && !matches!(self.declare_target()?, None | Some(DeclareTarget::Invalid))),
     )
   }
 
@@ -114,14 +248,14 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     &mut self,
     start: u32,
     decorators: Option<NodeId>,
-    default_export: bool,
+    form: ClassForm,
   ) -> Result<NodeId, Failed> {
     self.advance()?;
     let modifiers = ClassModifiers {
       start,
       flags: ClassFlags::ABSTRACT,
     };
-    self.modified_class(decorators, modifiers, default_export)
+    self.modified_class(decorators, modifiers, form)
   }
 
   /// 装饰器 `decorators` 之后带修饰符的 class 声明：`abstract class`、`declare class` 与
@@ -134,7 +268,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let start = self.ast.span(decorators).start;
     if self.at_abstract_class()? {
       return self
-        .abstract_class_declaration(start, Some(decorators), false)
+        .abstract_class_declaration(start, Some(decorators), ClassForm::Declaration)
         .map(Some);
     }
     if self.is_ts()
@@ -181,7 +315,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     // `declare type` 不看 `type` 之后是否换行就按类型别名解析（`scanStartOfDeclaration`），名称之前
     // 的换行由 `parseTypeAliasDeclaration` 报 TS1142。
     if declare && self.state.current_token.line_break_before {
-      return Err(self.error(ParseErrorKind::LineBreakNotPermitted));
+      self.report_here(ParseErrorKind::LineBreakNotPermitted)?;
     }
     let name = self.identifier(NameRole::TypeBinding)?;
     let type_parameters = self.optional_type_parameters(TypeParameterOwner::Declaration)?;
@@ -213,8 +347,9 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 枚举 `const? enum Name { Member (= Initializer)?, … }`，当前 token 是 `enum`，声明从 `start`
   /// 开始（parser.go `parseEnumDeclaration`）。
   ///
-  /// - 名称按 `parseIdentifier` 解析（[`NameRole::TypeBinding`]：严格模式的保留词与模块顶层的
-  ///   `await` 由 binder 的 `checkContextualIdentifier` 拒绝，`eval`、`arguments` 可以）。
+  /// - 名称按 `parseIdentifier` 解析（[`NameRole::TypeBinding`]：严格模式的保留词由 binder 的
+  ///   `checkContextualIdentifier` 拒绝，`eval`、`arguments` 可以）。`await` 与 `nested`（不直接是顶层
+  ///   语句）见 [`Self::container_name`]。
   /// - 成员是逗号分隔的列表，允许尾逗号（`parseDelimitedList(PCEnumMembers, …)`）；成员之后不是
   ///   `,` 或 `}` 时报 TS1357。
   /// - 成员在 `[~Yield, ~Await]` 中解析，初始值是 `[+In]` 的 AssignmentExpression（`parseEnumMember`
@@ -226,9 +361,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     start: u32,
     is_const: bool,
     declare: bool,
+    nested: bool,
   ) -> Result<NodeId, Failed> {
     self.advance()?;
-    let name = self.identifier(NameRole::TypeBinding)?;
+    let name = self.container_name(nested)?;
     self.expect(TokenKind::LBrace)?;
     let context = self
       .state
@@ -241,16 +377,36 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       .with(Context::FUNCTION);
     let members = self.with_context(context, |parser| {
       let top = parser.scratch.list.len();
+      let recovering = parser.recovering();
       while parser.state.current_token.kind != TokenKind::RBrace {
-        let member = parser.enum_member()?;
+        let start = parser.state.current_token.span.start;
+        if recovering {
+          if parser.starts_next_declaration(start) {
+            break;
+          }
+          parser.begin_item();
+        }
+        let member = parser.enum_member();
+        let member = if recovering {
+          match parser.settle(member, ItemList::EnumMembers)? {
+            Settled::Item(member) => member,
+            Settled::Dropped => continue,
+            Settled::Unclosed => break,
+          }
+        } else {
+          member.map_err(|failed| parser.member_failed(start, failed))?
+        };
         parser.scratch.list.push(member);
         match parser.state.current_token.kind {
-          TokenKind::Comma => parser.advance()?,
+          TokenKind::Comma => parser.advance_past_separator()?,
           TokenKind::RBrace => break,
-          _ => return Err(parser.error(ParseErrorKind::EnumMemberSeparator)),
+          _ => parser
+            .missing_enum_separator()
+            .map_err(|failed| parser.member_failed(start, failed))?,
         }
+        debug_assert!(recovering || !parser.starts_next_declaration(start));
       }
-      parser.expect(TokenKind::RBrace)?;
+      parser.close_brace()?;
       Ok(parser.flush_list(top))
     })?;
     Ok(self.finish(
@@ -262,6 +418,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         declare,
       },
     ))
+  }
+
+  /// 枚举成员之后没有 `,`。带恢复时报告后继续下一个成员，写成 `;` 的当作 `,`。
+  #[cold]
+  fn missing_enum_separator(&mut self) -> Result<(), Failed> {
+    self.report_here(ParseErrorKind::EnumMemberSeparator)?;
+    if self.state.current_token.kind == TokenKind::Semi {
+      self.advance_past_separator()?;
+    }
+    Ok(())
   }
 
   /// 枚举成员（parser.go `parseEnumMember`）：`parsePropertyName` 与可选的初始值。私有名称由 checker.go
@@ -291,15 +457,18 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ))
   }
 
-  /// 当前未转义的 `namespace`、`module` 或 `global` 是否开始模块声明（parser.go
+  /// 当前的 `namespace`、`module`（未转义）或 `global` 是否开始模块声明（parser.go
   /// `scanStartOfDeclaration`）：
   ///
   /// - `namespace`、`module` 之后同一行是标识符或字符串（`nextTokenIsIdentifierOrStringLiteralOnSameLine`）；
-  /// - `global` 之后是 `{`、标识符或 `export`，不论是否换行。
+  /// - `global` 见 [`Self::follows_global`]；它可以含转义，见 [`Self::escaped_ts_declaration`]。
   pub(super) fn at_module_declaration(&self) -> Result<bool, Failed> {
     let token = self.state.current_token;
-    if token.kind != TokenKind::Ident || token.contains_escape {
+    if token.kind != TokenKind::Ident {
       return Ok(false);
+    }
+    if token.contains_escape {
+      return self.at_escaped_global_declaration();
     }
     match self.ast.source_text(token.span) {
       "namespace" | "module" => {
@@ -311,12 +480,21 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           ) && !next.line_break_before,
         )
       }
-      "global" => Ok(matches!(
-        self.peek_token()?.kind,
-        TokenKind::LBrace | TokenKind::Ident | TokenKind::Export
-      )),
+      "global" => Ok(self.follows_global(self.peek_token()?)),
       _ => Ok(false),
     }
+  }
+
+  /// 当前含转义的标识符是否为开始模块声明的 `global`。
+  #[cold]
+  fn at_escaped_global_declaration(&self) -> Result<bool, Failed> {
+    if !decoded_name_is(
+      self.ast.source_text(self.state.current_token.span),
+      "global",
+    ) {
+      return Ok(false);
+    }
+    Ok(self.follows_global(self.peek_token()?))
   }
 
   /// 模块声明，当前 token 是 `namespace`、`module` 或 `global`，声明从 `start` 开始（parser.go
@@ -331,43 +509,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// - `module "m"` 与 `global`：体可以省略，以分号结束。ambient 上下文之外的字符串名称由
   ///   `checkModuleDeclaration` 报 TS1035；`global` 不带 `declare` 时的 TS2669、TS2670 是普通诊断。
   /// - `module "m" with { … }`：见 [`Self::module_attributes`]。
-  ///
-  /// 最外层的命名空间声明是一条顶层语句。体中（函数之外）有 AwaitExpression、`for await` 或
-  /// `await using` 时（见 [`Self::script_await`]），若这条语句中任意位置还有作名称的 `await`
-  /// （parser.go `newIdentifier` 置 `statementHasAwaitIdentifier`，函数与类型中的也算），文件是模块时
-  /// tsc 会在 await 上下文中重新解析整条语句，体中的写法随之合法：记入 `await_name_offset`，模块中
-  /// 报尚未支持。
   fn module_declaration(
     &mut self,
     start: u32,
     declare: bool,
     body_kind: BodyKind,
   ) -> Result<NodeId, Failed> {
-    if self.state.context.contains(Context::NAMESPACE) {
-      return self.module_declaration_inner(start, declare, body_kind);
-    }
-    let outer = self.state.namespace_await.take();
-    self.state.namespace_await_name = u32::MAX;
-    let node = self.module_declaration_inner(start, declare, body_kind)?;
-    let state = &mut self.state;
-    if let Some(error) = std::mem::replace(&mut state.namespace_await, outer) {
-      state.namespace_await.get_or_insert(error);
-      state.await_name_offset = state.await_name_offset.min(state.namespace_await_name);
-    }
-    Ok(node)
-  }
-
-  fn module_declaration_inner(
-    &mut self,
-    start: u32,
-    declare: bool,
-    body_kind: BodyKind,
-  ) -> Result<NodeId, Failed> {
     if !matches!(body_kind, BodyKind::Program | BodyKind::ModuleBlock) {
-      return Err(self.fail(ParseError {
+      self.report(ParseError {
         offset: start,
         kind: ParseErrorKind::NamespaceNotAtTopLevel,
-      }));
+      })?;
     }
     let token = self.state.current_token;
     let keyword = match self.ast.source_text(token.span) {
@@ -390,7 +542,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
       let name = self.string_literal()?;
       if !self.state.context.contains(Context::AMBIENT) {
-        return Err(self.error_at(name, ParseErrorKind::QuotedModuleName));
+        self.report_at(name, ParseErrorKind::QuotedModuleName)?;
       }
       let attributes = if self.state.current_token.kind == TokenKind::With {
         Some(self.module_attributes()?)
@@ -403,7 +555,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       return self.ambient_module_rest(start, name, attributes, keyword, declare);
     }
     let top = self.scratch.list.len();
-    let name = self.identifier(NameRole::TypeBinding)?;
+    let name = self.container_name(false)?;
     self.scratch.list.push(name);
     while self.state.current_token.kind == TokenKind::Dot {
       self.advance()?;
@@ -500,7 +652,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           parser.check_ambient_statement(parser.scratch.list[i], ambient_module)?;
         }
       }
-      parser.expect(TokenKind::RBrace)?;
+      parser.close_brace()?;
       let body = parser.flush_list(top);
       Ok(parser.finish(start, NodeData::ModuleBlock { body }))
     })
@@ -517,7 +669,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       NodeData::VariableDeclaration {
         kind: VariableKind::Using | VariableKind::AwaitUsing,
         ..
-      } => Err(self.error_at(statement, ParseErrorKind::UsingInAmbientContext)),
+      } => self.report_at(statement, ParseErrorKind::UsingInAmbientContext),
       NodeData::VariableDeclaration { .. } | NodeData::ExportNamedDeclaration { .. } => {
         self.check_ambient_declarations(statement)
       }
@@ -540,7 +692,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }
         Ok(())
       }
-      _ => Err(self.error_at(statement, ParseErrorKind::StatementInAmbientContext)),
+      _ => self.report_at(statement, ParseErrorKind::StatementInAmbientContext),
     }
   }
 
@@ -573,15 +725,19 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         _ => true,
       };
       if !declared {
-        return Err(self.error_at(statement, ParseErrorKind::MissingDeclareModifier));
+        self.report_at(statement, ParseErrorKind::MissingDeclareModifier)?;
       }
       self.check_ambient_statement(statement, true)?;
     }
     match namespace_export {
-      Some(statement) if !top_level_module_indicator(&self.ast, statements) => Err(self.error_at(
-        statement,
-        ParseErrorKind::GlobalModuleExportOutsideDeclarationFile,
-      )),
+      Some(statement)
+        if !top_level_module_indicator(&self.ast, statements) && !self.dropped_module_item() =>
+      {
+        self.report_at(
+          statement,
+          ParseErrorKind::GlobalModuleExportOutsideDeclarationFile,
+        )
+      }
       _ => Ok(()),
     }
   }
@@ -617,7 +773,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if declaration || self.is_entity_name_expression(expression) {
       Ok(())
     } else {
-      Err(self.error_at(expression, ParseErrorKind::AmbientExportExpression))
+      self.report_at(expression, ParseErrorKind::AmbientExportExpression)
     }
   }
 
@@ -645,7 +801,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let Some(target) = self.declare_target()? else {
       return Ok(None);
     };
-    if target == DeclareTarget::Unsupported {
+    if target == DeclareTarget::Invalid {
       return match self.unusual_modifiers(statement_start, body_kind) {
         Some(failed) => Err(failed),
         None => Ok(None),
@@ -653,7 +809,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     let top_level = matches!(body_kind, BodyKind::Program | BodyKind::ModuleBlock);
     if !top_level && target != DeclareTarget::Module {
-      return Err(self.error(ParseErrorKind::ModifierNotAllowedHere));
+      self.report_here(ParseErrorKind::ModifierNotAllowedHere)?;
     }
     if top_level
       && self
@@ -662,57 +818,88 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         .only(Context::AMBIENT.with(Context::NAMESPACE))
         == Context::AMBIENT.with(Context::NAMESPACE)
     {
-      return Err(self.error(ParseErrorKind::DeclareInAmbientContext));
+      self.report_here(ParseErrorKind::DeclareInAmbientContext)?;
     }
     if target == DeclareTarget::Using {
       return Err(self.error(ParseErrorKind::UsingInAmbientContext));
     }
     self.advance()?;
     if target == DeclareTarget::AsyncFunction {
-      return Err(self.error(ParseErrorKind::AsyncInAmbientContext));
+      self.report_here(ParseErrorKind::AsyncInAmbientContext)?;
     }
+    let await_names = (self.state.await_names, self.state.module_await_name);
+    let context = self.declare_context(target, statement_start != start);
+    let declaration = self.with_context(context, |parser| match target {
+      DeclareTarget::Variable(kind) => {
+        let declarations = parser.declaration_list(kind, false)?;
+        parser.statement_semicolon()?;
+        let declaration = parser.finish(
+          start,
+          NodeData::VariableDeclaration {
+            kind,
+            declarations,
+            declare: true,
+          },
+        );
+        parser.check_ambient_declarations(declaration)?;
+        Ok(declaration)
+      }
+      DeclareTarget::Function | DeclareTarget::AsyncFunction => {
+        let mut flags = FunctionFlags::DECLARE;
+        if target == DeclareTarget::AsyncFunction {
+          parser.advance()?;
+          flags = flags.with(FunctionFlags::ASYNC);
+        }
+        parser.function_declaration(start, flags, body_kind, false)
+      }
+      DeclareTarget::Enum { is_const } => {
+        if is_const {
+          parser.advance()?;
+        }
+        parser.enum_declaration(start, is_const, true, false)
+      }
+      DeclareTarget::TypeAlias => parser.type_alias_declaration(start, true),
+      DeclareTarget::Interface => parser.interface_declaration(start, true),
+      DeclareTarget::Module => parser.module_declaration(start, true, body_kind),
+      DeclareTarget::Class { is_abstract } => {
+        let mut flags = ClassFlags::DECLARE;
+        if is_abstract {
+          parser.advance()?;
+          flags = flags.with(ClassFlags::ABSTRACT);
+        }
+        parser.modified_class(
+          decorators,
+          ClassModifiers { start, flags },
+          ClassForm::Declaration,
+        )
+      }
+      DeclareTarget::Using | DeclareTarget::Invalid => {
+        unreachable!("handled before entering the ambient context")
+      }
+    })?;
+    if target.restores_await_name() {
+      (self.state.await_names, self.state.module_await_name) = await_names;
+    }
+    Ok(Some(declaration))
+  }
+
+  /// `declare` 之后的声明 `target` 的上下文，`exported` 表示带 `export` 修饰符。
+  ///
+  /// [`Context::AWAIT`] 按 tsc 最终采用的那次解析决定。模块顶层的语句先在 `[~Await]` 中解析，其中有
+  /// 作名称的 `await` 时才在 await 上下文中重新解析；class、枚举与命名空间结束时恢复
+  /// `statementHasAwaitIdentifier`，所以整条声明都在 `[~Await]` 中。例外是顶层的
+  /// `export declare class`：`parseClassDeclarationOrExpression` 在类型参数之后总是进入 await 上下文。
+  fn declare_context(&self, target: DeclareTarget, exported: bool) -> Context {
     let context = self.state.context.with(Context::AMBIENT);
-    self
-      .with_context(context, |parser| match target {
-        DeclareTarget::Variable(kind) => {
-          let declarations = parser.declaration_list(kind, false)?;
-          parser.statement_semicolon()?;
-          let declaration = parser.finish(
-            start,
-            NodeData::VariableDeclaration {
-              kind,
-              declarations,
-              declare: true,
-            },
-          );
-          parser.check_ambient_declarations(declaration)?;
-          Ok(declaration)
-        }
-        DeclareTarget::Function => {
-          parser.function_declaration(start, FunctionFlags::DECLARE, body_kind, false)
-        }
-        DeclareTarget::Enum { is_const } => {
-          if is_const {
-            parser.advance()?;
-          }
-          parser.enum_declaration(start, is_const, true)
-        }
-        DeclareTarget::TypeAlias => parser.type_alias_declaration(start, true),
-        DeclareTarget::Interface => parser.interface_declaration(start, true),
-        DeclareTarget::Module => parser.module_declaration(start, true, body_kind),
-        DeclareTarget::Class { is_abstract } => {
-          let mut flags = ClassFlags::DECLARE;
-          if is_abstract {
-            parser.advance()?;
-            flags = flags.with(ClassFlags::ABSTRACT);
-          }
-          parser.modified_class(decorators, ClassModifiers { start, flags }, false)
-        }
-        DeclareTarget::Using | DeclareTarget::AsyncFunction | DeclareTarget::Unsupported => {
-          unreachable!("handled before entering the ambient context")
-        }
-      })
-      .map(Some)
+    if !target.restores_await_name() {
+      return context;
+    }
+    let is_class = matches!(target, DeclareTarget::Class { .. });
+    if is_class && exported && !context.contains(Context::NAMESPACE) {
+      context.with(Context::AWAIT)
+    } else {
+      context.without(Context::AWAIT)
+    }
   }
 
   /// 当前的 `declare` 之后是什么声明（parser.go `scanStartOfDeclaration` 对 `declare` 的分支）：
@@ -736,7 +923,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Function => DeclareTarget::Function,
       TokenKind::Enum => DeclareTarget::Enum { is_const: false },
       TokenKind::Class => DeclareTarget::Class { is_abstract: false },
-      TokenKind::Import | TokenKind::Export | TokenKind::Default => DeclareTarget::Unsupported,
+      TokenKind::Import | TokenKind::Export | TokenKind::Default => DeclareTarget::Invalid,
       TokenKind::Await => {
         let using = after()?;
         let binding = after()?;
@@ -775,10 +962,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
                     TokenKind::Ident | TokenKind::Yield | TokenKind::Await | TokenKind::String
                   )
               }
-              "global" => matches!(
-                following.kind,
-                TokenKind::LBrace | TokenKind::Ident | TokenKind::Export
-              ),
+              "global" => self.follows_global(following),
               _ => same_line && following.kind == TokenKind::Function,
             };
             if !found {
@@ -798,14 +982,20 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
             }
             match following.kind {
               TokenKind::Class => DeclareTarget::Class { is_abstract: true },
-              _ => DeclareTarget::Unsupported,
+              _ => DeclareTarget::Invalid,
             }
           }
-          // 其余修饰符总是不合法的组合，诊断尚未细分。
           "accessor" | "declare" | "private" | "protected" | "public" | "readonly" | "static"
-          | "override" => DeclareTarget::Unsupported,
+          | "override" => DeclareTarget::Invalid,
           _ => return Ok(None),
         }
+      }
+      // `global` 作为名称解析，可以含转义；其余转义的关键字由 `scan_declaration_start` 报错。
+      TokenKind::Ident if decoded_name_is(self.ast.source_text(next.span), "global") => {
+        if !self.follows_global(after()?) {
+          return Ok(None);
+        }
+        DeclareTarget::Module
       }
       _ => return Ok(None),
     };
@@ -847,7 +1037,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if matches!(self.ast.data(name), NodeData::Identifier { .. })
         && matches!(self.ast.identifier_name(name), "eval" | "arguments")
       {
-        return Err(self.error_at(name, ParseErrorKind::RestrictedBindingIdentifier));
+        self.report_at(name, ParseErrorKind::RestrictedBindingIdentifier)?;
       }
       if definite {
         // `!` 紧跟在名称之后，中间只可能有空白与注释。
@@ -855,10 +1045,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         let bang = self.ast.source()[end as usize..]
           .find('!')
           .map_or(end, |offset| end + source_offset(offset));
-        return Err(self.fail(ParseError {
+        self.report(ParseError {
           offset: bang,
           kind: ParseErrorKind::InvalidDefiniteAssignment,
-        }));
+        })?;
       }
       if let Some(initializer) = initializer {
         // `using` 本身不能在 ambient 中，由 [`Self::check_ambient_statement`] 报告。
@@ -887,7 +1077,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       NodeData::AnnotatedBinding { ty: Some(_), .. }
     );
     if !constant || typed {
-      return Err(self.error_at(initializer, ParseErrorKind::AmbientInitializer));
+      return self.report_at(initializer, ParseErrorKind::AmbientInitializer);
     }
     // `isInitializerStringOrNumberLiteralExpression`
     let literal = |id| match self.ast.data(id) {
@@ -920,7 +1110,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if valid {
       Ok(())
     } else {
-      Err(self.error_at(initializer, ParseErrorKind::AmbientConstInitializer))
+      self.report_at(initializer, ParseErrorKind::AmbientConstInitializer)
     }
   }
 }

@@ -8,7 +8,7 @@
 //! `parseObjectLiteralExpression` 与 `parseObjectLiteralElement`。
 
 use super::{ASSIGNMENT_BINDING_POWER, ExpressionFlags};
-use crate::ast::{AssignmentOp, FunctionFlags, NodeData, NodeId, PropertyKind, Span};
+use crate::ast::{FunctionFlags, NodeData, NodeId, PropertyKind, Span};
 use crate::parser::function::MethodShape;
 use crate::parser::identifier::Contextual;
 use crate::parser::names::{NameKey, name_groups, name_hash_bytes, sort_by_name};
@@ -179,7 +179,7 @@ impl StaticName<'_> {
   }
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 可能成为解构目标的一项：数组元素、展开的参数、属性值和箭头函数 cover 中的项。
   ///
   /// 这一项从没有 cover 记录开始解析；结束时若留下了记录（见 `parser::pattern`），它只能出自
@@ -198,7 +198,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         NodeData::ArrayExpression { .. } | NodeData::ObjectExpression { .. }
       )
     {
-      return Err(self.cover_error_unresolved());
+      self.report_cover_error()?;
     }
     self.merge_cover_error(outer);
     Ok(item)
@@ -295,9 +295,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::Number => Ok((self.number_literal()?, false)),
       TokenKind::BigInt => Ok((self.bigint_literal()?, false)),
       TokenKind::LBracket => {
+        let await_names = self.state.await_names;
         self.advance()?;
         let key = self.with_in_allowed(Self::assignment_expression)?;
         self.expect_after_expression(TokenKind::RBracket)?;
+        if self.state.await_names != await_names {
+          self.restore_computed_key_await(await_names, key);
+        }
         Ok((key, true))
       }
       kind if is_name_token(kind) => Ok((self.identifier(NameRole::IdentifierName)?, false)),
@@ -379,7 +383,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         // tsc `checkGrammarObjectLiteralExpression` 对 PropertyAssignment 的 BigInt 名称报 TS1539，
         // 不论对象字面量是否成为解构模式。
         if self.is_ts() && matches!(self.ast.data(key), NodeData::BigIntLiteral { .. }) {
-          return Err(self.error_at(key, ParseErrorKind::BigIntPropertyName));
+          self.report_at(key, ParseErrorKind::BigIntPropertyName)?;
         }
         self.advance()?;
         let value = self.assignment_candidate()?;
@@ -438,29 +442,22 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ///
   /// 名称必须是 IdentifierReference（ES2026 §13.2.5），按引用校验：`{ if }`、async 函数中的
   /// `{ await }` 是语法错误。CoverInitializedName 只能出现在解构模式中（§13.2.5.1），记为 cover
-  /// 早期错误，位置是 `=`；它在 AST 中先是以 `key` 为左侧的赋值表达式，改写为模式时成为
-  /// AssignmentPattern。
+  /// 早期错误，位置是 `=`；它在 AST 中一开始就是以 `key` 为左侧的 AssignmentPattern，改写为模式时不再
+  /// 变化。
   fn shorthand_property(&mut self, start: u32, key: NodeId) -> Result<NodeId, Failed> {
     let name = self.ast.identifier_name(key);
     let is_await = name == "await";
-    validate_name(name, NameRole::Reference, self.state.context)
-      .map_err(|kind| self.error_at(key, kind))?;
-    if is_await {
-      self.record_await_name(start);
+    match validate_name(name, NameRole::Reference, self.state.context) {
+      Ok(()) if is_await => self.record_shorthand_await(start),
+      Ok(()) => {}
+      Err(kind) => self.report_at(key, kind)?,
     }
     let value = if self.state.current_token.kind == TokenKind::Equal {
       let equal = self.state.current_token.span.start;
       self.advance()?;
       let right = self.assignment_expression()?;
       self.record_cover_error(equal, CoverErrorKind::InitializedName);
-      self.finish(
-        start,
-        NodeData::AssignmentExpression {
-          operator: AssignmentOp::Assign,
-          left: key,
-          right,
-        },
-      )
+      self.finish(start, NodeData::AssignmentPattern { left: key, right })
     } else {
       key
     };

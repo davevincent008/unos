@@ -3,6 +3,9 @@
 //! rustc 只把不超过 8 字节的返回值放进寄存器，`Result<NodeId, ParseError>` 有 12 字节以上，每层
 //! 语法函数都要经内存返回。因此诊断存进 [`Parser`] 的一个槽，`Err` 只带零大小的 [`Failed`]：
 //! `Result<NodeId, Failed>` 与 `NodeId` 一样是 4 字节。诊断在入口处由 [`FailureSlot::take`] 取回。
+//!
+//! 出错后不能继续解析时用 [`Parser::fail`]；其后的语法仍能照常解析时用 [`Parser::report`]，带恢复时它
+//! 只记下诊断，见 [`recovery`](super::recovery)。
 
 use super::{ParseError, ParseErrorKind, Parser};
 use crate::ast::NodeId;
@@ -63,7 +66,7 @@ impl FailureSlot {
   }
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 记下诊断 `error`，返回供 `Err` 携带的标记。
   #[cold]
   #[inline(never)]
@@ -100,7 +103,7 @@ mod tests {
   #[test]
   fn later_failure_replaces_a_discarded_one() {
     let arena = Bump::new();
-    let mut parser = Parser::<true>::new("a \u{1} )", &arena, ParseOptions::default());
+    let mut parser = Parser::<true, false>::new("a \u{1} )", &arena, ParseOptions::default());
     parser.advance().unwrap();
     assert!(parser.peek_token().is_err());
     let failed = parser.error(ParseErrorKind::ExpectedExpression);

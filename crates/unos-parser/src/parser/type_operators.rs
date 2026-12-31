@@ -12,7 +12,7 @@ use crate::ast::{
 };
 use crate::parser::lexer::Lexer;
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 当前 token 是否开始函数类型或构造类型（parser.go `isStartOfFunctionTypeOrConstructorType`）。
   pub(super) fn at_function_type(&self) -> Result<bool, Failed> {
     Ok(match self.state.current_token.kind {
@@ -133,10 +133,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     let start = self.state.current_token.span.start;
     let misplaced = !outer.contains(Context::CONDITIONAL_EXTENDS);
     if misplaced {
-      self.defer_type_error(start, ParseErrorKind::InferOutsideConditionalExtends)?;
+      self.report_type_error(start, ParseErrorKind::InferOutsideConditionalExtends)?;
     }
     self.advance()?;
-    if misplaced && !is_identifier(self.state.current_token.kind) {
+    if misplaced
+      && self.state.attempt.is_type_arguments()
+      && !is_identifier(self.state.current_token.kind)
+    {
       // `a < infer * 2`：tsc 在这里得到缺失的名称，不消费 token。
       return Ok(self.placeholder_type());
     }
@@ -152,7 +155,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         // 处理，不会再按类型读一遍。
         let checkpoint = self.checkpoint();
         self.advance()?;
-        match self.with_context(inner, Self::ts_type) {
+        match self.speculate(|parser| parser.with_context(inner, Self::ts_type)) {
           Ok(ty) if self.state.current_token.kind != TokenKind::Question => constraint = Some(ty),
           _ => self.rewind(checkpoint),
         }
@@ -199,7 +202,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
             kind: KeywordTypeKind::Symbol
           }
         ) {
-          self.defer_type_error(self.ast.span(ty).start, ParseErrorKind::UniqueWithoutSymbol)?;
+          self.report_type_error(self.ast.span(ty).start, ParseErrorKind::UniqueWithoutSymbol)?;
         } else if self.state.unique_symbol_offset == u32::MAX {
           self.state.unique_symbol_offset = start;
         }
@@ -209,7 +212,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
           self.ast.data(ty),
           NodeData::ArrayType { .. } | NodeData::TupleType { .. }
         ) {
-          self.defer_type_error(start, ParseErrorKind::InvalidReadonlyType)?;
+          self.report_type_error(start, ParseErrorKind::InvalidReadonlyType)?;
         }
       }
     }
@@ -491,7 +494,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
 
 /// `(` 之后的内容是否开始函数类型的参数列表（parser.go `nextIsUnambiguouslyStartOfFunctionType` 与
 /// `skipParameterStart`）。`lexer` 的游标在 `(` 之后；扫描出错时返回 `false`。
-fn starts_function_parameters(mut lexer: Lexer<'_>) -> bool {
+fn starts_function_parameters(mut lexer: Lexer<'_, '_>) -> bool {
   let mut scan = || -> Option<bool> {
     let mut token = lexer.next().ok()?;
     if token.kind == TokenKind::RParen {
@@ -544,7 +547,7 @@ enum Pattern {
 /// 默认值与计算属性名之外，模式中只有名称、字面量属性名、`,`、`:`、`...` 与括号，遇到其他 token 立即
 /// 停止；`([([…` 因此在第二个 `(` 处停下，嵌套时总的扫描仍是线性的。默认值与计算属性名中可以是任意
 /// 表达式，同一个 token 被重复扫描的次数不超过嵌套深度的上限。
-fn skip_binding_pattern(lexer: &mut Lexer<'_>, open: TokenKind) -> Option<Pattern> {
+fn skip_binding_pattern(lexer: &mut Lexer<'_, '_>, open: TokenKind) -> Option<Pattern> {
   let mut depth = 1_usize;
   // 已经过默认值的 `=` 或可能的计算属性名，之后可以有表达式。
   let mut expression = false;

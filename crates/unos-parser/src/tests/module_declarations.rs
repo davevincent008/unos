@@ -869,9 +869,98 @@ fn typescript_type_only_imports() {
   ] {
     assert_shape(source, expected);
   }
-  // 含转义的 `type` 不是修饰符。
-  for options in ts_contexts() {
-    assert!(parse_with_options("import typ\\u0065 T from 'm';", &Bump::new(), options).is_err());
+}
+
+/// `type` 可以含转义：parser.go 的 `parseImportDeclarationOrImportEqualsDeclaration` 与
+/// `parseImportOrExportSpecifier` 先把它读作标识符，再比较解码后的 `Text()`。结论与 TypeScript 7.1.2
+/// 的输出核对过。JavaScript 中它只是名称。
+#[test]
+fn typescript_escaped_type_modifiers() {
+  for (source, expected) in [
+    (
+      r"import typ\u0065 T from 'm';",
+      "(import type [(default T)] \"m\")",
+    ),
+    (
+      r"import typ\u0065 { T } from 'm';",
+      "(import type [(T)] \"m\")",
+    ),
+    (
+      r"import typ\u0065 * as ns from 'm';",
+      "(import type [(* ns)] \"m\")",
+    ),
+    (
+      r"import typ\u0065 from from 'm';",
+      "(import type [(default from)] \"m\")",
+    ),
+    (
+      r"import typ\u0065 x = require('m');",
+      "(import type x = (require \"m\"))",
+    ),
+    (
+      r"import { \u0074ype T } from 'm';",
+      "(import [(type T)] \"m\")",
+    ),
+    (
+      r"import { typ\u{65} as as x } from 'm';",
+      "(import [(type as as x)] \"m\")",
+    ),
+    (r"export { typ\u0065 T };", "(export [(type T)])"),
+    (
+      r"export { typ\u0065 T as U } from 'm';",
+      "(export [(type T as U)] \"m\")",
+    ),
+  ] {
+    assert_ts_shapes(source, &[expected]);
+    assert_js_syntax_error(source);
+  }
+  // 之后不能接修饰的名称时仍是名称，两种语言相同。
+  for (source, expected) in [
+    (
+      r"import typ\u0065 from 'm';",
+      "(import [(default type)] \"m\")",
+    ),
+    (
+      r"import typ\u0065, { a } from 'm';",
+      "(import [(default type) (a)] \"m\")",
+    ),
+    (
+      r"import { typ\u0065 as x } from 'm';",
+      "(import [(type as x)] \"m\")",
+    ),
+  ] {
+    assert_shape(source, expected);
+  }
+  // 与未转义时受同样的限制（TS1363、TS2206）；解码后不是 `type` 的不是修饰符。
+  assert_ts_error(
+    r"import typ\u0065 T, { a } from 'm';",
+    "typ",
+    ParseErrorKind::TypeOnlyImportWithDefaultAndNamed,
+  );
+  assert_ts_error(
+    r"import type { typ\u0065 T } from 'm';",
+    r"typ\u",
+    ParseErrorKind::TypeModifierInTypeOnlyList,
+  );
+  let found = TokenKind::Ident;
+  let expected = TokenKind::RBrace;
+  assert_ts_error(
+    r"import { typ\u0066 T } from 'm';",
+    "T }",
+    ParseErrorKind::UnexpectedToken { expected, found },
+  );
+  // `export type` 用 `parseOptional` 消费关键字，不能含转义（TS1260）。
+  for source in [
+    r"export typ\u0065 { T };",
+    r"export typ\u0065 { T } from 'm';",
+    r"export typ\u0065 * from 'm';",
+  ] {
+    for options in ts_contexts() {
+      let arena = Bump::new();
+      let error = parse_with_options(source, &arena, options).unwrap_err();
+      assert!(error.kind.is_syntax_error(), "{source:?}: {error:?}");
+    }
+    assert_js_syntax_error(source);
   }
 }
 
@@ -1800,8 +1889,8 @@ fn typescript_export_forms() {
 #[test]
 fn typescript_export_default_interfaces() {
   // parser.go `parseDeclarationWorker`：`export default` 之后的 `interface` 与 `abstract class` 是声明，
-  // 先于 `parseExportAssignment`。接口须有名称：`interface` 之后同一行不是名称时是标识符表达式
-  // （`isStartOfDeclaration`），按保留字报 TS1212（binder.go `checkContextualIdentifier`）。
+  // 先于 `parseExportAssignment`。`export default` 之后的 `interface` 总是开始声明，不看下一个 token，
+  // 可以换行（`nextTokenCanFollowDefaultKeyword`）；接口须有名称（`parseIdentifier` 报 TS1003）。
   // 默认导出的接口与同名或别的默认导出合并，重复与冲突由 checker 报告（TS2528 等），不是语法诊断。
   // TypeScript main `fa381208`：compiler/exportDefaultInterface.ts、
   // exportDefaultInterfaceAndFunctionOverloads.ts、exportDefaultInterfaceClassAndValue.ts 与
@@ -1810,6 +1899,11 @@ fn typescript_export_default_interfaces() {
     "export default interface A<T> extends B<T> { value: number; }",
     &["(export default (interface A))"],
   );
+  assert_ts_shapes(
+    "export default interface\nI {}",
+    &["(export default (interface I))"],
+  );
+  assert_js_syntax_error("export default interface\nI {}");
   assert_ts_shapes(
     "export default function foo(value: number): number\nexport default function foo(value: string | number) { return 1 }\nexport default interface Foo {}",
     &[
@@ -1836,18 +1930,25 @@ fn typescript_export_default_interfaces() {
         ParseErrorKind::DecoratorNotAllowed,
       ),
       (
-        "export default interface {}",
-        15,
-        ParseErrorKind::ReservedWordAsIdentifier,
+        "@dec export default interface\nI {}",
+        0,
+        ParseErrorKind::DecoratorNotAllowed,
       ),
       (
-        "export default interface\nI {}",
-        15,
-        ParseErrorKind::ReservedWordAsIdentifier,
+        "export default interface {}",
+        25,
+        ParseErrorKind::UnexpectedToken {
+          expected: TokenKind::Ident,
+          found: TokenKind::LBrace,
+        },
       ),
     ] {
       assert_source_error(source, options, offset, kind);
     }
+    // 没有 `default` 时名称须在同一行（`scanStartOfDeclaration`）。
+    let arena = Bump::new();
+    let error = parse_with_options("export interface\nI {}", &arena, options).unwrap_err();
+    assert!(error.kind.is_syntax_error(), "{error}");
   }
 }
 
@@ -2072,4 +2173,57 @@ fn module_early_errors() {
       "export { a as if }; var a;",
     ],
   );
+}
+
+/// `import x = N.a` 中作名称的 `await`：parser.go `parseImportDeclarationOrImportEqualsDeclaration` 不重新
+/// 解析这条声明，只由 binder.go `checkContextualIdentifier` 在模块顶层报 TS1262
+/// （conformance/externalModules/topLevelAwait.2.ts、topLevelAwaitErrors.12.ts）。
+#[test]
+fn import_aliases_named_await() {
+  let script = script(Language::TypeScript);
+  let module = module(Language::TypeScript);
+  let arena = Bump::new();
+  for source in [
+    "declare namespace foo { const await: any; }\nimport await = foo.await;",
+    "import a = await.b;",
+    r"import aw\u0061it = foo.b;",
+  ] {
+    let result = parse_with_options(source, &arena, script);
+    assert!(result.is_ok(), "{source}: {result:?}");
+  }
+  for (source, needle) in [
+    ("import await = foo.await;", "await"),
+    ("import a = await.b;", "await"),
+    (r"import aw\u0061it = foo.b;", "aw"),
+    ("import await = await.b;", "await"),
+    ("import await = require('m');", "await"),
+  ] {
+    let kind = ParseErrorKind::ReservedWordAsIdentifier;
+    assert_source_error(source, module, at(source, needle), kind);
+    let detected = format!("{source} export {{}};");
+    assert_source_error(&detected, script, at(source, needle), kind);
+  }
+  // `.` 之后是 IdentifierName；命名空间的体不是模块顶层
+  for source in [
+    "import a = foo.await;",
+    "namespace N { import await = M.a; import b = await.c; }",
+  ] {
+    for options in [script, module] {
+      let detected = format!("{source} export {{}};");
+      let result = parse_with_options(&detected, &arena, options);
+      assert!(result.is_ok(), "{source}: {result:?}");
+    }
+  }
+  // 普通导入的绑定总在模块中（topLevelAwaitErrors.7.ts 至 topLevelAwaitErrors.9.ts）
+  for source in [
+    "import * as await from './other';",
+    "import await from './other';",
+    "import { await } from './other';",
+    "import await, { a } from './other';",
+  ] {
+    for options in [script, module] {
+      let kind = ParseErrorKind::ReservedWordAsIdentifier;
+      assert_source_error(source, options, at(source, "await"), kind);
+    }
+  }
 }

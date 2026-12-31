@@ -1,13 +1,13 @@
 //! Module 的 import 声明（ES2026 §16.2.2）。
 //!
 //! 只在顶层的语句列表中解析，见 `statement_list_item` 的分派；其他位置的 `import` 声明由
-//! [`Parser::module_declaration_not_at_top_level`] 报错。TypeScript 按 tsc parser.go 的
+//! [`Parser::nested_module_declaration`] 报错。TypeScript 按 tsc parser.go 的
 //! `parseImportDeclarationOrImportEqualsDeclaration` 解析同样的形状，另有 TS 专有的 `import type`、
 //! 内联 `type` 修饰符与 `import x = …`。phase import（提案 source-phase-imports、import-defer）两种
 //! 语言共用。
 
 use crate::ast::{ImportPhase, NodeData, NodeId, NodeRange, StringRef};
-use crate::parser::identifier::Contextual;
+use crate::parser::identifier::{Contextual, decoded_name_is};
 use crate::parser::names::first_duplicate_name;
 use crate::parser::types::EntityName;
 use crate::parser::{
@@ -23,7 +23,7 @@ enum ImportHead {
   Equals(NodeId),
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// ES2026 §16.2.2 ImportDeclaration，当前 token 是 `import`，之后不是 `(` 或 `.`。
   ///
   /// - `import ModuleSpecifier WithClause? ;`
@@ -36,8 +36,8 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// BoundNames），因此一条声明中的重名（§16.2.2.1）与和其他声明的冲突都由声明名表报告。
   pub(super) fn import_declaration(&mut self) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
-    if !self.is_ts() && self.options.source_type == SourceType::Script {
-      return Err(self.error(ParseErrorKind::ModuleDeclarationOutsideModule));
+    if !self.is_ts() && self.options.source_type != SourceType::Module {
+      self.report_here(ParseErrorKind::ModuleDeclarationOutsideModule)?;
     }
     self.advance()?;
     self.state.facts.scope_rules = true;
@@ -46,7 +46,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     if self.state.current_token.kind != TokenKind::String {
       // ImportedBinding 是 `BindingIdentifier[~Yield, +Await]`：TypeScript Script 的顶层没有
       // `[Await]`，在这里补上（tsc 在模块中按 await 上下文重新解析，`import await from` 报错）。
-      // tsc 同样在 await 上下文中解析 `import x = …`。
+      // `import x = …` 中的名称不在 await 上下文中，见 `Parser::import_alias_name`。
       let context = self.state.context.with(Context::AWAIT);
       match self.with_context(context, |parser| parser.import_clause(start))? {
         ImportHead::Clause(clause_phase) => phase = clause_phase,
@@ -100,7 +100,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }
         ImportPhase::Evaluation | ImportPhase::Type => {}
       }
-      if self.is_ts() && self.at_unescaped_word("type") && self.at_type_only_import()? {
+      if self.at_type_word() && self.at_type_only_import()? {
         type_start = self.state.current_token.span.start;
         phase = ImportPhase::Type;
         self.advance()?;
@@ -108,7 +108,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     }
     if is_name_token(self.state.current_token.kind) {
       let local_start = self.state.current_token.span.start;
-      let local = self.imported_binding()?;
+      let token = self.state.current_token;
+      let local =
+        if self.is_ts() && self.is_await_word(token) && self.peek_token()?.kind == TokenKind::Equal
+        {
+          let local = self.import_alias_name(NameRole::Binding)?;
+          self.declare(local, true);
+          local
+        } else {
+          self.imported_binding()?
+        };
       if self.is_ts() && self.state.current_token.kind == TokenKind::Equal {
         let type_only = phase == ImportPhase::Type;
         return self
@@ -121,10 +130,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         return Ok(ImportHead::Clause(phase));
       }
       if phase == ImportPhase::Type {
-        return Err(self.fail(ParseError {
+        self.report(ParseError {
           offset: type_start,
           kind: ParseErrorKind::TypeOnlyImportWithDefaultAndNamed,
-        }));
+        })?;
       }
       self.advance()?;
     }
@@ -203,13 +212,13 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       if self.at_unescaped_word("require") && self.peek_token()?.kind == TokenKind::LParen {
         self.external_module_reference()?
       } else {
-        let first = self.identifier(NameRole::Reference)?;
+        let first = self.import_alias_name(NameRole::Reference)?;
         let reference = self.entity_name_rest(first, EntityName::Module)?;
         if type_only {
-          return Err(self.fail(ParseError {
+          self.report(ParseError {
             offset: start,
             kind: ParseErrorKind::TypeOnlyImportAlias,
-          }));
+          })?;
         }
         reference
       };
@@ -312,11 +321,31 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     ))
   }
 
-  /// TypeScript：当前 token 是否为未转义的 `type`，即 [`Self::type_modifier`] 的前件。先判断语言，
-  /// JavaScript 的说明符不多付函数调用。
+  /// TypeScript：当前 token 是否为名称 `type`，即 [`Self::type_modifier`] 与
+  /// [`Self::at_type_only_import`] 的前件。先判断语言，JavaScript 的说明符不多付函数调用。
   #[inline]
   pub(super) fn at_type_word(&self) -> bool {
-    self.is_ts() && self.at_unescaped_word("type")
+    self.is_ts() && self.at_decoded_type_word()
+  }
+
+  /// [`Self::at_type_word`] 的 TypeScript 部分。`type` 可以含转义：parser.go 的
+  /// `parseImportOrExportSpecifier` 与 `parseImportDeclarationOrImportEqualsDeclaration` 先把它读作
+  /// 标识符，再比较解码后的 `Text()`。`export type { … }` 不同，那里要求 `type` 是未转义的关键字
+  /// （TS1260）。
+  ///
+  /// 内联会使 JavaScript 的说明符多保存寄存器：`exports-mjs` 解析 Ir +0.12%，不内联时 +0.004%。
+  #[inline(never)]
+  fn at_decoded_type_word(&self) -> bool {
+    let token = self.state.current_token;
+    if token.kind != TokenKind::Ident {
+      return false;
+    }
+    let text = self.ast.source_text(token.span);
+    if token.contains_escape {
+      decoded_name_is(text, "type")
+    } else {
+      text == "type"
+    }
   }
 
   /// TypeScript：import 或 export 说明符开头的 `type`（[`Self::at_type_word`]）是内联修饰符时消费它并
@@ -357,10 +386,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         _ => false,
       };
       if type_only {
-        return Err(self.fail(ParseError {
-          offset: self.ast.span(specifier).start,
-          kind: ParseErrorKind::TypeModifierInTypeOnlyList,
-        }));
+        self.report_at(specifier, ParseErrorKind::TypeModifierInTypeOnlyList)?;
       }
     }
     Ok(())
@@ -384,10 +410,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     } = self.ast.data(name)
       && !self.is_ts()
     {
-      return Err(self.fail(ParseError {
-        offset: self.ast.span(name).start,
-        kind: ParseErrorKind::IllFormedModuleExportName,
-      }));
+      self.report_at(name, ParseErrorKind::IllFormedModuleExportName)?;
     }
     Ok(name)
   }
@@ -488,11 +511,11 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     };
     let valid = matches!(self.ast.name_or_string_bytes(value), b"import" | b"require");
     match (type_only, valid) {
-      (true, false) => Err(self.error_at(value, ParseErrorKind::InvalidResolutionMode)),
-      (false, true) => Err(self.fail(ParseError {
+      (true, false) => self.report_at(value, ParseErrorKind::InvalidResolutionMode),
+      (false, true) => self.report(ParseError {
         offset: start,
         kind: ParseErrorKind::ResolutionModeOnValueImport,
-      })),
+      }),
       _ => Ok(()),
     }
   }
@@ -528,22 +551,16 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       NodeData::ImportAttribute { key, .. } => key,
       other => unreachable!("expected an import attribute, got {other:?}"),
     };
-    let duplicate =
-      first_duplicate_name(&self.scratch.list[top..], &mut self.scratch.names, |id| {
-        ast.name_or_string_bytes(key(id))
-      });
-    match duplicate {
-      Some(attribute) => Err(self.duplicate_import_attribute(key(attribute))),
+    let name = |id| ast.name_or_string_bytes(key(id));
+    let attributes = &self.scratch.list[top..];
+    match first_duplicate_name(attributes, &mut self.scratch.names, name) {
+      // attribute 从它的 key 开始
+      Some(first) => {
+        let kind = ParseErrorKind::DuplicateImportAttribute;
+        self.report_duplicate_names(first, attributes, kind, name)
+      }
       None => Ok(()),
     }
-  }
-
-  #[cold]
-  fn duplicate_import_attribute(&self, key: NodeId) -> Failed {
-    self.fail(ParseError {
-      offset: self.ast.span(key).start,
-      kind: ParseErrorKind::DuplicateImportAttribute,
-    })
   }
 
   /// 当前 token 是不含转义的上下文关键字 `keyword` 时消费它，否则报
@@ -584,11 +601,5 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.peek_token()?.kind,
       TokenKind::LParen | TokenKind::Dot
     ))
-  }
-
-  /// 顶层之外的 `import` 或 `export` 声明。
-  #[cold]
-  pub(super) fn module_declaration_not_at_top_level(&self) -> Failed {
-    self.error(ParseErrorKind::ModuleDeclarationNotAtTopLevel)
   }
 }

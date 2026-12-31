@@ -18,7 +18,7 @@ pub(super) enum TypeParameterOwner {
   Class,
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 当前 token 是 `<` 时解析类型参数列表，否则返回 `None`。
   #[inline]
   pub(super) fn optional_type_parameters(
@@ -42,10 +42,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   ) -> Result<NodeId, Failed> {
     let start = self.expect(TokenKind::Less)?.start;
     if self.state.current_token.kind == TokenKind::Greater {
-      return Err(self.fail(ParseError {
+      self.report(ParseError {
         offset: start,
         kind: ParseErrorKind::EmptyTypeParameterList,
-      }));
+      })?;
     }
     let top = self.scratch.list.len();
     while self.state.current_token.kind != TokenKind::Greater {
@@ -81,10 +81,10 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         }
       };
       if invalid {
-        return Err(self.fail(ParseError {
+        self.report(ParseError {
           offset,
           kind: ParseErrorKind::InvalidTypeParameterModifier,
-        }));
+        })?;
       }
       if let Some(modifier) = modifier {
         flags = flags.with(modifier);

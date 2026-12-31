@@ -1,7 +1,7 @@
 use super::{Binding, binding};
 use crate::ast::NodeId;
 use crate::{
-  Language, ParseOptions, Proposals, SourceType, parse_with_options,
+  CommentMode, Language, ParseOptions, Proposals, SourceType, parse_with_options,
   semantic::{self, AnalyzeOptions, NameSpace},
   syntax,
 };
@@ -150,12 +150,16 @@ fn parse_options_builders_set_each_field() {
     .with_max_nesting_depth(7)
     .with_language(Language::JavaScript)
     .with_source_type(SourceType::Module)
-    .with_proposals(Proposals::DECORATORS);
+    .with_proposals(Proposals::DECORATORS)
+    .with_comments(CommentMode::Collect)
+    .with_tokens(true);
   let expected = ParseOptions {
     max_nesting_depth: 7,
     language: Language::JavaScript,
     source_type: SourceType::Module,
     proposals: Proposals::DECORATORS,
+    comments: CommentMode::Collect,
+    tokens: true,
   };
   assert_eq!(options, expected);
 }

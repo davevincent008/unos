@@ -1,3 +1,4 @@
+use super::callgrind::{gated_callgrind, parse_gated_ir};
 use super::{CallgrindTotals, Comparison, Matched, Single, Timing, render_commit, render_markdown};
 
 fn ir(parse_ir: u64, wire_ir: u64) -> CallgrindTotals {
@@ -97,4 +98,22 @@ fn markdown_report_shows_timing_only_when_sampled() {
   assert!(timed.contains("交替采样 3 轮"));
   assert!(timed.contains("解析下降 50.00%，Wire 编码上升 44.00%"));
   assert!(timed.contains("| `a-js` | 128 | 128 | 0.00% | -50.00% | +44.00% |\n"));
+}
+
+/// `--instr-atstart=no` 时门控函数永远采集不到；为 0 的结果须报错，不能当作有效值。
+#[test]
+fn gated_collection_requires_a_nonzero_count() {
+  let out = std::env::temp_dir().join(format!("unos-gated-ir-{}.out", std::process::id()));
+  let command = gated_callgrind("*gate*", &out);
+  let args: Vec<_> = command.get_args().collect();
+  assert!(args.contains(&"--collect-atstart=no".as_ref()));
+  assert!(args.contains(&"--toggle-collect=*gate*".as_ref()));
+
+  std::fs::write(&out, "events: Ir\nsummary: 0\n").unwrap();
+  let empty = parse_gated_ir("*gate*", &out);
+  std::fs::write(&out, "events: Ir\nsummary: 12\n").unwrap();
+  let collected = parse_gated_ir("*gate*", &out);
+  std::fs::remove_file(&out).unwrap();
+  assert!(empty.unwrap_err().contains("*gate*"));
+  assert_eq!(collected, Ok(12));
 }

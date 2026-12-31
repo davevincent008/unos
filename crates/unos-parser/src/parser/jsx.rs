@@ -18,7 +18,7 @@ fn is_intrinsic_name(name: &str) -> bool {
   name.as_bytes().first().is_some_and(u8::is_ascii_lowercase) || name.contains('-')
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 表达式开头的 `<` 开始的 JSX 元素或 Fragment（tsc `parseUpdateExpression` 与
   /// `parseSimpleUnaryExpression` 的 JSX 分支），与一元运算同级，之后不接成员、调用或后缀运算。
   ///
@@ -171,7 +171,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 消费当前 token（标签的 `>` 或表达式容器的 `}`），按 JSX 子节点扫描下一个 token（tsc
   /// `scanJsxText`）。当前 token 须是 lexer 最近一次扫描的结果。
   fn advance_jsx_child(&mut self) -> Result<(), Failed> {
-    self.state.prev_token_end = self.state.current_token.span.end;
+    self.commit_token();
     self.state.current_token = self
       .lexer
       .scan_jsx_child()
@@ -275,7 +275,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       self.ast.data(expression),
       NodeData::SequenceExpression { .. }
     ) {
-      return Err(self.error_at(expression, ParseErrorKind::CommaInJsxExpression));
+      self.report_at(expression, ParseErrorKind::CommaInJsxExpression)?;
     }
     Ok(expression)
   }
@@ -403,7 +403,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       .scan_jsx_attribute_string()
       .map_err(|error| self.fail(error))?;
     if let Some(string) = string {
-      self.state.prev_token_end = self.state.current_token.span.end;
+      self.commit_token();
       self.state.current_token = string;
       let content = Span {
         start: string.span.start + 1,
@@ -423,20 +423,17 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       TokenKind::LBrace => {
         let start = self.state.current_token.span.start;
         self.advance()?;
-        if self.state.current_token.kind == TokenKind::RBrace {
-          return Err(self.fail(ParseError {
+        let expression = if self.state.current_token.kind == TokenKind::RBrace {
+          self.report(ParseError {
             offset: start,
             kind: ParseErrorKind::EmptyJsxAttributeExpression,
-          }));
-        }
-        let expression = self.jsx_expression()?;
+          })?;
+          None
+        } else {
+          Some(self.jsx_expression()?)
+        };
         self.expect(TokenKind::RBrace)?;
-        Ok(self.finish(
-          start,
-          NodeData::JsxExpressionContainer {
-            expression: Some(expression),
-          },
-        ))
+        Ok(self.finish(start, NodeData::JsxExpressionContainer { expression }))
       }
       // 属性值只能是一个元素，tsc 在这里不做并列元素的恢复（`mustBeUnary`）。
       TokenKind::Less => self.jsx_element(true),
@@ -492,42 +489,53 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
       }
     }
     match duplicate {
-      Some(name) => Err(self.error_at(name, ParseErrorKind::DuplicateJsxAttribute)),
+      Some(name) => {
+        self.report_duplicate_names(name, &names, ParseErrorKind::DuplicateJsxAttribute, text)
+      }
       None => Ok(()),
     }
   }
 
-  /// 两个标签名是否相同（tsc ast/utilities.go `TagNamesAreEquivalent`）。
-  fn jsx_names_equal(&self, a: NodeId, b: NodeId) -> bool {
+  /// 两个标签名是否相同（tsc ast/utilities.go `TagNamesAreEquivalent`）。`A.B.C` 的长度不受嵌套深度
+  /// 限制，所以从最右的成员名起逐段比较，不递归。
+  fn jsx_names_equal(&self, mut a: NodeId, mut b: NodeId) -> bool {
     let text = |id: NodeId| match self.ast.data(id) {
       NodeData::Identifier { text } | NodeData::JsxIdentifier { text } => Some(self.ast.text(text)),
       _ => None,
     };
-    match (self.ast.data(a), self.ast.data(b)) {
-      (NodeData::ThisExpression, NodeData::ThisExpression) => true,
-      (
-        NodeData::JsxNamespacedName {
-          namespace: a_namespace,
-          name: a_name,
-        },
-        NodeData::JsxNamespacedName {
-          namespace: b_namespace,
-          name: b_name,
-        },
-      ) => text(a_namespace) == text(b_namespace) && text(a_name) == text(b_name),
-      (
-        NodeData::StaticMemberExpression {
-          object: a_object,
-          property: a_property,
-          ..
-        },
-        NodeData::StaticMemberExpression {
-          object: b_object,
-          property: b_property,
-          ..
-        },
-      ) => text(a_property) == text(b_property) && self.jsx_names_equal(a_object, b_object),
-      _ => text(a).is_some() && text(a) == text(b),
+    loop {
+      return match (self.ast.data(a), self.ast.data(b)) {
+        (NodeData::ThisExpression, NodeData::ThisExpression) => true,
+        (
+          NodeData::JsxNamespacedName {
+            namespace: a_namespace,
+            name: a_name,
+          },
+          NodeData::JsxNamespacedName {
+            namespace: b_namespace,
+            name: b_name,
+          },
+        ) => text(a_namespace) == text(b_namespace) && text(a_name) == text(b_name),
+        (
+          NodeData::StaticMemberExpression {
+            object: a_object,
+            property: a_property,
+            ..
+          },
+          NodeData::StaticMemberExpression {
+            object: b_object,
+            property: b_property,
+            ..
+          },
+        ) => {
+          if text(a_property) == text(b_property) {
+            (a, b) = (a_object, b_object);
+            continue;
+          }
+          false
+        }
+        _ => text(a).is_some() && text(a) == text(b),
+      };
     }
   }
 
@@ -537,7 +545,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   /// 名称 `const` 时的下一个 token。其余情形都按 JSX 解析。lexer 报错时返回假，由 JSX 解析报告。
   pub(super) fn tsx_generic_arrow_ahead(
     &self,
-    mut lexer: super::lexer::Lexer<'_>,
+    mut lexer: super::lexer::Lexer<'_, '_>,
     name: super::Token,
   ) -> bool {
     let mut third = lexer.next();

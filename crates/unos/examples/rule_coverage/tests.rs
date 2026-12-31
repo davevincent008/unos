@@ -1,7 +1,7 @@
 use super::cite::{Tag, scan_comment, scan_file};
 use super::comments::{comment_part, is_test_path};
 use super::spec::{Grammar, Spec, Unit, parse_toc};
-use super::{Test262Hits, check_citations, esid, in_filter};
+use super::{Row, Test262Hits, check_citations, esid, gate, in_filter};
 use std::collections::BTreeSet;
 
 /// 仿照 ecmarkup 输出的最小页面：两节定义文法（其一在附录），一个早期错误条款含两组共三条。
@@ -126,6 +126,14 @@ fn scans_citations_with_editions_and_tags() {
     scan_comment(" §15.7.1"),
     [(2026, "15.7.1".to_owned(), None)]
   );
+  // 其他文档的节号不计
+  assert_eq!(
+    scan_comment(" ES2026 §12.1；JSX 草案 `d614ce76` §1.5.2、§1.5.3.1；ES2026 §12.2"),
+    [
+      (2026, "12.1".to_owned(), None),
+      (2026, "12.2".to_owned(), None),
+    ]
+  );
 }
 
 #[test]
@@ -169,6 +177,27 @@ fn validates_tags_against_the_spec() {
   assert!(checked.problems[1].contains("§13.9 没有定义产生式 Baz"));
   assert!(checked.problems[2].contains("没有 §99.1"));
   assert_eq!(checked.old_editions.len(), 1);
+}
+
+#[test]
+fn gate_requires_a_tag_for_every_unit() {
+  let spec = spec();
+  let unmet = |source: &str| {
+    let checked = check_citations(&spec, &scan_file("crates/x/tests/a.rs", source));
+    let rows: Vec<Row<'_>> = spec
+      .units
+      .iter()
+      .map(|unit| Row::new(unit, &checked, None))
+      .collect();
+    gate(&rows)
+  };
+  let tags =
+    "// ES2026 §13.9 Foo\n// §13.9 FooChar\n// §B.1.1 Baz\n// §13.9.1 EE#1\n// §13.9.1 EE#2\n";
+  assert_eq!(unmet(&format!("{tags}// §13.9.1 EE#3\n")), None);
+  // 只引用所在的节不算覆盖
+  let reason = unmet(&format!("{tags}// §13.9.1\n"));
+  assert_eq!(reason.as_deref(), Some("规则级覆盖 5/6，未达 100%"));
+  assert!(gate(&[]).is_some());
 }
 
 #[test]

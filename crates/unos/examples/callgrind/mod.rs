@@ -31,6 +31,27 @@ pub fn require_valgrind() -> Result<(), String> {
   }
 }
 
+/// 在 Callgrind 下运行、只采集 `gate` 函数（含它调用的函数）的命令；调用方接着加上程序与参数。
+///
+/// 必须用 `--collect-atstart=no`。`--instr-atstart=no` 连插桩也关掉，Callgrind 看不到函数进入，永远不会
+/// 开始采集。
+pub fn gated_callgrind(gate: &str, out: &Path) -> Command {
+  let mut command = Command::new("valgrind");
+  command
+    .args(["--tool=callgrind", "--collect-atstart=no"])
+    .arg(format!("--toggle-collect={gate}"))
+    .arg(format!("--callgrind-out-file={}", out.display()));
+  command
+}
+
+/// 读取 [`gated_callgrind`] 的结果；为 0 说明没有进入 `gate`（函数改名、被内联或符号被剥离）。
+pub fn parse_gated_ir(gate: &str, out: &Path) -> Result<u64, String> {
+  match parse_callgrind_summary(out)? {
+    0 => Err(format!("Callgrind collected nothing for {gate}")),
+    ir => Ok(ir),
+  }
+}
+
 /// 读取 Callgrind 输出文件中的总指令数。
 pub fn parse_callgrind_summary(path: &Path) -> Result<u64, String> {
   let content = fs::read_to_string(path)

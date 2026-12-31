@@ -5,17 +5,17 @@ use crate::{Language, ParseOptions};
 use bumpalo::Bump;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const SOURCE: &str = "var x = +2 + (-3) * 8 / 2 ** 3 ** 2;";
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
-struct TempDir(PathBuf);
+pub(super) struct TempDir(PathBuf);
 
 impl TempDir {
-  fn new() -> Self {
+  pub(super) fn new() -> Self {
     for _ in 0..1000 {
       let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
       let path =
@@ -31,6 +31,10 @@ impl TempDir {
       }
     }
     panic!("could not reserve a unique temporary directory");
+  }
+
+  pub(super) fn path(&self) -> &Path {
+    &self.0
   }
 
   fn run_reader(&self, bytes: &[u8]) -> Output {
@@ -81,9 +85,9 @@ fn fixture() -> (Vec<u8>, usize, usize, usize) {
     .unwrap();
   (
     ast.to_wire_bytes().unwrap(),
-    24 + binary_id * 36,
-    24 + unary_id * 36,
-    24 + declaration_id * 36,
+    28 + binary_id * 36,
+    28 + unary_id * 36,
+    28 + declaration_id * 36,
   )
 }
 
@@ -241,7 +245,7 @@ fn javascript_rejects_unknown_update_operator_codes() {
     .position(|data| matches!(data, NodeData::UpdateExpression { .. }))
     .unwrap();
   let mut bytes = ast.to_wire_bytes().unwrap();
-  let operator_offset = 24 + update_id * 36 + 16;
+  let operator_offset = 28 + update_id * 36 + 16;
   bytes[operator_offset..operator_offset + 4].copy_from_slice(&99_u32.to_le_bytes());
 
   let directory = TempDir::new();
@@ -258,6 +262,8 @@ fn javascript_rejects_unknown_versions_and_invalid_records() {
   let cases = [
     (4, 0_u32, "unknown AST wire format"),
     (4, 2, "unknown AST wire format"),
+    // 头部的最后一个字是注释数。
+    (24, 1, "invalid AST length/root"),
     (binary_record + 20, 0, "unknown BinaryOp code"),
     (binary_record + 20, 99, "unknown BinaryOp code"),
     (unary_record + 16, 0, "unknown UnaryOp code"),
@@ -296,7 +302,7 @@ fn javascript_rejects_out_of_range_initializer_ids() {
     .unwrap();
   let mut bytes = ast.to_wire_bytes().unwrap();
   // payload[1] is the initializer ID; the node count is the first invalid ID.
-  let initializer_offset = 24 + declarator_id * 36 + 16;
+  let initializer_offset = 28 + declarator_id * 36 + 16;
   let invalid_id = u32::try_from(ast.node_count()).unwrap();
   bytes[initializer_offset..initializer_offset + 4].copy_from_slice(&invalid_id.to_le_bytes());
 
@@ -732,7 +738,7 @@ fn javascript_reads_every_binary_operator() {
     let nodes = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     let record = (0..nodes)
-      .map(|id| 24 + id * 36)
+      .map(|id| 28 + id * 36)
       .find(|&record| word(record) == WireTag::BinaryExpression as u32)
       .unwrap();
     assert_eq!(word(record + 20), code, "{operator}");
@@ -759,7 +765,7 @@ fn javascript_reads_every_assignment_operator() {
     let nodes = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     let record = (0..nodes)
-      .map(|id| 24 + id * 36)
+      .map(|id| 28 + id * 36)
       .find(|&record| word(record) == WireTag::AssignmentExpression as u32)
       .unwrap();
     assert_eq!(word(record + 20), code, "{operator}");
@@ -772,83 +778,96 @@ fn javascript_reads_every_assignment_operator() {
   }
 }
 
+/// Every node kind and every operator, keyword type and text origin in one AST, so a new
+/// WireTag cannot be added without extending this fixture and the JavaScript reader.
+pub(super) const EVERY_TAG_TYPESCRIPT: &str = concat!(
+  "interface Shape { name: string; sides: number; filled: boolean }\n",
+  "interface Types { t: | A.B<this>[] & (-1) | [a: A, b?: B] | [A?] | [...A] }\n",
+  r"var empty, nothing = null, yes = true, no = false, text = 'plain', escaped = '\u0041',",
+  r" lone = 'a\uD800b\uDE00\uD83D', cooked = `\uDC00`;",
+  "\nfunction area(width, height) {\n",
+  "  var scaled = +width * -height / 2 ** 3 + (width);\n",
+  "  var call = width!.max(height[0], 1);\n",
+  "  { call(); ; }\n",
+  "  scaled = width ? height : 0, call += 1;\n",
+  "  if (width) debugger; else throw height;\n",
+  "  loop: while (width) { if (height) break loop; continue; }\n",
+  "  do call(); while (width)\n",
+  "  switch (width) { case 1: case 2: break; default: call(); }\n",
+  "  try { call(); } catch (error) {} finally { try {} catch {} }\n",
+  "  for (;;) for (var i = 0; i; i++) for (width in height) for (height of width) break;\n",
+  "  return ++width + width++ + --height + height--;\n",
+  "}\n",
+  "import.meta;\n",
+  "import d, * as ns from 'm' with { type: 'json' };\n",
+  "import { a as b, c, 'd' as e } from 'n';\n",
+  "import source wasm from 'm'; import defer * as lazy from 'n';\n",
+  "import.source('m'); import.defer('n', b); import.defer?.('o');\n",
+  "export * as all from 'm' with { type: 'json' };\n",
+  "export * from 'n';\n",
+  "export { b as alias, c } from 'n';\n",
+  "export { e };\n",
+  "export var exported = 1;\n",
+  "export default function () {}\n",
+  "function typed<const T>(a?, b: A = 1): void { let x!: B; }\n",
+  "@d @(d) class Decorated { @d.x() static accessor y = 1; @d m() {} }\n",
+  "type Alias<in out T extends A = B> = intrinsic;\n",
+  "const enum Kind { A, 'b' = 1 }\n",
+  "declare namespace Space { function f(): void; }\n",
+  "declare module '*.css' with { type: 'css' };\n",
+  "import type * as types from 'm'; import { type T as U } from 'n';\n",
+  "import req = require('m'); export import member = Space.f;\n",
+  "export type { U }; export = req;\n",
+  "interface Members extends Shape, Space.T<A> { readonly [k: string]: A; m?<T>(a): T;\n",
+  "  (): void; new (a: A): B; get g(): A; set s(v); }\n",
+  "let literal: { a?: { b: A }; [c]: B };\n",
+  "type F = (a: A) => a is B; type N = abstract new <T>() => T;\n",
+  "type M = { -readonly [K in keyof A as `x${K}`]+?: A[K] };\n",
+  "type P = { readonly [K in A]?: (readonly B[]) };\n",
+  "type X = A extends (infer U extends B)[] ? typeof a.b<U> : import('m', { with: {} }).C<D>;\n",
+  "declare const unique: unique symbol;\n",
+  "abstract class Full<T> extends Decorated<T> implements Shape { constructor(@d private readonly a) {}\n",
+  "  static [k: string]: A; protected abstract m?(): B; declare x; }\n",
+  "var asserted = shape as const satisfies Shape;\n",
+  "var cast = <Shape>shape;\n",
+  "interface Derived extends Space.f(cast), Shape { private static get g(); }\n",
+);
+
+/// `with` is a syntax error in strict code, so it lives in a separate sloppy JavaScript Script,
+/// together with function expressions and arrow functions (both bodies and both flag values),
+/// object and array literals, assignment patterns, `this`, `new` and `new.target`, and an
+/// async function declaration with `for await` and `await`, a generator with `yield`, and class
+/// declarations and expressions with methods and fields, plus tagged templates (cooked from the
+/// pool, the same as raw, and absent), a regular expression literal, an optional chain, and
+/// `import()` with and without options. `import.meta` is in the TypeScript fixture, which
+/// accepts it in a Script.
+pub(super) const EVERY_TAG_JAVASCRIPT: &str = concat!(
+  "with (shape) area();\n",
+  "var f = function named(a) { return async x => x; }, g = async function () {}, h = () => {};\n",
+  "var o = { a: 1, b, [c]: 2, m() {}, get p() { return 1; }, set p(v) {}, ...o }, l = [1, , ...l];\n",
+  "[o.a, ...o.b] = l; ({ a = 1, ...o.c } = o);\n",
+  "function C() { this.c = new.target; new new C(this); }\n",
+  "async function A(x) { for await (x of l) await x; }\n",
+  "function* G() { yield; yield* G(); }\n",
+  "class K extends C { constructor(a) { super(a); } static *m() {} get [p]() { return super.p; } x = 1; static y; static { this; } #p; m() { return #p in this.#p; } }\n",
+  "var k = class {};\nvar oc = o?.a.b?.[0]?.(1);\n",
+  r"tag`a${b}\u{41}`; new tag`x`; var r = /[/]x/gu, t = tag`\unicode`, i = 0x1_Fn;",
+  "\nimport('m', o); import('n');",
+);
+
+/// `export as namespace` is only valid in a declaration file.
+pub(super) const EVERY_TAG_DECLARATION: &str = "export {}; export as namespace Lib;";
+
+/// JSX 节点只在 JSX 与 TSX 中出现。文本与属性字符串中的字符引用解码后在池中，`&#xD800;` 是孤立代理项。
+pub(super) const EVERY_TAG_TSX: &str =
+  "<C.D x y=\"1&lt;\" n:s={a} {...b}>t&#xD800;{c}{...d}{}<p-q /><></></C.D>;";
+
 #[test]
 fn javascript_reads_every_wire_tag() {
-  // Every node kind and every operator, keyword type and text origin in one AST, so a new
-  // WireTag cannot be added without extending this fixture and the JavaScript reader.
-  let source = concat!(
-    "interface Shape { name: string; sides: number; filled: boolean }\n",
-    "interface Types { t: | A.B<this>[] & (-1) | [a: A, b?: B] | [A?] | [...A] }\n",
-    r"var empty, nothing = null, yes = true, no = false, text = 'plain', escaped = '\u0041',",
-    r" lone = 'a\uD800b\uDE00\uD83D', cooked = `\uDC00`;",
-    "\nfunction area(width, height) {\n",
-    "  var scaled = +width * -height / 2 ** 3 + (width);\n",
-    "  var call = width!.max(height[0], 1);\n",
-    "  { call(); ; }\n",
-    "  scaled = width ? height : 0, call += 1;\n",
-    "  if (width) debugger; else throw height;\n",
-    "  loop: while (width) { if (height) break loop; continue; }\n",
-    "  do call(); while (width)\n",
-    "  switch (width) { case 1: case 2: break; default: call(); }\n",
-    "  try { call(); } catch (error) {} finally { try {} catch {} }\n",
-    "  for (;;) for (var i = 0; i; i++) for (width in height) for (height of width) break;\n",
-    "  return ++width + width++ + --height + height--;\n",
-    "}\n",
-    "import.meta;\n",
-    "import d, * as ns from 'm' with { type: 'json' };\n",
-    "import { a as b, c, 'd' as e } from 'n';\n",
-    "import source wasm from 'm'; import defer * as lazy from 'n';\n",
-    "import.source('m'); import.defer('n', b);\n",
-    "export * as all from 'm' with { type: 'json' };\n",
-    "export * from 'n';\n",
-    "export { b as alias, c } from 'n';\n",
-    "export { e };\n",
-    "export var exported = 1;\n",
-    "export default function () {}\n",
-    "function typed<const T>(a?, b: A = 1): void { let x!: B; }\n",
-    "@d @(d) class Decorated { @d.x() static accessor y = 1; @d m() {} }\n",
-    "type Alias<in out T extends A = B> = intrinsic;\n",
-    "const enum Kind { A, 'b' = 1 }\n",
-    "declare namespace Space { function f(): void; }\n",
-    "declare module '*.css' with { type: 'css' };\n",
-    "import type * as types from 'm'; import { type T as U } from 'n';\n",
-    "import req = require('m'); export import member = Space.f;\n",
-    "export type { U }; export = req;\n",
-    "interface Members extends Shape, Space.T<A> { readonly [k: string]: A; m?<T>(a): T;\n",
-    "  (): void; new (a: A): B; get g(): A; set s(v); }\n",
-    "let literal: { a?: { b: A }; [c]: B };\n",
-    "type F = (a: A) => a is B; type N = abstract new <T>() => T;\n",
-    "type M = { -readonly [K in keyof A as `x${K}`]+?: A[K] };\n",
-    "type P = { readonly [K in A]?: (readonly B[]) };\n",
-    "type X = A extends (infer U extends B)[] ? typeof a.b<U> : import('m', { with: {} }).C<D>;\n",
-    "declare const unique: unique symbol;\n",
-    "abstract class Full<T> extends Decorated<T> implements Shape { constructor(@d private readonly a) {}\n",
-    "  static [k: string]: A; protected abstract m?(): B; declare x; }\n",
-    "var asserted = shape as const satisfies Shape;\n",
-    "var cast = <Shape>shape;\n",
-    "interface Derived extends Space.f(cast), Shape { private static get g(); }\n",
-  );
-  // `with` is a syntax error in strict code, so it lives in a separate sloppy JavaScript Script,
-  // together with function expressions and arrow functions (both bodies and both flag values),
-  // object and array literals, assignment patterns, `this`, `new` and `new.target`, and an
-  // async function declaration with `for await` and `await`, a generator with `yield`, and class
-  // declarations and expressions with methods and fields, plus tagged templates (cooked from the
-  // pool, the same as raw, and absent), a regular expression literal, an optional chain, and
-  // `import()` with and without options. `import.meta` is in the TypeScript fixture, which
-  // accepts it in a Script.
-  let sloppy_source = concat!(
-    "with (shape) area();\n",
-    "var f = function named(a) { return async x => x; }, g = async function () {}, h = () => {};\n",
-    "var o = { a: 1, b, [c]: 2, m() {}, get p() { return 1; }, set p(v) {}, ...o }, l = [1, , ...l];\n",
-    "[o.a, ...o.b] = l; ({ a = 1, ...o.c } = o);\n",
-    "function C() { this.c = new.target; new new C(this); }\n",
-    "async function A(x) { for await (x of l) await x; }\n",
-    "function* G() { yield; yield* G(); }\n",
-    "class K extends C { constructor(a) { super(a); } static *m() {} get [p]() { return super.p; } x = 1; static y; static { this; } #p; m() { return #p in this.#p; } }\n",
-    "var k = class {};\nvar oc = o?.a.b?.[0]?.(1);\n",
-    r"tag`a${b}\u{41}`; new tag`x`; var r = /[/]x/gu, t = tag`\unicode`, i = 0x1_Fn;",
-    "\nimport('m', o); import('n');",
-  );
+  let source = EVERY_TAG_TYPESCRIPT;
+  let sloppy_source = EVERY_TAG_JAVASCRIPT;
+  let declaration_source = EVERY_TAG_DECLARATION;
+  let jsx_source = EVERY_TAG_TSX;
   let arena = Bump::new();
   let ast = parse(source, &arena).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
@@ -861,16 +880,12 @@ fn javascript_reads_every_wire_tag() {
     .to_wire_bytes()
     .unwrap();
 
-  // `export as namespace` is only valid in a declaration file.
-  let declaration_source = "export {}; export as namespace Lib;";
   let declaration_file = ParseOptions::default().with_language(Language::TypeScriptDeclaration);
   let declaration_bytes = parse_with_options(declaration_source, &arena, declaration_file)
     .unwrap()
     .to_wire_bytes()
     .unwrap();
 
-  // JSX 节点只在 JSX 与 TSX 中出现。文本与属性字符串中的字符引用解码后在池中，`&#xD800;` 是孤立代理项。
-  let jsx_source = "<C.D x y=\"1&lt;\" n:s={a} {...b}>t&#xD800;{c}{...d}{}<p-q /><></></C.D>;";
   let jsx_bytes = parse_with_options(
     jsx_source,
     &arena,
@@ -884,7 +899,7 @@ fn javascript_reads_every_wire_tag() {
     let nodes = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     (0..nodes)
       .map(|id| {
-        let record = 24 + id * 36;
+        let record = 28 + id * 36;
         u32::from_le_bytes(bytes[record..record + 4].try_into().unwrap())
       })
       .collect::<std::collections::BTreeSet<u32>>()
@@ -1210,11 +1225,11 @@ fn javascript_reads_every_wire_tag() {
       "      Identifier(\"i\")\n",
       "      BigIntLiteral(\"0x1F\")\n",
       "  ExpressionStatement\n",
-      "    ImportExpression(evaluation)\n",
+      "    ImportExpression(evaluation, false)\n",
       "      StringLiteral(\"m\")\n",
       "      Identifier(\"o\")\n",
       "  ExpressionStatement\n",
-      "    ImportExpression(evaluation)\n",
+      "    ImportExpression(evaluation, false)\n",
       "      StringLiteral(\"n\")\n",
     )
   );
@@ -1472,12 +1487,16 @@ fn javascript_reads_every_wire_tag() {
       "        Identifier(\"lazy\")\n",
       "    StringLiteral(\"n\")\n",
       "  ExpressionStatement\n",
-      "    ImportExpression(source)\n",
+      "    ImportExpression(source, false)\n",
       "      StringLiteral(\"m\")\n",
       "  ExpressionStatement\n",
-      "    ImportExpression(defer)\n",
+      "    ImportExpression(defer, false)\n",
       "      StringLiteral(\"n\")\n",
       "      Identifier(\"b\")\n",
+      "  ExpressionStatement\n",
+      "    ChainExpression\n",
+      "      ImportExpression(defer, true)\n",
+      "        StringLiteral(\"o\")\n",
       "  ExportAllDeclaration(false)\n",
       "    exported:\n",
       "      Identifier(\"all\")\n",
@@ -1946,22 +1965,33 @@ fn javascript_positions_are_utf16_offsets() {
 
 #[test]
 fn generated_javascript_tables_match_the_node_list() {
-  // `js/wire.mjs` 的 ENUMS 和 LAYOUT 表由 `crate::nodes` 的清单生成。设置 UNOS_BLESS=1
-  // 运行测试时把生成结果写回文件；否则要求文件与生成结果一致。
+  // `js/wire.mjs` 的 ENUMS 和 LAYOUT 表由 `crate::nodes` 的清单生成。
+  assert_generated("wire.mjs", &crate::wire::schema::javascript_tables());
+}
+
+#[test]
+fn generated_javascript_builders_match_the_table() {
+  // `js/estree.mjs` 的构造函数由 `crate::estree` 的映射表生成。
+  assert_generated("estree.mjs", &crate::estree::javascript::builders());
+}
+
+/// `js/<file>` 的生成段须与 `generated` 一致。设置 UNOS_BLESS=1 运行测试时把生成结果写回文件。
+fn assert_generated(file: &str, generated: &str) {
   const BEGIN: &str = "// BEGIN GENERATED\n";
   const END: &str = "// END GENERATED\n";
-  let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../js/wire.mjs");
+  let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    .join("../../js")
+    .join(file);
   // Windows 检出时 Git 可能把换行转成 CRLF；统一成 LF 再比较，写回时也用 LF。
   let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
   let start = text
     .find(BEGIN)
-    .expect("wire.mjs must contain the BEGIN GENERATED marker")
+    .expect("the file must contain the BEGIN GENERATED marker")
     + BEGIN.len();
   let end = start
     + text[start..]
       .find(END)
-      .expect("wire.mjs must contain the END GENERATED marker");
-  let generated = crate::wire::schema::javascript_tables();
+      .expect("the file must contain the END GENERATED marker");
   if std::env::var_os("UNOS_BLESS").is_some() {
     let updated = format!("{}{generated}{}", &text[..start], &text[end..]);
     if updated != text {
@@ -1970,7 +2000,7 @@ fn generated_javascript_tables_match_the_node_list() {
     return;
   }
   assert!(
-    text[start..end] == generated,
-    "js/wire.mjs is out of date with the node list; rerun the tests with UNOS_BLESS=1"
+    text[start..end] == *generated,
+    "js/{file} is out of date; rerun the tests with UNOS_BLESS=1"
   );
 }

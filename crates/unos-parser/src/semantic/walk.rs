@@ -4,7 +4,7 @@ use crate::ast::{
 };
 use crate::ast_children::ChildSink;
 use crate::parser::scope::{Declarations, ScopeMark};
-use crate::{ParseError, SourceType, syntax::Parsed};
+use crate::{ParseError, ParseOptions, SourceType, syntax::Parsed};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Role {
@@ -110,7 +110,7 @@ impl ChildSink for Push<'_> {
 
 struct Walk<'tree, 'src, 'arena, const CHECK: bool, const MODEL: bool> {
   ast: &'tree Ast<'src, 'arena>,
-  module: bool,
+  options: ParseOptions,
   /// 整个文件都是严格模式代码：Module 与 TypeScript。
   always_strict: bool,
   /// 见 `SemanticFacts::heritage_expressions`。
@@ -127,7 +127,7 @@ pub(super) fn run<const CHECK: bool, const MODEL: bool>(
   let ast = parsed.ast();
   let mut walk = Walk::<CHECK, MODEL> {
     ast,
-    module: parsed.options.source_type == SourceType::Module,
+    options: parsed.options,
     always_strict: parsed.options.source_type == SourceType::Module
       || parsed.options.language.is_typescript(),
     heritage_expressions: super::has_heritage_expressions(parsed),
@@ -269,6 +269,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
             self.ast,
             frame.mark,
             self.ast.children(statements),
+            self.options.has_module_wrapper(),
           )?
         }
         ScopeKind::Function | ScopeKind::Arrow | ScopeKind::StaticBlock => self
@@ -313,7 +314,7 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
   /// catch 块中是词法名（非严格代码中的普通函数声明适用 Annex B.3.2.4 的重名放宽）。
   fn function_role(&self, flags: FunctionFlags) -> Role {
     match self.scopes.last().map(|frame| frame.kind) {
-      Some(ScopeKind::Program) if self.module => Role::LEXICAL,
+      Some(ScopeKind::Program) if self.options.source_type == SourceType::Module => Role::LEXICAL,
       Some(
         ScopeKind::Program
         | ScopeKind::FunctionBody
@@ -431,6 +432,9 @@ impl<'tree, const CHECK: bool, const MODEL: bool> Walk<'tree, '_, '_, CHECK, MOD
         Program { statements } => {
           let strict = self.always_strict || self.has_use_strict(statements);
           self.enter(id, ScopeKind::Program, None, strict);
+          if MODEL && self.options.has_module_wrapper() {
+            self.model.wrap_program();
+          }
           self.todo.push(Event::Exit);
           self.list(statements, Role::READ);
         }

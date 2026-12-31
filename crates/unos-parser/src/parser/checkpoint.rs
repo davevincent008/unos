@@ -12,6 +12,8 @@
 //!   不低于快照时的长度；作用域退出时的原地压缩（声明名表、私有名称引用）只作用于起点之上。
 //!   散落在栈外的标量（声明名表的词法计数与 `exports`）随快照一起保存。
 //! - 正则校验与数字解码的缓冲每次使用前清空，不需要保存。
+//! - 收集的注释与保留的 token 按源码顺序排列，分别由 `Lexer::reset_to` 与 `Ast::discard_tokens_from`
+//!   按位置截断，快照不记它们的长度。
 //!
 //! 失败路径不做堆分配：[`Failed`] 是 16 字节的 `Copy` 值，丢弃它没有开销。
 //!
@@ -21,6 +23,8 @@
 //! 试探可以嵌套。每个调用方都要记下失败的位置、重新解析时不再试探（`FailedArrows` 与
 //! `Scratch::failed_type_arguments`），使每个位置至多失败一次：总量不超过源码长度乘以
 //! 嵌套层数，不会指数级回溯。
+//!
+//! 错误恢复也用这份快照丢弃出错的列表项，但不退回解析位置，见 [`Parser::abandon`]。
 
 use super::private_names::PrivateScope;
 use super::scope::DeclarationsMark;
@@ -46,9 +50,14 @@ impl Checkpoint {
   pub(super) fn open_type_arguments(&self) -> usize {
     self.open_type_arguments
   }
+
+  /// 快照时的标量状态。
+  pub(super) fn state(&self) -> &State {
+    &self.state
+  }
 }
 
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 记下当前解析位置，见模块文档。
   pub(super) fn checkpoint(&self) -> Checkpoint {
     Checkpoint {
@@ -65,7 +74,37 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
   }
 
   /// 回到 `checkpoint` 记下的位置：其后加入的节点、文本与暂存项全部丢弃。
+  ///
+  /// 强制内联：否则 `generic_arrow` 改为调用它，`bench_parse` 中含 angle-brackets-ts 的五个场景的解析 Ir
+  /// 多 81 万（696.8M 对 696.0M）。
+  #[cfg_attr(not(debug_assertions), inline(always))]
   pub(super) fn rewind(&mut self, checkpoint: Checkpoint) {
+    self.lexer.reset_to(checkpoint.cursor);
+    self.state = checkpoint.state;
+    if TOKENS {
+      // 快照时的当前 token 尚未消费
+      self
+        .ast
+        .discard_tokens_from(self.state.current_token.span.start);
+    }
+    self.truncate(&checkpoint);
+  }
+
+  /// 丢弃 `checkpoint` 之后加入的节点、文本与暂存项，恢复其余状态，但留在当前的解析位置：已消费的
+  /// token 与注释都保留。用于丢弃出错的列表项，见 `parser::recovery`。
+  #[cold]
+  pub(super) fn abandon(&mut self, checkpoint: &Checkpoint) {
+    self.state = State {
+      current_token: self.state.current_token,
+      prev_token_end: self.state.prev_token_end,
+      ..checkpoint.state
+    };
+    self.truncate(checkpoint);
+  }
+
+  /// [`Self::rewind`] 与 [`Self::abandon`] 的共同部分：截断 `Ast` 与 `Scratch`。
+  #[cfg_attr(not(debug_assertions), inline(always))]
+  fn truncate(&mut self, checkpoint: &Checkpoint) {
     debug_assert!(
       self.scratch.list.len() >= checkpoint.list
         && self.scratch.names.len() >= checkpoint.names
@@ -73,8 +112,6 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
         && self.scratch.open_type_arguments.len() >= checkpoint.open_type_arguments,
       "scratch stacks only grow between a checkpoint and its rewind"
     );
-    self.lexer.reset_to(checkpoint.cursor);
-    self.state = checkpoint.state;
     self.ast.truncate(checkpoint.ast);
     self.scratch.list.truncate(checkpoint.list);
     self.scratch.names.truncate(checkpoint.names);
@@ -97,7 +134,7 @@ impl<const CHECK: bool> Parser<'_, '_, CHECK> {
     parse: impl FnOnce(&mut Self) -> Result<T, Failed>,
   ) -> Option<T> {
     let checkpoint = self.checkpoint();
-    if let Ok(value) = parse(self) {
+    if let Ok(value) = self.speculate(parse) {
       return Some(value);
     }
     self.rewind(checkpoint);
@@ -132,7 +169,7 @@ pub(super) struct Hooks {
 }
 
 #[cfg(test)]
-impl<const CHECK: bool> Parser<'_, '_, CHECK> {
+impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 按 [`Hooks::speculation`] 包装一次 `statement_list_item`。
   pub(super) fn speculative_statement_list_item(
     &mut self,

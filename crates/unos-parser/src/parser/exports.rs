@@ -47,8 +47,8 @@ pub(super) fn exported_names(ast: &Ast<'_, '_>, statements: &[NodeId], out: &mut
   }
 }
 
-/// 把没有 `from` 的 `export { … }` 中的本地名（ES2026 §16.2.3 ReferencedBindings，此时都是
-/// Identifier）按源码顺序追加到 `out`。
+/// 把没有 `from` 的 `export { … }` 中的本地名（ES2026 §16.2.3 ReferencedBindings）按源码顺序追加到
+/// `out`。带恢复解析的树中可能有字符串，它已经报告过，不是引用。
 pub(super) fn export_references(ast: &Ast<'_, '_>, statements: &[NodeId], out: &mut Vec<NodeId>) {
   for &statement in statements {
     if let NodeData::ExportNamedDeclaration {
@@ -59,7 +59,9 @@ pub(super) fn export_references(ast: &Ast<'_, '_>, statements: &[NodeId], out: &
     } = ast.data(statement)
     {
       for &specifier in ast.children(specifiers) {
-        if let NodeData::ExportSpecifier { local, .. } = ast.data(specifier) {
+        if let NodeData::ExportSpecifier { local, .. } = ast.data(specifier)
+          && matches!(ast.data(local), NodeData::Identifier { .. })
+        {
           out.push(local);
         }
       }
