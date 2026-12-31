@@ -1,0 +1,42 @@
+{
+  "name": "unos",
+  "version": "0.1.0",
+  "private": true,
+  "description": "JavaScript and TypeScript parser with ESTree output, as a Node.js addon and WebAssembly",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/davevincent008/unos.git",
+    "directory": "js"
+  },
+  "keywords": ["javascript", "typescript", "parser", "ast", "estree", "jsx", "webassembly"],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "node": "./node.mjs",
+      "default": "./browser.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "types": "./index.d.ts",
+  "files": [
+    "browser.mjs",
+    "estree.mjs",
+    "index.d.ts",
+    "native/unos.node",
+    "node.mjs",
+    "parse.mjs",
+    "unos.wasm",
+    "wasm.mjs",
+    "wire.mjs"
+  ],
+  "scripts": {
+    "build": "cargo run --release --locked -p unos --example build_npm",
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "engines": {
+    "node": ">=22.12"
+  }
+}

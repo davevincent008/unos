@@ -30,4 +30,4 @@ First public release of `unos-parser`. It requires Rust 1.88 or later. Conforman
 - An edited tree cannot yet be encoded in the wire format, written as ESTree, or analyzed.
 - The semantic model covers a single file and does not record the kind of a declaration, such as `let`, `const`, or `import`.
 - A few rare invalid forms are accepted; they are listed in `TODO.md` in the repository.
-- There is no type checking, printer, source map support, npm package, or WASM build.
+- There is no type checking, printer, or source map support. The npm package in the repository, with its Node.js addon and WebAssembly build, is not published yet.

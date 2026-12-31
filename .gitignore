@@ -1,3 +1,5 @@
 /target/
 /out/
+/js/native/
+/js/unos.wasm
 .DS_Store

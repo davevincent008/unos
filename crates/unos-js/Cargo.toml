@@ -1,0 +1,32 @@
+[package]
+name = "unos-js"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Node.js addon and WebAssembly bindings of the unos npm package"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bumpalo.workspace = true
+unos-parser.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+napi = { version = "3.18.0", default-features = false, features = ["dyn-symbols", "napi4"] }
+napi-derive = { version = "3.9.0", default-features = false }
+
+[build-dependencies]
+napi-build = "2.8.0"
+
+# 不能继承工作区的 lint：那里的 `unsafe_code = "forbid"` 不允许放行导出属性。
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+cast_possible_truncation = "warn"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+struct_excessive_bools = "warn"

@@ -6,23 +6,25 @@
 
 用 Rust 实现的 JavaScript 与 TypeScript 工具链。总目标是复刻 [Yuku](https://github.com/yuku-toolchain/yuku) 的能力：解析、ESTree 输出、遍历与修改、打印与 source map、含跨文件的语义分析，以及 npm 与 WASM 入口；性能同样以 Yuku 为标杆。复刻的是能力，不是行为：接受与拒绝以 ECMA-262 和 tsc 为准，树的形状以 ESTree 与 TypeScript-ESTree 为准。推进顺序见 [TODO.md](TODO.md)。
 
-目前已实现解析、语法树的遍历与修改、单文件的作用域与名称绑定分析、供 JavaScript 读取语法树的二进制 wire 格式，以及 ESTree 输出。其余能力尚未实现，AST 与 wire 布局仍可能调整。
+目前已实现解析、语法树的遍历与修改、单文件的作用域与名称绑定分析、供 JavaScript 读取语法树的二进制 wire 格式、ESTree 输出，以及提供 `parse` 的 npm 包（尚未发布）。其余能力尚未实现，AST 与 wire 布局仍可能调整。
 
 - **JavaScript：** 覆盖 ES2026 的全部词法、语法与早期错误（含 Annex B），通过固定提交的 Test262 中全部适用用例。
 - **TypeScript、JSX/TSX 与声明文件：** 支持下文列出的语法，接受与拒绝以 tsc 的语法类诊断为准，TypeScript 官方用例中计入统计的源文件全部通过。JSX 用 `Language::Jsx`、`Language::Tsx` 解析，声明文件（`.d.ts`）用 `Language::TypeScriptDeclaration` 解析。少数已知差异见 [TODO.md](TODO.md)。
 
 ## Workspace 和解析库
 
-Cargo workspace 包含三个包，共享依赖和根目录的锁文件：
+Cargo workspace 包含四个包，共享依赖和根目录的锁文件：
 
 ```text
 crates/
   unos-parser/  # 解析库：AST、lexer、parser、诊断、wire 编码和测试
   unos/         # 演示程序、AST 打印器和共用的基准测试输入
   unos-bench/   # CodSpeed 基准（只有 bench 目标）
-js/wire.mjs     # JavaScript wire 读取器
-js/estree.mjs   # 由 wire 数据创建 ESTree 对象
-js/read.mjs     # 打印 wire.mjs 读出的树
+  unos-js/      # npm 包的 Node.js 原生插件与 WebAssembly 绑定
+js/             # npm 包
+  wire.mjs      # JavaScript wire 读取器
+  estree.mjs    # 由 wire 数据创建 ESTree 对象
+  read.mjs      # 打印 wire.mjs 读出的树，不在包中
 ```
 
 `unos-parser` 公开 `ast`、`estree`、`position`、`semantic`、`syntax` 与 `traverse` 模块，并在 crate 根部导出 `parse`、`parse_with_options`、`Language`、`ParseOptions`、`Proposals`、`SourceType`、`ParseError`、`ParseErrorKind`、`UnsupportedSyntax`、`TokenKind`、`LineIndex`、`Location`、`DEFAULT_MAX_NESTING_DEPTH` 和 `DEFAULT_TREE_DEPTH`。例如，`unos` 包可以这样使用解析库：
@@ -285,6 +287,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - `Program` 也不含诊断。`js/estree.mjs` 的 `toDiagnostics(bytes, source)` 把 `Recovered::to_wire_bytes()` 中的诊断输出为 `{ message, start, end }` 的列表。诊断的范围是所在位置的 token，在源码末尾时为空。
 - JSON 表示不了的值：正则与 BigInt 的 `value` 为 `null`，内容见 `regex` 与 `bigint`；超出双精度范围的数写成 `1e400`；孤立代理项写成 `\ud800` 形式的转义。`toEstree` 直接给出 `RegExp`（引擎不支持时为 `null`）、`bigint` 与 `Infinity`。
 
+### npm 包
+
+`js/` 是 npm 包 `unos`。它尚未发布，需要在仓库中构建，原生插件只适用于当前平台：
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo run --release --locked -p unos --example build_npm
+```
+
+在 Node.js 22.12 及以上版本中使用原生插件，加载不了时改用 WebAssembly；在浏览器等环境中，导入时下载 `unos.wasm`。两者的结果相同。
+
+```js
+import { parse } from "unos";
+
+const file = parse("const a: number = ;", { path: "src/a.ts" });
+file.program; // ESTree 的 Program，不含无法解析的语句
+file.comments; // 全部注释，按源码顺序
+file.diagnostics;
+// [{ severity: "error", message: "expected expression", path: "src/a.ts", start: 18, end: 19 }]
+```
+
+`parse(source, options)` 只在调用方式错误或内存不足时抛出异常，源码中的错误都列在 `diagnostics` 中。位置是 UTF-16 偏移。类型见 `js/index.d.ts`，各种节点目前共用一个通用类型。选项如下：
+
+| 选项 | 默认值 | 取值 |
+|---|---|---|
+| `path` | 无 | 写入诊断，并由扩展名决定 `lang` 与 `sourceType` |
+| `lang` | 由 `path` 决定，否则 `"js"` | `"js"`、`"jsx"`、`"ts"`、`"tsx"` 或 `"dts"` |
+| `sourceType` | `.cjs` 与 `.cts` 为 `"commonjs"`，否则 `"module"` | `"script"`、`"module"` 或 `"commonjs"` |
+| `proposals` | `[]` | JavaScript 中接受的提案，名称同 Test262：`"decorators"`、`"explicit-resource-management"`、`"source-phase-imports"`、`"import-defer"` |
+
+API 是 Yuku 的子集，有两处不同：需要作用域的错误（如重复声明）总是报告，所以没有 `semanticErrors` 选项；多了 `proposals`，因为 JavaScript 默认以 ES2026 为准。嵌套上限不能调整。
+
 ## 运行示例和测试
 
 需要通过 rustup 安装 Rust，并安装 Node.js 26，确保 `PATH` 中存在 `node`。`rust-toolchain.toml` 将 Rust 固定为 1.100.0，并包含 rustfmt、Clippy、rust-src 和 rust-analyzer，用于格式化、静态检查和编辑器支持。JavaScript 读取器以及调用该读取器的 Rust 测试都依赖 Node.js。在仓库根目录运行：
@@ -319,7 +353,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 ```
 
-GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发时运行。它使用 Node.js 26，在 Linux 和 Windows 上运行 workspace 测试，包括 Rust/JavaScript wire 验证。还会检查格式、将 Clippy 和 rustdoc 警告视为错误，依次运行 demo、JavaScript 读取器和 TypeScript 接口示例，并运行固定提交的 Test262 与 TypeScript 官方用例、统计规则覆盖，再把 Rust 与 JavaScript 两端的 ESTree 输出与固定提交的快照比较；适用用例未全部通过、有规则未覆盖或有快照不一致即失败。另有一项运行 `real_projects` 示例：9 个开源项目固定提交的指定目录中，除名单列出的确有语法错误的文件外，源文件必须全部接受。`fuzz` 示例以固定的种子变异 Test262 与 TypeScript 官方用例，在全部语言模式下解析，有 panic、耗尽线程栈、超时或各入口结果不一致即失败；用法与检查项见该示例的模块注释。工作流缓存 Cargo 构建结果，并取消同一分支上已被新运行取代的任务。目前没有配置自动发布。另有 CodSpeed 工作流，触发条件相同，以 simulation 模式（Valgrind 指令计数）按 workload 分别测量解析与 wire 编码；历史记录和 PR 评论由 CodSpeed 提供。
+GitHub Actions CI 在面向 `main` 的 PR、向 `main` 的推送和手动触发时运行。它使用 Node.js 26，在 Linux 和 Windows 上运行 workspace 测试，包括 Rust/JavaScript wire 验证；另有一项在两个系统上构建 npm 包，核对原生插件与 WebAssembly 的结果一致。还会检查格式、将 Clippy 和 rustdoc 警告视为错误，依次运行 demo、JavaScript 读取器和 TypeScript 接口示例，并运行固定提交的 Test262 与 TypeScript 官方用例、统计规则覆盖，再把 Rust 与 JavaScript 两端的 ESTree 输出与固定提交的快照比较；适用用例未全部通过、有规则未覆盖或有快照不一致即失败。另有一项运行 `real_projects` 示例：9 个开源项目固定提交的指定目录中，除名单列出的确有语法错误的文件外，源文件必须全部接受。`fuzz` 示例以固定的种子变异 Test262 与 TypeScript 官方用例，在全部语言模式下解析，有 panic、耗尽线程栈、超时或各入口结果不一致即失败；用法与检查项见该示例的模块注释。工作流缓存 Cargo 构建结果，并取消同一分支上已被新运行取代的任务。目前没有配置自动发布。另有 CodSpeed 工作流，触发条件相同，以 simulation 模式（Valgrind 指令计数）按 workload 分别测量解析与 wire 编码；历史记录和 PR 评论由 CodSpeed 提供。
 
 ## 当前支持的语法
 
