@@ -174,6 +174,20 @@ fn wire(bencher: Bencher, name: &str) {
   });
 }
 
+/// 同 [`wire`]，另外编码保留的 token。
+#[divan::bench(args = OPTIONAL_OUTPUTS)]
+fn wire_tokens(bencher: Bencher, name: &str) {
+  let workload = find(name);
+  let options = workload.options.with_tokens(true);
+  let arena = Bump::new();
+  let ast = parse_with_options(&workload.source, &arena, options).expect("benchmark input parses");
+  bencher.bench_local(|| {
+    black_box(&ast)
+      .to_wire_bytes()
+      .expect("benchmark AST encodes")
+  });
+}
+
 #[divan::bench(args = names())]
 fn syntax_only(bencher: Bencher, name: &str) {
   let w = find(name);

@@ -388,6 +388,56 @@ pub(super) fn normalize_line_endings_into(raw: &str, out: &mut ArenaString<'_>) 
   out.push_str(rest);
 }
 
+/// 不保留内容的输出，只数值中的孤立代理项。相邻的代理项同 [`Wtf8Sink`] 合并。
+#[derive(Default)]
+struct SurrogateCounter {
+  lone: usize,
+  /// 上一个码元是尚未配对的高代理项。
+  after_high: bool,
+}
+
+impl CodeUnitSink for SurrogateCounter {
+  fn push_str(&mut self, text: &str) {
+    self.after_high &= text.is_empty();
+  }
+  fn push_char(&mut self, _ch: char) {
+    self.after_high = false;
+  }
+  fn push_surrogate(&mut self, unit: u16) -> Result<(), LoneSurrogate> {
+    let is_low = unit >= 0xDC00;
+    if is_low && self.after_high {
+      self.lone -= 1;
+    } else {
+      self.lone += 1;
+    }
+    self.after_high = !is_low;
+    Ok(())
+  }
+}
+
+/// 字符串内容 `raw`（不含两侧引号，转义已由 lexer 验证）的值中有没有孤立代理项。
+pub(crate) fn string_has_lone_surrogate(raw: &str) -> bool {
+  let mut counter = SurrogateCounter::default();
+  decode_string_into(raw, &mut counter).is_ok() && counter.lone > 0
+}
+
+/// 模板的一段不能由原文直接得出普通字符串的原因。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TemplateProblem {
+  /// 有格式错误的转义，cooked 缺省；只有带标签的模板允许。
+  InvalidEscape,
+  LoneSurrogate,
+}
+
+/// 检查模板字符 `source[start..end]`（不含界定符）的 TV。
+pub(crate) fn template_problem(source: &str, start: usize, end: usize) -> Option<TemplateProblem> {
+  let mut counter = SurrogateCounter::default();
+  if decode_template_into(source, start, end, &mut counter).is_err() {
+    return Some(TemplateProblem::InvalidEscape);
+  }
+  (counter.lone > 0).then_some(TemplateProblem::LoneSurrogate)
+}
+
 /// 把含转义的字符串内容（不含两侧引号）解码后追加到 `out`。
 ///
 /// 只接收 lexer 已验证过的内容：转义在扫描 token 时已经校验，这里不会因转义失败；`out` 不能

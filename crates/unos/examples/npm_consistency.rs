@@ -15,10 +15,11 @@
 //!
 //! 每份源码核对两件事：
 //! - **字节：** `Recovered::to_wire_bytes` 与两个绑定的返回值逐字节相同。5 种语言各比一次：文件自己的语言用
-//!   符合其内容的源类型与全部提案，其余语言的源类型与各项提案由路径决定。用别的语言解析会产生大量有错误的输入。
-//! - **结果：** 只用文件自己的语言。`js/parse.mjs` 的 `parse` 返回的 `program`、`comments`、`diagnostics` 与
-//!   `estree::to_json`、`estree::comments_to_json`、`Recovered::diagnostics` 相同。诊断比较起点与文案；终点
-//!   没有公开的 Rust 接口，由前一条保证。
+//!   符合其内容的源类型、全部提案，并保留 token；其余语言的源类型、各项提案与是否保留 token 由路径决定。用别的
+//!   语言解析会产生大量有错误的输入。
+//! - **结果：** 只用文件自己的语言。`js/parse.mjs` 的 `parse` 返回的 `program`、`comments`、`diagnostics`、`tokens`
+//!   与 `estree::to_json`、`estree::comments_to_json`、`Recovered::diagnostics`、`Ast::tokens` 相同。诊断比较起点与
+//!   文案；终点没有公开的 Rust 接口，由前一条保证。token 比较位置、原文与两种标记，种类也由前一条保证。
 //!
 //! TypeScript 用例按 `@filename` 拆开，各个源文件分别核对。有任何不一致时以非零状态退出。
 
@@ -30,6 +31,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
+use unos_parser::ast::{Ast, TokenFlags};
 use unos_parser::position::LineIndex;
 use unos_parser::{
   CommentMode, Language, ParseError, ParseOptions, Proposals, SourceType, estree, syntax,
@@ -122,6 +124,7 @@ struct Setup {
   source_type: SourceType,
   /// 开启的提案：第 `i` 位对应 [`PROPOSALS`] 的第 `i` 项。只影响 JavaScript。
   proposals: u32,
+  tokens: bool,
 }
 
 impl Setup {
@@ -149,10 +152,11 @@ impl Setup {
       language,
       source_type,
       proposals: 0b1111,
+      tokens: true,
     })
   }
 
-  /// 5 种语言各一项，第一项是 `natural`；其余的源类型与各项提案由 `seed` 决定。
+  /// 5 种语言各一项，第一项是 `natural`；其余的源类型、各项提案与是否保留 token 由 `seed` 决定。
   fn all(natural: Self, seed: u32) -> impl Iterator<Item = Self> {
     let others = LANGUAGES
       .into_iter()
@@ -164,6 +168,7 @@ impl Setup {
           language,
           source_type: SOURCE_TYPES[(bits % 3) as usize],
           proposals: bits / 3 % 16,
+          tokens: bits / 48 % 2 == 1,
         }
       });
     std::iter::once(natural).chain(others)
@@ -179,6 +184,7 @@ impl Setup {
       .with_source_type(self.source_type)
       .with_proposals(enabled.fold(Proposals::NONE, |all, (_, one)| all.union(one)))
       .with_comments(CommentMode::Collect)
+      .with_tokens(self.tokens)
   }
 }
 
@@ -344,6 +350,7 @@ fn check(
     Some(Expected {
       program: program.map_err(|error| failed("Rust 无法输出 ESTree")(error.to_string()))?,
       comments: estree::comments_to_json(recovered.parsed.ast()),
+      tokens: describe_tokens(recovered.parsed.ast()),
       diagnostics: describe_diagnostics(source, &recovered.diagnostics),
     })
   } else {
@@ -366,6 +373,22 @@ fn describe_diagnostics(source: &str, diagnostics: &[ParseError]) -> String {
     let prefix = format!("at byte {}: ", error.offset);
     let message = text.strip_prefix(&prefix).unwrap_or(&text);
     let _ = writeln!(out, "{start} {message}");
+  }
+  out
+}
+
+/// 每个 token 一行：UTF-16 起点与终点、是否在换行之后、是否含转义，以及原文，不含末尾的 `Eof`。`node.rs` 的脚本把
+/// `tokens` 写成同样的形式。种类由字节相同保证。
+fn describe_tokens(ast: &Ast<'_, '_>) -> String {
+  let mut out = String::new();
+  let index = LineIndex::new(ast.source());
+  let tokens = ast.tokens().split_last().map_or(&[][..], |(_, rest)| rest);
+  for token in tokens {
+    let [start, end] = [token.span.start, token.span.end].map(|at| index.location(at).utf16_offset);
+    let [line, escape] = [TokenFlags::LINE_BREAK_BEFORE, TokenFlags::CONTAINS_ESCAPE]
+      .map(|flag| u8::from(token.flags.contains(flag)));
+    let text = ast.source_text(token.span);
+    let _ = writeln!(out, "{start} {end} {line} {escape} {text}");
   }
   out
 }

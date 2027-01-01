@@ -318,6 +318,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       if token.contains_escape {
         return Err(self.error(ParseErrorKind::EscapeInJsxName));
       }
+      self.mark_jsx_identifier();
       let property = self.property_name(token)?;
       name = self.finish(
         start,
@@ -380,8 +381,18 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     }
     let token = self.lexer.extend_jsx_identifier(token);
     self.state.current_token = token;
+    self.mark_jsx_identifier();
     self.advance()?;
     Ok(token)
+  }
+
+  /// 当前 token 是即将消费的 JSX 名称：保留 token 时记作 [`TokenKind::JsxIdentifier`]。解析仍看原来的种类，所以
+  /// 调用方须先取得 token。
+  #[inline]
+  fn mark_jsx_identifier(&mut self) {
+    if TOKENS {
+      self.state.current_token.kind = TokenKind::JsxIdentifier;
+    }
   }
 
   /// `name`、`name=value`（tsc `parseJsxAttribute`、`parseJsxAttributeValue`），当前 token 是名称。

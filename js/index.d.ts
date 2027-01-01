@@ -1,6 +1,8 @@
 import type { AliasMap, DefaultMap, Node, NodeMap, NodeType, Program } from "./nodes.js";
+import type { TokenKindMap } from "./tokens.js";
 
 export type * from "./nodes.js";
+export type * from "./tokens.js";
 
 /** The language of the source. `"dts"` is a TypeScript declaration file. */
 export type SourceLang = "js" | "jsx" | "ts" | "tsx" | "dts";
@@ -27,6 +29,11 @@ export interface ParseOptions {
      * @default []
      */
     proposals?: readonly Proposal[];
+    /**
+     * Keep the tokens, to read them from `tokens` of the file.
+     * @default false
+     */
+    tokens?: boolean;
 }
 
 export interface Comment {
@@ -37,6 +44,71 @@ export interface Comment {
     start: number;
     /** UTF-16 offset. */
     end: number;
+}
+
+/** The kind of a token: `tokens.kind(i) === TokenKind.Arrow`. */
+export const TokenKind: TokenKindMap;
+/** One of the values of the `TokenKind` object. */
+export type TokenKind = TokenKindMap[keyof TokenKindMap];
+
+/**
+ * The tokens of a source, in order, each given by its index. Comments are not tokens, and neither is a
+ * semicolon that was inserted automatically. They describe the source and do not follow edits to the tree.
+ *
+ * Methods that take an index throw a `RangeError` when there is no such token.
+ */
+export interface TokenList {
+    readonly length: number;
+    kind(index: number): TokenKind;
+    /** The source text. A string literal keeps its quotes. */
+    text(index: number): string;
+    /** UTF-16 offset. */
+    start(index: number): number;
+    /** UTF-16 offset. */
+    end(index: number): number;
+
+    /**
+     * Whether it is a reserved word, or a word such as `async` or `type` that is a keyword in some places,
+     * wherever it stands.
+     */
+    isKeyword(index: number): boolean;
+    /** Reserved always, or in strict mode. */
+    isReserved(index: number): boolean;
+    /** Never an identifier, in any mode. */
+    isUnconditionallyReserved(index: number): boolean;
+    /** Reserved in strict mode only, such as `let`. */
+    isStrictModeReserved(index: number): boolean;
+    /** An identifier or a keyword. Names in JSX have their own kind and are not included. */
+    isIdentifierLike(index: number): boolean;
+    isNumericLiteral(index: number): boolean;
+    isBinaryOperator(index: number): boolean;
+    /** `&&`, `||`, or `??`. */
+    isLogicalOperator(index: number): boolean;
+    isUnaryOperator(index: number): boolean;
+    isAssignmentOperator(index: number): boolean;
+    /** The precedence as an operator after an operand, higher binding tighter. 0 when there is none. */
+    precedence(index: number): number;
+
+    /** Whether a line terminator comes between the previous token and this one. */
+    newlineBefore(index: number): boolean;
+    /**
+     * Whether the text has to be decoded to get its value: it has an escape sequence, a numeric separator, a
+     * carriage return in a template, or an `&` in JSX.
+     */
+    escaped(index: number): boolean;
+    /** Whether a part of a template has an invalid escape, which only a tagged template allows. */
+    invalidEscape(index: number): boolean;
+    /** Whether the value of a string or of a part of a template has an unpaired surrogate. */
+    loneSurrogate(index: number): boolean;
+
+    /** The tokens inside a node, from the first index up to, but not including, the second. */
+    range(node: { start: number; end: number }): [from: number, to: number];
+    /** The last token that ends at or before a UTF-16 offset, or -1. */
+    before(offset: number): number;
+    /** The first token that starts at or after a UTF-16 offset, or -1. */
+    after(offset: number): number;
+    /** The token that contains a UTF-16 offset, or -1. */
+    at(offset: number): number;
 }
 
 /** A syntax error, or another early error such as a redeclaration. */
@@ -64,6 +136,8 @@ export interface SourceFile {
     readonly program: Program;
     /** Every comment, in source order. */
     readonly comments: readonly Comment[];
+    /** Every token. Throws unless the file was parsed with `tokens: true`. */
+    readonly tokens: TokenList;
     /** Every error, in source order. Empty if and only if the source is valid. */
     readonly diagnostics: readonly Diagnostic[];
 }

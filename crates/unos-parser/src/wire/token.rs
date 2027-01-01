@@ -1,0 +1,532 @@
+//! wire 的 token 段：种类的编号与分类、各标记，以及编码。
+//!
+//! 种类比 [`TokenKind`] 细：上下文关键字（`async`、`type` 等）与各种进制的数字各有编号，由原文得出。名称、分类
+//! 与优先级同 Yuku 的 `TokenKind`，`js/tokens.mjs` 与 `js/tokens.d.ts` 中的表由这里生成。
+
+use super::TOKEN_WORDS;
+use crate::TokenKind;
+use crate::ast::{Token, TokenFlags};
+use crate::parser::{TemplateProblem, string_has_lone_surrogate, template_problem};
+#[cfg(test)]
+use std::fmt::Write as _;
+
+/// 种类的分类，一种可以属于多类。只用于生成 JavaScript 的表。
+#[cfg(test)]
+mod traits {
+  pub(super) const NUMERIC: u16 = 1;
+  pub(super) const BINARY: u16 = 1 << 1;
+  pub(super) const LOGICAL: u16 = 1 << 2;
+  pub(super) const UNARY: u16 = 1 << 3;
+  pub(super) const ASSIGNMENT: u16 = 1 << 4;
+  /// 标识符或关键字。
+  pub(super) const IDENTIFIER_LIKE: u16 = 1 << 5;
+  /// 总是保留，不能作标识符。
+  pub(super) const ALWAYS_RESERVED: u16 = 1 << 6;
+  /// 只在严格模式中保留。
+  pub(super) const STRICT_RESERVED: u16 = 1 << 7;
+  /// 保留字或上下文关键字。
+  pub(super) const KEYWORD: u16 = 1 << 8;
+
+  pub(super) const NAMES: [(&str, u16); 9] = [
+    ("NUMERIC", NUMERIC),
+    ("BINARY", BINARY),
+    ("LOGICAL", LOGICAL),
+    ("UNARY", UNARY),
+    ("ASSIGNMENT", ASSIGNMENT),
+    ("IDENTIFIER_LIKE", IDENTIFIER_LIKE),
+    ("ALWAYS_RESERVED", ALWAYS_RESERVED),
+    ("STRICT_RESERVED", STRICT_RESERVED),
+    ("KEYWORD", KEYWORD),
+  ];
+  /// 优先级从这一位开始，排在各个分类之后。
+  pub(super) const PRECEDENCE_SHIFT: u32 = 9;
+
+  pub(super) const CONTEXTUAL: u16 = KEYWORD | IDENTIFIER_LIKE;
+  pub(super) const RESERVED: u16 = CONTEXTUAL | ALWAYS_RESERVED;
+  pub(super) const STRICT: u16 = CONTEXTUAL | STRICT_RESERVED;
+}
+
+/// [`TokenKind`] 没有的标记；低两位就是 [`TokenFlags`]。
+const INVALID_ESCAPE: u32 = 4;
+const LONE_SURROGATE: u32 = 8;
+const _: () = assert!(
+  TokenFlags::LINE_BREAK_BEFORE
+    .with(TokenFlags::CONTAINS_ESCAPE)
+    .wire_bits()
+    == 3
+);
+
+/// 每行是 `名称 = 编号 [分类] 优先级;`，后两项可以省略。
+macro_rules! token_codes {
+  ($($name:ident = $code:literal $([$($class:ident)|+])? $($precedence:literal)?;)*) => {
+    /// token 种类在 wire 中的编号，从 1 开始连续。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(u8)]
+    #[allow(clippy::upper_case_acronyms, reason = "变体名就是 JavaScript 中的名称，同 Yuku")]
+    pub(crate) enum TokenCode {
+      $($name = $code,)*
+    }
+
+    /// 编号、JavaScript 中的名称、分类与优先级。
+    #[cfg(test)]
+    pub(crate) const TOKEN_CODES: &[(TokenCode, &str, u16, u16)] = &[
+      $((
+        TokenCode::$name,
+        stringify!($name),
+        0 $($(| traits::$class)+)?,
+        0 $(+ $precedence)?,
+      ),)*
+    ];
+  };
+}
+
+token_codes! {
+  NumericLiteral = 1 [NUMERIC];
+  HexLiteral = 2 [NUMERIC];
+  OctalLiteral = 3 [NUMERIC];
+  BinaryLiteral = 4 [NUMERIC];
+  BigintLiteral = 5 [NUMERIC];
+  StringLiteral = 6;
+  RegexLiteral = 7;
+  NoSubstitutionTemplate = 8 17;
+  TemplateHead = 9 17;
+  TemplateMiddle = 10;
+  TemplateTail = 11;
+  True = 12 [RESERVED];
+  False = 13 [RESERVED];
+  NullLiteral = 14 [RESERVED];
+
+  Plus = 15 [BINARY | UNARY] 11;
+  Minus = 16 [BINARY | UNARY] 11;
+  Star = 17 [BINARY] 12;
+  Slash = 18 [BINARY] 12;
+  Percent = 19 [BINARY] 12;
+  Exponent = 20 [BINARY] 13;
+  Assign = 21 [ASSIGNMENT] 2;
+  PlusAssign = 22 [ASSIGNMENT] 2;
+  MinusAssign = 23 [ASSIGNMENT] 2;
+  StarAssign = 24 [ASSIGNMENT] 2;
+  SlashAssign = 25 [ASSIGNMENT] 2;
+  PercentAssign = 26 [ASSIGNMENT] 2;
+  ExponentAssign = 27 [ASSIGNMENT] 2;
+  Increment = 28 15;
+  Decrement = 29 15;
+  Equal = 30 [BINARY] 8;
+  NotEqual = 31 [BINARY] 8;
+  StrictEqual = 32 [BINARY] 8;
+  StrictNotEqual = 33 [BINARY] 8;
+  LessThan = 34 [BINARY] 9;
+  GreaterThan = 35 [BINARY] 9;
+  LessThanEqual = 36 [BINARY] 9;
+  GreaterThanEqual = 37 [BINARY] 9;
+  LogicalAnd = 38 [LOGICAL] 4;
+  LogicalOr = 39 [LOGICAL] 3;
+  LogicalNot = 40 [UNARY] 14;
+  BitwiseAnd = 41 [BINARY] 7;
+  BitwiseOr = 42 [BINARY] 5;
+  BitwiseXor = 43 [BINARY] 6;
+  BitwiseNot = 44 [UNARY];
+  LeftShift = 45 [BINARY] 10;
+  RightShift = 46 [BINARY] 10;
+  UnsignedRightShift = 47 [BINARY] 10;
+  BitwiseAndAssign = 48 [ASSIGNMENT] 2;
+  BitwiseOrAssign = 49 [ASSIGNMENT] 2;
+  BitwiseXorAssign = 50 [ASSIGNMENT] 2;
+  LeftShiftAssign = 51 [ASSIGNMENT] 2;
+  RightShiftAssign = 52 [ASSIGNMENT] 2;
+  UnsignedRightShiftAssign = 53 [ASSIGNMENT] 2;
+  NullishCoalescing = 54 [LOGICAL] 3;
+  NullishAssign = 55 [ASSIGNMENT] 2;
+  LogicalAndAssign = 56 [ASSIGNMENT] 2;
+  LogicalOrAssign = 57 [ASSIGNMENT] 2;
+  OptionalChaining = 58 17;
+  LeftParen = 59 17;
+  RightParen = 60;
+  LeftBrace = 61;
+  RightBrace = 62;
+  LeftBracket = 63 17;
+  RightBracket = 64;
+  Semicolon = 65;
+  Comma = 66 1;
+  Dot = 67 17;
+  Spread = 68;
+  Arrow = 69 2;
+  Question = 70 2;
+  Colon = 71;
+  At = 72;
+
+  If = 73 [RESERVED];
+  Else = 74 [RESERVED];
+  Switch = 75 [RESERVED];
+  Case = 76 [RESERVED];
+  Default = 77 [RESERVED];
+  For = 78 [RESERVED];
+  While = 79 [RESERVED];
+  Do = 80 [RESERVED];
+  Break = 81 [RESERVED];
+  Continue = 82 [RESERVED];
+  Function = 83 [RESERVED];
+  Return = 84 [RESERVED];
+  Async = 85 [CONTEXTUAL];
+  Await = 86 [CONTEXTUAL];
+  Yield = 87 [STRICT];
+  Var = 88 [RESERVED];
+  Let = 89 [STRICT];
+  Const = 90 [RESERVED];
+  Using = 91 [CONTEXTUAL];
+  Class = 92 [RESERVED];
+  Extends = 93 [RESERVED];
+  Super = 94 [RESERVED];
+  Static = 95 [STRICT];
+  Enum = 96 [RESERVED];
+  Public = 97 [STRICT];
+  Private = 98 [STRICT];
+  Protected = 99 [STRICT];
+  Interface = 100 [STRICT];
+  Implements = 101 [STRICT];
+  Package = 102 [STRICT];
+  Import = 103 [RESERVED];
+  Export = 104 [RESERVED];
+  From = 105 [CONTEXTUAL];
+  As = 106 [CONTEXTUAL] 9;
+  Namespace = 107 [CONTEXTUAL];
+  Assert = 108 [CONTEXTUAL];
+  Source = 109 [CONTEXTUAL];
+  Defer = 110 [CONTEXTUAL];
+  Try = 111 [RESERVED];
+  Catch = 112 [RESERVED];
+  Finally = 113 [RESERVED];
+  Throw = 114 [RESERVED];
+  New = 115 [RESERVED];
+  This = 116 [RESERVED];
+  Typeof = 117 [RESERVED | UNARY];
+  Instanceof = 118 [RESERVED | BINARY] 9;
+  In = 119 [RESERVED | BINARY] 9;
+  Of = 120 [CONTEXTUAL];
+  Delete = 121 [RESERVED | UNARY];
+  Void = 122 [RESERVED | UNARY];
+  With = 123 [RESERVED];
+  Debugger = 124 [RESERVED];
+  Identifier = 125 [IDENTIFIER_LIKE];
+  PrivateIdentifier = 126;
+  Get = 127 [CONTEXTUAL];
+  Set = 128 [CONTEXTUAL];
+  Accessor = 129 [IDENTIFIER_LIKE];
+  Constructor = 130 [IDENTIFIER_LIKE];
+  Declare = 131 [CONTEXTUAL];
+  Type = 132 [CONTEXTUAL];
+  Abstract = 133 [CONTEXTUAL];
+  Override = 134 [CONTEXTUAL];
+  Readonly = 135 [CONTEXTUAL];
+  Keyof = 136 [CONTEXTUAL];
+  Unique = 137 [CONTEXTUAL];
+  Infer = 138 [CONTEXTUAL];
+  Out = 139 [CONTEXTUAL];
+  Asserts = 140 [CONTEXTUAL];
+  Satisfies = 141 [CONTEXTUAL] 9;
+  Intrinsic = 142 [CONTEXTUAL];
+  Is = 143 [CONTEXTUAL];
+  Global = 144 [CONTEXTUAL];
+  Module = 145 [CONTEXTUAL];
+  Require = 146 [CONTEXTUAL];
+  Any = 147 [CONTEXTUAL];
+  Bigint = 148 [CONTEXTUAL];
+  Boolean = 149 [CONTEXTUAL];
+  Never = 150 [CONTEXTUAL];
+  Number = 151 [CONTEXTUAL];
+  Object = 152 [CONTEXTUAL];
+  String = 153 [CONTEXTUAL];
+  Symbol = 154 [CONTEXTUAL];
+  Undefined = 155 [CONTEXTUAL];
+  Unknown = 156 [CONTEXTUAL];
+
+  JSXIdentifier = 157;
+  JSXText = 158;
+  LessThanSlash = 159;
+  EOF = 160;
+}
+
+/// 标识符是不是上下文关键字。含转义的原文总不是（ES2026 §5.1.5）。
+fn word_code(word: &[u8]) -> TokenCode {
+  match word {
+    b"abstract" => TokenCode::Abstract,
+    b"accessor" => TokenCode::Accessor,
+    b"any" => TokenCode::Any,
+    b"as" => TokenCode::As,
+    b"assert" => TokenCode::Assert,
+    b"asserts" => TokenCode::Asserts,
+    b"async" => TokenCode::Async,
+    b"bigint" => TokenCode::Bigint,
+    b"boolean" => TokenCode::Boolean,
+    b"constructor" => TokenCode::Constructor,
+    b"declare" => TokenCode::Declare,
+    b"defer" => TokenCode::Defer,
+    b"from" => TokenCode::From,
+    b"get" => TokenCode::Get,
+    b"global" => TokenCode::Global,
+    b"implements" => TokenCode::Implements,
+    b"infer" => TokenCode::Infer,
+    b"interface" => TokenCode::Interface,
+    b"intrinsic" => TokenCode::Intrinsic,
+    b"is" => TokenCode::Is,
+    b"keyof" => TokenCode::Keyof,
+    b"let" => TokenCode::Let,
+    b"module" => TokenCode::Module,
+    b"namespace" => TokenCode::Namespace,
+    b"never" => TokenCode::Never,
+    b"number" => TokenCode::Number,
+    b"object" => TokenCode::Object,
+    b"of" => TokenCode::Of,
+    b"out" => TokenCode::Out,
+    b"override" => TokenCode::Override,
+    b"package" => TokenCode::Package,
+    b"private" => TokenCode::Private,
+    b"protected" => TokenCode::Protected,
+    b"public" => TokenCode::Public,
+    b"readonly" => TokenCode::Readonly,
+    b"require" => TokenCode::Require,
+    b"satisfies" => TokenCode::Satisfies,
+    b"set" => TokenCode::Set,
+    b"source" => TokenCode::Source,
+    b"static" => TokenCode::Static,
+    b"string" => TokenCode::String,
+    b"symbol" => TokenCode::Symbol,
+    b"type" => TokenCode::Type,
+    b"undefined" => TokenCode::Undefined,
+    b"unique" => TokenCode::Unique,
+    b"unknown" => TokenCode::Unknown,
+    b"using" => TokenCode::Using,
+    _ => TokenCode::Identifier,
+  }
+}
+
+/// 数字的进制。`017` 是八进制，`089` 是十进制（ES2026 §12.9.3）。
+fn number_code(number: &[u8]) -> TokenCode {
+  match number {
+    [b'0', b'x' | b'X', ..] => TokenCode::HexLiteral,
+    [b'0', b'o' | b'O', ..] => TokenCode::OctalLiteral,
+    [b'0', b'b' | b'B', ..] => TokenCode::BinaryLiteral,
+    [b'0', digits @ ..]
+      if !digits.is_empty() && digits.iter().all(|digit| matches!(digit, b'0'..=b'7')) =>
+    {
+      TokenCode::OctalLiteral
+    }
+    _ => TokenCode::NumericLiteral,
+  }
+}
+
+/// `kind` 的编号，`text` 是原文。不写 `_ =>`：新增的种类须在这里给出编号。
+#[inline]
+fn code_of(kind: TokenKind, text: &[u8]) -> TokenCode {
+  match kind {
+    TokenKind::Ident => word_code(text),
+    TokenKind::Number => number_code(text),
+    TokenKind::BigInt => TokenCode::BigintLiteral,
+    TokenKind::String => TokenCode::StringLiteral,
+    TokenKind::RegExp => TokenCode::RegexLiteral,
+    TokenKind::NoSubstitutionTemplate => TokenCode::NoSubstitutionTemplate,
+    TokenKind::TemplateHead => TokenCode::TemplateHead,
+    TokenKind::TemplateMiddle => TokenCode::TemplateMiddle,
+    TokenKind::TemplateTail => TokenCode::TemplateTail,
+    TokenKind::PrivateName => TokenCode::PrivateIdentifier,
+    TokenKind::JsxIdentifier => TokenCode::JSXIdentifier,
+    TokenKind::JsxText => TokenCode::JSXText,
+
+    TokenKind::Await => TokenCode::Await,
+    TokenKind::Break => TokenCode::Break,
+    TokenKind::Case => TokenCode::Case,
+    TokenKind::Catch => TokenCode::Catch,
+    TokenKind::Class => TokenCode::Class,
+    TokenKind::Const => TokenCode::Const,
+    TokenKind::Continue => TokenCode::Continue,
+    TokenKind::Debugger => TokenCode::Debugger,
+    TokenKind::Default => TokenCode::Default,
+    TokenKind::Delete => TokenCode::Delete,
+    TokenKind::Do => TokenCode::Do,
+    TokenKind::Else => TokenCode::Else,
+    TokenKind::Enum => TokenCode::Enum,
+    TokenKind::Export => TokenCode::Export,
+    TokenKind::Extends => TokenCode::Extends,
+    TokenKind::False => TokenCode::False,
+    TokenKind::Finally => TokenCode::Finally,
+    TokenKind::For => TokenCode::For,
+    TokenKind::Function => TokenCode::Function,
+    TokenKind::If => TokenCode::If,
+    TokenKind::Import => TokenCode::Import,
+    TokenKind::In => TokenCode::In,
+    TokenKind::Instanceof => TokenCode::Instanceof,
+    TokenKind::New => TokenCode::New,
+    TokenKind::Null => TokenCode::NullLiteral,
+    TokenKind::Return => TokenCode::Return,
+    TokenKind::Super => TokenCode::Super,
+    TokenKind::Switch => TokenCode::Switch,
+    TokenKind::This => TokenCode::This,
+    TokenKind::Throw => TokenCode::Throw,
+    TokenKind::True => TokenCode::True,
+    TokenKind::Try => TokenCode::Try,
+    TokenKind::Typeof => TokenCode::Typeof,
+    TokenKind::Var => TokenCode::Var,
+    TokenKind::Void => TokenCode::Void,
+    TokenKind::While => TokenCode::While,
+    TokenKind::With => TokenCode::With,
+    TokenKind::Yield => TokenCode::Yield,
+
+    TokenKind::At => TokenCode::At,
+    TokenKind::LParen => TokenCode::LeftParen,
+    TokenKind::RParen => TokenCode::RightParen,
+    TokenKind::LBrace => TokenCode::LeftBrace,
+    TokenKind::RBrace => TokenCode::RightBrace,
+    TokenKind::LBracket => TokenCode::LeftBracket,
+    TokenKind::RBracket => TokenCode::RightBracket,
+    TokenKind::Dot => TokenCode::Dot,
+    TokenKind::DotDotDot => TokenCode::Spread,
+    TokenKind::Comma => TokenCode::Comma,
+    TokenKind::Colon => TokenCode::Colon,
+    TokenKind::Semi => TokenCode::Semicolon,
+    TokenKind::Equal => TokenCode::Assign,
+    TokenKind::EqualEqual => TokenCode::Equal,
+    TokenKind::EqualEqualEqual => TokenCode::StrictEqual,
+    TokenKind::BangEqual => TokenCode::NotEqual,
+    TokenKind::BangEqualEqual => TokenCode::StrictNotEqual,
+    TokenKind::Bang => TokenCode::LogicalNot,
+    TokenKind::Tilde => TokenCode::BitwiseNot,
+    TokenKind::Arrow => TokenCode::Arrow,
+    TokenKind::Plus => TokenCode::Plus,
+    TokenKind::PlusEqual => TokenCode::PlusAssign,
+    TokenKind::Minus => TokenCode::Minus,
+    TokenKind::MinusEqual => TokenCode::MinusAssign,
+    TokenKind::Star => TokenCode::Star,
+    TokenKind::StarEqual => TokenCode::StarAssign,
+    TokenKind::Slash => TokenCode::Slash,
+    TokenKind::SlashEqual => TokenCode::SlashAssign,
+    TokenKind::StarStar => TokenCode::Exponent,
+    TokenKind::StarStarEqual => TokenCode::ExponentAssign,
+    TokenKind::Percent => TokenCode::Percent,
+    TokenKind::PercentEqual => TokenCode::PercentAssign,
+    TokenKind::Ampersand => TokenCode::BitwiseAnd,
+    TokenKind::AmpersandEqual => TokenCode::BitwiseAndAssign,
+    TokenKind::AmpersandAmpersand => TokenCode::LogicalAnd,
+    TokenKind::AmpersandAmpersandEqual => TokenCode::LogicalAndAssign,
+    TokenKind::Pipe => TokenCode::BitwiseOr,
+    TokenKind::PipeEqual => TokenCode::BitwiseOrAssign,
+    TokenKind::PipePipe => TokenCode::LogicalOr,
+    TokenKind::PipePipeEqual => TokenCode::LogicalOrAssign,
+    TokenKind::Caret => TokenCode::BitwiseXor,
+    TokenKind::CaretEqual => TokenCode::BitwiseXorAssign,
+    TokenKind::QuestionQuestion => TokenCode::NullishCoalescing,
+    TokenKind::QuestionQuestionEqual => TokenCode::NullishAssign,
+    TokenKind::Question => TokenCode::Question,
+    TokenKind::QuestionDot => TokenCode::OptionalChaining,
+    TokenKind::Less => TokenCode::LessThan,
+    TokenKind::LessEqual => TokenCode::LessThanEqual,
+    TokenKind::LessLess => TokenCode::LeftShift,
+    TokenKind::LessLessEqual => TokenCode::LeftShiftAssign,
+    TokenKind::LessSlash => TokenCode::LessThanSlash,
+    TokenKind::Greater => TokenCode::GreaterThan,
+    TokenKind::GreaterEqual => TokenCode::GreaterThanEqual,
+    TokenKind::GreaterGreater => TokenCode::RightShift,
+    TokenKind::GreaterGreaterEqual => TokenCode::RightShiftAssign,
+    TokenKind::GreaterGreaterGreater => TokenCode::UnsignedRightShift,
+    TokenKind::GreaterGreaterGreaterEqual => TokenCode::UnsignedRightShiftAssign,
+    TokenKind::PlusPlus => TokenCode::Increment,
+    TokenKind::MinusMinus => TokenCode::Decrement,
+    TokenKind::Eof => TokenCode::EOF,
+  }
+}
+
+/// 含转义的第 `index` 个 token 另外的标记：[`INVALID_ESCAPE`] 或 [`LONE_SURROGATE`]。
+#[cold]
+#[inline(never)]
+fn escape_flags(source: &str, tokens: &[Token], index: usize) -> u32 {
+  let Token { kind, span, .. } = tokens[index];
+  let (start, end) = (span.start as usize, span.end as usize);
+  // 模板各段的界定符：开头是 `` ` `` 或 `}`，末尾是 `` ` `` 或 `${`。
+  let closing = match kind {
+    TokenKind::NoSubstitutionTemplate | TokenKind::TemplateTail => 1,
+    TokenKind::TemplateHead | TokenKind::TemplateMiddle => 2,
+    TokenKind::String if !is_jsx_string(source, &tokens[..index], start) => {
+      return if string_has_lone_surrogate(&source[start + 1..end - 1]) {
+        LONE_SURROGATE
+      } else {
+        0
+      };
+    }
+    _ => return 0,
+  };
+  match template_problem(source, start + 1, end - closing) {
+    Some(TemplateProblem::InvalidEscape) => INVALID_ESCAPE,
+    Some(TemplateProblem::LoneSurrogate) => LONE_SURROGATE,
+    None => 0,
+  }
+}
+
+/// 从 `start` 开始的字符串是否为 JSX 属性值，其中的 `\` 不是转义。`before` 是它之前的 token。
+///
+/// `=` 与引号之间只有空白时才是，有注释时按普通字符串扫描（见 lexer 的 `scan_jsx_attribute_string`）。
+fn is_jsx_string(source: &str, before: &[Token], start: usize) -> bool {
+  let [.., name, equal] = before else {
+    return false;
+  };
+  name.kind == TokenKind::JsxIdentifier
+    && equal.kind == TokenKind::Equal
+    && !source[equal.span.end as usize..start].contains('/')
+}
+
+/// 每个 token 写入 [`TOKEN_WORDS`] 个字。
+pub(super) fn write_tokens(source: &str, tokens: &[Token], out: &mut Vec<u8>) {
+  for (index, token) in tokens.iter().enumerate() {
+    let Token { kind, flags, span } = *token;
+    let text = &source.as_bytes()[span.start as usize..span.end as usize];
+    let mut bits = flags.wire_bits();
+    if flags.contains(TokenFlags::CONTAINS_ESCAPE) {
+      bits |= escape_flags(source, tokens, index);
+    }
+    let words: [u32; TOKEN_WORDS] = [code_of(kind, text) as u32 | bits << 8, span.start, span.end];
+    out.extend_from_slice(words.map(u32::to_le_bytes).as_flattened());
+  }
+}
+
+/// `js/tokens.mjs` 的生成段：`TokenKind`，各个分类与标记的位，以及按编号索引的分类表。
+#[cfg(test)]
+pub(crate) fn javascript() -> String {
+  let mut out = String::from("export const TokenKind = Object.freeze({\n");
+  for &(code, name, ..) in TOKEN_CODES {
+    writeln!(out, "    {name}: {},", code as u8).unwrap();
+  }
+  out.push_str("});\n");
+  for (name, bit) in traits::NAMES {
+    writeln!(out, "const {name} = {bit};").unwrap();
+  }
+  writeln!(
+    out,
+    "const PRECEDENCE_SHIFT = {};",
+    traits::PRECEDENCE_SHIFT
+  )
+  .unwrap();
+  for (name, bit) in [
+    ("NEWLINE_BEFORE", TokenFlags::LINE_BREAK_BEFORE.wire_bits()),
+    ("ESCAPED", TokenFlags::CONTAINS_ESCAPE.wire_bits()),
+    ("INVALID_ESCAPE", INVALID_ESCAPE),
+    ("LONE_SURROGATE", LONE_SURROGATE),
+  ] {
+    writeln!(out, "const {name} = {bit};").unwrap();
+  }
+  out.push_str("const TRAITS = Uint16Array.of(\n    0,\n");
+  for &(_, name, classes, precedence) in TOKEN_CODES {
+    let traits = classes | precedence << traits::PRECEDENCE_SHIFT;
+    writeln!(out, "    {traits}, // {name}").unwrap();
+  }
+  out.push_str(");\n");
+  out
+}
+
+/// `js/tokens.d.ts` 的生成段。
+#[cfg(test)]
+pub(crate) fn typescript() -> String {
+  let mut out = String::from("export interface TokenKindMap {\n");
+  for &(code, name, ..) in TOKEN_CODES {
+    writeln!(out, "    readonly {name}: {};", code as u8).unwrap();
+  }
+  out.push_str("}\n");
+  out
+}

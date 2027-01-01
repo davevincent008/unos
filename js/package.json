@@ -31,6 +31,8 @@
     "nodes.d.ts",
     "nodes.mjs",
     "parse.mjs",
+    "tokens.d.ts",
+    "tokens.mjs",
     "unos.wasm",
     "walk.mjs",
     "wasm.mjs",

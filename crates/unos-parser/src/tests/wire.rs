@@ -3,6 +3,7 @@ use crate::parser::{parse, parse_with_options};
 use crate::syntax::parse_recovering;
 use crate::wire::WireTag;
 use crate::wire::schema::LAYOUT;
+use crate::wire::token::TOKEN_CODES;
 use crate::{CommentMode, Language, ParseOptions, SourceType};
 use bumpalo::Bump;
 
@@ -37,7 +38,7 @@ fn encodes_number_values_as_little_endian_f64() {
     assert_eq!(read_u32(&bytes, 20), ast.root().index());
 
     let extras = read_u32(&bytes, 12) as usize;
-    assert_eq!(bytes.len(), 32 + ast.node_count() * 36 + extras * 4);
+    assert_eq!(bytes.len(), 36 + ast.node_count() * 36 + extras * 4);
 
     let number_id = ast
       .node_data()
@@ -45,7 +46,7 @@ fn encodes_number_values_as_little_endian_f64() {
       .position(|data| matches!(data, NodeData::NumberLiteral { .. }))
       .unwrap();
 
-    let record = 32 + number_id * 36;
+    let record = 36 + number_id * 36;
 
     assert_eq!(read_u32(&bytes, record), 8);
     assert_eq!(read_u32(&bytes, record + 4) as usize, prefix.len());
@@ -92,8 +93,8 @@ fn encodes_function_with_variable_declaration() {
 
   let mut expected = b"RYA1".to_vec();
 
-  // version、nodes、extras、pool bytes、root、comments、diagnostics。
-  for word in [1u32, 12, 5, 0, 11, 0, 0] {
+  // version、nodes、extras、pool bytes、root、comments、diagnostics、tokens。
+  for word in [1u32, 12, 5, 0, 11, 0, 0, 0] {
     expected.extend_from_slice(&word.to_le_bytes());
   }
 
@@ -108,7 +109,7 @@ fn encodes_function_with_variable_declaration() {
     expected.extend_from_slice(&id.to_le_bytes());
   }
 
-  assert_eq!(expected.len(), 484);
+  assert_eq!(expected.len(), 488);
   assert_eq!(ast.to_wire_bytes().unwrap(), expected);
 }
 
@@ -119,7 +120,7 @@ fn encodes_return_without_argument_as_no_node() {
   let ast = parse(source, &arena).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
   let record =
-    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 32 + id * 36 + i * 4)) };
+    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 36 + id * 36 + i * 4)) };
 
   assert_eq!(read_u32(&bytes, 8), 4);
   assert_eq!(record(1), [7, 15, 22, u32::MAX, 0, 0, 0, 0, 0]);
@@ -131,7 +132,7 @@ fn encodes_multiple_declarators_with_optional_initializers() {
   let ast = parse("var x, y = 1;", &arena).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
   let record =
-    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 32 + id * 36 + i * 4)) };
+    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 36 + id * 36 + i * 4)) };
 
   assert_eq!(&bytes[..4], b"RYA1");
   assert_eq!(
@@ -142,7 +143,7 @@ fn encodes_multiple_declarators_with_optional_initializers() {
   assert_eq!(record(4), [17, 7, 12, 2, 3, 0, 0, 0, 0]);
   assert_eq!(record(5), [5, 0, 13, 1, 0, 2, 0, 0, 0]);
   assert_eq!(record(6), [1, 0, 13, 2, 1, 0, 0, 0, 0]);
-  let extras = 32 + 7 * 36;
+  let extras = 36 + 7 * 36;
   assert_eq!(
     [0, 4, 8].map(|offset| read_u32(&bytes, extras + offset)),
     [1, 4, 5]
@@ -163,7 +164,7 @@ fn encodes_every_variable_declaration_kind() {
     .enumerate()
     .filter(|(_, data)| matches!(data, NodeData::VariableDeclaration { .. }))
     .map(|(id, _)| {
-      let record = 32 + id * 36;
+      let record = 36 + id * 36;
       assert_eq!(
         read_u32(&bytes, record),
         WireTag::VariableDeclaration as u32
@@ -185,13 +186,13 @@ fn encodes_interface_members_and_primitive_types() {
   let ast = crate::parse_with_options(source, &arena, options).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
   let record =
-    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 32 + id * 36 + i * 4)) };
+    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 36 + id * 36 + i * 4)) };
   assert_eq!(record(2), [15, 17, 23, 1, 0, 0, 0, 0, 0]);
   assert_eq!(record(5), [15, 28, 34, 2, 0, 0, 0, 0, 0]);
   assert_eq!(record(8), [15, 39, 46, 3, 0, 0, 0, 0, 0]);
   assert_eq!(record(3), [14, 14, 24, 1, 2, 0, 0, 0, 0]);
   assert_eq!(record(10), [13, 0, 48, 0, u32::MAX, u32::MAX, 0, 3, 0]);
-  let extras = 32 + ast.node_count() * 36;
+  let extras = 36 + ast.node_count() * 36;
   for (i, id) in [3, 6, 9, 10].into_iter().enumerate() {
     assert_eq!(read_u32(&bytes, extras + i * 4), id);
   }
@@ -206,7 +207,7 @@ fn encodes_type_member_flags_and_signatures() {
   let ast = crate::parse_with_options(source, &arena, options).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
   let record =
-    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 32 + id * 36 + i * 4)) };
+    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 36 + id * 36 + i * 4)) };
   // 0 I、1 J、2 TypeReference、3 HeritageClause、4 a、5 PropertySignature、6 b、7 T、
   // 8 TypeReference、9 MethodSignature、10 InterfaceDeclaration。
   assert_eq!(record(3), [115, 12, 21, 0, 1, 0, 0, 0, 0]);
@@ -214,7 +215,7 @@ fn encodes_type_member_flags_and_signatures() {
   // 方法签名：key、参数列表（返回类型在 extras 中参数之前）、kind method、computed | optional、
   // FunctionFlags::RETURN_TYPE。
   assert_eq!(record(9), [110, 37, 46, 6, 2, 0, 2, 5, 8]);
-  assert_eq!(read_u32(&bytes, 32 + ast.node_count() * 36 + 4), 8);
+  assert_eq!(read_u32(&bytes, 36 + ast.node_count() * 36 + 4), 8);
   assert_eq!(record(10), [13, 0, 48, 0, u32::MAX, 3, 2, 2, 0]);
 }
 
@@ -227,7 +228,7 @@ fn encodes_accessor_signature_modifiers() {
   let ast = crate::parse_with_options(source, &arena, options).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
   let modifiers: Vec<u32> = (0..ast.node_count())
-    .map(|id| 32 + id * 36)
+    .map(|id| 36 + id * 36)
     .filter(|&record| read_u32(&bytes, record) == 110)
     .map(|record| read_u32(&bytes, record + 7 * 4))
     .collect();
@@ -249,7 +250,7 @@ fn encodes_null_with_zero_payload() {
   assert_eq!(read_u32(&bytes, 20), ast.root().index());
 
   let extras = read_u32(&bytes, 12) as usize;
-  assert_eq!(bytes.len(), 32 + ast.node_count() * 36 + extras * 4);
+  assert_eq!(bytes.len(), 36 + ast.node_count() * 36 + extras * 4);
 
   let null_id = ast
     .node_data()
@@ -257,7 +258,7 @@ fn encodes_null_with_zero_payload() {
     .position(|data| matches!(data, NodeData::NullLiteral))
     .unwrap();
 
-  let record = 32 + null_id * 36;
+  let record = 36 + null_id * 36;
 
   assert_eq!(read_u32(&bytes, record), 9);
   assert_eq!(read_u32(&bytes, record + 4) as usize, prefix.len());
@@ -279,7 +280,7 @@ fn encodes_booleans_with_zero_or_one_and_zero_padding() {
       .iter()
       .position(|data| matches!(data, NodeData::BooleanLiteral { .. }))
       .unwrap();
-    let record = 32 + boolean_id * 36;
+    let record = 36 + boolean_id * 36;
 
     assert_eq!(read_u32(&bytes, record), 10);
     assert_eq!(read_u32(&bytes, record + 4), 12);
@@ -321,7 +322,7 @@ fn encodes_arithmetic_nodes_spans_and_payloads() {
   ];
 
   let mut expected = b"RYA1".to_vec();
-  for word in [1_u32, 18, 2, 0, 17, 0, 0] {
+  for word in [1_u32, 18, 2, 0, 17, 0, 0, 0] {
     expected.extend_from_slice(&word.to_le_bytes());
   }
   for record in records {
@@ -333,7 +334,7 @@ fn encodes_arithmetic_nodes_spans_and_payloads() {
     expected.extend_from_slice(&id.to_le_bytes());
   }
 
-  assert_eq!(expected.len(), 688);
+  assert_eq!(expected.len(), 692);
   assert_eq!(ast.to_wire_bytes().unwrap(), expected);
 }
 
@@ -344,7 +345,7 @@ fn encodes_update_operands_positions_and_spans() {
   let ast = parse(source, &arena).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
   let record =
-    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 32 + id * 36 + i * 4)) };
+    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 36 + id * 36 + i * 4)) };
 
   assert_eq!(read_u32(&bytes, 4), 1);
   assert_eq!(record(2), [16, 8, 11, 1, 1, 0, 0, 0, 0]);
@@ -360,7 +361,7 @@ fn encodes_every_unary_operator_code() {
   let ast = parse(source, &arena).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
   let record =
-    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 32 + id * 36 + i * 4)) };
+    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 36 + id * 36 + i * 4)) };
 
   // 节点 0–3 是 `a`、`b`、`c` 和 `b.c`；一元表达式从内到外依次是 delete、void、typeof、`~`、`!`。
   assert_eq!(record(3)[0], 18);
@@ -394,8 +395,8 @@ fn encodes_member_and_call_expressions() {
   ];
 
   let mut expected = b"RYA1".to_vec();
-  // version、nodes、extras、pool bytes、root、comments、diagnostics。
-  for word in [1u32, 12, 4, 0, 11, 0, 0] {
+  // version、nodes、extras、pool bytes、root、comments、diagnostics、tokens。
+  for word in [1u32, 12, 4, 0, 11, 0, 0, 0] {
     expected.extend_from_slice(&word.to_le_bytes());
   }
   for word in records.into_iter().flatten() {
@@ -415,14 +416,14 @@ fn encodes_switch_cases_with_no_node_for_default() {
   let ast = parse(source, &arena).unwrap();
   let bytes = ast.to_wire_bytes().unwrap();
   let record =
-    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 32 + id * 36 + i * 4)) };
+    |id: usize| -> [u32; 9] { std::array::from_fn(|i| read_u32(&bytes, 36 + id * 36 + i * 4)) };
 
   // 节点 0–3 依次是 `a`、`1`、`b` 和 `b;`。`case` 子句的语句列表是 extras[0..1]，`default`
   // 子句为空（`0xFFFFFFFF` 表示没有测试），`switch` 的子句列表是 extras[1..3]。
   assert_eq!(record(4), [36, 13, 23, 1, 0, 1, 0, 0, 0]);
   assert_eq!(record(5), [36, 24, 32, u32::MAX, 1, 0, 0, 0, 0]);
   assert_eq!(record(6), [35, 0, 34, 0, 1, 2, 0, 0, 0]);
-  let extras = 32 + 8 * 36;
+  let extras = 36 + 8 * 36;
   assert_eq!(
     [0, 4, 8].map(|offset| read_u32(&bytes, extras + offset)),
     [3, 4, 5]
@@ -432,7 +433,7 @@ fn encodes_switch_cases_with_no_node_for_default() {
 #[test]
 fn encodes_try_statements_with_no_node_for_absent_parts() {
   let record = |bytes: &[u8], id: usize| -> [u32; 9] {
-    std::array::from_fn(|i| read_u32(bytes, 32 + id * 36 + i * 4))
+    std::array::from_fn(|i| read_u32(bytes, 36 + id * 36 + i * 4))
   };
   let arena = Bump::new();
   // 节点 0、1、3 依次是 try 块、catch 块和 finally 块；省略绑定的 catch 参数为 `0xFFFFFFFF`。
@@ -471,7 +472,7 @@ fn encodes_with_statement_object_and_body() {
     .unwrap()
     .to_wire_bytes()
     .unwrap();
-  let record: [u32; 9] = std::array::from_fn(|i| read_u32(&bytes, 32 + 2 * 36 + i * 4));
+  let record: [u32; 9] = std::array::from_fn(|i| read_u32(&bytes, 36 + 2 * 36 + i * 4));
   assert_eq!(record, [39, 0, 10, 0, 1, 0, 0, 0, 0]);
 }
 
@@ -479,7 +480,7 @@ fn encodes_with_statement_object_and_body() {
 fn encodes_for_statements_with_no_node_for_absent_parts() {
   let arena = Bump::new();
   let record = |bytes: &[u8], id: usize| -> [u32; 9] {
-    std::array::from_fn(|i| read_u32(bytes, 32 + id * 36 + i * 4))
+    std::array::from_fn(|i| read_u32(bytes, 36 + id * 36 + i * 4))
   };
   // 节点 0、1 是 `a` 和空语句 `;`，节点 2 是 ForStatement。
   let bytes = parse("for (; a;) ;", &arena)
@@ -514,7 +515,7 @@ fn record_of(
     .nth(n)
     .unwrap()
     .0;
-  let record = 32 + id * 36;
+  let record = 36 + id * 36;
   std::array::from_fn(|word| read_u32(bytes, record + word * 4))
 }
 
@@ -673,14 +674,14 @@ fn encodes_records_extras_and_pool_across_write_blocks() {
     let ast = parse(&source, &arena).unwrap();
     let bytes = ast.to_wire_bytes().unwrap();
 
-    let extras_at = 32 + ast.node_count() * 36;
+    let extras_at = 36 + ast.node_count() * 36;
     let pool_at = extras_at + ast.extras().len() * 4;
     assert_eq!(ast.extras().len(), statements + 2);
     assert_eq!(&bytes[pool_at..], b"Ab\xED\xA0\x80");
 
     let mut expected = 1.0_f64;
     for (id, (data, span)) in ast.node_data().iter().zip(ast.node_spans()).enumerate() {
-      let record = &bytes[32 + id * 36..][..36];
+      let record = &bytes[36 + id * 36..][..36];
       assert_eq!(read_u32(record, 4), span.start, "node {id}");
       assert_eq!(read_u32(record, 8), span.end, "node {id}");
       if matches!(data, NodeData::NumberLiteral { .. }) {
@@ -709,7 +710,7 @@ fn encodes_comments_between_extras_and_the_pool() {
   let bytes = ast.to_wire_bytes().unwrap();
 
   assert_eq!(read_u32(&bytes, 24), 4, "comment count");
-  let comments_at = 32 + ast.node_count() * 36 + ast.extras().len() * 4;
+  let comments_at = 36 + ast.node_count() * 36 + ast.extras().len() * 4;
   let words: Vec<u32> = (0..4 * 3)
     .map(|word| read_u32(&bytes, comments_at + word * 4))
     .collect();
@@ -749,7 +750,7 @@ fn encodes_diagnostics_after_comments() {
   assert_eq!(read_u32(&bytes, 16), count(pool_bytes), "pool bytes");
   assert_eq!(read_u32(&bytes, 24), 1, "comment count");
   assert_eq!(read_u32(&bytes, 28), 2, "diagnostic count");
-  let records_at = 32 + ast.node_count() * 36 + ast.extras().len() * 4 + 12;
+  let records_at = 36 + ast.node_count() * 36 + ast.extras().len() * 4 + 12;
   let words: Vec<u32> = (0..2 * 4)
     .map(|word| read_u32(&bytes, records_at + word * 4))
     .collect();
@@ -770,6 +771,343 @@ fn encodes_diagnostics_after_comments() {
   // 除头部与诊断之外，与不带诊断的编码相同。
   let tree = ast.to_wire_bytes().unwrap();
   assert_eq!(read_u32(&tree, 28), 0);
-  assert_eq!(tree[32..records_at], bytes[32..records_at]);
+  assert_eq!(tree[36..records_at], bytes[36..records_at]);
   assert_eq!(tree[records_at..], pool[..4]);
+}
+
+/// 编码 `source`，返回 token 段中每个 token 的 `[名称, 标记, 原文]`，名称同 JavaScript 的 `TokenKind`。
+fn encoded_tokens(source: &str, options: ParseOptions) -> Vec<(&'static str, u32, &str)> {
+  let arena = Bump::new();
+  let recovered = parse_recovering(source, &arena, options.with_tokens(true));
+  let bytes = recovered.to_wire_bytes().unwrap();
+  let count = read_u32(&bytes, 32) as usize;
+  let pool = read_u32(&bytes, 16) as usize;
+  let tokens = &bytes[bytes.len() - pool - count * 12..bytes.len() - pool];
+  let (records, _) = tokens.as_chunks::<12>();
+  let read = |record: &[u8; 12]| {
+    let [kind, start, end] = [0, 4, 8].map(|at| read_u32(record, at) as usize);
+    let (code, name, ..) = TOKEN_CODES[(kind & 0xff) - 1];
+    assert_eq!(code as usize, kind & 0xff, "codes are consecutive");
+    (name, u32::try_from(kind >> 8).unwrap(), &source[start..end])
+  };
+  records.iter().map(read).collect()
+}
+
+const NEWLINE: u32 = 1;
+const ESCAPED: u32 = 2;
+const INVALID: u32 = 4;
+const LONE: u32 = 8;
+
+fn language(language: Language) -> ParseOptions {
+  ParseOptions::default().with_language(language)
+}
+
+#[test]
+fn encodes_tokens_between_diagnostics_and_the_pool() {
+  // 每个 token 是 [种类 | 标记 << 8, 起点, 终点]，位置是 UTF-8 字节偏移，最后一个是 `EOF`。
+  let source = "'é\\x41'\n; /* b */ let c = ;";
+  let options = language(Language::JavaScript).with_comments(CommentMode::Collect);
+  let arena = Bump::new();
+  let without = parse_recovering(source, &arena, options);
+  let recovered = parse_recovering(source, &arena, options.with_tokens(true));
+  let [without, bytes] = [without, recovered].map(|parsed| parsed.to_wire_bytes().unwrap());
+
+  assert_eq!(read_u32(&without, 32), 0, "token count");
+  assert_eq!(read_u32(&bytes, 32), 7, "token count");
+  let pool = read_u32(&bytes, 16) as usize;
+  let tokens_at = without.len() - pool;
+  // 不保留时没有这一段，其余各段相同。
+  assert_eq!(bytes[36..tokens_at], without[36..tokens_at]);
+  assert_eq!(bytes[tokens_at + 7 * 12..], without[tokens_at..]);
+
+  let words: Vec<u32> = (0..7 * 3)
+    .map(|word| read_u32(&bytes, tokens_at + word * 4))
+    .collect();
+  let expected = [
+    [6 | ESCAPED << 8, 0, 8],
+    [65 | NEWLINE << 8, 9, 10],
+    [89, 19, 22],
+    [125, 23, 24],
+    [21, 25, 26],
+    [65, 27, 28],
+    [160, 28, 28],
+  ];
+  assert_eq!(words, expected.as_flattened());
+
+  // 空源码也有 `EOF`，与没有保留不同。
+  assert_eq!(
+    encoded_tokens("", ParseOptions::default()),
+    [("EOF", 0, "")]
+  );
+}
+
+/// 每种 token 一例：名称、原文与它所在的源码。运算符与标点写在 `a … b` 中即可，不要求源码合法。
+#[test]
+fn encodes_every_token_kind() {
+  let keywords = [
+    "Async",
+    "From",
+    "Get",
+    "Set",
+    "Of",
+    "Let",
+    "Static",
+    "Public",
+    "Private",
+    "Protected",
+    "Interface",
+    "Implements",
+    "Package",
+    "Using",
+    "As",
+    "Namespace",
+    "Assert",
+    "Source",
+    "Defer",
+    "Accessor",
+    "Constructor",
+    "Declare",
+    "Type",
+    "Abstract",
+    "Override",
+    "Readonly",
+    "Keyof",
+    "Unique",
+    "Infer",
+    "Out",
+    "Asserts",
+    "Satisfies",
+    "Intrinsic",
+    "Is",
+    "Global",
+    "Module",
+    "Require",
+    "Any",
+    "Bigint",
+    "Boolean",
+    "Never",
+    "Number",
+    "Object",
+    "String",
+    "Symbol",
+    "Undefined",
+    "Unknown",
+    "True",
+    "False",
+    "If",
+    "Else",
+    "Switch",
+    "Case",
+    "Default",
+    "For",
+    "While",
+    "Do",
+    "Break",
+    "Continue",
+    "Function",
+    "Return",
+    "Await",
+    "Yield",
+    "Var",
+    "Const",
+    "Class",
+    "Extends",
+    "Super",
+    "Enum",
+    "Import",
+    "Export",
+    "Try",
+    "Catch",
+    "Finally",
+    "Throw",
+    "New",
+    "This",
+    "Typeof",
+    "Instanceof",
+    "In",
+    "Delete",
+    "Void",
+    "With",
+    "Debugger",
+  ];
+  let others = [
+    ("NullLiteral", "null"),
+    ("Identifier", "a"),
+    ("PrivateIdentifier", "#a"),
+    ("NumericLiteral", "1.5e3"),
+    ("NumericLiteral", "0"),
+    ("NumericLiteral", "089"),
+    ("HexLiteral", "0XfF"),
+    ("OctalLiteral", "0o17"),
+    ("OctalLiteral", "017"),
+    ("BinaryLiteral", "0b1"),
+    ("BigintLiteral", "0xFn"),
+    ("StringLiteral", "'a'"),
+    ("NoSubstitutionTemplate", "`a`"),
+    ("Star", "*"),
+    ("Percent", "%"),
+    ("Exponent", "**"),
+    ("Assign", "="),
+    ("PlusAssign", "+="),
+    ("MinusAssign", "-="),
+    ("StarAssign", "*="),
+    ("SlashAssign", "/="),
+    ("PercentAssign", "%="),
+    ("ExponentAssign", "**="),
+    ("Plus", "+"),
+    ("Minus", "-"),
+    ("Slash", "/"),
+    ("Increment", "++"),
+    ("Decrement", "--"),
+    ("Equal", "=="),
+    ("NotEqual", "!="),
+    ("StrictEqual", "==="),
+    ("StrictNotEqual", "!=="),
+    ("LessThan", "<"),
+    ("GreaterThan", ">"),
+    ("LessThanEqual", "<="),
+    ("GreaterThanEqual", ">="),
+    ("LogicalAnd", "&&"),
+    ("LogicalOr", "||"),
+    ("LogicalNot", "!"),
+    ("BitwiseAnd", "&"),
+    ("BitwiseOr", "|"),
+    ("BitwiseXor", "^"),
+    ("BitwiseNot", "~"),
+    ("LeftShift", "<<"),
+    ("RightShift", ">>"),
+    ("UnsignedRightShift", ">>>"),
+    ("BitwiseAndAssign", "&="),
+    ("BitwiseOrAssign", "|="),
+    ("BitwiseXorAssign", "^="),
+    ("LeftShiftAssign", "<<="),
+    ("RightShiftAssign", ">>="),
+    ("UnsignedRightShiftAssign", ">>>="),
+    ("NullishCoalescing", "??"),
+    ("NullishAssign", "??="),
+    ("LogicalAndAssign", "&&="),
+    ("LogicalOrAssign", "||="),
+    ("OptionalChaining", "?."),
+    ("LeftParen", "("),
+    ("RightParen", ")"),
+    ("LeftBrace", "{"),
+    ("RightBrace", "}"),
+    ("LeftBracket", "["),
+    ("RightBracket", "]"),
+    ("Semicolon", ";"),
+    ("Comma", ","),
+    ("Dot", "."),
+    ("Spread", "..."),
+    ("Arrow", "=>"),
+    ("Question", "?"),
+    ("Colon", ":"),
+    ("At", "@"),
+  ];
+  let mut seen = vec!["EOF"];
+  let mut check = |name: &'static str, text: &str, source: &str, options| {
+    let tokens = encoded_tokens(source, options);
+    assert!(
+      tokens.contains(&(name, 0, text)),
+      "{name} in {source:?}: {tokens:?}"
+    );
+    seen.push(name);
+  };
+  let javascript = language(Language::JavaScript);
+  for name in keywords {
+    // `a.b` 之后可以是任何 IdentifierName
+    let word = name.to_ascii_lowercase();
+    check(name, &word, &format!("a.{word}"), javascript);
+  }
+  for (name, text) in others {
+    let options = language(Language::TypeScript);
+    let options = if text.starts_with("0") {
+      javascript
+    } else {
+      options
+    };
+    check(name, text, &format!("a {text} b"), options);
+  }
+  check("RegexLiteral", "/a/g", "/a/g", javascript);
+  for (name, text) in [
+    ("TemplateHead", "`a${"),
+    ("TemplateMiddle", "}c${"),
+    ("TemplateTail", "}e`"),
+  ] {
+    check(name, text, "`a${b}c${d}e`", javascript);
+  }
+  for (name, text) in [
+    ("JSXIdentifier", "if"),
+    ("JSXText", " b "),
+    ("LessThanSlash", "</"),
+  ] {
+    check(name, text, "<if> b </if>", language(Language::Jsx));
+  }
+
+  let all: Vec<&str> = TOKEN_CODES.iter().map(|&(_, name, ..)| name).collect();
+  let missing: Vec<&&str> = all.iter().filter(|name| !seen.contains(name)).collect();
+  assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[test]
+fn encodes_token_flags() {
+  let check = |source: &str, options: ParseOptions, expected: &[(&str, u32)]| {
+    let tokens = encoded_tokens(source, options);
+    let flagged: Vec<(&str, u32)> = tokens
+      .iter()
+      .filter(|(_, flags, _)| *flags != 0)
+      .map(|&(_, flags, text)| (text, flags))
+      .collect();
+    assert_eq!(flagged, expected, "{source:?}");
+  };
+  let javascript = language(Language::JavaScript);
+
+  // ES2026 §5.1.5：含转义的写法不是关键字。
+  let words = encoded_tokens(r"\u0061sync; async", javascript);
+  assert_eq!(words[0], ("Identifier", ESCAPED, r"\u0061sync"));
+  assert_eq!(words[2], ("Async", 0, "async"));
+  check("a\nb", javascript, &[("b", NEWLINE)]);
+  check(
+    "1_0; `\r`",
+    javascript,
+    &[("1_0", ESCAPED), ("`\r`", ESCAPED)],
+  );
+
+  // §12.9.4.2 SV：成对的代理项转义是一个码点，中间隔着续行也是。
+  check(
+    "'\\ud83d'; '\\ud83d\\ude00'; '\\ud83d\\\n\\ude00'; '\\ud83d-\\ude00'; '\\ude00\\ud83d'",
+    javascript,
+    &[
+      ("'\\ud83d'", ESCAPED | LONE),
+      ("'\\ud83d\\ude00'", ESCAPED),
+      ("'\\ud83d\\\n\\ude00'", ESCAPED),
+      ("'\\ud83d-\\ude00'", ESCAPED | LONE),
+      ("'\\ude00\\ud83d'", ESCAPED | LONE),
+    ],
+  );
+  // §12.9.6 NotEscapeSequence 只在带标签的模板中合法；每一段分别标记。
+  check(
+    r"a`\u${b}\n${c}\1${d}\ud800${e}f`; a`\xg`; a`\0`",
+    javascript,
+    &[
+      (r"`\u${", ESCAPED | INVALID),
+      (r"}\n${", ESCAPED),
+      (r"}\1${", ESCAPED | INVALID),
+      (r"}\ud800${", ESCAPED | LONE),
+      (r"`\xg`", ESCAPED | INVALID),
+      (r"`\0`", ESCAPED),
+    ],
+  );
+  // JSX 草案：属性字符串不解析 `\`，`&` 开始字符引用。`=` 之后有注释时，tsc 按普通字符串扫描。
+  for language in [Language::Jsx, Language::Tsx] {
+    check(
+      "<a b='\\u' c='&\\u' d:e=\n'&\\ud800' f=/**/'\\ud800'>&amp;\\u</a>",
+      ParseOptions::default().with_language(language),
+      &[
+        ("'&\\u'", ESCAPED),
+        ("'&\\ud800'", NEWLINE | ESCAPED),
+        ("'\\ud800'", ESCAPED | LONE),
+        ("&amp;\\u", ESCAPED),
+      ],
+    );
+  }
 }

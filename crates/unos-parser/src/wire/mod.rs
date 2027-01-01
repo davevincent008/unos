@@ -1,10 +1,11 @@
 //! Explicit little-endian wire protocol. Not a Rust ABI dump.
 //!
 //! Header: `MAGIC`, version(u32 = `VERSION`), nodes(u32), extras(u32), pool_bytes(u32), root(u32),
-//! comments(u32), diagnostics(u32).
+//! comments(u32), diagnostics(u32), tokens(u32).
 //! Then fixed 36-byte records: tag(u32), start(u32), end(u32), payload[6](u32).
 //! Then extras as u32 IDs, then 12-byte comments: kind(u32), start(u32), end(u32), then 16-byte
-//! diagnostics: start(u32), end(u32), message_start(u32), message_len(u32).
+//! diagnostics: start(u32), end(u32), message_start(u32), message_len(u32), then 12-byte tokens:
+//! kind | flags << 8 (u32), start(u32), end(u32).
 //! The string pool comes last: UTF-8 text, then WTF-8 text (strings with lone surrogates), then the
 //! UTF-8 diagnostic messages. `pool_bytes` counts all three.
 //! The original source is supplied separately to the decoder; source references use byte offsets.
@@ -13,8 +14,10 @@
 //! `crate::nodes` is the single source of tags and payload layouts: `WireTag`, the encoder
 //! below and the layout table in `schema` are all generated from it. The README's
 //! "Wire format" section lists every tag with its payload words, and `js/wire.mjs` decodes a
-//! table generated from the same layout; the wire tests check both.
+//! table generated from the same layout; the wire tests check both. Token kinds and flags are
+//! listed in `token`, which also generates `js/tokens.mjs`.
 pub(crate) mod schema;
+pub(crate) mod token;
 mod wire_tag;
 
 #[cfg(test)]
@@ -37,7 +40,7 @@ const MAGIC: [u8; 4] = *b"RYA1";
 /// Wire format version; readers reject any other value.
 /// 发布到 crates.io 之前固定为 1：不兼容修改直接改布局，不递增版本。
 const VERSION: u32 = 1;
-pub(crate) const HEADER_SIZE: usize = 32;
+pub(crate) const HEADER_SIZE: usize = 36;
 const PAYLOAD_WORDS: usize = 6;
 pub(crate) const RECORD_WORDS: usize = 3 + PAYLOAD_WORDS;
 const RECORD_SIZE: usize = RECORD_WORDS * size_of::<u32>();
@@ -47,6 +50,9 @@ const COMMENT_SIZE: usize = COMMENT_WORDS * size_of::<u32>();
 /// 一条诊断的字数：起点、终点，以及文案在池段中的起点与字节数。
 pub(crate) const DIAGNOSTIC_WORDS: usize = 4;
 const DIAGNOSTIC_SIZE: usize = DIAGNOSTIC_WORDS * size_of::<u32>();
+/// 一个 token 的字数：种类与标记、起点、终点。
+pub(crate) const TOKEN_WORDS: usize = 3;
+const TOKEN_SIZE: usize = TOKEN_WORDS * size_of::<u32>();
 /// [`Ast::to_wire_bytes`] 每次补零并写入的字节数上限。
 ///
 /// 整个缓冲一次补零，输出超出缓存后，每行内存要先后载入两次；逐块补零后立即写入只载入一次。
@@ -119,6 +125,7 @@ struct WireLayout {
   extras: u32,
   comments: u32,
   diagnostics: u32,
+  tokens: u32,
   pool_bytes: u32,
   byte_len: usize,
 }
@@ -129,6 +136,7 @@ impl WireLayout {
     extras: usize,
     comments: usize,
     diagnostics: usize,
+    tokens: usize,
     pool_bytes: usize,
   ) -> Result<Self, WireError> {
     let count = |value, field| u32::try_from(value).map_err(|_| WireError::SizeOverflow { field });
@@ -137,8 +145,9 @@ impl WireLayout {
       extras: count(extras, "extras count")?,
       comments: count(comments, "comment count")?,
       diagnostics: count(diagnostics, "diagnostic count")?,
+      tokens: count(tokens, "token count")?,
       pool_bytes: count(pool_bytes, "pool byte count")?,
-      byte_len: wire_byte_len(nodes, extras, comments, diagnostics, pool_bytes)?,
+      byte_len: wire_byte_len(nodes, extras, comments, diagnostics, tokens, pool_bytes)?,
     })
   }
 }
@@ -148,6 +157,7 @@ fn wire_byte_len(
   extras: usize,
   comments: usize,
   diagnostics: usize,
+  tokens: usize,
   pool_bytes: usize,
 ) -> Result<usize, WireError> {
   let byte_len = || {
@@ -155,11 +165,13 @@ fn wire_byte_len(
     let ids = extras.checked_mul(size_of::<u32>())?;
     let comments = comments.checked_mul(COMMENT_SIZE)?;
     let diagnostics = diagnostics.checked_mul(DIAGNOSTIC_SIZE)?;
+    let tokens = tokens.checked_mul(TOKEN_SIZE)?;
     HEADER_SIZE
       .checked_add(records)?
       .checked_add(ids)?
       .checked_add(comments)?
       .checked_add(diagnostics)?
+      .checked_add(tokens)?
       .checked_add(pool_bytes)
   };
   byte_len().ok_or(WireError::SizeOverflow {
@@ -479,8 +491,8 @@ impl Recovered<'_, '_> {
 }
 
 impl<'src, 'arena> Ast<'src, 'arena> {
-  /// Encodes the AST in the explicit little-endian wire format, with no diagnostics. See
-  /// [`Recovered::to_wire_bytes`] to include them.
+  /// Encodes the AST in the explicit little-endian wire format, together with the comments and tokens
+  /// it was parsed with, and no diagnostics. See [`Recovered::to_wire_bytes`] to include them.
   ///
   /// # Errors
   ///
@@ -507,6 +519,7 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       self.extras().len(),
       self.comments().len(),
       diagnostics.records.len(),
+      self.tokens().len(),
       pool_bytes,
     )?;
     let mut out = allocate_output(layout.byte_len)?;
@@ -519,6 +532,7 @@ impl<'src, 'arena> Ast<'src, 'arena> {
       self.root().index(),
       layout.comments,
       layout.diagnostics,
+      layout.tokens,
     ];
     out.extend_from_slice(header_words.map(u32::to_le_bytes).as_flattened());
     self.write_nodes(&mut out);
@@ -526,6 +540,7 @@ impl<'src, 'arena> Ast<'src, 'arena> {
     for record in &diagnostics.records {
       out.extend_from_slice(record.map(u32::to_le_bytes).as_flattened());
     }
+    token::write_tokens(self.source(), self.tokens(), &mut out);
     out.extend_from_slice(self.pool());
     if !self.wtf8_pool().is_empty() {
       self.write_wtf8_pool(&mut out);

@@ -56,7 +56,7 @@
 ### 阶段七：遍历、注释与错误恢复（2026-12-30 完成）
 
 - **遍历与修改**：`traverse` 模块按源码顺序进入与离开节点；`traverse_mut` 与 `Ast` 的 `create_*`、`replace_*` 修改语法树。改过的树尚不能重新建立语义模型（阶段十）。
-- **注释与 token**：收集注释、把注释附到节点上、保留全部 token，都是可选产物，关闭时零分配、零收集开销。token 不进 wire，JS 端的 token 列表见阶段八。
+- **注释与 token**：收集注释、把注释附到节点上、保留全部 token，都是可选产物，关闭时零分配、零收集开销。
 - **错误恢复**：`syntax::parse_recovering` 出错后仍返回语法树与全部诊断，做法见 `parser/recovery.rs`。照常解析失败后才再走一遍带恢复的解析，正常输入的解析 Ir 不变。
 - **CommonJS**：`SourceType::CommonJs` 以 Node.js 的模块包装函数为准，用例见 `tests/commonjs.rs`。
 
@@ -125,7 +125,7 @@
 - [x] **JS 端的遍历与修改。**
   - [x] `walk`：按源码顺序遍历，可以边访问边修改，同 Yuku 的用法；与 Yuku 不同之处见 README。节点的 TypeScript 类型由映射表生成。
   - [x] 节点构造函数 `b`：默认值由映射表得出，同 Yuku 的用法；与 Yuku 不同之处见 README。
-- [ ] **JS 端的 token 列表。** 对应 Yuku 的 `tokens` 选项；先定 wire 中的布局，不保留时不增加体积。
+- [x] **JS 端的 token 列表。** `parse` 的 `tokens` 选项，同 Yuku 的用法；与 Yuku 不同之处见 README。wire 为此在头部加了一个字，不保留 token 时只多这 4 字节。
 - [x] **重新对比 JS 读取。** 两边都生成 ESTree 对象后再比较，当时 unos 的 Ir 首次是 Yuku 的 1.50 倍，稳定后是 2.27 倍；现在的数字见阶段二的性能表。
 - [ ] **加快生成 ESTree。** 目标是首次与稳定后都不慢于 Yuku。首次已达到（Ir 1.50 → 0.90 倍），稳定后还没有（2.27 → 1.14 倍）。剩余差距：
   - 稳定后：`three`、`react-dom`、`pdfjs` 已持平或更少，`d3` 1.14、`checker.ts` 1.30、`excalidraw` 1.32、`zod` 1.69。一部分是预热：改测第 60～100 次，`zod` 降到 1.36，`excalidraw` 降到 1.20；其余原因还没有找到。

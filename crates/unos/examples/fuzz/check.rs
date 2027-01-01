@@ -344,10 +344,10 @@ fn check_error(source: &str, error: &ParseError, language: Language) -> Result<(
   .map_err(|_| Failure::new("输出诊断失败", format!("{language:?}：{error:?}")))
 }
 
-/// 核对 wire 数据中每个节点的位置。布局见 README 的“Wire 格式”：32 字节的头部，第 2 个字是节点数；之后
+/// 核对 wire 数据中每个节点的位置。布局见 README 的“Wire 格式”：36 字节的头部，第 2 个字是节点数；之后
 /// 每条记录 9 个字，第 1、2 个字是 `start`、`end`。
 pub fn check_spans(source: &str, wire: &[u8]) -> Result<(), String> {
-  const HEADER_WORDS: usize = 8;
+  const HEADER_WORDS: usize = 9;
   const RECORD_WORDS: usize = 9;
   let word = |bytes: &[u8; 4]| u32::from_le_bytes(*bytes) as usize;
   let (words, _) = wire.as_chunks::<4>();
@@ -381,8 +381,8 @@ pub fn check_encoded_diagnostics(
 ) -> Result<(), String> {
   let (words, _) = wire.as_chunks::<4>();
   let word = |at: usize| u32::from_le_bytes(words[at]) as usize;
-  let records = 8 + word(2) * 9 + word(3) + word(6) * 3;
-  let pool = &wire[(records + word(7) * 4) * 4..];
+  let records = 9 + word(2) * 9 + word(3) + word(6) * 3;
+  let pool = &wire[(records + word(7) * 4 + word(8) * 3) * 4..];
   if word(7) != diagnostics.len() || word(4) != pool.len() {
     return Err(format!("诊断数 {}，池段长 {}", word(7), word(4)));
   }
