@@ -538,7 +538,12 @@ Comments are in source order; the section is empty unless they were collected. `
 
 Diagnostics are sorted by position. `message_start` counts from the start of the pool, and messages are UTF-8 text of `message_length` bytes.
 
-Tokens are in source order and end with an empty `EOF`; the section is empty unless they were kept. The low 8 bits of `kind_and_flags` are the kind, numbered as `TokenKind` in `js/tokens.mjs`. It is finer than `TokenKind` in Rust: contextual keywords and numbers of each radix have their own. The flags start at bit 8: `1 = after a line break`, `2 = its text needs decoding`, `4 = invalid escape in a template`, and `8 = unpaired surrogate in the value`.
+Tokens are in source order and end with an empty `EOF`; the section is empty unless they were kept. **The `span_start` and `span_end` of a token are UTF-16 offsets**, while all other sections use UTF-8 byte offsets. `kind_and_flags` has four parts, from the lowest bit:
+
+- Bits 0–7 are the kind, numbered as `TokenKind` in `js/tokens.mjs`. It is finer than `TokenKind` in Rust: contextual keywords and numbers of each radix have their own.
+- Bits 8–11 are flags, in this order: after a line break, text needs decoding, invalid escape in a template, and unpaired surrogate in the value.
+- Bits 12–20 are the classes of the kind, in the order of the constants in `js/tokens.mjs`.
+- Bit 21 and up are its precedence as an operator, or 0 when there is none.
 
 | Tag | Node | Payload |
 |---|---|---|

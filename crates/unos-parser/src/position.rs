@@ -150,6 +150,95 @@ impl<'s> Utf16Offsets<'s> {
   }
 }
 
+/// 依次换算递增的偏移，结果同 [`Utf16Offsets::at`]。不建表：总共只扫描一遍源码，两个非 ASCII 字符之间的偏移
+/// 只做一次减法。
+pub(crate) struct AscendingUtf16Offsets<'s> {
+  bytes: &'s [u8],
+  /// 下一个还没有计入 `surplus` 的非 ASCII 字符，没有时是源码长度。
+  next: usize,
+  /// `next` 之前的字节数比码元数多多少。
+  surplus: u32,
+}
+
+impl<'s> AscendingUtf16Offsets<'s> {
+  pub(crate) fn new(source: &'s str) -> Self {
+    let bytes = source.as_bytes();
+    Self {
+      bytes,
+      next: next_non_ascii(bytes, 0),
+      surplus: 0,
+    }
+  }
+
+  /// `offset` 不小于上一次的，不超过源码长度，且在字符边界上。
+  #[inline]
+  pub(crate) fn at(&mut self, offset: u32) -> u32 {
+    if self.next < offset as usize {
+      (self.next, self.surplus) = skip_chars(self.bytes, self.next, self.surplus, offset as usize);
+    }
+    offset - self.surplus
+  }
+}
+
+/// 逐个计入 `next` 起、`offset` 之前的非 ASCII 字符，返回新的 `next` 与 `surplus`：4 字节的字符占两个码元，其余占
+/// 一个。
+///
+/// 不内联，并按值传递：[`AscendingUtf16Offsets::at`] 的调用方是热循环，这样两个字段可以留在寄存器中。
+#[inline(never)]
+fn skip_chars(bytes: &[u8], mut next: usize, mut surplus: u32, offset: usize) -> (usize, u32) {
+  while next < offset {
+    let (len, extra) = match bytes[next] {
+      0xF0.. => (4, 2),
+      0xE0.. => (3, 2),
+      _ => (2, 1),
+    };
+    next = next_non_ascii(bytes, next + len);
+    surplus += extra;
+  }
+  (next, surplus)
+}
+
+/// `from` 或之后的第一个非 ASCII 字节，没有时是 `bytes` 的长度。
+fn next_non_ascii(bytes: &[u8], from: usize) -> usize {
+  const BLOCK: usize = 64;
+  const STEP: usize = 16;
+  const HIGH_BITS: u128 = u128::from_ne_bytes([0x80; STEP]);
+  // 连续的非 ASCII 字符，例如中文。
+  if bytes.get(from).is_some_and(|byte| !byte.is_ascii()) {
+    return from;
+  }
+  // `at` 起 `STEP` 字节中的第一个非 ASCII 字节，不足 `STEP` 字节时逐个查找。
+  let find = |at: usize| {
+    let Some(step) = bytes[at..].first_chunk::<STEP>() else {
+      let tail = &bytes[at..];
+      return Some(at + tail.iter().take_while(|byte| byte.is_ascii()).count());
+    };
+    match u128::from_le_bytes(*step) & HIGH_BITS {
+      0 => None,
+      high => Some(at + high.trailing_zeros() as usize / 8),
+    }
+  };
+  // 先看附近，没有再整块跳过。
+  let mut at = from;
+  for _ in 0..2 {
+    if let Some(found) = find(at) {
+      return found;
+    }
+    at += STEP;
+  }
+  while let Some(block) = bytes[at..].first_chunk::<BLOCK>()
+    && block.is_ascii()
+  {
+    at += BLOCK;
+  }
+  loop {
+    if let Some(found) = find(at) {
+      return found;
+    }
+    at += STEP;
+  }
+}
+
 /// 只换算一个位置：扫描到 `offset` 为止，不建表。规则与 [`LineIndex::location`] 相同。
 #[cold]
 pub(crate) fn locate(source: &str, offset: u32) -> Location {

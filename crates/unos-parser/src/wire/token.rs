@@ -2,81 +2,73 @@
 //!
 //! 种类比 [`TokenKind`] 细：上下文关键字（`async`、`type` 等）与各种进制的数字各有编号，由原文得出。名称、分类
 //! 与优先级同 Yuku 的 `TokenKind`，`js/tokens.mjs` 与 `js/tokens.d.ts` 中的表由这里生成。
+//!
+//! 与其他各段不同，token 的位置是 UTF-16 偏移：在 JavaScript 中换算要扫描一遍源码，而读出全部 token 时每个位置
+//! 都用得到。
 
 use super::TOKEN_WORDS;
 use crate::TokenKind;
 use crate::ast::{Token, TokenFlags};
 use crate::parser::{TemplateProblem, string_has_lone_surrogate, template_problem};
+use crate::position::AscendingUtf16Offsets;
 #[cfg(test)]
 use std::fmt::Write as _;
 
-/// 种类的分类，一种可以属于多类。只用于生成 JavaScript 的表。
-#[cfg(test)]
-mod traits {
-  pub(super) const NUMERIC: u16 = 1;
-  pub(super) const BINARY: u16 = 1 << 1;
-  pub(super) const LOGICAL: u16 = 1 << 2;
-  pub(super) const UNARY: u16 = 1 << 3;
-  pub(super) const ASSIGNMENT: u16 = 1 << 4;
+/// token 第一个字的各个位：低 8 位是种类的编号，其后依次是 4 位标记、9 位分类与 5 位优先级。
+///
+/// 分类与优先级由种类决定，仍写入 wire：JavaScript 读取时不必再按种类查表。
+mod bits {
+  /// 种类的编号。
+  #[cfg(test)]
+  pub(super) const KIND: u32 = 0xff;
+  /// [`TokenFlags`](crate::ast::TokenFlags) 的两位从这里开始。
+  pub(super) const FLAGS_SHIFT: u32 = 8;
+  /// 模板的一段中有格式错误的转义。
+  pub(super) const INVALID_ESCAPE: u32 = 1 << 10;
+  /// 字符串或模板的一段的值中有孤立代理项。
+  pub(super) const LONE_SURROGATE: u32 = 1 << 11;
+
+  pub(super) const NUMERIC: u32 = 1 << 12;
+  pub(super) const BINARY: u32 = 1 << 13;
+  pub(super) const LOGICAL: u32 = 1 << 14;
+  pub(super) const UNARY: u32 = 1 << 15;
+  pub(super) const ASSIGNMENT: u32 = 1 << 16;
   /// 标识符或关键字。
-  pub(super) const IDENTIFIER_LIKE: u16 = 1 << 5;
+  pub(super) const IDENTIFIER_LIKE: u32 = 1 << 17;
   /// 总是保留，不能作标识符。
-  pub(super) const ALWAYS_RESERVED: u16 = 1 << 6;
+  pub(super) const ALWAYS_RESERVED: u32 = 1 << 18;
   /// 只在严格模式中保留。
-  pub(super) const STRICT_RESERVED: u16 = 1 << 7;
+  pub(super) const STRICT_RESERVED: u32 = 1 << 19;
   /// 保留字或上下文关键字。
-  pub(super) const KEYWORD: u16 = 1 << 8;
+  pub(super) const KEYWORD: u32 = 1 << 20;
+  pub(super) const PRECEDENCE_SHIFT: u32 = 21;
 
-  pub(super) const NAMES: [(&str, u16); 9] = [
-    ("NUMERIC", NUMERIC),
-    ("BINARY", BINARY),
-    ("LOGICAL", LOGICAL),
-    ("UNARY", UNARY),
-    ("ASSIGNMENT", ASSIGNMENT),
-    ("IDENTIFIER_LIKE", IDENTIFIER_LIKE),
-    ("ALWAYS_RESERVED", ALWAYS_RESERVED),
-    ("STRICT_RESERVED", STRICT_RESERVED),
-    ("KEYWORD", KEYWORD),
-  ];
-  /// 优先级从这一位开始，排在各个分类之后。
-  pub(super) const PRECEDENCE_SHIFT: u32 = 9;
-
-  pub(super) const CONTEXTUAL: u16 = KEYWORD | IDENTIFIER_LIKE;
-  pub(super) const RESERVED: u16 = CONTEXTUAL | ALWAYS_RESERVED;
-  pub(super) const STRICT: u16 = CONTEXTUAL | STRICT_RESERVED;
+  pub(super) const CONTEXTUAL: u32 = KEYWORD | IDENTIFIER_LIKE;
+  pub(super) const RESERVED: u32 = CONTEXTUAL | ALWAYS_RESERVED;
+  pub(super) const STRICT: u32 = CONTEXTUAL | STRICT_RESERVED;
 }
-
-/// [`TokenKind`] 没有的标记；低两位就是 [`TokenFlags`]。
-const INVALID_ESCAPE: u32 = 4;
-const LONE_SURROGATE: u32 = 8;
 const _: () = assert!(
   TokenFlags::LINE_BREAK_BEFORE
     .with(TokenFlags::CONTAINS_ESCAPE)
     .wire_bits()
-    == 3
+    == 0b11
 );
 
 /// 每行是 `名称 = 编号 [分类] 优先级;`，后两项可以省略。
 macro_rules! token_codes {
   ($($name:ident = $code:literal $([$($class:ident)|+])? $($precedence:literal)?;)*) => {
-    /// token 种类在 wire 中的编号，从 1 开始连续。
+    /// token 的种类。值是第一个字中除标记以外的部分，见 [`bits`]；编号从 1 开始连续。
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    #[repr(u8)]
+    #[repr(u32)]
     #[allow(clippy::upper_case_acronyms, reason = "变体名就是 JavaScript 中的名称，同 Yuku")]
     pub(crate) enum TokenCode {
-      $($name = $code,)*
+      $($name = $code $($(| bits::$class)+)? $(| $precedence << bits::PRECEDENCE_SHIFT)?,)*
     }
 
-    /// 编号、JavaScript 中的名称、分类与优先级。
+    /// 各个种类与它在 JavaScript 中的名称，按编号排列。
     #[cfg(test)]
-    pub(crate) const TOKEN_CODES: &[(TokenCode, &str, u16, u16)] = &[
-      $((
-        TokenCode::$name,
-        stringify!($name),
-        0 $($(| traits::$class)+)?,
-        0 $(+ $precedence)?,
-      ),)*
-    ];
+    pub(crate) const TOKEN_CODES: &[(TokenCode, &str)] =
+      &[$((TokenCode::$name, stringify!($name)),)*];
   };
 }
 
@@ -315,12 +307,12 @@ fn number_code(number: &[u8]) -> TokenCode {
   }
 }
 
-/// `kind` 的编号，`text` 是原文。不写 `_ =>`：新增的种类须在这里给出编号。
+/// `kind` 的编号。标识符与数字还要看原文，见 [`word_code`] 与 [`number_code`]。不写 `_ =>`：新增的种类须在这里给出编号。
 #[inline]
-fn code_of(kind: TokenKind, text: &[u8]) -> TokenCode {
+fn fixed_code(kind: TokenKind) -> TokenCode {
   match kind {
-    TokenKind::Ident => word_code(text),
-    TokenKind::Number => number_code(text),
+    TokenKind::Ident => TokenCode::Identifier,
+    TokenKind::Number => TokenCode::NumericLiteral,
     TokenKind::BigInt => TokenCode::BigintLiteral,
     TokenKind::String => TokenCode::StringLiteral,
     TokenKind::RegExp => TokenCode::RegexLiteral,
@@ -434,19 +426,19 @@ fn code_of(kind: TokenKind, text: &[u8]) -> TokenCode {
   }
 }
 
-/// 含转义的第 `index` 个 token 另外的标记：[`INVALID_ESCAPE`] 或 [`LONE_SURROGATE`]。
+/// 含转义的 `token` 另外的标记：[`bits::INVALID_ESCAPE`] 或 [`bits::LONE_SURROGATE`]。
 #[cold]
 #[inline(never)]
-fn escape_flags(source: &str, tokens: &[Token], index: usize) -> u32 {
-  let Token { kind, span, .. } = tokens[index];
+fn escape_flags(source: &str, tokens: &[Token], token: Token) -> u32 {
+  let Token { kind, span, .. } = token;
   let (start, end) = (span.start as usize, span.end as usize);
   // 模板各段的界定符：开头是 `` ` `` 或 `}`，末尾是 `` ` `` 或 `${`。
   let closing = match kind {
     TokenKind::NoSubstitutionTemplate | TokenKind::TemplateTail => 1,
     TokenKind::TemplateHead | TokenKind::TemplateMiddle => 2,
-    TokenKind::String if !is_jsx_string(source, &tokens[..index], start) => {
+    TokenKind::String if !is_jsx_string(source, tokens, token) => {
       return if string_has_lone_surrogate(&source[start + 1..end - 1]) {
-        LONE_SURROGATE
+        bits::LONE_SURROGATE
       } else {
         0
       };
@@ -454,69 +446,85 @@ fn escape_flags(source: &str, tokens: &[Token], index: usize) -> u32 {
     _ => return 0,
   };
   match template_problem(source, start + 1, end - closing) {
-    Some(TemplateProblem::InvalidEscape) => INVALID_ESCAPE,
-    Some(TemplateProblem::LoneSurrogate) => LONE_SURROGATE,
+    Some(TemplateProblem::InvalidEscape) => bits::INVALID_ESCAPE,
+    Some(TemplateProblem::LoneSurrogate) => bits::LONE_SURROGATE,
     None => 0,
   }
 }
 
-/// 从 `start` 开始的字符串是否为 JSX 属性值，其中的 `\` 不是转义。`before` 是它之前的 token。
+/// 字符串 `string` 是否为 JSX 属性值，其中的 `\` 不是转义。
 ///
 /// `=` 与引号之间只有空白时才是，有注释时按普通字符串扫描（见 lexer 的 `scan_jsx_attribute_string`）。
-fn is_jsx_string(source: &str, before: &[Token], start: usize) -> bool {
-  let [.., name, equal] = before else {
+fn is_jsx_string(source: &str, tokens: &[Token], string: Token) -> bool {
+  let start = string.span.start;
+  let index = tokens.partition_point(|token| token.span.start < start);
+  let [.., name, equal] = &tokens[..index] else {
     return false;
   };
   name.kind == TokenKind::JsxIdentifier
     && equal.kind == TokenKind::Equal
-    && !source[equal.span.end as usize..start].contains('/')
+    && !source[equal.span.end as usize..start as usize].contains('/')
 }
 
-/// 每个 token 写入 [`TOKEN_WORDS`] 个字。
+/// 每个 token 写入 [`TOKEN_WORDS`] 个字：见 [`bits`] 的第一个字、起点与终点。
 pub(super) fn write_tokens(source: &str, tokens: &[Token], out: &mut Vec<u8>) {
-  for (index, token) in tokens.iter().enumerate() {
-    let Token { kind, flags, span } = *token;
-    let text = &source.as_bytes()[span.start as usize..span.end as usize];
-    let mut bits = flags.wire_bits();
-    if flags.contains(TokenFlags::CONTAINS_ESCAPE) {
-      bits |= escape_flags(source, tokens, index);
+  /// 每块的 token 数。整块补零再写入，写每个 token 时不必检查容量。
+  const BLOCK: usize = 128;
+  // 没有保留 token 时不扫描源码。
+  if tokens.is_empty() {
+    return;
+  }
+  let mut offsets = AscendingUtf16Offsets::new(source);
+  for kept in tokens.chunks(BLOCK) {
+    let start = out.len();
+    out.resize(start + kept.len() * TOKEN_WORDS * 4, 0);
+    let (words, _) = out[start..].as_chunks_mut::<4>();
+    let (records, _) = words.as_chunks_mut::<TOKEN_WORDS>();
+    for (record, token) in records.iter_mut().zip(kept) {
+      let Token { kind, flags, span } = *token;
+      let text = || &source.as_bytes()[span.start as usize..span.end as usize];
+      let code = match kind {
+        TokenKind::Ident => word_code(text()),
+        TokenKind::Number => number_code(text()),
+        _ => fixed_code(kind),
+      };
+      let mut word = code as u32 | flags.wire_bits() << bits::FLAGS_SHIFT;
+      if flags.contains(TokenFlags::CONTAINS_ESCAPE) {
+        word |= escape_flags(source, tokens, *token);
+      }
+      *record = [word, offsets.at(span.start), offsets.at(span.end)].map(u32::to_le_bytes);
     }
-    let words: [u32; TOKEN_WORDS] = [code_of(kind, text) as u32 | bits << 8, span.start, span.end];
-    out.extend_from_slice(words.map(u32::to_le_bytes).as_flattened());
   }
 }
 
-/// `js/tokens.mjs` 的生成段：`TokenKind`，各个分类与标记的位，以及按编号索引的分类表。
+/// `js/tokens.mjs` 的生成段：`TokenKind`，以及 [`bits`] 中的各个位。
 #[cfg(test)]
 pub(crate) fn javascript() -> String {
   let mut out = String::from("export const TokenKind = Object.freeze({\n");
-  for &(code, name, ..) in TOKEN_CODES {
-    writeln!(out, "    {name}: {},", code as u8).unwrap();
+  for &(code, name) in TOKEN_CODES {
+    writeln!(out, "    {name}: {},", code as u32 & bits::KIND).unwrap();
   }
   out.push_str("});\n");
-  for (name, bit) in traits::NAMES {
-    writeln!(out, "const {name} = {bit};").unwrap();
-  }
-  writeln!(
-    out,
-    "const PRECEDENCE_SHIFT = {};",
-    traits::PRECEDENCE_SHIFT
-  )
-  .unwrap();
-  for (name, bit) in [
-    ("NEWLINE_BEFORE", TokenFlags::LINE_BREAK_BEFORE.wire_bits()),
-    ("ESCAPED", TokenFlags::CONTAINS_ESCAPE.wire_bits()),
-    ("INVALID_ESCAPE", INVALID_ESCAPE),
-    ("LONE_SURROGATE", LONE_SURROGATE),
+  let flag = |flag: TokenFlags| flag.wire_bits() << bits::FLAGS_SHIFT;
+  for (name, value) in [
+    ("NEWLINE_BEFORE", flag(TokenFlags::LINE_BREAK_BEFORE)),
+    ("ESCAPED", flag(TokenFlags::CONTAINS_ESCAPE)),
+    ("INVALID_ESCAPE", bits::INVALID_ESCAPE),
+    ("LONE_SURROGATE", bits::LONE_SURROGATE),
+    ("NUMERIC", bits::NUMERIC),
+    ("BINARY", bits::BINARY),
+    ("LOGICAL", bits::LOGICAL),
+    ("UNARY", bits::UNARY),
+    ("ASSIGNMENT", bits::ASSIGNMENT),
+    ("IDENTIFIER_LIKE", bits::IDENTIFIER_LIKE),
+    ("ALWAYS_RESERVED", bits::ALWAYS_RESERVED),
+    ("STRICT_RESERVED", bits::STRICT_RESERVED),
+    ("RESERVED", bits::ALWAYS_RESERVED | bits::STRICT_RESERVED),
+    ("KEYWORD", bits::KEYWORD),
+    ("PRECEDENCE_SHIFT", bits::PRECEDENCE_SHIFT),
   ] {
-    writeln!(out, "const {name} = {bit};").unwrap();
+    writeln!(out, "const {name} = {value};").unwrap();
   }
-  out.push_str("const TRAITS = Uint16Array.of(\n    0,\n");
-  for &(_, name, classes, precedence) in TOKEN_CODES {
-    let traits = classes | precedence << traits::PRECEDENCE_SHIFT;
-    writeln!(out, "    {traits}, // {name}").unwrap();
-  }
-  out.push_str(");\n");
   out
 }
 
@@ -524,8 +532,8 @@ pub(crate) fn javascript() -> String {
 #[cfg(test)]
 pub(crate) fn typescript() -> String {
   let mut out = String::from("export interface TokenKindMap {\n");
-  for &(code, name, ..) in TOKEN_CODES {
-    writeln!(out, "    readonly {name}: {};", code as u8).unwrap();
+  for &(code, name) in TOKEN_CODES {
+    writeln!(out, "    readonly {name}: {};", code as u32 & bits::KIND).unwrap();
   }
   out.push_str("}\n");
   out

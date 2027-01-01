@@ -1,8 +1,8 @@
 // `file.tokens`：源码中的全部 token。token 以序号表示，不为每个 token 创建对象，用法同 Yuku。
 //
-// 两个 GENERATED 标记之间由 crates/unos-parser/src/wire/token.rs 生成：TokenKind，种类的各个分类与 token 的各种标记，
-// 以及按种类索引的 TRAITS（分类与优先级）。设置 UNOS_BLESS=1 运行 unos-parser 的测试来重写，不要手改。
-import { TOKEN_WORDS, WireReader } from "./wire.mjs";
+// 两个 GENERATED 标记之间由 crates/unos-parser/src/wire/token.rs 生成：TokenKind，以及 token 第一个字中各个标记与
+// 分类的位。设置 UNOS_BLESS=1 运行 unos-parser 的测试来重写，不要手改。
+import { WireReader } from "./wire.mjs";
 
 // BEGIN GENERATED
 export const TokenKind = Object.freeze({
@@ -167,297 +167,135 @@ export const TokenKind = Object.freeze({
     LessThanSlash: 159,
     EOF: 160,
 });
-const NUMERIC = 1;
-const BINARY = 2;
-const LOGICAL = 4;
-const UNARY = 8;
-const ASSIGNMENT = 16;
-const IDENTIFIER_LIKE = 32;
-const ALWAYS_RESERVED = 64;
-const STRICT_RESERVED = 128;
-const KEYWORD = 256;
-const PRECEDENCE_SHIFT = 9;
-const NEWLINE_BEFORE = 1;
-const ESCAPED = 2;
-const INVALID_ESCAPE = 4;
-const LONE_SURROGATE = 8;
-const TRAITS = Uint16Array.of(
-    0,
-    1, // NumericLiteral
-    1, // HexLiteral
-    1, // OctalLiteral
-    1, // BinaryLiteral
-    1, // BigintLiteral
-    0, // StringLiteral
-    0, // RegexLiteral
-    8704, // NoSubstitutionTemplate
-    8704, // TemplateHead
-    0, // TemplateMiddle
-    0, // TemplateTail
-    352, // True
-    352, // False
-    352, // NullLiteral
-    5642, // Plus
-    5642, // Minus
-    6146, // Star
-    6146, // Slash
-    6146, // Percent
-    6658, // Exponent
-    1040, // Assign
-    1040, // PlusAssign
-    1040, // MinusAssign
-    1040, // StarAssign
-    1040, // SlashAssign
-    1040, // PercentAssign
-    1040, // ExponentAssign
-    7680, // Increment
-    7680, // Decrement
-    4098, // Equal
-    4098, // NotEqual
-    4098, // StrictEqual
-    4098, // StrictNotEqual
-    4610, // LessThan
-    4610, // GreaterThan
-    4610, // LessThanEqual
-    4610, // GreaterThanEqual
-    2052, // LogicalAnd
-    1540, // LogicalOr
-    7176, // LogicalNot
-    3586, // BitwiseAnd
-    2562, // BitwiseOr
-    3074, // BitwiseXor
-    8, // BitwiseNot
-    5122, // LeftShift
-    5122, // RightShift
-    5122, // UnsignedRightShift
-    1040, // BitwiseAndAssign
-    1040, // BitwiseOrAssign
-    1040, // BitwiseXorAssign
-    1040, // LeftShiftAssign
-    1040, // RightShiftAssign
-    1040, // UnsignedRightShiftAssign
-    1540, // NullishCoalescing
-    1040, // NullishAssign
-    1040, // LogicalAndAssign
-    1040, // LogicalOrAssign
-    8704, // OptionalChaining
-    8704, // LeftParen
-    0, // RightParen
-    0, // LeftBrace
-    0, // RightBrace
-    8704, // LeftBracket
-    0, // RightBracket
-    0, // Semicolon
-    512, // Comma
-    8704, // Dot
-    0, // Spread
-    1024, // Arrow
-    1024, // Question
-    0, // Colon
-    0, // At
-    352, // If
-    352, // Else
-    352, // Switch
-    352, // Case
-    352, // Default
-    352, // For
-    352, // While
-    352, // Do
-    352, // Break
-    352, // Continue
-    352, // Function
-    352, // Return
-    288, // Async
-    288, // Await
-    416, // Yield
-    352, // Var
-    416, // Let
-    352, // Const
-    288, // Using
-    352, // Class
-    352, // Extends
-    352, // Super
-    416, // Static
-    352, // Enum
-    416, // Public
-    416, // Private
-    416, // Protected
-    416, // Interface
-    416, // Implements
-    416, // Package
-    352, // Import
-    352, // Export
-    288, // From
-    4896, // As
-    288, // Namespace
-    288, // Assert
-    288, // Source
-    288, // Defer
-    352, // Try
-    352, // Catch
-    352, // Finally
-    352, // Throw
-    352, // New
-    352, // This
-    360, // Typeof
-    4962, // Instanceof
-    4962, // In
-    288, // Of
-    360, // Delete
-    360, // Void
-    352, // With
-    352, // Debugger
-    32, // Identifier
-    0, // PrivateIdentifier
-    288, // Get
-    288, // Set
-    32, // Accessor
-    32, // Constructor
-    288, // Declare
-    288, // Type
-    288, // Abstract
-    288, // Override
-    288, // Readonly
-    288, // Keyof
-    288, // Unique
-    288, // Infer
-    288, // Out
-    288, // Asserts
-    4896, // Satisfies
-    288, // Intrinsic
-    288, // Is
-    288, // Global
-    288, // Module
-    288, // Require
-    288, // Any
-    288, // Bigint
-    288, // Boolean
-    288, // Never
-    288, // Number
-    288, // Object
-    288, // String
-    288, // Symbol
-    288, // Undefined
-    288, // Unknown
-    0, // JSXIdentifier
-    0, // JSXText
-    0, // LessThanSlash
-    0, // EOF
-);
+const NEWLINE_BEFORE = 256;
+const ESCAPED = 512;
+const INVALID_ESCAPE = 1024;
+const LONE_SURROGATE = 2048;
+const NUMERIC = 4096;
+const BINARY = 8192;
+const LOGICAL = 16384;
+const UNARY = 32768;
+const ASSIGNMENT = 65536;
+const IDENTIFIER_LIKE = 131072;
+const ALWAYS_RESERVED = 262144;
+const STRICT_RESERVED = 524288;
+const RESERVED = 786432;
+const KEYWORD = 1048576;
+const PRECEDENCE_SHIFT = 21;
 // END GENERATED
 
-class TokenList {
-    // 见 `WireReader.tokens`。位置已是 UTF-16 偏移，所以按位置查找就是普通的二分。
-    #words;
-    #base;
-    #source;
+function outOfRange(index, length) {
+    throw new RangeError(`no token ${index}: the list has ${length}`);
+}
 
-    constructor({ words, base }, length, source) {
-        this.#words = words;
-        this.#base = base;
-        this.#source = source;
+// 几处写法是为了首次运行的速度，改动前后要测 Ir：
+// - 内部的字段与方法以 `_` 开头，不用 `#`。私有成员的字节码更长，`kind` 等会超过 V8 内联小函数的上限（27 字节），每次
+//   读取都成为真正的函数调用，首次运行慢约两成。
+// - 各方法直接写 `this._words[this._at(index)]`，不提取成函数。多一层调用，首次运行慢约一成。
+// - `_at` 会内联到每个方法中，V8 每编译一个方法都要再处理一遍它的内容，所以其中只留最少的代码：每个 token 的字数
+//   直接写 3，不用导入的 `TOKEN_WORDS`；报错移到 `outOfRange`。否则首次运行慢约半成。
+class TokenList {
+    constructor(words, base, length, source) {
+        // 每个 token 有三个字，从第 `_base` 个字开始：第一个字的低 8 位是种类，其余是上面列出的各个位；后两个是起点与终点。
+        this._words = words;
+        this._base = base;
+        this._source = source;
         this.length = length;
     }
 
-    #at(index) {
+    _at(index) {
         if (index !== (index | 0) || index < 0 || index >= this.length)
-            throw new RangeError(`no token ${index}: the list has ${this.length}`);
-        return this.#base + index * TOKEN_WORDS;
+            outOfRange(index, this.length);
+        return this._base + index * 3;
     }
 
     kind(index) {
-        return this.#words[this.#at(index)] & 0xff;
+        return this._words[this._at(index)] & 0xff;
     }
     text(index) {
-        const at = this.#at(index);
-        return this.#source.slice(this.#words[at + 1], this.#words[at + 2]);
+        const at = this._at(index);
+        return this._source.slice(this._words[at + 1], this._words[at + 2]);
     }
     start(index) {
-        return this.#words[this.#at(index) + 1];
+        return this._words[this._at(index) + 1];
     }
     end(index) {
-        return this.#words[this.#at(index) + 2];
+        return this._words[this._at(index) + 2];
     }
 
-    #is(index, traits) {
-        return (TRAITS[this.kind(index)] & traits) !== 0;
-    }
     isKeyword(index) {
-        return this.#is(index, KEYWORD);
+        return (this._words[this._at(index)] & KEYWORD) !== 0;
     }
     isReserved(index) {
-        return this.#is(index, ALWAYS_RESERVED | STRICT_RESERVED);
+        return (this._words[this._at(index)] & RESERVED) !== 0;
     }
     isUnconditionallyReserved(index) {
-        return this.#is(index, ALWAYS_RESERVED);
+        return (this._words[this._at(index)] & ALWAYS_RESERVED) !== 0;
     }
     isStrictModeReserved(index) {
-        return this.#is(index, STRICT_RESERVED);
+        return (this._words[this._at(index)] & STRICT_RESERVED) !== 0;
     }
     isIdentifierLike(index) {
-        return this.#is(index, IDENTIFIER_LIKE);
+        return (this._words[this._at(index)] & IDENTIFIER_LIKE) !== 0;
     }
     isNumericLiteral(index) {
-        return this.#is(index, NUMERIC);
+        return (this._words[this._at(index)] & NUMERIC) !== 0;
     }
     isBinaryOperator(index) {
-        return this.#is(index, BINARY);
+        return (this._words[this._at(index)] & BINARY) !== 0;
     }
     isLogicalOperator(index) {
-        return this.#is(index, LOGICAL);
+        return (this._words[this._at(index)] & LOGICAL) !== 0;
     }
     isUnaryOperator(index) {
-        return this.#is(index, UNARY);
+        return (this._words[this._at(index)] & UNARY) !== 0;
     }
     isAssignmentOperator(index) {
-        return this.#is(index, ASSIGNMENT);
+        return (this._words[this._at(index)] & ASSIGNMENT) !== 0;
     }
     precedence(index) {
-        return TRAITS[this.kind(index)] >> PRECEDENCE_SHIFT;
+        return this._words[this._at(index)] >> PRECEDENCE_SHIFT;
     }
 
-    #has(index, flag) {
-        return ((this.#words[this.#at(index)] >> 8) & flag) !== 0;
-    }
     newlineBefore(index) {
-        return this.#has(index, NEWLINE_BEFORE);
+        return (this._words[this._at(index)] & NEWLINE_BEFORE) !== 0;
     }
     escaped(index) {
-        return this.#has(index, ESCAPED);
+        return (this._words[this._at(index)] & ESCAPED) !== 0;
     }
     invalidEscape(index) {
-        return this.#has(index, INVALID_ESCAPE);
+        return (this._words[this._at(index)] & INVALID_ESCAPE) !== 0;
     }
     loneSurrogate(index) {
-        return this.#has(index, LONE_SURROGATE);
+        return (this._words[this._at(index)] & LONE_SURROGATE) !== 0;
     }
 
     // 起点（`field` 为 1）或终点（为 2）不大于 `offset` 的 token 数。token 互不重叠，两者都递增。
-    #countUpTo(field, offset) {
-        const words = this.#words,
-            first = this.#base + field;
+    _countUpTo(field, offset) {
+        const words = this._words,
+            first = this._base + field;
         let low = 0,
             high = this.length;
         while (low < high) {
             const middle = (low + high) >>> 1;
-            if (words[first + middle * TOKEN_WORDS] <= offset) low = middle + 1;
+            if (words[first + middle * 3] <= offset) low = middle + 1;
             else high = middle;
         }
         return low;
     }
     range(node) {
-        const from = this.#countUpTo(1, node.start - 1);
-        return [from, Math.max(from, this.#countUpTo(2, node.end))];
+        const from = this._countUpTo(1, node.start - 1);
+        return [from, Math.max(from, this._countUpTo(2, node.end))];
     }
     before(offset) {
-        return this.#countUpTo(2, offset) - 1;
+        return this._countUpTo(2, offset) - 1;
     }
     after(offset) {
-        const index = this.#countUpTo(1, offset - 1);
+        const index = this._countUpTo(1, offset - 1);
         return index < this.length ? index : -1;
     }
     at(offset) {
-        const index = this.#countUpTo(1, offset) - 1;
+        const index = this._countUpTo(1, offset) - 1;
         return index >= 0 && offset < this.end(index) ? index : -1;
     }
 }
@@ -471,5 +309,5 @@ class TokenList {
 export function toTokens(bytes, source) {
     const reader = new WireReader(bytes, source);
     if (reader.tokenCount === 0) return null;
-    return new TokenList(reader.tokens(), reader.tokenCount - 1, source);
+    return new TokenList(reader.signedWords(), reader.tokensStart, reader.tokenCount - 1, source);
 }

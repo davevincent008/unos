@@ -2,7 +2,7 @@
 
 use crate::ast::Span;
 use crate::parser::{Language, ParseOptions, parse_with_options};
-use crate::position::{LineIndex, Location, locate};
+use crate::position::{AscendingUtf16Offsets, LineIndex, Location, Utf16Offsets, locate};
 use bumpalo::Bump;
 
 const fn at(line: u32, column: u32, utf16_offset: u32) -> Location {
@@ -132,6 +132,45 @@ fn index_and_single_lookup_agree_with_a_naive_scan() {
     }
     let breaks = naive(source, source.len()).line as usize;
     assert_eq!(index.line_count(), breaks, "{source:?}");
+  }
+}
+
+/// 依次换算与查表、朴素扫描的结果都相同。不必每个边界都换算，所以也试只换算其中一部分。
+#[test]
+fn ascending_offsets_agree_with_the_table() {
+  let long = "a".repeat(200);
+  let sources = [
+    String::new(),
+    long.clone(),
+    // 2、3、4 字节的字符，各在开头、末尾与中间，单独或相邻
+    "é".into(),
+    "名".into(),
+    "😀".into(),
+    "éa名b😀".into(),
+    "é名😀😀名éé".into(),
+    format!("😀{long}é{long}"),
+    format!("{long}名名{long}😀a😀"),
+    // 与下一个非 ASCII 字符的间隔：就近查找每次 16 字节，更远的每次 64 字节，各种余数都要试到
+    (0..40)
+      .chain(60..70)
+      .map(|len| "a".repeat(len) + "名")
+      .collect::<String>(),
+  ];
+  for source in &sources {
+    let table = Utf16Offsets::new(source);
+    let boundaries: Vec<u32> = (0..=source.len())
+      .filter(|&at| source.is_char_boundary(at))
+      .map(|at| u32::try_from(at).unwrap())
+      .collect();
+    for step in [1, 2, 3, 7, 100] {
+      let mut ascending = AscendingUtf16Offsets::new(source);
+      for &offset in boundaries.iter().step_by(step) {
+        let expected = naive(source, offset as usize).utf16_offset;
+        assert_eq!(ascending.at(offset), expected, "{source:?} at {offset}");
+        // 同一位置可以重复换算
+        assert_eq!(ascending.at(offset), table.at(offset));
+      }
+    }
   }
 }
 
