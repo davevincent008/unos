@@ -122,7 +122,9 @@
 - [ ] **发布到 npm。** 各平台的预编译插件包，随包附上 README、LICENSE 与依赖的许可；`package.json` 的 `private` 防止误发布，届时去掉。何时发布由仓库所有者决定。
 - [x] **一致性。** 同一批输入在 Rust、原生插件与 WASM 中的语法树、注释和诊断一致，已接入 CI。运行命令：先运行 `build_npm`，再运行 `cargo run --release --locked -p unos --example npm_consistency`。
 - [x] **真实浏览器。** 在 CI 中用 Chrome 加载 `js/browser.mjs`，结果与 Node.js 一致，含嵌套到上限的写法。在本机运行：`UNOS_BROWSER=<Chrome 的路径> npm test`。
-- [ ] **JS 端的遍历与修改。** 对应 Yuku 的 `walk` 与节点构造函数。
+- [ ] **JS 端的遍历与修改。**
+  - [x] `walk`：按源码顺序遍历，可以边访问边修改，同 Yuku 的用法；与 Yuku 不同之处见 README。节点的 TypeScript 类型由映射表生成。
+  - [ ] 节点构造函数，对应 Yuku 的 `b`。默认值由映射表得出。
 - [ ] **JS 端的 token 列表。** 对应 Yuku 的 `tokens` 选项；先定 wire 中的布局，不保留时不增加体积。
 - [x] **重新对比 JS 读取。** 两边都生成 ESTree 对象后再比较，当时 unos 的 Ir 首次是 Yuku 的 1.50 倍，稳定后是 2.27 倍；现在的数字见阶段二的性能表。
 - [ ] **加快生成 ESTree。** 目标是首次与稳定后都不慢于 Yuku。首次已达到（Ir 1.50 → 0.90 倍），稳定后还没有（2.27 → 1.14 倍）。剩余差距：

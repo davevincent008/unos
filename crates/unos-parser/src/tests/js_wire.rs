@@ -1976,6 +1976,13 @@ fn generated_javascript_builders_match_the_table() {
   assert_generated("estree.mjs", &crate::estree::javascript::builders());
 }
 
+#[test]
+fn generated_javascript_node_types_match_the_table() {
+  // `walk` 用的节点表与 TypeScript 类型也由映射表生成。
+  assert_generated("nodes.mjs", &crate::estree::node_types::javascript());
+  assert_generated("nodes.d.ts", &crate::estree::node_types::typescript());
+}
+
 /// `js/<file>` 的生成段须与 `generated` 一致。设置 UNOS_BLESS=1 运行测试时把生成结果写回文件。
 fn assert_generated(file: &str, generated: &str) {
   const BEGIN: &str = "// BEGIN GENERATED\n";

@@ -4,6 +4,8 @@ import { createRequire } from "node:module";
 import { createParse } from "./parse.mjs";
 import { bindWasm } from "./wasm.mjs";
 
+export { CHILD_KEYS, walk } from "./walk.mjs";
+
 function load() {
     let cause;
     try {

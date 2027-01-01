@@ -27,8 +27,11 @@
     "index.d.ts",
     "native/unos.node",
     "node.mjs",
+    "nodes.d.ts",
+    "nodes.mjs",
     "parse.mjs",
     "unos.wasm",
+    "walk.mjs",
     "wasm.mjs",
     "wire.mjs"
   ],

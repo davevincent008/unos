@@ -1,0 +1,11 @@
+{
+    "compilerOptions": {
+        "module": "nodenext",
+        "target": "es2024",
+        "lib": ["es2024"],
+        "types": [],
+        "strict": true,
+        "noEmit": true
+    },
+    "files": ["types.ts"]
+}

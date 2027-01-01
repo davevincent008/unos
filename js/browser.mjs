@@ -2,6 +2,8 @@
 import { createParse } from "./parse.mjs";
 import { bindWasm } from "./wasm.mjs";
 
+export { CHILD_KEYS, walk } from "./walk.mjs";
+
 const response = await fetch(new URL("./unos.wasm", import.meta.url));
 if (!response.ok) throw new Error(`unos could not load ${response.url}: HTTP ${response.status}`);
 // 流式编译要求 MIME 类型正好是它，不能带参数；有的静态服务器没有设置。

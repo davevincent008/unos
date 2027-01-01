@@ -26,7 +26,8 @@
 //! 形状只在 `table.rs`（TypeScript 专有的在 `table/typescript.rs`）写一份，由两端共用：
 //!
 //! - Rust 端由 `json.rs` 解释这张表，写出 JSON；
-//! - JavaScript 端的 `js/estree.mjs` 由 `javascript.rs` 从这张表生成，直接创建对象。
+//! - JavaScript 端的 `js/estree.mjs` 由 `javascript.rs` 从这张表生成，直接创建对象。npm 包的节点表与 TypeScript
+//!   类型（`js/nodes.mjs`、`js/nodes.d.ts`）由 `node_types.rs` 从同一张表生成。
 //!
 //! 两端都读 wire 数据而不读 [`NodeData`](crate::ast::NodeData)，所以核对其中一端也就核对了字段的
 //! 位置。AST 没有记录的位置（函数体与 class 体的 `{`、类型注解的 `:` 等）在输出时从相邻节点的末尾起扫描，解析不为
@@ -50,6 +51,8 @@ mod table;
 
 #[cfg(test)]
 pub(crate) mod javascript;
+#[cfg(test)]
+pub(crate) mod node_types;
 
 use crate::WireError;
 use crate::ast::Ast;
