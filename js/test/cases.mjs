@@ -93,6 +93,15 @@ const describe = ({ path, source, lang, sourceType, program, comments, diagnosti
         typeof value === "bigint" ? `${value}n` : value,
     );
 
+// 每个 token 的种类、位置与标记。
+const describeTokens = ({ tokens }) =>
+    Array.from({ length: tokens.length }, (_, i) => [
+        tokens.kind(i),
+        tokens.start(i),
+        tokens.end(i),
+        tokens.newlineBefore(i) + 2 * tokens.escaped(i) + 4 * tokens.invalidEscape(i) + 8 * tokens.loneSurrogate(i),
+    ]).join(" ");
+
 // 遍历并修改：换掉、删除与插入节点，返回访问次序与修改后的树。
 function editTree(parse, walk, b) {
     const { program } = parse("debugger; a(`1${b}2${c}3`, ...d); function f() {}");
@@ -117,9 +126,10 @@ export function runCases(parse, walk, b) {
         }
     };
     for (const [source, options] of SOURCES)
-        run(`${JSON.stringify(options)} ${JSON.stringify(source.slice(0, 40))}`, () =>
-            describe(parse(source, options)),
-        );
+        run(`${JSON.stringify(options)} ${JSON.stringify(source.slice(0, 40))}`, () => {
+            const file = parse(source, { ...options, tokens: true });
+            return `${describe(file)} ${describeTokens(file)}`;
+        });
     for (const shape of SHAPES) {
         const [lang, prefix, open, , close, suffix] = shape;
         run(`${lang}: ${prefix}${open}…${close}${suffix}`, () => {

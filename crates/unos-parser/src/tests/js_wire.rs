@@ -85,9 +85,9 @@ fn fixture() -> (Vec<u8>, usize, usize, usize) {
     .unwrap();
   (
     ast.to_wire_bytes().unwrap(),
-    32 + binary_id * 36,
-    32 + unary_id * 36,
-    32 + declaration_id * 36,
+    36 + binary_id * 36,
+    36 + unary_id * 36,
+    36 + declaration_id * 36,
   )
 }
 
@@ -245,7 +245,7 @@ fn javascript_rejects_unknown_update_operator_codes() {
     .position(|data| matches!(data, NodeData::UpdateExpression { .. }))
     .unwrap();
   let mut bytes = ast.to_wire_bytes().unwrap();
-  let operator_offset = 32 + update_id * 36 + 16;
+  let operator_offset = 36 + update_id * 36 + 16;
   bytes[operator_offset..operator_offset + 4].copy_from_slice(&99_u32.to_le_bytes());
 
   let directory = TempDir::new();
@@ -303,7 +303,7 @@ fn javascript_rejects_out_of_range_initializer_ids() {
     .unwrap();
   let mut bytes = ast.to_wire_bytes().unwrap();
   // payload[1] is the initializer ID; the node count is the first invalid ID.
-  let initializer_offset = 32 + declarator_id * 36 + 16;
+  let initializer_offset = 36 + declarator_id * 36 + 16;
   let invalid_id = u32::try_from(ast.node_count()).unwrap();
   bytes[initializer_offset..initializer_offset + 4].copy_from_slice(&invalid_id.to_le_bytes());
 
@@ -739,7 +739,7 @@ fn javascript_reads_every_binary_operator() {
     let nodes = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     let record = (0..nodes)
-      .map(|id| 32 + id * 36)
+      .map(|id| 36 + id * 36)
       .find(|&record| word(record) == WireTag::BinaryExpression as u32)
       .unwrap();
     assert_eq!(word(record + 20), code, "{operator}");
@@ -766,7 +766,7 @@ fn javascript_reads_every_assignment_operator() {
     let nodes = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     let record = (0..nodes)
-      .map(|id| 32 + id * 36)
+      .map(|id| 36 + id * 36)
       .find(|&record| word(record) == WireTag::AssignmentExpression as u32)
       .unwrap();
     assert_eq!(word(record + 20), code, "{operator}");
@@ -900,7 +900,7 @@ fn javascript_reads_every_wire_tag() {
     let nodes = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     (0..nodes)
       .map(|id| {
-        let record = 32 + id * 36;
+        let record = 36 + id * 36;
         u32::from_le_bytes(bytes[record..record + 4].try_into().unwrap())
       })
       .collect::<std::collections::BTreeSet<u32>>()
@@ -1981,6 +1981,12 @@ fn generated_javascript_node_types_match_the_table() {
   // `walk` 用的节点表与 TypeScript 类型也由映射表生成。
   assert_generated("nodes.mjs", &crate::estree::node_types::javascript());
   assert_generated("nodes.d.ts", &crate::estree::node_types::typescript());
+}
+
+#[test]
+fn generated_javascript_token_kinds_match_the_table() {
+  assert_generated("tokens.mjs", &crate::wire::token::javascript());
+  assert_generated("tokens.d.ts", &crate::wire::token::typescript());
 }
 
 /// `js/<file>` 的生成段须与 `generated` 一致。设置 UNOS_BLESS=1 运行测试时把生成结果写回文件。

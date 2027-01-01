@@ -1,6 +1,17 @@
 // 只检查类型，不运行。在 js/ 中运行：npx --package typescript@7.1.2 tsc --project test
-import { b, CHILD_KEYS, parse, walk } from "unos";
-import type { AliasMap, CallExpression, Identifier, Node, NodeFields, NodeType, Program, Visitors } from "unos";
+import { b, CHILD_KEYS, parse, TokenKind, walk } from "unos";
+import type {
+    AliasMap,
+    CallExpression,
+    Identifier,
+    Node,
+    NodeFields,
+    NodeType,
+    Program,
+    TokenKindMap,
+    TokenList,
+    Visitors,
+} from "unos";
 
 const { program } = parse("a;");
 program satisfies Program;
@@ -99,3 +110,18 @@ CHILD_KEYS.Program satisfies readonly string[];
 CHILD_KEYS["Identifier" satisfies NodeType];
 // @ts-expect-error 只读
 CHILD_KEYS.Program = [];
+
+const { tokens } = parse("a => b;", { tokens: true });
+tokens satisfies TokenList;
+tokens.kind(0) satisfies TokenKind;
+tokens.range(program) satisfies [number, number];
+const arrow: TokenKindMap["Arrow"] = TokenKind.Arrow;
+if (tokens.kind(1) === arrow) tokens.text(1) satisfies string;
+// @ts-expect-error 没有这个种类
+TokenKind.Arow;
+// @ts-expect-error 种类不是名称
+tokens.kind(1) === "Arrow";
+// @ts-expect-error 只读
+tokens.length = 0;
+// @ts-expect-error 须是布尔值
+parse("a", { tokens: 1 });

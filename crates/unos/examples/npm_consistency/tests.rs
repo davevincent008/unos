@@ -1,5 +1,6 @@
 use super::{
-  Failure, LANGUAGES, Record, Report, Setup, describe_diagnostics, parse_args, seed, split,
+  Failure, LANGUAGES, Record, Report, Setup, describe_diagnostics, describe_tokens, parse_args,
+  seed, split,
 };
 use bumpalo::Bump;
 use std::collections::BTreeSet;
@@ -56,12 +57,12 @@ fn natural_setup_follows_name_and_content() {
   assert_eq!(natural("a.json", "{}"), None);
 }
 
-/// 每种语言恰好一次；种子变化时，其余语言用遍源类型与各项提案的 48 种组合。
+/// 每种语言恰好一次；种子变化时，其余语言用遍源类型、各项提案与是否保留 token 的 96 种组合。
 #[test]
 fn setups_cover_every_language_and_option() {
   let natural = Setup::natural("a.ts", "a").unwrap();
   let mut others = BTreeSet::new();
-  for seed in 0..48 {
+  for seed in 0..96 {
     let setups: Vec<_> = Setup::all(natural, seed).collect();
     assert_eq!(setups[0], natural);
     assert_eq!(setups.len(), LANGUAGES.len());
@@ -71,14 +72,14 @@ fn setups_cover_every_language_and_option() {
     }
     others.extend(setups[1..].iter().map(|setup| {
       format!(
-        "{:?} {:?} {}",
-        setup.language, setup.source_type, setup.proposals
+        "{:?} {:?} {} {}",
+        setup.language, setup.source_type, setup.proposals, setup.tokens
       )
     }));
   }
-  assert_eq!(others.len(), 4 * 48);
+  assert_eq!(others.len(), 4 * 96);
   assert_eq!(seed("/a/b.js"), seed("/a/b.js"));
-  assert_ne!(seed("/a/b.js") % 48, seed("/a/c.js") % 48);
+  assert_ne!(seed("/a/b.js") % 96, seed("/a/c.js") % 96);
 }
 
 #[test]
@@ -108,6 +109,28 @@ fn describes_diagnostics_by_utf16_offset() {
     "18 identifier '名' has already been declared\n25 expected expression\n"
   );
   assert_eq!(describe_diagnostics(source, &[]), "");
+}
+
+/// 位置按 UTF-16 码元计；末尾的 `Eof` 不列出，没有保留时为空。
+#[test]
+fn describes_tokens_by_utf16_offset() {
+  let arena = Bump::new();
+  let describe = |source: &str, keep: bool| {
+    let setup = Setup::natural("a.js", source).unwrap();
+    let options = setup.options().with_tokens(keep);
+    describe_tokens(
+      syntax::parse_recovering(source, &arena, options)
+        .parsed
+        .ast(),
+    )
+  };
+  let source = "'😀'\n名 + 1_0";
+  assert_eq!(
+    describe(source, true),
+    "0 4 0 0 '😀'\n5 6 1 0 名\n7 8 0 0 +\n9 12 0 1 1_0\n"
+  );
+  assert_eq!(describe(source, false), "");
+  assert_eq!(describe("", true), "");
 }
 
 #[test]

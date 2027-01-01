@@ -200,7 +200,8 @@ fn a_template_is_one_token_per_part() {
 #[test]
 fn jsx_names_strings_and_text_are_single_tokens() {
   use TokenKind::{
-    Colon, Dot, Eof, Equal, Greater, Ident, JsxText, LBrace, Less, LessSlash, RBrace, Slash, String,
+    Colon, Dot, Eof, Equal, Greater, Ident, JsxIdentifier, JsxText, LBrace, Less, LessSlash,
+    RBrace, Slash, String,
   };
 
   for language in [Language::Jsx, Language::Tsx] {
@@ -210,13 +211,13 @@ fn jsx_names_strings_and_text_are_single_tokens() {
       0,
       &[
         (Less, "<"),
-        (Ident, "a-b"),
-        (Ident, "c-d"),
+        (JsxIdentifier, "a-b"),
+        (JsxIdentifier, "c-d"),
         (Colon, ":"),
-        (Ident, "e-f"),
+        (JsxIdentifier, "e-f"),
         (Equal, "="),
         (String, "\"g\n&amp;\""),
-        (Ident, "class-h"),
+        (JsxIdentifier, "class-h"),
         (Equal, "="),
         (String, "'i'"),
         (Greater, ">"),
@@ -225,13 +226,13 @@ fn jsx_names_strings_and_text_are_single_tokens() {
         (Ident, "l"),
         (RBrace, "}"),
         (Less, "<"),
-        (Ident, "A"),
+        (JsxIdentifier, "A"),
         (Dot, "."),
-        (Ident, "b"),
+        (JsxIdentifier, "b"),
         (Slash, "/"),
         (Greater, ">"),
         (LessSlash, "</"),
-        (Ident, "a-b"),
+        (JsxIdentifier, "a-b"),
         (Greater, ">"),
         (Eof, ""),
       ],
@@ -244,6 +245,62 @@ fn jsx_names_strings_and_text_are_single_tokens() {
       options(language),
     );
   }
+}
+
+#[test]
+fn jsx_names_spelled_like_keywords_are_jsx_identifiers() {
+  use TokenKind::{
+    Class, Colon, Dot, Equal, For, Greater, Ident, JsxIdentifier, LBrace, Less, LessSlash, RBrace,
+    String, This,
+  };
+
+  // JSX 草案的 JSXIdentifier 是 IdentifierName，与关键字同形的名称不是关键字；花括号中的表达式与
+  // 类型实参不受影响。
+  for language in [Language::Jsx, Language::Tsx] {
+    assert_kinds(
+      "<this.for class='a' in:if={this}></this.for>",
+      0,
+      &[
+        (Less, "<"),
+        (JsxIdentifier, "this"),
+        (Dot, "."),
+        (JsxIdentifier, "for"),
+        (JsxIdentifier, "class"),
+        (Equal, "="),
+        (String, "'a'"),
+        (JsxIdentifier, "in"),
+        (Colon, ":"),
+        (JsxIdentifier, "if"),
+        (Equal, "="),
+        (LBrace, "{"),
+        (This, "this"),
+        (RBrace, "}"),
+        (Greater, ">"),
+        (LessSlash, "</"),
+        (JsxIdentifier, "this"),
+      ],
+      options(language),
+    );
+    assert_kinds(
+      "class a {} for (;;);",
+      0,
+      &[(Class, "class"), (Ident, "a")],
+      options(language),
+    );
+    assert_kinds("for (;;);", 0, &[(For, "for")], options(language));
+  }
+  assert_kinds(
+    "<A<B> c />",
+    1,
+    &[
+      (JsxIdentifier, "A"),
+      (Less, "<"),
+      (Ident, "B"),
+      (Greater, ">"),
+      (JsxIdentifier, "c"),
+    ],
+    options(Language::Tsx),
+  );
 }
 
 #[test]

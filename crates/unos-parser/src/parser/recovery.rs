@@ -909,6 +909,7 @@ fn precedes_regexp(kind: TokenKind) -> bool {
   !matches!(
     kind,
     TokenKind::Ident
+      | TokenKind::JsxIdentifier
       | TokenKind::PrivateName
       | TokenKind::String
       | TokenKind::Number

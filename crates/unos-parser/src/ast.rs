@@ -1028,7 +1028,7 @@ impl Comment {
 }
 
 bit_flags! {
-  /// [`Token`] 的标记。不写入 wire。
+  /// [`Token`] 的标记。写入 wire 时，模板中无效的转义与值中的孤立代理项另有标记。
   pub struct TokenFlags: u8 {
     /// 与前一个 token（第一个 token 则是源码开头）之间有换行，包括块注释中的。JSX 子节点位置的 token
     /// 紧接前一个，总是没有；[`TokenKind::JsxText`] 自身可以含换行。
@@ -1043,7 +1043,8 @@ bit_flags! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Token {
-  /// 种类。TypeScript 的上下文关键字（`interface`、`type` 等）是 [`TokenKind::Ident`]。
+  /// 种类。上下文关键字（`async`、`interface` 等）是 [`TokenKind::Ident`]，JSX 中的名称是
+  /// [`TokenKind::JsxIdentifier`]。
   pub kind: TokenKind,
   /// 布尔标记。
   pub flags: TokenFlags,

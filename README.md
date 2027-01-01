@@ -270,8 +270,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - The last token is `TokenKind::Eof`, which is empty. Semicolons inserted automatically have no token.
 - Tokens, comments, whitespace, and the hashbang together cover the source exactly. After [recovering from errors](#recovering-from-errors), text with lexical errors belongs to none of them.
 - `flags` tells whether a line break comes before the token (`LINE_BREAK_BEFORE`) and whether its text needs decoding (`CONTAINS_ESCAPE`): it contains an escape, a numeric separator, or, in JSX, an `&`.
-- Contextual keywords such as `interface` and `type` are `TokenKind::Ident`.
-- Editing the tree does not change the list. Neither the wire format nor the ESTree output includes tokens.
+- Contextual keywords such as `interface` and `type` are `TokenKind::Ident`. Tag and attribute names in JSX are `TokenKind::JsxIdentifier`, including those spelled like keywords.
+- Editing the tree does not change the list. The [wire format](#wire-format-version-1) includes tokens that were kept, and the ESTree output does not.
 - Tokens take no memory when they are not kept.
 
 ### ESTree output
@@ -316,8 +316,9 @@ file.diagnostics;
 | `lang` | from `path`, else `"js"` | `"js"`, `"jsx"`, `"ts"`, `"tsx"`, or `"dts"` |
 | `sourceType` | `"commonjs"` for `.cjs` and `.cts`, else `"module"` | `"script"`, `"module"`, or `"commonjs"` |
 | `proposals` | `[]` | Proposals to accept in JavaScript, named as in Test262: `"decorators"`, `"explicit-resource-management"`, `"source-phase-imports"`, `"import-defer"` |
+| `tokens` | `false` | Whether to keep the tokens, to read them from `file.tokens` |
 
-The API is a subset of Yuku's, with two differences. Errors that need scopes, such as redeclarations, are always reported, so there is no `semanticErrors` option. `proposals` is an addition, because JavaScript follows ES2026 by default. The nesting limit cannot be changed.
+The API is a subset of Yuku's, with two differences besides those listed in the sections below. Errors that need scopes, such as redeclarations, are always reported, so there is no `semanticErrors` option. `proposals` is an addition, because JavaScript follows ES2026 by default. The nesting limit cannot be changed.
 
 `walk(node, visitors)` visits a node and everything below it in source order, and can edit the tree on the way:
 
@@ -366,6 +367,26 @@ walk(program, {
 - A `Literal` only needs its `value`, which determines `raw`, `bigint`, and `regex`. Negative numbers, `NaN`, and `Infinity` are not literals and throw a `TypeError`.
 
 `b` works as in Yuku, except for the following. `expression` of an arrow function follows from its `body`, and `global` of a `TSModuleDeclaration` from its `kind`. The `body` of a function is required. A `Literal` always has `raw`. Leaving out a required field is also an error at run time. A field that is `undefined` counts as left out. When `{ ...node }` is used to create another type of node, `type` is always that of the function called.
+
+`tokens: true` keeps every token, without comments and automatically inserted semicolons. `file.tokens` refers to tokens by index and creates no object for each of them:
+
+```js
+import { parse, TokenKind } from "unos";
+
+const { program, tokens } = parse("let f = (a) => a;", { tokens: true });
+for (let i = 0; i < tokens.length; i++) {
+  if (tokens.kind(i) === TokenKind.Arrow) tokens.text(i); // "=>"
+}
+tokens.range(program.body[0]); // [0, 9]: the tokens of this node are from 0 up to, but not including, 9
+```
+
+- `kind`, `text`, `start`, and `end` give the kind, the source text, and the position.
+- `isKeyword`, `isReserved`, `isIdentifierLike`, `isBinaryOperator`, and so on classify the kind, and `precedence` gives its precedence as an operator. They look at the token alone, not at its role in the grammar: an `async` used as a variable name is a keyword too.
+- `newlineBefore` tells whether a line break comes before it, and `escaped` whether its text has to be decoded to get the value. `invalidEscape` and `loneSurrogate` tell whether the value has an invalid escape or an unpaired surrogate.
+- `range(node)` gives the tokens of a node. `before`, `after`, and `at` search by position and return `-1` when there is none.
+- Reading `file.tokens` throws an error unless the source was parsed with `tokens: true`. Editing the tree does not change the list.
+
+Tokens work as in Yuku, except for the following. The `</` of a JSX closing tag is one `LessThanSlash`, as in tsc, where Yuku has `<` and `/`. A keyword written with an escape, such as `\u0061sync`, is an `Identifier`, because ECMA-262 does not allow escapes in keywords. Numbers with separators, and JSX text and attribute values with an `&`, also count as `escaped`. There is no `TokenKind.Invalid`, since the list never contains such a token.
 
 ## Run the demo and tests
 
@@ -489,9 +510,10 @@ Every node has an explicit half-open UTF-8 byte `Span { start, end }`. Unescaped
 `Ast::to_wire_bytes()` writes an explicit little-endian protocol with magic `RYA1` and a separate version field of **1**. `Recovered::to_wire_bytes()`, for the result of `syntax::parse_recovering`, writes the same with the diagnostics included. `js/wire.mjs` requires version 1 and reports positions as UTF-16 offsets into the source string. Until the first crates.io or npm release, the version stays at 1 even when the layout changes incompatibly, so rerun the Rust demo to regenerate `out/` after updating. After the release, incompatible changes will bump the version. Readers rely on children being numbered before their parents and on spans that match the source; an edited tree guarantees neither, so encoding it returns `WireError::Edited`.
 
 ```text
-32-byte header:
+36-byte header:
   magic[4], version:u32, node_count:u32, extras_count:u32,
-  pool_bytes:u32, root_id:u32, comment_count:u32, diagnostic_count:u32
+  pool_bytes:u32, root_id:u32, comment_count:u32, diagnostic_count:u32,
+  token_count:u32
 
 node_count records, 36 bytes each:
   tag:u32, span_start:u32, span_end:u32, payload[6]:u32
@@ -504,6 +526,9 @@ comment_count comments, 12 bytes each:
 diagnostic_count diagnostics, 16 bytes each:
   span_start:u32, span_end:u32, message_start:u32, message_length:u32
 
+token_count tokens, 12 bytes each:
+  kind_and_flags:u32, span_start:u32, span_end:u32
+
 string pool: UTF-8 pool bytes, then WTF-8 pool bytes, then diagnostic messages
 ```
 
@@ -512,6 +537,8 @@ The original source is supplied separately. Text payloads use `[origin, start, b
 Comments are in source order; the section is empty unless they were collected. `kind` is `1` (`//`), `2` (`/* … */`), `3` (`<!--`), or `4` (`-->`). Their content is not written separately: it follows from `kind` and the span.
 
 Diagnostics are sorted by position. `message_start` counts from the start of the pool, and messages are UTF-8 text of `message_length` bytes.
+
+Tokens are in source order and end with an empty `EOF`; the section is empty unless they were kept. The low 8 bits of `kind_and_flags` are the kind, numbered as `TokenKind` in `js/tokens.mjs`. It is finer than `TokenKind` in Rust: contextual keywords and numbers of each radix have their own. The flags start at bit 8: `1 = after a line break`, `2 = its text needs decoding`, `4 = invalid escape in a template`, and `8 = unpaired surrogate in the value`.
 
 | Tag | Node | Payload |
 |---|---|---|

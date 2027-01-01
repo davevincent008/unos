@@ -4,7 +4,8 @@ use super::process::{NodeProcess, with_thread_node};
 use super::{Failure, LANGUAGES, SOURCE_TYPES, Setup};
 use std::path::Path;
 
-/// 请求是语言与源类型的序号、开启的提案、是否核对结果，以及源码、wire、`program`、`comments` 与诊断。
+/// 请求是语言与源类型的序号、开启的提案、是否核对结果、是否保留 token，以及源码、wire、`program`、`comments`、诊断与
+/// token。
 /// 不一致时，结果的第一行是种类，其余是细节。
 ///
 /// 传给 `createParse` 的绑定同时调用两个绑定，所以选项的编码也在核对范围内。
@@ -61,21 +62,26 @@ const LANGUAGES = ["js", "jsx", "ts", "tsx", "dts"];
 const SOURCE_TYPES = ["script", "module", "commonjs"];
 const PROPOSALS = ["decorators", "explicit-resource-management", "import-defer", "source-phase-imports"];
 for (;;) {
-  const { words, parts } = readRequest(4, 5);
-  const [language, sourceType, proposals, withResult] = words;
-  const [source, wire, program, comments, diagnostics] = parts;
+  const { words, parts } = readRequest(5, 6);
+  const [language, sourceType, proposals, withResult, keepTokens] = words;
+  const [source, wire, program, comments, diagnostics, tokens] = parts;
   expectedWire = wire;
   try {
     const file = parse(decode(source), {
       lang: LANGUAGES[language],
       sourceType: SOURCE_TYPES[sourceType],
       proposals: PROPOSALS.filter((_, index) => (proposals >> index) & 1),
+      tokens: keepTokens === 1,
     });
     if (withResult) {
       compareJson("program", decode(program), file.program);
       compareJson("comments", decode(comments), file.comments);
       const lines = file.diagnostics.map(({ start, message }) => `${start} ${message}\n`);
       compareText("diagnostics", decode(diagnostics), lines.join(""));
+      const list = file.tokens;
+      const rows = Array.from({ length: list.length }, (_, i) =>
+        `${list.start(i)} ${list.end(i)} ${+list.newlineBefore(i)} ${+list.escaped(i)} ${list.text(i)}\n`);
+      compareText("tokens", decode(tokens), rows.join(""));
     }
     reply(true, "");
   } catch (error) {
@@ -91,6 +97,8 @@ pub struct Expected {
   pub comments: String,
   /// 见 [`super::describe_diagnostics`]。
   pub diagnostics: String,
+  /// 见 [`super::describe_tokens`]。
+  pub tokens: String,
 }
 
 /// 用 `package` 中的两个绑定解析 `source`，与 Rust 的字节 `wire` 比较；有 `result` 时也比较 `parse` 的结果。
@@ -106,9 +114,16 @@ pub fn compare(
     index_in(&SOURCE_TYPES, &setup.source_type),
     setup.proposals,
     u32::from(result.is_some()),
+    u32::from(setup.tokens),
   ];
-  let [program, comments, diagnostics] = result.map_or([""; 3], |result| {
-    [&result.program, &result.comments, &result.diagnostics].map(String::as_str)
+  let [program, comments, diagnostics, tokens] = result.map_or([""; 4], |result| {
+    [
+      &result.program,
+      &result.comments,
+      &result.diagnostics,
+      &result.tokens,
+    ]
+    .map(String::as_str)
   });
   let parts = [
     source.as_bytes(),
@@ -116,6 +131,7 @@ pub fn compare(
     program.as_bytes(),
     comments.as_bytes(),
     diagnostics.as_bytes(),
+    tokens.as_bytes(),
   ];
   let start = || NodeProcess::start(SERVER, package);
   let (ok, text) =

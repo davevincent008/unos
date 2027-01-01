@@ -1,6 +1,7 @@
 // npm 包的公开 API，与绑定无关：`node.mjs`、`browser.mjs` 各自加载绑定，再由 `createParse` 得到 `parse`。
 // 选项与默认值同 Yuku，类型见 `index.d.ts`。
 import { toComments, toDiagnostics, toEstree } from "./estree.mjs";
+import { toTokens } from "./tokens.mjs";
 
 // 各项的序号就是传给绑定的编码，与 crates/unos-js/src/lib.rs 的 `decode_options` 一致。
 const LANGUAGES = ["js", "jsx", "ts", "tsx", "dts"];
@@ -19,9 +20,10 @@ function indexIn(names, name, option) {
     return index;
 }
 
-function encodeOptions(lang, sourceType, proposals) {
+function encodeOptions(lang, sourceType, proposals, tokens) {
     let bits = indexIn(LANGUAGES, lang, "lang") | (indexIn(SOURCE_TYPES, sourceType, "sourceType") << 3);
     for (const proposal of proposals) bits |= 1 << (5 + indexIn(PROPOSALS, proposal, "proposal"));
+    if (tokens) bits |= 1 << 9;
     return bits;
 }
 
@@ -39,6 +41,7 @@ class SourceFile {
     #wire;
     #program;
     #comments;
+    #tokens;
     #diagnostics;
 
     constructor(path, source, lang, sourceType, wire) {
@@ -60,6 +63,12 @@ class SourceFile {
         return (this.#comments ??= toComments(this.#wire, this.source));
     }
 
+    get tokens() {
+        this.#tokens ??= toTokens(this.#wire, this.source);
+        if (this.#tokens === null) throw new Error("parse with `tokens: true` to read the tokens");
+        return this.#tokens;
+    }
+
     get diagnostics() {
         return (this.#diagnostics ??= toDiagnostics(this.#wire, this.source).map(
             ({ message, start, end }) => ({
@@ -79,12 +88,13 @@ class SourceFile {
 export function createParse(binding) {
     return function parse(source, options = {}) {
         if (typeof source !== "string") throw new TypeError("source must be a string");
-        const { path = null, proposals = [] } = options;
+        const { path = null, proposals = [], tokens = false } = options;
         if (path !== null && typeof path !== "string") throw new TypeError("path must be a string");
+        if (typeof tokens !== "boolean") throw new TypeError("tokens must be a boolean");
         const lang = options.lang ?? (path === null ? "js" : langOf(path));
         const sourceType =
             options.sourceType ?? (path !== null && /\.c[jt]s$/i.test(path) ? "commonjs" : "module");
-        const bits = encodeOptions(lang, sourceType, proposals);
+        const bits = encodeOptions(lang, sourceType, proposals, tokens);
         // 孤立代理项没有 UTF-8 编码。先换成 U+FFFD，两边看到的源码才相同；两者都占一个 UTF-16 码元。
         const text = source.toWellFormed();
         return new SourceFile(path, text, lang, sourceType, binding(text, bits));

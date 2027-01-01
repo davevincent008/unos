@@ -52,6 +52,7 @@ use scope::Declarations;
 use script_await::{AwaitPass, AwaitReparse};
 use statement::BodyKind;
 use string_literal::{LoneSurrogate, Wtf8Sink, decode_string_into};
+pub(crate) use string_literal::{TemplateProblem, string_has_lone_surrogate, template_problem};
 pub use token_kind::TokenKind;
 
 /// 源码语言，由 [`ParseOptions::language`] 选择；默认 TypeScript。

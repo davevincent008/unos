@@ -788,9 +788,9 @@ for (const options of [
     { language: "ts", sourceType: "cjs" },
 ])
     assert.throws(() => toEstree(wire, text("0.js"), options), /unknown/);
-// 中途出错之后可以照常使用。第一个节点的 tag 在 32 字节的头部之后。
+// 中途出错之后可以照常使用。第一个节点的 tag 在 36 字节的头部之后。
 const corrupted = Uint8Array.from(wire);
-corrupted[33] = 0xff;
+corrupted[37] = 0xff;
 const options = { language: text("0.language"), sourceType: text("0.type") };
 assert.throws(() => toEstree(corrupted, text("0.js"), options), /unknown tag/);
 assert.deepStrictEqual(plain(toEstree(wire, text("0.js"), options)), JSON.parse(text("0.json")));

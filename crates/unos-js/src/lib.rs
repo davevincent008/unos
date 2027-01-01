@@ -1,7 +1,7 @@
 //! npm 包 `unos` 的绑定：Node.js 原生插件（`node.rs`）与 WebAssembly（`wasm.rs`）。
 //!
-//! 两者提供同一个操作：解析一份源码，返回含语法树、注释与诊断的 wire 数据，由 `js/estree.mjs` 读取。这里只有
-//! 绑定，没有解析逻辑。
+//! 两者提供同一个操作：解析一份源码，返回含语法树、注释、诊断与 token（按需）的 wire 数据，由 `js/estree.mjs` 与
+//! `js/tokens.mjs` 读取。这里只有绑定，没有解析逻辑。
 
 // 公开这个模块：napi 的宏在测试构建中不注册导出函数，否则它们会被报告为从未使用。
 #[cfg(not(target_family = "wasm"))]
@@ -21,7 +21,8 @@ fn parse(source: &str, options: u32) -> Result<Vec<u8>, String> {
     .map_err(|error| error.to_string())
 }
 
-/// 由 `js/parse.mjs` 的 `encodeOptions` 编码：第 0–2 位是语言，第 3–4 位是源类型，第 5–8 位是提案。
+/// 由 `js/parse.mjs` 的 `encodeOptions` 编码：第 0–2 位是语言，第 3–4 位是源类型，第 5–8 位是提案，
+/// 第 9 位表示保留 token。
 ///
 /// `max_nesting_depth` 固定用默认值，不向 JavaScript 公开。
 fn decode_options(bits: u32) -> Option<ParseOptions> {
@@ -53,7 +54,7 @@ fn decode_options(bits: u32) -> Option<ParseOptions> {
       proposals = proposals.union(proposal);
     }
   }
-  if bits >> 9 != 0 {
+  if bits >> 10 != 0 {
     return None;
   }
   Some(
@@ -61,6 +62,7 @@ fn decode_options(bits: u32) -> Option<ParseOptions> {
       .with_language(language)
       .with_source_type(source_type)
       .with_proposals(proposals)
-      .with_comments(CommentMode::Collect),
+      .with_comments(CommentMode::Collect)
+      .with_tokens(bits >> 9 & 1 == 1),
   )
 }

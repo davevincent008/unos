@@ -270,8 +270,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - 最后一个 token 是空的 `TokenKind::Eof`。自动插入的分号没有 token。
 - token、注释、空白与 hashbang 合起来恰好铺满源码。错误恢复之后，有词法错误的文本不属于其中任何一种。
 - `flags` 表示 token 之前有没有换行（`LINE_BREAK_BEFORE`），以及原文是否需要解码（`CONTAINS_ESCAPE`）：含转义、数字分隔符，或 JSX 中的 `&`。
-- `interface`、`type` 等上下文关键字是 `TokenKind::Ident`。
-- 修改语法树不影响这个列表。wire 与 ESTree 输出不含 token。
+- `interface`、`type` 等上下文关键字是 `TokenKind::Ident`。JSX 的标签名与属性名是 `TokenKind::JsxIdentifier`，与关键字同形的也是。
+- 修改语法树不影响这个列表。[wire](#wire-格式版本-1) 含保留下来的 token，ESTree 输出不含。
 - 不保留时，token 不占用内存。
 
 ### ESTree 输出
@@ -316,8 +316,9 @@ file.diagnostics;
 | `lang` | 由 `path` 决定，否则 `"js"` | `"js"`、`"jsx"`、`"ts"`、`"tsx"` 或 `"dts"` |
 | `sourceType` | `.cjs` 与 `.cts` 为 `"commonjs"`，否则 `"module"` | `"script"`、`"module"` 或 `"commonjs"` |
 | `proposals` | `[]` | JavaScript 中接受的提案，名称同 Test262：`"decorators"`、`"explicit-resource-management"`、`"source-phase-imports"`、`"import-defer"` |
+| `tokens` | `false` | 是否保留 token，供 `file.tokens` 读取 |
 
-API 是 Yuku 的子集，有两处不同：需要作用域的错误（如重复声明）总是报告，所以没有 `semanticErrors` 选项；多了 `proposals`，因为 JavaScript 默认以 ES2026 为准。嵌套上限不能调整。
+API 是 Yuku 的子集，除下文各节所列之外有两处不同：需要作用域的错误（如重复声明）总是报告，所以没有 `semanticErrors` 选项；多了 `proposals`，因为 JavaScript 默认以 ES2026 为准。嵌套上限不能调整。
 
 `walk(node, visitors)` 按源码顺序访问一个节点及其下的全部节点，可以边访问边修改：
 
@@ -366,6 +367,26 @@ walk(program, {
 - `Literal` 只需要写 `value`，`raw`、`bigint` 与 `regex` 由它得出。负数、`NaN` 与 `Infinity` 不是字面量，会抛出 `TypeError`。
 
 `b` 的用法同 Yuku，以下几处不同：箭头函数的 `expression` 按 `body` 得出，`TSModuleDeclaration` 的 `global` 按 `kind` 得出；函数的 `body` 必须写出；`Literal` 总有 `raw`；漏写必填的字段时，运行时也会报错；值为 `undefined` 的字段视为没写；用 `{ ...node }` 换成另一种节点时，`type` 总是所调用的种类。
+
+`tokens: true` 保留全部 token，不含注释与自动插入的分号。`file.tokens` 以序号表示 token，不为每个 token 创建对象：
+
+```js
+import { parse, TokenKind } from "unos";
+
+const { program, tokens } = parse("let f = (a) => a;", { tokens: true });
+for (let i = 0; i < tokens.length; i++) {
+  if (tokens.kind(i) === TokenKind.Arrow) tokens.text(i); // "=>"
+}
+tokens.range(program.body[0]); // [0, 9]：这个节点的 token 从第 0 个到第 9 个之前
+```
+
+- `kind`、`text`、`start` 与 `end` 给出种类、原文与位置。
+- `isKeyword`、`isReserved`、`isIdentifierLike`、`isBinaryOperator` 等给出种类的分类，`precedence` 给出作为运算符的优先级。分类只看 token 本身，不看它在文法中的作用：用作变量名的 `async` 也是关键字。
+- `newlineBefore` 表示之前有换行，`escaped` 表示原文需要解码才能得到值，`invalidEscape` 与 `loneSurrogate` 表示值中有无效的转义或孤立的代理项。
+- `range(node)` 给出节点的 token；`before`、`after` 与 `at` 按位置查找，没有时为 `-1`。
+- 没有用 `tokens: true` 解析时，读取 `file.tokens` 会抛出异常。修改语法树不影响这个列表。
+
+token 的用法同 Yuku，以下几处不同：JSX 结束标签的 `</` 是一个 `LessThanSlash`，与 tsc 一致，Yuku 是 `<` 与 `/` 两个；含转义的关键字（如 `\u0061sync`）是 `Identifier`，因为 ECMA-262 规定关键字不能含转义；含数字分隔符的数字与含 `&` 的 JSX 文本和属性值也算 `escaped`；没有 `TokenKind.Invalid`，列表中不会出现这种 token。
 
 ## 运行示例和测试
 
@@ -489,9 +510,10 @@ Lexer 按字节偏移扫描 UTF-8 源码，按需提供 token。Parser 只保留
 `Ast::to_wire_bytes()` 写入显式的小端协议，使用 magic `RYA1` 和独立的版本字段 **1**。`syntax::parse_recovering` 的结果用 `Recovered::to_wire_bytes()` 编码，格式相同，另含诊断。`js/wire.mjs` 要求版本 1，给出的位置是源码字符串中的 UTF-16 偏移。发布到 crates.io 或 npm 之前，布局做不兼容修改时版本仍保持 1，更新代码后需重新运行 Rust 示例生成 `out/`；发布后，不兼容修改会递增版本。读取端依赖“子节点的编号小于父节点”和与源码一致的 Span，修改过的语法树不保证这些，编码时返回 `WireError::Edited`。
 
 ```text
-32 字节头部：
+36 字节头部：
   magic[4], version:u32, node_count:u32, extras_count:u32,
-  pool_bytes:u32, root_id:u32, comment_count:u32, diagnostic_count:u32
+  pool_bytes:u32, root_id:u32, comment_count:u32, diagnostic_count:u32,
+  token_count:u32
 
 node_count 条记录，每条 36 字节：
   tag:u32, span_start:u32, span_end:u32, payload[6]:u32
@@ -504,6 +526,9 @@ comment_count 条注释，每条 12 字节：
 diagnostic_count 条诊断，每条 16 字节：
   span_start:u32, span_end:u32, message_start:u32, message_length:u32
 
+token_count 个 token，每个 12 字节：
+  kind_and_flags:u32, span_start:u32, span_end:u32
+
 字符串池：先是 UTF-8 池字节，再是 WTF-8 池字节，最后是诊断文案
 ```
 
@@ -512,6 +537,8 @@ diagnostic_count 条诊断，每条 16 字节：
 注释按源码顺序排列，解析时没有收集就没有这一段。`kind` 为 `1`（`//`）、`2`（`/* … */`）、`3`（`<!--`）或 `4`（`-->`）；内容不另外写出，由 `kind` 与范围取得。
 
 诊断按位置排序。`message_start` 从池的起点算起，文案是 `message_length` 字节的 UTF-8 文本。
+
+token 按源码顺序排列，以空的 `EOF` 结尾，解析时没有保留就没有这一段。`kind_and_flags` 的低 8 位是种类，编号见 `js/tokens.mjs` 的 `TokenKind`，比 Rust 的 `TokenKind` 细：上下文关键字与各种进制的数字各有编号。第 8 位起是标记：`1 = 之前有换行`、`2 = 原文需要解码`、`4 = 模板中有无效的转义`、`8 = 值中有孤立代理项`。
 
 | Tag | 节点 | Payload |
 |---|---|---|

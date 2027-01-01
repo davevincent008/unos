@@ -126,6 +126,9 @@ pub enum TokenKind {
   JsxText,
   /// JSX 子节点位置紧连的 `</`（tsc 的 `KindLessThanSlashToken`），来源同 [`Self::JsxText`]。
   LessSlash,
+  /// JSX 的标签名与属性名，以及其中以 `:`、`.` 隔开的各段（tsc 的 `scanJsxIdentifier`）；与关键字同形的
+  /// 也是。只出现在 [`Ast::tokens`](crate::ast::Ast::tokens) 中，解析与诊断按 [`Self::Ident`] 或关键字处理。
+  JsxIdentifier,
   Eof,
 }
 
@@ -238,6 +241,7 @@ impl fmt::Display for TokenKind {
       Self::PlusPlus => "`++`",
       Self::MinusMinus => "`--`",
       Self::JsxText => "JSX text",
+      Self::JsxIdentifier => "JSX identifier",
       Self::LessSlash => "`</`",
       Self::Eof => "end of input",
     })
