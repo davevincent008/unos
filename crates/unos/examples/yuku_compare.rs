@@ -1,5 +1,5 @@
 //! 与 [Yuku](https://github.com/yuku-toolchain/yuku) 的等工作量对比：同一份输入，两边从源码跑到
-//! 同一终点，比较 Callgrind 指令数（Ir）与保留的内存；另外分别比较 wire 编码与 JS 读取。
+//! 同一终点，比较 Callgrind 指令数（Ir）与保留的内存；另外分别比较 wire 编码与在 JavaScript 中生成 ESTree 对象。
 //!
 //! 用法：
 //!   `cargo run --release --locked -p unos --example yuku_compare -- [选项]`
@@ -16,10 +16,10 @@
 //! `zig build profile` 配置构建；unos 一侧由本程序以 `--measure` 重新启动自己。两边都保留括号节点，
 //! 不收集注释与 token，不计读文件与释放内存。任一侧报诊断或采集不到指令数时以非零状态退出。
 //!
-//! 编码只计编码本身，解析在采集范围外；结果写成文件供 JS 读取。JS 读取由 `yuku_compare/driver.mjs`
-//! 在 Node 中完成：访问每个节点，读出类型、起止位置和文本。JIT 生成的函数无法按名称采集，所以用不同
-//! 读取次数的总指令数相减（见 [`js::JS_ROUNDS`]）。两边读出的标识符不一致时以非零状态退出。Yuku 的遍历表
-//! 是 TypeScript 文件，要求 Node 能直接运行它（22.18 起）。
+//! 编码只计编码本身，解析在采集范围外；结果写成文件，由 `yuku_compare/driver.mjs` 在 Node 中生成整棵 ESTree
+//! 树：unos 用 `js/estree.mjs` 的 `toEstree`，Yuku 用它的 npm 包所用的 `decode`。JIT 生成的函数无法按名称采集，
+//! 所以用不同次数的总指令数相减（见 [`js::JS_ROUNDS`]）。采集之前先核对两边的树，节点数或任一字段不同时以非零
+//! 状态退出。
 
 use bumpalo::Bump;
 use std::env;
@@ -51,7 +51,7 @@ mod report;
 mod tests;
 
 use callgrind::{gated_callgrind, parse_gated_ir, require_valgrind, run_capture};
-use js::{JS_READER, JsSide, collect_js, collect_js_times};
+use js::{Input, JS_BUILDER, JsSide, collect_js, collect_js_times};
 use report::{JsRow, JsTime, Pair, Report, Row, Sample};
 
 /// 对比所用的 Yuku 提交。更换时重新核对 `driver.zig` 用到的 API 与 [`report::CAVEATS`]。
@@ -62,8 +62,8 @@ const DRIVER: &str = include_str!("yuku_compare/driver.zig");
 /// `driver.zig` 在 Yuku 检出中的位置，`zig build profile` 以它为入口。
 const DRIVER_PATH: &str = "profile/native.zig";
 
-/// Yuku 检出中的 npm 包源码。
-const YUKU_PACKAGE: &str = "npm/yuku";
+/// Yuku 检出中生成 ESTree 的模块。
+const YUKU_BUILDER: &str = "npm/yuku/core/decode.js";
 
 /// 默认场景：`bench_parse` 中的全部真实代码。
 const REAL_WORKLOADS: [&str; 7] = [
@@ -553,34 +553,38 @@ fn compare(
   timing: bool,
   temp: &Path,
 ) -> Result<Measured, String> {
-  let sources: Vec<(&str, PathBuf)> = workloads
+  let inputs: Vec<Input> = workloads
     .iter()
-    .map(|workload| (workload.name, temp.join(workload.name)))
+    .map(|workload| Input {
+      name: workload.name,
+      path: temp.join(workload.name),
+      options: workload.options,
+    })
     .collect();
   let mut jobs = Vec::new();
   for endpoint in Endpoint::ALL {
-    for (workload, (_, path)) in workloads.iter().zip(&sources) {
+    for input in &inputs {
       jobs.push(Job {
         endpoint,
-        options: workload.options,
+        options: input.options,
         warmups: 0,
         samples: 1,
-        path: path.clone(),
+        path: input.path.clone(),
       });
     }
   }
-  for (workload, (_, path)) in workloads.iter().zip(&sources) {
-    fs::write(path, &workload.source).map_err(|e| format!("无法写入临时输入：{e}"))?;
+  for (workload, input) in workloads.iter().zip(&inputs) {
+    fs::write(&input.path, &workload.source).map_err(|e| format!("无法写入临时输入：{e}"))?;
   }
   eprintln!("yuku_compare: 采集原生部分的 Ir 与内存");
   let rows = collect_ir(sides, &jobs, temp)?;
-  eprintln!("yuku_compare: 采集 JS 读取的 Ir（约需几分钟）");
-  let js = collect_js(js_sides, &sources, temp)?;
+  eprintln!("yuku_compare: 采集生成 ESTree 的 Ir（约需十几分钟）");
+  let js = collect_js(js_sides, &inputs, temp)?;
   let (mut times, mut js_times) = (None, None);
   if timing {
     eprintln!("yuku_compare: 交替采样耗时");
     times = Some(collect_times(sides, &jobs)?);
-    js_times = Some(collect_js_times(js_sides, &sources)?);
+    js_times = Some(collect_js_times(js_sides, &inputs)?);
   }
   Ok(Measured {
     rows,
@@ -609,7 +613,7 @@ fn run(args: &Args) -> Result<(), String> {
   };
   let zig_version = zig_version(&zig)?;
   let node = run_capture(Command::new("node").arg("--version"))
-    .map_err(|e| format!("JS 读取需要 Node.js：{e}"))?;
+    .map_err(|e| format!("生成 ESTree 需要 Node.js：{e}"))?;
   let yuku = build_yuku(&args.dir, &zig)?;
   let unos = env::current_exe().map_err(|e| format!("找不到自身路径：{e}"))?;
   let sides = Pair {
@@ -624,15 +628,15 @@ fn run(args: &Args) -> Result<(), String> {
       prefix: &[],
     },
   };
-  let package = args.dir.join(YUKU_PACKAGE);
+  let yuku_builder = args.dir.join(YUKU_BUILDER);
   let js_sides = Pair {
     unos: JsSide {
       name: "unos",
-      module: Path::new(JS_READER),
+      module: Path::new(JS_BUILDER),
     },
     yuku: JsSide {
       name: "yuku",
-      module: &package,
+      module: &yuku_builder,
     },
   };
 
