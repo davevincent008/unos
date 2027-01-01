@@ -1318,6 +1318,232 @@ export interface NodeMap {
     YieldExpression: YieldExpression;
 }
 
+/** The fields of each node type that `b` fills in when they are left out. */
+export interface DefaultMap {
+    AccessorProperty: "decorators" | "value" | "computed" | "static";
+    ArrayExpression: "elements";
+    ArrayPattern: "elements";
+    ArrowFunctionExpression: "id" | "generator" | "async" | "params" | "expression";
+    AssignmentExpression: never;
+    AssignmentPattern: never;
+    AwaitExpression: never;
+    BinaryExpression: never;
+    BlockStatement: "body";
+    BreakStatement: "label";
+    CallExpression: "arguments" | "optional";
+    CatchClause: "param";
+    ChainExpression: never;
+    ClassBody: "body";
+    ClassDeclaration: "decorators" | "id" | "superClass";
+    ClassExpression: "decorators" | "id" | "superClass";
+    ConditionalExpression: never;
+    ContinueStatement: "label";
+    DebuggerStatement: never;
+    Decorator: never;
+    DoWhileStatement: never;
+    EmptyStatement: never;
+    ExportAllDeclaration: "exported" | "attributes";
+    ExportDefaultDeclaration: never;
+    ExportNamedDeclaration: "declaration" | "specifiers" | "source" | "attributes";
+    ExportSpecifier: never;
+    ExpressionStatement: never;
+    ForInStatement: never;
+    ForOfStatement: "await";
+    ForStatement: "init" | "test" | "update";
+    FunctionDeclaration: "id" | "generator" | "async" | "params" | "expression";
+    FunctionExpression: "id" | "generator" | "async" | "params" | "expression";
+    Hashbang: never;
+    Identifier: never;
+    IfStatement: "alternate";
+    ImportAttribute: never;
+    ImportDeclaration: "specifiers" | "attributes" | "phase";
+    ImportDefaultSpecifier: never;
+    ImportExpression: "options" | "phase";
+    ImportNamespaceSpecifier: never;
+    ImportSpecifier: never;
+    JSXAttribute: "value";
+    JSXClosingElement: never;
+    JSXClosingFragment: never;
+    JSXElement: "children" | "closingElement";
+    JSXEmptyExpression: never;
+    JSXExpressionContainer: never;
+    JSXFragment: "children";
+    JSXIdentifier: never;
+    JSXMemberExpression: never;
+    JSXNamespacedName: never;
+    JSXOpeningElement: "attributes" | "selfClosing";
+    JSXOpeningFragment: never;
+    JSXSpreadAttribute: never;
+    JSXSpreadChild: never;
+    JSXText: never;
+    LabeledStatement: never;
+    Literal: "raw";
+    LogicalExpression: never;
+    MemberExpression: "optional";
+    MetaProperty: never;
+    MethodDefinition: "decorators" | "computed" | "static";
+    NewExpression: "arguments";
+    ObjectExpression: "properties";
+    ObjectPattern: "properties";
+    ParenthesizedExpression: never;
+    PrivateIdentifier: never;
+    Program: "hashbang" | "body";
+    Property: "method" | "shorthand" | "computed";
+    PropertyDefinition: "decorators" | "value" | "computed" | "static";
+    RestElement: never;
+    ReturnStatement: "argument";
+    SequenceExpression: "expressions";
+    SpreadElement: never;
+    StaticBlock: "body";
+    Super: never;
+    SwitchCase: "test" | "consequent";
+    SwitchStatement: "cases";
+    TSAbstractAccessorProperty:
+        | "decorators"
+        | "value"
+        | "computed"
+        | "static"
+        | "typeAnnotation"
+        | "optional"
+        | "definite"
+        | "declare"
+        | "override"
+        | "readonly"
+        | "accessibility";
+    TSAbstractMethodDefinition:
+        | "decorators"
+        | "computed"
+        | "static"
+        | "override"
+        | "optional"
+        | "accessibility";
+    TSAbstractPropertyDefinition:
+        | "decorators"
+        | "value"
+        | "computed"
+        | "static"
+        | "typeAnnotation"
+        | "optional"
+        | "definite"
+        | "declare"
+        | "override"
+        | "readonly"
+        | "accessibility";
+    TSAnyKeyword: never;
+    TSArrayType: never;
+    TSAsExpression: never;
+    TSBigIntKeyword: never;
+    TSBooleanKeyword: never;
+    TSCallSignatureDeclaration: "typeParameters" | "params" | "returnType";
+    TSClassImplements: "typeArguments";
+    TSConditionalType: never;
+    TSConstructSignatureDeclaration: "typeParameters" | "params" | "returnType";
+    TSConstructorType: "typeParameters" | "params" | "returnType" | "abstract";
+    TSDeclareFunction:
+        | "id"
+        | "generator"
+        | "async"
+        | "params"
+        | "body"
+        | "expression"
+        | "declare"
+        | "typeParameters"
+        | "returnType";
+    TSEmptyBodyFunctionExpression:
+        | "id"
+        | "generator"
+        | "async"
+        | "params"
+        | "body"
+        | "expression"
+        | "declare"
+        | "typeParameters"
+        | "returnType";
+    TSEnumBody: "members";
+    TSEnumDeclaration: "const" | "declare";
+    TSEnumMember: "initializer" | "computed";
+    TSExportAssignment: never;
+    TSExternalModuleReference: never;
+    TSFunctionType: "typeParameters" | "params" | "returnType";
+    TSImportEqualsDeclaration: never;
+    TSImportType: "options" | "qualifier" | "typeArguments";
+    TSIndexSignature: "parameters" | "typeAnnotation" | "readonly" | "static" | "accessibility";
+    TSIndexedAccessType: never;
+    TSInferType: never;
+    TSInstantiationExpression: never;
+    TSInterfaceBody: "body";
+    TSInterfaceDeclaration: "typeParameters" | "extends" | "declare";
+    TSInterfaceHeritage: "typeArguments";
+    TSIntersectionType: "types";
+    TSIntrinsicKeyword: never;
+    TSLiteralType: never;
+    TSMappedType: "nameType" | "typeAnnotation" | "optional" | "readonly";
+    TSMethodSignature:
+        | "typeParameters"
+        | "params"
+        | "returnType"
+        | "computed"
+        | "optional"
+        | "readonly"
+        | "accessibility"
+        | "static";
+    TSModuleBlock: "body";
+    TSModuleDeclaration: "declare" | "global";
+    TSNamedTupleMember: "optional";
+    TSNamespaceExportDeclaration: never;
+    TSNeverKeyword: never;
+    TSNonNullExpression: never;
+    TSNullKeyword: never;
+    TSNumberKeyword: never;
+    TSObjectKeyword: never;
+    TSOptionalType: never;
+    TSParameterProperty: "accessibility" | "decorators" | "override" | "readonly" | "static";
+    TSParenthesizedType: never;
+    TSPropertySignature:
+        | "computed"
+        | "optional"
+        | "readonly"
+        | "typeAnnotation"
+        | "accessibility"
+        | "static";
+    TSQualifiedName: never;
+    TSRestType: never;
+    TSSatisfiesExpression: never;
+    TSStringKeyword: never;
+    TSSymbolKeyword: never;
+    TSTemplateLiteralType: "quasis" | "types";
+    TSThisType: never;
+    TSTupleType: "elementTypes";
+    TSTypeAliasDeclaration: "typeParameters" | "declare";
+    TSTypeAnnotation: never;
+    TSTypeAssertion: never;
+    TSTypeLiteral: "members";
+    TSTypeOperator: never;
+    TSTypeParameter: "constraint" | "default" | "in" | "out" | "const";
+    TSTypeParameterDeclaration: "params";
+    TSTypeParameterInstantiation: "params";
+    TSTypePredicate: "asserts" | "typeAnnotation";
+    TSTypeQuery: "typeArguments";
+    TSTypeReference: "typeArguments";
+    TSUndefinedKeyword: never;
+    TSUnionType: "types";
+    TSUnknownKeyword: never;
+    TSVoidKeyword: never;
+    TaggedTemplateExpression: never;
+    TemplateElement: "tail";
+    TemplateLiteral: "quasis" | "expressions";
+    ThisExpression: never;
+    ThrowStatement: never;
+    TryStatement: "handler" | "finalizer";
+    UnaryExpression: "prefix";
+    UpdateExpression: "prefix";
+    VariableDeclaration: "declarations";
+    VariableDeclarator: "init";
+    WhileStatement: never;
+    WithStatement: never;
+    YieldExpression: "delegate" | "argument";
+}
+
 /** The nodes each alias of `walk` stands for. */
 export interface AliasMap {
     Expression:

@@ -2,6 +2,7 @@
 import { createParse } from "./parse.mjs";
 import { bindWasm } from "./wasm.mjs";
 
+export { b } from "./build.mjs";
 export { CHILD_KEYS, walk } from "./walk.mjs";
 
 const response = await fetch(new URL("./unos.wasm", import.meta.url));

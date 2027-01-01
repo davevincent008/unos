@@ -1,4 +1,4 @@
-import type { AliasMap, Node, NodeMap, NodeType, Program } from "./nodes.js";
+import type { AliasMap, DefaultMap, Node, NodeMap, NodeType, Program } from "./nodes.js";
 
 export type * from "./nodes.js";
 
@@ -134,3 +134,25 @@ export function walk(root: Node, visitors: Visitors | readonly Visitors[]): void
 
 /** The fields of each node type that hold child nodes, in source order. */
 export const CHILD_KEYS: Readonly<Record<NodeType, readonly string[]>>;
+
+/** The fields that `b` takes for a node type. Those in `DefaultMap` can be left out, as can the position. */
+export type NodeFields<K extends NodeType> = Omit<NodeMap[K], "type" | "start" | "end" | DefaultMap[K]> &
+    Partial<Pick<NodeMap[K], DefaultMap[K] & keyof NodeMap[K]>> & { start?: number; end?: number };
+
+/**
+ * Creates nodes, with one function for each node type: `b.Identifier({ name: "a" })`.
+ *
+ * Fields left out are `null`, `false`, or a new empty array, and the position is 0. Fields that cannot be left
+ * out this way are required, including those that tell apart two forms of a node, such as `computed` of a
+ * `MemberExpression`. Leaving one out throws a `TypeError`. Fields that the parser only returns for TypeScript
+ * are not added, but can be given.
+ *
+ * These depend on other fields unless given: `expression` of an `ArrowFunctionExpression`, `global` of a
+ * `TSModuleDeclaration`, and `raw`, `bigint`, and `regex` of a `Literal`. A negative number, `NaN`, or
+ * `Infinity` is not a literal and throws a `TypeError`.
+ */
+export const b: {
+    readonly [K in NodeType]: {} extends NodeFields<K>
+        ? (fields?: NodeFields<K>) => NodeMap[K]
+        : (fields: NodeFields<K>) => NodeMap[K];
+};

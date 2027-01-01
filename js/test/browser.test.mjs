@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { test } from "node:test";
+import { b } from "../build.mjs";
 import { walk } from "../walk.mjs";
 import { parse } from "./bindings.mjs";
 import { runCases } from "./cases.mjs";
@@ -21,9 +22,9 @@ const PAGE = `<!doctype html>
 <script type="module">
     const post = (path, body) => fetch(path, { method: "POST", body });
     try {
-        const { parse, walk } = await import("/browser.mjs");
+        const { b, parse, walk } = await import("/browser.mjs");
         const { runCases } = await import("/test/cases.mjs");
-        await post("/results", JSON.stringify(runCases(parse, walk)));
+        await post("/results", JSON.stringify(runCases(parse, walk, b)));
     } catch (error) {
         await post("/failure", String(error?.stack ?? error));
     }
@@ -96,7 +97,7 @@ async function runInBrowser() {
 
 test("browser.mjs agrees with Node.js in a real browser", { skip: !browser && "UNOS_BROWSER is not set" }, async (t) => {
     const actual = await runInBrowser();
-    const expected = runCases(parse, walk);
+    const expected = runCases(parse, walk, b);
     assert.deepStrictEqual(
         actual.map(([name]) => name),
         expected.map(([name]) => name),
