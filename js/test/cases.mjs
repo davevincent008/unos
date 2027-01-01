@@ -93,8 +93,22 @@ const describe = ({ path, source, lang, sourceType, program, comments, diagnosti
         typeof value === "bigint" ? `${value}n` : value,
     );
 
+// 遍历并修改：换掉、删除与插入节点，返回访问次序与修改后的树。
+function editTree(parse, walk) {
+    const { program } = parse("debugger; a(`1${b}2${c}3`, ...d); function f() {}");
+    const trace = [];
+    walk(program, {
+        enter: ({ type }, { key, index }) => void trace.push([type, key, index]),
+        DebuggerStatement: (_, ctx) => ctx.remove(),
+        Identifier: (node, ctx) =>
+            node.name === "b" && ctx.replace({ type: "Literal", start: 0, end: 0, value: 1, raw: "1" }),
+        Function: (node, ctx) => ctx.insertAfter({ type: "EmptyStatement", start: 0, end: 0 }),
+    });
+    return JSON.stringify([trace, program]);
+}
+
 /** 解析全部输入，返回 `[名称, 结果]` 的列表；结果是文本，抛出异常时是异常的文案。 */
-export function runCases(parse) {
+export function runCases(parse, walk) {
     const results = [];
     const run = (name, result) => {
         try {
@@ -115,5 +129,6 @@ export function runCases(parse) {
             return `${depth} ${describe(file)} ${JSON.stringify(tooDeep)}`;
         });
     }
+    run("walk", () => editTree(parse, walk));
     return results;
 }

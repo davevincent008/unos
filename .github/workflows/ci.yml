@@ -140,6 +140,11 @@ jobs:
           node --test --test-reporter=tap test/browser.test.mjs | tee "$RUNNER_TEMP/browser.tap"
           grep -qx '# skipped 0' "$RUNNER_TEMP/browser.tap"
 
+      - name: Check the TypeScript types
+        if: runner.os == 'Linux'
+        working-directory: js
+        run: npx --yes --package typescript@7.1.2 tsc --project test
+
       - name: Install and load the packed package
         shell: bash
         working-directory: js
@@ -148,7 +153,7 @@ jobs:
           mkdir "$RUNNER_TEMP/consumer" && cd "$RUNNER_TEMP/consumer"
           npm init --yes > /dev/null
           npm install --no-audit --no-fund "$tarball"
-          node --input-type=module --eval 'import { parse } from "unos"; console.log(parse("a;").program);'
+          node --input-type=module --eval 'import { parse, walk } from "unos"; walk(parse("a;").program, { enter: (node) => console.log(node) });'
           node --eval 'console.log(require("unos").parse("a = ;").diagnostics);'
 
       - name: Set up the oldest supported Node.js

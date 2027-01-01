@@ -1,4 +1,4 @@
-//! 在常驻的 Node 进程中调用 `js/estree.mjs`。
+//! 在常驻的 Node 进程中调用 `js/estree.mjs`，并用 `js/walk.mjs` 遍历生成的树。
 
 use super::process::{NodeProcess, with_thread_node};
 use std::path::Path;
@@ -6,15 +6,44 @@ use unos_parser::{Language, ParseOptions, SourceType, syntax::Parsed};
 
 /// 请求是是否 Module、语言在 `LANGUAGES` 中的序号，以及 wire 与源码；结果是 JSON 或错误信息。
 ///
-/// JSON 表示不了的值按快照的写法写成带前缀的字符串。
+/// JSON 表示不了的值按快照的写法写成带前缀的字符串。`walk` 有遗漏、重复或次序不对时也返回错误信息。
 const SERVER: &str = r#"
 import { pathToFileURL } from "node:url";
-const { toComments, toEstree } = await import(pathToFileURL(process.argv[1]));
+const url = pathToFileURL(process.argv[1]);
+const { toComments, toEstree } = await import(url);
+const { walk } = await import(new URL("walk.mjs", url));
+const { CHILD_KEYS, OPTIONAL_KEYS } = await import(new URL("nodes.mjs", url));
 const plain = (key, value) => {
   if (typeof value === "bigint") return `(BigInt) ${value}n`;
   if (value instanceof RegExp) return `(RegExp) ${value}`;
   if (value === Infinity) return "(Number) Infinity";
   return value;
+};
+// 每个节点恰好访问一次，兄弟节点按源码顺序。全部节点由各字段的值得出，不依赖 CHILD_KEYS。
+const checkWalk = (program) => {
+  const nodes = new Set();
+  const stack = [program];
+  while (stack.length > 0) {
+    const value = stack.pop();
+    if (value === null || typeof value !== "object" || value instanceof RegExp) continue;
+    if (typeof value.type === "string") {
+      if (nodes.has(value)) throw new Error(`walk: ${value.type} 是两个位置共用的对象`);
+      nodes.add(value);
+      for (const key of CHILD_KEYS[value.type] ?? [])
+        if (value[key] === null && !OPTIONAL_KEYS[value.type]?.includes(key))
+          throw new Error(`walk: ${value.type}.${key} 为 null，但没有列入 OPTIONAL_KEYS`);
+    }
+    for (const item of Object.values(value)) stack.push(item);
+  }
+  const starts = new Map();
+  walk(program, {
+    enter(node, { parent, key }) {
+      if (!nodes.delete(node)) throw new Error(`walk: ${node.type} 被访问多次`);
+      if (node.start < starts.get(parent)) throw new Error(`walk: ${parent.type}.${key} 的次序不对`);
+      starts.set(parent, node.start);
+    },
+  });
+  for (const node of nodes) throw new Error(`walk: 没有访问 ${node.type}`);
 };
 const LANGUAGES = ["js", "jsx", "ts", "tsx", "dts"];
 for (;;) {
@@ -26,6 +55,7 @@ for (;;) {
       sourceType: isModule ? "module" : "script",
     };
     const program = toEstree(wire, source, options);
+    checkWalk(program);
     reply(true, JSON.stringify({ program, comments: toComments(wire, source) }, plain));
   } catch (error) {
     reply(false, String(error.stack));
