@@ -2,7 +2,7 @@
 //
 // 两个 GENERATED 标记之间由 crates/unos-parser/src/wire/token.rs 生成：TokenKind，以及 token 第一个字中各个标记与
 // 分类的位。设置 UNOS_BLESS=1 运行 unos-parser 的测试来重写，不要手改。
-import { TOKEN_WORDS, WireReader } from "./wire.mjs";
+import { WireReader } from "./wire.mjs";
 
 // BEGIN GENERATED
 export const TokenKind = Object.freeze({
@@ -184,10 +184,16 @@ const KEYWORD = 1048576;
 const PRECEDENCE_SHIFT = 21;
 // END GENERATED
 
-// 两处写法是为了首次运行的速度，改动前后要测 Ir：
+function outOfRange(index, length) {
+    throw new RangeError(`no token ${index}: the list has ${length}`);
+}
+
+// 几处写法是为了首次运行的速度，改动前后要测 Ir：
 // - 内部的字段与方法以 `_` 开头，不用 `#`。私有成员的字节码更长，`kind` 等会超过 V8 内联小函数的上限（27 字节），每次
 //   读取都成为真正的函数调用，首次运行慢约两成。
 // - 各方法直接写 `this._words[this._at(index)]`，不提取成函数。多一层调用，首次运行慢约一成。
+// - `_at` 会内联到每个方法中，V8 每编译一个方法都要再处理一遍它的内容，所以其中只留最少的代码：每个 token 的字数
+//   直接写 3，不用导入的 `TOKEN_WORDS`；报错移到 `outOfRange`。否则首次运行慢约半成。
 class TokenList {
     constructor(words, base, length, source) {
         // 每个 token 有三个字，从第 `_base` 个字开始：第一个字的低 8 位是种类，其余是上面列出的各个位；后两个是起点与终点。
@@ -199,8 +205,8 @@ class TokenList {
 
     _at(index) {
         if (index !== (index | 0) || index < 0 || index >= this.length)
-            throw new RangeError(`no token ${index}: the list has ${this.length}`);
-        return this._base + index * TOKEN_WORDS;
+            outOfRange(index, this.length);
+        return this._base + index * 3;
     }
 
     kind(index) {
@@ -272,7 +278,7 @@ class TokenList {
             high = this.length;
         while (low < high) {
             const middle = (low + high) >>> 1;
-            if (words[first + middle * TOKEN_WORDS] <= offset) low = middle + 1;
+            if (words[first + middle * 3] <= offset) low = middle + 1;
             else high = middle;
         }
         return low;

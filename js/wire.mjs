@@ -359,8 +359,9 @@ export const RECORD_WORDS = 9;
 const COMMENT_WORDS = 3;
 // 一条诊断是 start、end，以及文案在池段中的起点与字节数四个字。
 const DIAGNOSTIC_WORDS = 4;
-// 一个 token 是种类与标记、start、end 三个字，见 `tokens.mjs`。与其他各段不同，位置已是 UTF-16 偏移。
-export const TOKEN_WORDS = 3;
+// 一个 token 是种类与标记、start、end 三个字，由 `tokens.mjs` 读取，那里的 3 要与它一致。与其他各段不同，位置已是
+// UTF-16 偏移。
+const TOKEN_WORDS = 3;
 // 记录中 payload 之前是 tag、start、end 三个字。
 export const PAYLOAD = 3;
 

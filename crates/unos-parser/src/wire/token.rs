@@ -307,12 +307,12 @@ fn number_code(number: &[u8]) -> TokenCode {
   }
 }
 
-/// `kind` 的编号，`text` 是原文。不写 `_ =>`：新增的种类须在这里给出编号。
+/// `kind` 的编号。标识符与数字还要看原文，见 [`word_code`] 与 [`number_code`]。不写 `_ =>`：新增的种类须在这里给出编号。
 #[inline]
-fn code_of(kind: TokenKind, text: &[u8]) -> TokenCode {
+fn fixed_code(kind: TokenKind) -> TokenCode {
   match kind {
-    TokenKind::Ident => word_code(text),
-    TokenKind::Number => number_code(text),
+    TokenKind::Ident => TokenCode::Identifier,
+    TokenKind::Number => TokenCode::NumericLiteral,
     TokenKind::BigInt => TokenCode::BigintLiteral,
     TokenKind::String => TokenCode::StringLiteral,
     TokenKind::RegExp => TokenCode::RegexLiteral,
@@ -426,17 +426,17 @@ fn code_of(kind: TokenKind, text: &[u8]) -> TokenCode {
   }
 }
 
-/// 含转义的第 `index` 个 token 另外的标记：[`bits::INVALID_ESCAPE`] 或 [`bits::LONE_SURROGATE`]。
+/// 含转义的 `token` 另外的标记：[`bits::INVALID_ESCAPE`] 或 [`bits::LONE_SURROGATE`]。
 #[cold]
 #[inline(never)]
-fn escape_flags(source: &str, tokens: &[Token], index: usize) -> u32 {
-  let Token { kind, span, .. } = tokens[index];
+fn escape_flags(source: &str, tokens: &[Token], token: Token) -> u32 {
+  let Token { kind, span, .. } = token;
   let (start, end) = (span.start as usize, span.end as usize);
   // 模板各段的界定符：开头是 `` ` `` 或 `}`，末尾是 `` ` `` 或 `${`。
   let closing = match kind {
     TokenKind::NoSubstitutionTemplate | TokenKind::TemplateTail => 1,
     TokenKind::TemplateHead | TokenKind::TemplateMiddle => 2,
-    TokenKind::String if !is_jsx_string(source, &tokens[..index], start) => {
+    TokenKind::String if !is_jsx_string(source, tokens, token) => {
       return if string_has_lone_surrogate(&source[start + 1..end - 1]) {
         bits::LONE_SURROGATE
       } else {
@@ -452,34 +452,48 @@ fn escape_flags(source: &str, tokens: &[Token], index: usize) -> u32 {
   }
 }
 
-/// 从 `start` 开始的字符串是否为 JSX 属性值，其中的 `\` 不是转义。`before` 是它之前的 token。
+/// 字符串 `string` 是否为 JSX 属性值，其中的 `\` 不是转义。
 ///
 /// `=` 与引号之间只有空白时才是，有注释时按普通字符串扫描（见 lexer 的 `scan_jsx_attribute_string`）。
-fn is_jsx_string(source: &str, before: &[Token], start: usize) -> bool {
-  let [.., name, equal] = before else {
+fn is_jsx_string(source: &str, tokens: &[Token], string: Token) -> bool {
+  let start = string.span.start;
+  let index = tokens.partition_point(|token| token.span.start < start);
+  let [.., name, equal] = &tokens[..index] else {
     return false;
   };
   name.kind == TokenKind::JsxIdentifier
     && equal.kind == TokenKind::Equal
-    && !source[equal.span.end as usize..start].contains('/')
+    && !source[equal.span.end as usize..start as usize].contains('/')
 }
 
 /// 每个 token 写入 [`TOKEN_WORDS`] 个字：见 [`bits`] 的第一个字、起点与终点。
 pub(super) fn write_tokens(source: &str, tokens: &[Token], out: &mut Vec<u8>) {
+  /// 每块的 token 数。整块补零再写入，写每个 token 时不必检查容量。
+  const BLOCK: usize = 128;
   // 没有保留 token 时不扫描源码。
   if tokens.is_empty() {
     return;
   }
   let mut offsets = AscendingUtf16Offsets::new(source);
-  for (index, token) in tokens.iter().enumerate() {
-    let Token { kind, flags, span } = *token;
-    let text = &source.as_bytes()[span.start as usize..span.end as usize];
-    let mut word = code_of(kind, text) as u32 | flags.wire_bits() << bits::FLAGS_SHIFT;
-    if flags.contains(TokenFlags::CONTAINS_ESCAPE) {
-      word |= escape_flags(source, tokens, index);
+  for kept in tokens.chunks(BLOCK) {
+    let start = out.len();
+    out.resize(start + kept.len() * TOKEN_WORDS * 4, 0);
+    let (words, _) = out[start..].as_chunks_mut::<4>();
+    let (records, _) = words.as_chunks_mut::<TOKEN_WORDS>();
+    for (record, token) in records.iter_mut().zip(kept) {
+      let Token { kind, flags, span } = *token;
+      let text = || &source.as_bytes()[span.start as usize..span.end as usize];
+      let code = match kind {
+        TokenKind::Ident => word_code(text()),
+        TokenKind::Number => number_code(text()),
+        _ => fixed_code(kind),
+      };
+      let mut word = code as u32 | flags.wire_bits() << bits::FLAGS_SHIFT;
+      if flags.contains(TokenFlags::CONTAINS_ESCAPE) {
+        word |= escape_flags(source, tokens, *token);
+      }
+      *record = [word, offsets.at(span.start), offsets.at(span.end)].map(u32::to_le_bytes);
     }
-    let words: [u32; TOKEN_WORDS] = [word, offsets.at(span.start), offsets.at(span.end)];
-    out.extend_from_slice(words.map(u32::to_le_bytes).as_flattened());
   }
 }
 

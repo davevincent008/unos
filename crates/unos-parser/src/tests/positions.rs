@@ -150,8 +150,9 @@ fn ascending_offsets_agree_with_the_table() {
     "é名😀😀名éé".into(),
     format!("😀{long}é{long}"),
     format!("{long}名名{long}😀a😀"),
-    // 非 ASCII 字符落在 64 字节的块的两侧
-    (60..70)
+    // 与下一个非 ASCII 字符的间隔：就近查找每次 16 字节，更远的每次 64 字节，各种余数都要试到
+    (0..40)
+      .chain(60..70)
       .map(|len| "a".repeat(len) + "名")
       .collect::<String>(),
   ];

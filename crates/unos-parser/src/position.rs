@@ -173,43 +173,70 @@ impl<'s> AscendingUtf16Offsets<'s> {
   /// `offset` 不小于上一次的，不超过源码长度，且在字符边界上。
   #[inline]
   pub(crate) fn at(&mut self, offset: u32) -> u32 {
-    while self.next < offset as usize {
-      self.skip_char();
+    if self.next < offset as usize {
+      (self.next, self.surplus) = skip_chars(self.bytes, self.next, self.surplus, offset as usize);
     }
     offset - self.surplus
   }
+}
 
-  /// 计入 `next` 处的字符：4 字节的占两个码元，其余占一个。
-  fn skip_char(&mut self) {
-    let (len, surplus) = match self.bytes[self.next] {
+/// 逐个计入 `next` 起、`offset` 之前的非 ASCII 字符，返回新的 `next` 与 `surplus`：4 字节的字符占两个码元，其余占
+/// 一个。
+///
+/// 不内联，并按值传递：[`AscendingUtf16Offsets::at`] 的调用方是热循环，这样两个字段可以留在寄存器中。
+#[inline(never)]
+fn skip_chars(bytes: &[u8], mut next: usize, mut surplus: u32, offset: usize) -> (usize, u32) {
+  while next < offset {
+    let (len, extra) = match bytes[next] {
       0xF0.. => (4, 2),
       0xE0.. => (3, 2),
       _ => (2, 1),
     };
-    self.next = next_non_ascii(self.bytes, self.next + len);
-    self.surplus += surplus;
+    next = next_non_ascii(bytes, next + len);
+    surplus += extra;
   }
+  (next, surplus)
 }
 
 /// `from` 或之后的第一个非 ASCII 字节，没有时是 `bytes` 的长度。
 fn next_non_ascii(bytes: &[u8], from: usize) -> usize {
   const BLOCK: usize = 64;
-  // 非 ASCII 字符常常相邻，先看一个字节再按块查找。
-  if bytes.get(from).is_none_or(|byte| !byte.is_ascii()) {
+  const STEP: usize = 16;
+  const HIGH_BITS: u128 = u128::from_ne_bytes([0x80; STEP]);
+  // 连续的非 ASCII 字符，例如中文。
+  if bytes.get(from).is_some_and(|byte| !byte.is_ascii()) {
     return from;
   }
-  let mut start = from;
-  while let Some(block) = bytes.get(start..start + BLOCK)
+  // `at` 起 `STEP` 字节中的第一个非 ASCII 字节，不足 `STEP` 字节时逐个查找。
+  let find = |at: usize| {
+    let Some(step) = bytes[at..].first_chunk::<STEP>() else {
+      let tail = &bytes[at..];
+      return Some(at + tail.iter().take_while(|byte| byte.is_ascii()).count());
+    };
+    match u128::from_le_bytes(*step) & HIGH_BITS {
+      0 => None,
+      high => Some(at + high.trailing_zeros() as usize / 8),
+    }
+  };
+  // 先看附近，没有再整块跳过。
+  let mut at = from;
+  for _ in 0..2 {
+    if let Some(found) = find(at) {
+      return found;
+    }
+    at += STEP;
+  }
+  while let Some(block) = bytes[at..].first_chunk::<BLOCK>()
     && block.is_ascii()
   {
-    start += BLOCK;
+    at += BLOCK;
   }
-  let rest = &bytes[start..];
-  start
-    + rest
-      .iter()
-      .position(|byte| !byte.is_ascii())
-      .unwrap_or(rest.len())
+  loop {
+    if let Some(found) = find(at) {
+      return found;
+    }
+    at += STEP;
+  }
 }
 
 /// 只换算一个位置：扫描到 `offset` 为止，不建表。规则与 [`LineIndex::location`] 相同。
