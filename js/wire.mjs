@@ -353,14 +353,14 @@ export const ABSENT_TEXT = 2;
 const WTF8_TEXT = 3;
 
 // 以下长度都以 4 字节的字为单位：整个协议按 4 字节对齐。
-const HEADER_WORDS = 8;
-const RECORD_WORDS = 9;
+export const HEADER_WORDS = 8;
+export const RECORD_WORDS = 9;
 // 一条注释是 kind、start、end 三个字。
 const COMMENT_WORDS = 3;
 // 一条诊断是 start、end，以及文案在池段中的起点与字节数四个字。
 const DIAGNOSTIC_WORDS = 4;
 // 记录中 payload 之前是 tag、start、end 三个字。
-const PAYLOAD = 3;
+export const PAYLOAD = 3;
 
 // Words each field kind occupies; enum kinds take one word.
 const WORDS = { node: 1, "node?": 1, list: 2, text: 3, "text?": 3, f64: 2, bool: 1 };
@@ -432,25 +432,29 @@ export function flagNames(kind, mask) {
     return names.length === 0 ? "none" : names.join(" | ");
 }
 
-// UTF-8 字节偏移到 UTF-16 偏移的换算。源码按“每个 UTF-16 单元占几个字节”分段：第 i 段从 `starts[i]`
-// 字节、`units[i]` 单元开始，每单元占 `widths[i]` 字节（ASCII 为 1，代理项各算 2）。`blocks` 给出每个
-// 定长块开头所在的段，查询从那里往后找，与段数无关。纯 ASCII 源码只有一段、一个块，两种偏移相同。
-const BLOCK_SHIFT = 6;
-// 开头不早于 `byte` 的第一个块。
-const blockAfter = (byte) => (byte + (1 << BLOCK_SHIFT) - 1) >>> BLOCK_SHIFT;
 // 哨兵：最后一段没有终点。JS 字符串的长度上限远小于 2^30，字节偏移不会到这里。
 const NO_END = 0x7fff_ffff;
-class Offsets {
-    #starts;
-    #units;
-    #widths;
-    #blocks;
-    #blockShift = BLOCK_SHIFT;
 
-    constructor(source) {
-        const starts = [0],
-            units = [0],
-            widths = [1];
+// UTF-8 字节偏移到 UTF-16 偏移的换算。源码按“每个 UTF-16 单元占几个字节”分段：第 i 段从 `starts[i]`
+// 字节、`units[i]` 单元开始，每单元占 `widths[i]` 字节（ASCII 为 1，代理项各算 2）。纯 ASCII 源码只有一段，
+// 两种偏移相同。相邻的查询大多落在同一段，所以记住上一次的段，不在其中时才二分查找。
+class Offsets {
+    #starts = [0];
+    #units = [0];
+    #widths = [1];
+    // 当前段：字节范围 [low, high]，起点的 UTF-16 偏移与每单元的字节数。
+    low = 0;
+    high = NO_END;
+    unit = 0;
+    width = 1;
+
+    // `end` 是根节点的终点，解析后就是源码的字节数；它与 UTF-16 长度相同时源码是纯 ASCII，不必扫描。
+    constructor(source, end) {
+        this.byteLength = source.length;
+        if (end === source.length) return;
+        const starts = this.#starts,
+            units = this.#units,
+            widths = this.#widths;
         // 用正则跳过 ASCII：它由 V8 编译成机器码，不必等 JS 循环预热。
         const nonAscii = /[^\0-\x7f]/g;
         let byte = 0,
@@ -474,39 +478,33 @@ class Offsets {
             widths.push(1);
             nonAscii.lastIndex = unit;
         }
-        this.byteLength = byte + source.length - unit;
-        starts.push(NO_END);
-        if (units.length === 1) {
-            this.#blocks = Int32Array.of(0);
-            this.#blockShift = 31;
-        } else {
-            const blocks = new Int32Array((this.byteLength >>> BLOCK_SHIFT) + 1);
-            // 第 0 块已经是第 0 段；其余各段填写开头落在段内的块。
-            for (let i = 1; i < units.length; i++) {
-                const from = blockAfter(starts[i]),
-                    to = blockAfter(starts[i + 1]);
-                if (from !== to) blocks.fill(i, from, to);
-            }
-            this.#blocks = blocks;
-        }
-        this.#starts = Int32Array.from(starts);
-        this.#units = Int32Array.from(units);
-        this.#widths = Uint8Array.from(widths);
+        this.byteLength += byte - unit;
+        if (starts.length > 1) this.high = starts[1];
     }
 
-    // 循环体至少执行一次，写法也不分“找到”与“没找到”：V8 会把没执行过的运算编译成去优化，等第一次
-    // 遇到非 ASCII 字符附近的偏移时，全部调用方都要重新编译。
     at(byte) {
+        if (byte < this.low || byte > this.high) this.#seek(byte);
+        return (this.unit + (byte - this.low) / this.width) | 0;
+    }
+
+    #seek(byte) {
         const starts = this.#starts;
-        let segment = this.#blocks[byte >>> this.#blockShift],
-            step;
-        do {
-            step = byte >= starts[segment + 1] ? 1 : 0;
-            segment += step;
-        } while (step !== 0);
-        return (this.#units[segment] + (byte - starts[segment]) / this.#widths[segment]) | 0;
+        let segment = 0,
+            end = starts.length;
+        while (end - segment > 1) {
+            const middle = (segment + end) >>> 1;
+            if (starts[middle] <= byte) segment = middle;
+            else end = middle;
+        }
+        this.low = starts[segment];
+        this.high = end < starts.length ? starts[end] : NO_END;
+        this.unit = this.#units[segment];
+        this.width = this.#widths[segment];
     }
 }
+
+// 读 `f64` 用的缓冲区，不为每个数字另建 `ArrayBuffer`。
+const F64 = new DataView(new ArrayBuffer(8));
 
 // 按小端读出的全部字。协议是小端，绝大多数机器也是，此时直接建视图；起点没有对齐时先整块复制。
 function littleEndianWords(bytes) {
@@ -562,14 +560,28 @@ export class WireReader {
             throw new Error("invalid AST length/root");
     }
 
+    /** 全部字的有符号视图。缺省的子节点编号读作 -1，是 V8 的小整数，`0xffffffff` 不是。 */
+    signedWords() {
+        const { buffer, byteOffset, length } = this.#words;
+        return new Int32Array(buffer, byteOffset, length);
+    }
+
+    /** extras 段从第几个字开始。 */
+    get extrasStart() {
+        return this.#extraStart;
+    }
+
     #record(id) {
         if (id >= this.nodeCount) throw new RangeError("invalid node id");
         return HEADER_WORDS + id * RECORD_WORDS;
     }
 
     // 第一次读位置或源码文本时才扫描源码。
-    get #units() {
-        return (this.#offsets ??= new Offsets(this.#source));
+    get offsets() {
+        return (this.#offsets ??= new Offsets(
+            this.#source,
+            this.#words[this.#record(this.root) + 2],
+        ));
     }
 
     /** 节点的 tag 编号。 */
@@ -587,12 +599,12 @@ export class WireReader {
 
     /** 节点的起点，UTF-16 偏移。 */
     start(id) {
-        return this.#units.at(this.#words[this.#record(id) + 1]);
+        return this.offsets.at(this.#words[this.#record(id) + 1]);
     }
 
     /** 节点的终点（不含），UTF-16 偏移。 */
     end(id) {
-        return this.#units.at(this.#words[this.#record(id) + 2]);
+        return this.offsets.at(this.#words[this.#record(id) + 2]);
     }
 
     /** payload 的第 `at` 个字。 */
@@ -601,22 +613,31 @@ export class WireReader {
     }
 
     f64(id, at) {
-        const value = new DataView(new ArrayBuffer(8));
-        value.setUint32(0, this.field(id, at), true);
-        value.setUint32(4, this.field(id, at + 1), true);
-        return value.getFloat64(0, true);
+        return this.f64At(this.#record(id) + PAYLOAD + at);
+    }
+
+    /** 同 `f64`，字段从全部字中的第 `at` 个开始。 */
+    f64At(at) {
+        F64.setUint32(0, this.#words[at], true);
+        F64.setUint32(4, this.#words[at + 1], true);
+        return F64.getFloat64(0, true);
     }
 
     /** `text` 字段的值；`text?` 须先用 `ABSENT_TEXT` 判断是否存在。 */
     text(id, at) {
-        const from = this.field(id, at),
-            start = this.field(id, at + 1),
-            len = this.field(id, at + 2);
+        return this.textAt(this.#record(id) + PAYLOAD + at);
+    }
+
+    /** 同 `text`，字段从全部字中的第 `at` 个开始。 */
+    textAt(at) {
+        const from = this.#words[at],
+            start = this.#words[at + 1],
+            len = this.#words[at + 2];
         if (from === 0) {
-            const units = this.#units;
-            if (start + len > units.byteLength)
+            const { offsets } = this;
+            if (start + len > offsets.byteLength)
                 throw new RangeError("source reference out of bounds");
-            return this.#source.slice(units.at(start), units.at(start + len));
+            return this.#source.slice(offsets.at(start), offsets.at(start + len));
         }
         if (from !== 1 && from !== WTF8_TEXT) throw new Error("unknown string origin");
         if (start + len > this.#poolBytes)
@@ -652,8 +673,8 @@ export class WireReader {
         const at = this.#commentStart + index * COMMENT_WORDS;
         return {
             opening: enumName("CommentKind", this.#words[at]),
-            start: this.#units.at(this.#words[at + 1]),
-            end: this.#units.at(this.#words[at + 2]),
+            start: this.offsets.at(this.#words[at + 1]),
+            end: this.offsets.at(this.#words[at + 2]),
         };
     }
 
@@ -668,8 +689,8 @@ export class WireReader {
         const messageAt = this.#poolStart + from;
         return {
             message: utf8.decode(this.#bytes.subarray(messageAt, messageAt + len)),
-            start: this.#units.at(this.#words[at]),
-            end: this.#units.at(this.#words[at + 1]),
+            start: this.offsets.at(this.#words[at]),
+            end: this.offsets.at(this.#words[at + 1]),
         };
     }
 

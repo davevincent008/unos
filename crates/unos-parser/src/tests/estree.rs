@@ -571,6 +571,17 @@ fn javascript_builds_the_same_tree() {
       script(),
     ),
     ("function f()\n--> {\n{ a }", script()),
+    // `{` 之前的各种空白与注释；紧挨着标点的注释开头不是标点
+    (
+      "function f()\t\u{b}\u{a0}\u{3000}\u{feff}\r\n\u{2028}{ a } function g()/*{*/{ b }",
+      script(),
+    ),
+    ("function f()//{\n{ a } function g()<!--{\n{ b }", script()),
+    // 各种宽度的字符反复交替，父节点跨过其中多段
+    (
+      "f('é中😀中é', 名é, { 𠮷: '中' }); (a) => { 名.b = 'é'; /* 😀 */ }; '😀'; c;",
+      script(),
+    ),
     ("/**/ --> 😀\na <!-- \"\\\n// b", script()),
     ("a = { b, c: 0xFFn, d: /e/giu, f: 1e999 };", script()),
     (
@@ -777,6 +788,12 @@ for (const options of [
     { language: "ts", sourceType: "cjs" },
 ])
     assert.throws(() => toEstree(wire, text("0.js"), options), /unknown/);
+// 中途出错之后可以照常使用。第一个节点的 tag 在 32 字节的头部之后。
+const corrupted = Uint8Array.from(wire);
+corrupted[33] = 0xff;
+const options = { language: text("0.language"), sourceType: text("0.type") };
+assert.throws(() => toEstree(corrupted, text("0.js"), options), /unknown tag/);
+assert.deepStrictEqual(plain(toEstree(wire, text("0.js"), options)), JSON.parse(text("0.json")));
 "#;
   let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../js/estree.mjs");
   let output = Command::new("node")

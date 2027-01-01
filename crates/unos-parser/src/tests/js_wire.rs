@@ -1903,8 +1903,8 @@ fn javascript_reads_every_wire_tag() {
 #[test]
 fn javascript_positions_are_utf16_offsets() {
   // `js/wire.mjs` 把 UTF-8 字节偏移换算成 UTF-16 偏移：2、3、4 字节字符各占 1、1、2 个单元。
-  // 读取器按字符宽度分段，并以定长块索引，所以另测纯 ASCII、从第一个字符起就不是 ASCII、各种宽度
-  // 在多个块中反复交替，以及一长段 ASCII 之后才出现的字符。缓冲区起点没有对齐时结果应相同。
+  // 读取器按字符宽度分段，记住上一次查到的段，所以另测纯 ASCII、从第一个字符起就不是 ASCII、各种宽度
+  // 反复交替，以及一长段 ASCII 之后才出现的字符。缓冲区起点没有对齐时结果应相同。
   const SCRIPT: &str = "
     import { readFileSync } from 'node:fs';
     import { pathToFileURL } from 'node:url';

@@ -1,6 +1,7 @@
-//! 由映射表生成 `js/estree.mjs` 的构造函数：每种节点一个 `(b, id) => 对象`，`b` 是该文件中的
-//! `Builder`。各数组都按 tag 编号存放：`BUILD` 用于 JavaScript；`BUILD_TS` 用于 TypeScript，只重新生成与
-//! 前者不同的；其余是节点在特定位置上的形状，没有列出的种类由第 0 项处理。
+//! 由映射表生成 `js/estree.mjs` 的构造函数：每种节点一个 `(id, at, start, end) => 对象`。`at` 是 payload 在
+//! `words` 中的起点，后两项是换算好的位置；`words`、`nodes` 等状态与用到的函数在该文件的手写部分。各数组都
+//! 按 tag 编号存放：`BUILD` 用于 JavaScript；`BUILD_TS` 用于 TypeScript，只重新生成与前者不同的；其余是节点
+//! 在特定位置上的形状，没有列出的种类由第 0 项处理。
 
 use super::shape::{Cond, Field, Place, Pos, Value};
 use super::table::{BINDINGS, KEYWORD_TYPES, SHAPES, TYPESCRIPT};
@@ -35,6 +36,13 @@ pub(crate) fn builders() -> String {
     }
   }
   write_keyword_types(&mut out);
+  // 手写部分要判断的 tag。
+  for (name, tag) in [
+    ("PARENTHESIZED_EXPRESSION", WireTag::ParenthesizedExpression),
+    ("PROPERTY", WireTag::Property),
+  ] {
+    let _ = writeln!(out, "const {name} = {};", tag as u32);
+  }
   out
 }
 
@@ -70,6 +78,9 @@ fn write_keyword_types(out: &mut String) {
   }
 }
 
+/// 构造函数的参数。
+const PARAMETERS: &str = "(id, at, start, end)";
+
 /// 一个构造函数，连同末尾的分号。
 fn builder(tag: WireTag, value: &Value, ts: bool) -> String {
   let mut scope = Scope {
@@ -82,17 +93,26 @@ fn builder(tag: WireTag, value: &Value, ts: bool) -> String {
   if scope.children.is_empty() {
     // 以 `{` 开头的箭头函数体是语句块。
     return if result.starts_with('{') {
-      format!("(b, id) => ({result});")
+      format!("{PARAMETERS} => ({result});")
     } else {
-      format!("(b, id) => {result};")
+      format!("{PARAMETERS} => {result};")
     };
   }
-  let mut out = String::from("(b, id) => {\n");
+  let mut out = format!("{PARAMETERS} => {{\n");
   for (name, child) in scope.children {
     let _ = writeln!(out, "    const {name} = {child};");
   }
   let _ = write!(out, "    return {};\n}};", scope_indent(&result));
   out
+}
+
+/// 对象的一个属性。
+fn property(name: &str, value: &str) -> String {
+  if name == value {
+    name.to_owned()
+  } else {
+    format!("{name}: {value}")
+  }
 }
 
 /// 节点只在 TypeScript 中出现。
@@ -123,6 +143,22 @@ impl Scope {
     self.layout.field(name).0
   }
 
+  /// payload 的第 `offset` 个字在 `words` 中的下标。
+  fn index(&self, offset: usize) -> String {
+    let at = match self.id.as_str() {
+      "id" => "at".to_owned(),
+      id => format!("payload({id})"),
+    };
+    match offset {
+      0 => at,
+      _ => format!("{at} + {offset}"),
+    }
+  }
+
+  fn read(&self, offset: usize) -> String {
+    format!("words[{}]", self.index(offset))
+  }
+
   fn is_signature(&self, name: &str) -> bool {
     self.layout.signature(name).is_some()
   }
@@ -131,21 +167,23 @@ impl Scope {
   fn word(&mut self, name: &str) -> String {
     match self.layout.signature(name) {
       Some(_) => self.child(name),
-      None => format!("b.field({}, {})", self.id, self.at(name)),
+      None => self.read(self.at(name)),
     }
   }
 
   /// 要多次用到的子节点编号，先存入变量。
   fn child(&mut self, name: &str) -> String {
-    let id = &self.id;
     let value = match self.layout.signature(name) {
       Some(node) => format!(
-        "b.signature({id}, {}, {}, {}, {})",
-        node.flags, node.bit, node.later, node.list
+        "signature({}, {}, {}, {})",
+        self.read(node.flags),
+        node.bit,
+        node.later,
+        self.index(node.list)
       ),
-      None => format!("b.field({id}, {})", self.at(name)),
+      None => self.read(self.at(name)),
     };
-    if id != "id" {
+    if self.id != "id" {
       return value;
     }
     let mut variable = String::new();
@@ -205,19 +243,19 @@ impl Scope {
     match *value {
       Value::Field(name) => self.field(name),
       // TypeScript 的 `Identifier` 含有数组，浅拷贝会共用它。
-      Value::Copy(name) if self.ts => format!("b.copy({})", self.word(name)),
+      Value::Copy(name) if self.ts => format!("copy({})", self.word(name)),
       Value::Copy(name) => format!("{{ ...{} }}", self.field(name)),
-      Value::Target(name) => match self.layout.field(name).1 {
-        FieldKind::List => format!("targets({})", self.field(name)),
-        _ => format!("target({})", self.field(name)),
+      Value::Target(name) => match self.layout.field(name) {
+        (at, FieldKind::List) => format!("targets({})", self.index(at)),
+        _ => format!("target({})", self.word(name)),
       },
       Value::Binding(name) if self.ts => match self.layout.field(name) {
-        (at, FieldKind::List) => format!("b.bindings({}, {at})", self.id),
+        (at, FieldKind::List) => format!("bindings({})", self.index(at)),
         (_, FieldKind::OptionalNode) => {
           let child = self.child(name);
-          format!("({child} === NO_NODE ? null : b.binding({child}))")
+          format!("({child} === NO_NODE ? null : binding({child}))")
         }
-        _ => format!("b.binding({})", self.word(name)),
+        _ => format!("binding({})", self.word(name)),
       },
       Value::Binding(name) => self.field(name),
       Value::As(place, name) => {
@@ -226,12 +264,12 @@ impl Scope {
           .find(|&(other, _)| other == place)
           .unwrap();
         match self.layout.field(name) {
-          (at, FieldKind::List) => format!("b.listAs({array}, {}, {at})", self.id),
-          _ => format!("b.as({array}, {})", self.word(name)),
+          (at, FieldKind::List) => format!("listAs({array}, {})", self.index(at)),
+          _ => format!("as({array}, {})", self.word(name)),
         }
       }
       Value::Unused => "null".to_owned(),
-      Value::Itself => format!("b.node({})", self.id),
+      Value::Itself => format!("nodes[{}]", self.id),
       Value::Null => "null".to_owned(),
       Value::Empty => "[]".to_owned(),
       Value::Single(value) => format!("[{}]", self.value(value, depth)),
@@ -255,8 +293,10 @@ impl Scope {
         let (start, end) = (self.position(node.start), self.position(node.end));
         let fields = self.fields(node.fields, depth);
         format!(
-          "{{\n{pad}type: {:?},\n{pad}start: {start},\n{pad}end: {end},\n{fields}{}}}",
+          "{{\n{pad}type: {:?},\n{pad}{},\n{pad}{},\n{fields}{}}}",
           node.ty,
+          property("start", &start),
+          property("end", &end),
           "    ".repeat(depth - 1)
         )
       }
@@ -266,7 +306,9 @@ impl Scope {
         let (start, end) = (self.position(patch.start), self.position(patch.end));
         let fields = self.fields(patch.fields, depth);
         format!(
-          "Object.assign(b.binding({child}), {{\n{pad}start: {start},\n{pad}end: {end},\n{fields}{}}})",
+          "Object.assign(binding({child}), {{\n{pad}{},\n{pad}{},\n{fields}{}}})",
+          property("start", &start),
+          property("end", &end),
           "    ".repeat(depth - 1)
         )
       }
@@ -274,17 +316,24 @@ impl Scope {
         let fields = self.fields(fields, depth);
         format!("{{\n{fields}{}}}", "    ".repeat(depth - 1))
       }
-      Value::Statements(name) => format!("b.statements({}, {})", self.id, self.at(name)),
+      Value::Statements(name) => format!("statements({})", self.index(self.at(name))),
       Value::Keyword(name) => {
         let ty = format!("KEYWORD_TYPE[{}]", self.word(name));
-        let id = &self.id;
-        format!("{{ type: {ty}, start: b.start({id}), end: b.end({id}) }}")
+        let (start, end) = (self.position(Pos::Start), self.position(Pos::End));
+        format!(
+          "{{ type: {ty}, {}, {} }}",
+          property("start", &start),
+          property("end", &end)
+        )
       }
       Value::ModuleName => self.module("moduleName"),
       Value::ModuleBody => self.module("moduleBody"),
-      Value::Raw => format!("b.raw({})", self.id),
-      Value::SourceType => "b.sourceType".to_owned(),
-      Value::Hashbang => "b.hashbang()".to_owned(),
+      Value::Raw => {
+        let (start, end) = (self.position(Pos::Start), self.position(Pos::End));
+        format!("source.slice({start}, {end})")
+      }
+      Value::SourceType => "sourceType".to_owned(),
+      Value::Hashbang => "hashbang()".to_owned(),
       Value::RegExp(pattern, flags) => {
         format!("regExp({}, {})", self.field(pattern), self.field(flags))
       }
@@ -298,27 +347,32 @@ impl Scope {
     let ts = self.ts;
     for field in fields.iter().filter(|field| ts || !field.ts) {
       let value = self.value(&field.value, depth + 1);
-      let _ = writeln!(out, "{}{}: {value},", "    ".repeat(depth), field.name);
+      let _ = writeln!(
+        out,
+        "{}{},",
+        "    ".repeat(depth),
+        property(field.name, &value)
+      );
     }
     out
   }
 
   fn field(&mut self, name: &str) -> String {
     if self.is_signature(name) {
-      return format!("b.nodeOrNull({})", self.child(name));
+      return format!("nodeOrNull({})", self.child(name));
     }
     let (at, kind) = self.layout.field(name);
-    let id = &self.id;
+    let (index, word) = (self.index(at), self.read(at));
     match kind {
-      FieldKind::Node => format!("b.child({id}, {at})"),
-      FieldKind::OptionalNode => format!("b.optional({id}, {at})"),
-      FieldKind::List => format!("b.list({id}, {at})"),
-      FieldKind::Text => format!("b.text({id}, {at})"),
-      FieldKind::OptionalText => format!("b.optionalText({id}, {at})"),
-      FieldKind::F64 => format!("b.f64({id}, {at})"),
-      FieldKind::Bool => format!("b.field({id}, {at}) === 1"),
-      FieldKind::Flags { name, .. } => format!("letters(FLAGS.{name}, b.field({id}, {at}))"),
-      FieldKind::Enum { name, .. } => format!("ENUMS.{name}[b.field({id}, {at})]"),
+      FieldKind::Node => format!("nodes[{word}]"),
+      FieldKind::OptionalNode => format!("optional({index})"),
+      FieldKind::List => format!("list({index})"),
+      FieldKind::Text => format!("text({index})"),
+      FieldKind::OptionalText => format!("optionalText({index})"),
+      FieldKind::F64 => format!("reader.f64At({index})"),
+      FieldKind::Bool => format!("{word} === 1"),
+      FieldKind::Flags { name, .. } => format!("letters(FLAGS.{name}, {word})"),
+      FieldKind::Enum { name, .. } => format!("ENUMS.{name}[{word}]"),
     }
   }
 
@@ -347,10 +401,12 @@ impl Scope {
         if self.is_optional(name) {
           return format!("{} !== NO_NODE", self.word(name));
         }
-        format!("b.field({}, {}) !== 0", self.id, self.at(name) + 1)
+        format!("{} !== 0", self.read(self.at(name) + 1))
       }
       Cond::True(name) => format!("{} === 1", self.word(name)),
-      Cond::Text(name, text) => format!("b.text({}, {}) === {text:?}", self.id, self.at(name)),
+      Cond::Text(name, text) => {
+        format!("text({}) === {text:?}", self.index(self.at(name)))
+      }
       Cond::Is(name, symbols) => {
         let FieldKind::Enum { codes, .. } = self.layout.field(name).1 else {
           panic!("{name} is not an enum field")
@@ -376,7 +432,7 @@ impl Scope {
       }
       Cond::Kind(name, tag) => {
         let child = self.child(name);
-        let kind = format!("b.tag({child}) === {} /* {} */", tag as u32, tag.name());
+        let kind = format!("tagOf({child}) === {} /* {} */", tag as u32, tag.name());
         if self.is_optional(name) {
           format!("({child} !== NO_NODE && {kind})")
         } else {
@@ -389,16 +445,18 @@ impl Scope {
         format!("({kind} && {cond})")
       }
       Cond::Same(left, right) => format!("{} === {}", self.word(left), self.word(right)),
-      Cond::At(pos, text) => format!("b.source.startsWith({text:?}, {})", self.position(*pos)),
+      Cond::At(pos, text) => format!("source.startsWith({text:?}, {})", self.position(*pos)),
     }
   }
 
   /// UTF-16 偏移。
   fn position(&mut self, pos: Pos) -> String {
     match pos {
-      Pos::Start => format!("b.start({})", self.id),
-      Pos::End => format!("b.end({})", self.id),
-      Pos::StartOf(name) => format!("b.start({})", self.word(name)),
+      Pos::Start if self.id == "id" => "start".to_owned(),
+      Pos::End if self.id == "id" => "end".to_owned(),
+      Pos::Start => format!("startOf({})", self.id),
+      Pos::End => format!("endOf({})", self.id),
+      Pos::StartOf(name) => format!("startOf({})", self.word(name)),
       Pos::EndOf(name) => self.end_of(&[name]),
       Pos::Plus(pos, delta) => {
         let sign = if delta < 0 { '-' } else { '+' };
@@ -413,19 +471,19 @@ impl Scope {
         let (yes, no) = (self.position(*yes), self.position(*no));
         format!("({cond} ? {yes} : {no})")
       }
-      Pos::Skip(pos) => format!("b.skip({})", self.position(*pos)),
-      Pos::SkipWord(pos, word) => format!("b.skipWord({}, {word:?})", self.position(*pos)),
+      Pos::Skip(pos) => format!("skip({})", self.position(*pos)),
+      Pos::SkipWord(pos, word) => format!("skipWord({}, {word:?})", self.position(*pos)),
       Pos::Find(anchors, target) => {
-        format!("b.find({}, {:?})", self.end_of(anchors), target.to_string())
+        format!("find({}, {:?})", self.end_of(anchors), target.to_string())
       }
     }
   }
 
-  /// 调用 `Builder` 中处理嵌套模块声明的方法。
+  /// 调用处理嵌套模块声明的函数。
   fn module(&mut self, method: &str) -> String {
     let (name, body) = (self.at("name"), self.at("body"));
     let is_global = self.cond(Cond::Is("keyword", &["global"]));
-    format!("b.{method}({}, {name}, {body}, {is_global})", self.id)
+    format!("{method}({}, {name}, {body}, {is_global})", self.id)
   }
 
   /// 首个存在的字段的末尾，都不存在时是节点的起点。
@@ -434,26 +492,26 @@ impl Scope {
     for name in names {
       if self.is_signature(name) {
         if self.ts {
-          let _ = write!(out, "b.endOfNode({}) ?? ", self.child(name));
+          let _ = write!(out, "endOfNode({}) ?? ", self.child(name));
         }
         continue;
       }
-      let id = &self.id;
       let (at, kind) = self.layout.field(name);
       let _ = match kind {
-        FieldKind::List => write!(out, "b.endOfList({id}, {at}) ?? "),
-        FieldKind::OptionalNode => write!(out, "b.endOfChild({id}, {at}) ?? "),
-        _ if out == "(" => return format!("b.end(b.field({id}, {at}))"),
+        FieldKind::List => write!(out, "endOfList({}) ?? ", self.index(at)),
+        FieldKind::OptionalNode => write!(out, "endOfChild({}) ?? ", self.index(at)),
+        _ if out == "(" => return format!("endOf({})", self.read(at)),
         _ => {
-          let _ = write!(out, "b.end(b.field({id}, {at})))");
+          let _ = write!(out, "endOf({}))", self.read(at));
           return out;
         }
       };
     }
+    let start = self.position(Pos::Start);
     if out == "(" {
-      return format!("b.start({})", self.id);
+      return start;
     }
-    let _ = write!(out, "b.start({}))", self.id);
+    let _ = write!(out, "{start})");
     out
   }
 }
