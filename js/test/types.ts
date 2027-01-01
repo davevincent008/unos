@@ -1,6 +1,6 @@
 // 只检查类型，不运行。在 js/ 中运行：npx --package typescript@7.1.2 tsc --project test
-import { CHILD_KEYS, parse, walk } from "unos";
-import type { AliasMap, CallExpression, Identifier, Node, NodeType, Program, Visitors } from "unos";
+import { b, CHILD_KEYS, parse, walk } from "unos";
+import type { AliasMap, CallExpression, Identifier, Node, NodeFields, NodeType, Program, Visitors } from "unos";
 
 const { program } = parse("a;");
 program satisfies Program;
@@ -65,6 +65,35 @@ const visitors: Visitors = {
     },
 };
 walk(identifier, visitors);
+
+// 可以省略的字段有默认值，返回具体的节点类型
+b.CallExpression({ callee: b.Identifier({ name: "f" }) }) satisfies CallExpression;
+b.Identifier({ name: "a", start: 1, end: 2, optional: true }).name satisfies string;
+b.Literal({ value: 1 }).raw satisfies string;
+b.ThisExpression();
+b.ArrayExpression().elements.push(null);
+b.MemberExpression({ object: b.Super(), property: identifier, computed: false });
+b.TSInstantiationExpression({ expression: identifier, typeArguments: b.TSTypeParameterInstantiation() });
+// @ts-expect-error `computed` 区分两种成员访问，没有默认值
+b.MemberExpression({ object: b.Super(), property: identifier });
+// @ts-expect-error 函数必须有体
+b.FunctionDeclaration({ id: identifier });
+// @ts-expect-error 缺少 `value`
+b.Literal({});
+// @ts-expect-error 有必填字段时不能省略参数
+b.Identifier();
+// @ts-expect-error 字段名拼错
+b.CallExpression({ callee: identifier, argument: [] });
+// @ts-expect-error 没有这个运算符
+b.UnaryExpression({ operator: "#", argument: identifier });
+// @ts-expect-error 不是节点种类
+b.Identifer;
+
+// 可以由旧节点得出，种类以调用的函数为准
+const wrap = (node: CallExpression) => b.NewExpression({ ...node });
+wrap(b.CallExpression({ callee: identifier })).type satisfies "NewExpression";
+const named = (fields: NodeFields<"Identifier">) => b.Identifier(fields);
+named({ name: "a" });
 
 CHILD_KEYS.Program satisfies readonly string[];
 CHILD_KEYS["Identifier" satisfies NodeType];

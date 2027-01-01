@@ -23,6 +23,7 @@
   "types": "./index.d.ts",
   "files": [
     "browser.mjs",
+    "build.mjs",
     "estree.mjs",
     "index.d.ts",
     "native/unos.node",

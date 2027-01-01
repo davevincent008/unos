@@ -1,4 +1,4 @@
-//! 在常驻的 Node 进程中调用 `js/estree.mjs`，并用 `js/walk.mjs` 遍历生成的树。
+//! 在常驻的 Node 进程中调用 `js/estree.mjs`，用 `js/walk.mjs` 遍历生成的树，并用 `js/build.mjs` 重建每个节点。
 
 use super::process::{NodeProcess, with_thread_node};
 use std::path::Path;
@@ -6,18 +6,36 @@ use unos_parser::{Language, ParseOptions, SourceType, syntax::Parsed};
 
 /// 请求是是否 Module、语言在 `LANGUAGES` 中的序号，以及 wire 与源码；结果是 JSON 或错误信息。
 ///
-/// JSON 表示不了的值按快照的写法写成带前缀的字符串。`walk` 有遗漏、重复或次序不对时也返回错误信息。
+/// JSON 表示不了的值按快照的写法写成带前缀的字符串。`walk` 有遗漏、重复或次序不对，或
+/// `b` 重建的节点不同时，也返回错误信息。
 const SERVER: &str = r#"
 import { pathToFileURL } from "node:url";
 const url = pathToFileURL(process.argv[1]);
 const { toComments, toEstree } = await import(url);
 const { walk } = await import(new URL("walk.mjs", url));
+const { b } = await import(new URL("build.mjs", url));
 const { CHILD_KEYS, OPTIONAL_KEYS } = await import(new URL("nodes.mjs", url));
 const plain = (key, value) => {
   if (typeof value === "bigint") return `(BigInt) ${value}n`;
   if (value instanceof RegExp) return `(RegExp) ${value}`;
   if (value === Infinity) return "(Number) Infinity";
   return value;
+};
+// 去掉可以省略的字段后，`b` 补上的须与解析结果相同。空值都去掉，不看默认值是什么，才能发现写错的默认值。
+const isEmptyList = (value) => Array.isArray(value) && value.length === 0;
+const isEmpty = (value) => value === null || value === false || isEmptyList(value);
+const isSame = (a, b) => a === b || (isEmptyList(a) && isEmptyList(b));
+const REQUIRED = { __proto__: null, Literal: "value", MemberExpression: "computed" };
+const DERIVED = { __proto__: null, ArrowFunctionExpression: "expression", TSModuleDeclaration: "global", UnaryExpression: "prefix" };
+const checkBuild = (node) => {
+  const { type, ...fields } = node;
+  for (const key in fields)
+    if ((isEmpty(fields[key]) && key !== REQUIRED[type]) || key === DERIVED[type]) delete fields[key];
+  const built = b[type](fields);
+  for (const key in built)
+    if (!isSame(built[key], node[key])) throw new Error(`build: ${type}.${key} 与解析结果不同`);
+  for (const key in node)
+    if (!(key in built) && !isEmpty(node[key])) throw new Error(`build: ${type} 缺少 ${key}`);
 };
 // 每个节点恰好访问一次，兄弟节点按源码顺序。全部节点由各字段的值得出，不依赖 CHILD_KEYS。
 const checkWalk = (program) => {
@@ -29,6 +47,7 @@ const checkWalk = (program) => {
     if (typeof value.type === "string") {
       if (nodes.has(value)) throw new Error(`walk: ${value.type} 是两个位置共用的对象`);
       nodes.add(value);
+      checkBuild(value);
       for (const key of CHILD_KEYS[value.type] ?? [])
         if (value[key] === null && !OPTIONAL_KEYS[value.type]?.includes(key))
           throw new Error(`walk: ${value.type}.${key} 为 null，但没有列入 OPTIONAL_KEYS`);

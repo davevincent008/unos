@@ -1,4 +1,5 @@
-//! 由映射表生成 npm 包的节点表：`js/nodes.mjs` 供 `walk` 查找子节点，`js/nodes.d.ts` 是 TypeScript 类型。
+//! 由映射表生成 npm 包的节点表：`js/nodes.mjs` 供 `walk` 查找子节点、供 `b` 新建节点，`js/nodes.d.ts` 是
+//! TypeScript 类型。
 //!
 //! 同一种 ESTree 节点可以有多个形状，例如 `Literal`；这里合并成一个接口，字段的类型取各形状的并集，不是
 //! 每个形状都有的字段是可选的。子节点的种类不在映射表中，类型统一是 `Node`。
@@ -70,6 +71,19 @@ const NARROWED: &[(&str, &str, &str)] = &[
   // `constructor` 只是 class 成员的种类。
   ("TSMethodSignature", "kind", r#""get" | "method" | "set""#),
 ];
+
+/// 由其他字段决定的字段：节点、字段与算出它的 JavaScript，`f` 是给出的各字段。
+const DERIVED: &[(&str, &str, &str)] = &[
+  (
+    "ArrowFunctionExpression",
+    "expression",
+    r#"f.body.type !== "BlockStatement""#,
+  ),
+  ("TSModuleDeclaration", "global", r#"f.kind === "global""#),
+];
+
+/// 可以省略，但由 `js/build.mjs` 写出的字段。
+const COMPLETED: (&str, &str) = ("Literal", "raw");
 
 /// 可以是参数或变量绑定的节点，类型注解、`?` 与装饰器由 [`Value::Merge`] 写入。
 const BINDING_TARGETS: [&str; 5] = [
@@ -311,6 +325,20 @@ impl Type {
     self.node || self.list
   }
 
+  /// 新建节点时没写这个字段就用的值，是 JavaScript 源码；不能省略时为 `None`。
+  fn empty(&self) -> Option<&'static str> {
+    let is_only_true = !self.has_children() && self.other.iter().eq(["true"]);
+    if self.list {
+      Some("[]")
+    } else if self.other.contains(Self::NULL) {
+      Some(Self::NULL)
+    } else if self.other.contains("false") {
+      Some("false")
+    } else {
+      is_only_true.then_some("true")
+    }
+  }
+
   /// 各个取值，`null` 在最后。
   fn members(&self, holes: bool) -> Vec<String> {
     let mut members = Vec::new();
@@ -346,6 +374,8 @@ struct Member {
   ty: Type,
   /// 有这个字段的形状数。
   shapes: usize,
+  /// 各形状共同的 [`Type::empty`]，不一致时为 `None`。
+  default: Option<&'static str>,
 }
 
 #[derive(Debug, Default)]
@@ -361,6 +391,7 @@ impl Interface {
       None => {
         self.members.push(Member {
           name,
+          default: ty.empty(),
           ty: Type::default(),
           shapes: 0,
         });
@@ -368,8 +399,33 @@ impl Interface {
       }
     };
     let member = &mut self.members[index];
+    if member.default != ty.empty() {
+      member.default = None;
+    }
     member.ty = std::mem::take(&mut member.ty).or(ty);
     member.shapes += usize::from(always);
+  }
+
+  /// 总会输出的字段与默认值。
+  fn fields(&self, ty: &str) -> impl Iterator<Item = (&'static str, Option<&'static str>)> {
+    let always = self
+      .members
+      .iter()
+      .filter(|member| member.shapes == self.shapes);
+    always.map(move |member| {
+      // 缩小范围的字段都不能省略。
+      let default = member
+        .default
+        .filter(|_| narrowed(ty, member.name).is_none());
+      (member.name, default)
+    })
+  }
+
+  /// 字段是否可以是 null。
+  fn is_nullable(&self, ty: &str, name: &str) -> bool {
+    let mut members = self.members.iter();
+    narrowed(ty, name).is_none()
+      && members.any(|member| member.name == name && member.ty.other.contains(Type::NULL))
   }
 
   /// 存放子节点的字段，按源码顺序。
@@ -643,6 +699,32 @@ pub(crate) fn javascript() -> String {
   }
   out.push_str("};\n");
 
+  // `f` 是给出的各字段，`missing` 抛出缺少字段的错误。只有 `Literal.value` 可以是 null 又不能省略。
+  out.push_str("export const BUILDERS = {\n    __proto__: null,\n");
+  for (ty, interface) in &all.0 {
+    let _ = writeln!(
+      out,
+      "    {ty}: (f, missing) => ({{\n        type: {ty:?},\n        start: f.start ?? 0,\n        end: f.end ?? 0,"
+    );
+    for (name, default) in interface.fields(ty) {
+      let derived = DERIVED
+        .iter()
+        .find(|&&(of, field, _)| (of, field) == (*ty, name));
+      let missing = format!("missing({ty:?}, {name:?})");
+      let value = match (derived, default) {
+        (Some((_, _, derived)), _) => format!("f.{name} ?? {derived}"),
+        (None, Some(default)) => format!("f.{name} ?? {default}"),
+        (None, None) if interface.is_nullable(ty, name) => {
+          format!("f.{name} === undefined ? {missing} : f.{name}")
+        }
+        (None, None) => format!("f.{name} ?? {missing}"),
+      };
+      let _ = writeln!(out, "        {name}: {value},");
+    }
+    out.push_str("    }),\n");
+  }
+  out.push_str("};\n");
+
   out.push_str("export const ALIASES = {\n");
   for (alias, types) in all.aliases() {
     let _ = writeln!(out, "    {alias}: [");
@@ -689,6 +771,19 @@ pub(crate) fn typescript() -> String {
   out.push_str("/** Each node type by its `type`. */\nexport interface NodeMap {\n");
   for ty in all.0.keys() {
     let _ = writeln!(out, "    {ty}: {ty};");
+  }
+  out.push_str(
+    "}\n\n/** The fields of each node type that `b` fills in when they are left out. */\nexport interface DefaultMap {\n",
+  );
+  for (ty, interface) in &all.0 {
+    let names = interface
+      .fields(ty)
+      .filter(|&(name, default)| default.is_some() || (*ty, name) == COMPLETED);
+    let mut names: Vec<String> = names.map(|(name, _)| format!("{name:?}")).collect();
+    if names.is_empty() {
+      names.push("never".to_owned());
+    }
+    write_union(&mut out, &format!("    {ty}:"), &names);
   }
   out.push_str(
     "}\n\n/** The nodes each alias of `walk` stands for. */\nexport interface AliasMap {\n",
