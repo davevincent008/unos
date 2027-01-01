@@ -131,7 +131,7 @@
   - 稳定后：`three`、`react-dom`、`pdfjs` 已持平或更少，`d3` 1.14、`checker.ts` 1.30、`excalidraw` 1.32、`zod` 1.69。一部分是预热：改测第 60～100 次，`zod` 降到 1.36，`excalidraw` 降到 1.20；其余原因还没有找到。
   - `checker.ts` 首次 1.48：两边分配的内存相近，但 unos 多触发一次完整的垃圾回收。
   - 试过、没有采用：把各种节点合并成一个大 `switch`，首次明显变慢；给 `Identifier` 单独的调用点，只有 `excalidraw` 首次少 7%；`wire.mjs` 的布局表按需构建，只对 `checker.ts` 有利，其他输入首次略增。
-  - 还没试：在编码时换算好 UTF-16 位置（Yuku 的做法），要改 wire 布局。
+  - 在编码时换算好全部 UTF-16 位置（Yuku 的做法）作用不大：把源码换成纯 ASCII 来模拟，稳定后 `zod` 与 `excalidraw` 只少约 10%。token 段已经这样做，其他各段没有改。
 
 ## 阶段九：打印与 source map
 

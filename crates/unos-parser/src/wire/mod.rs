@@ -5,7 +5,8 @@
 //! Then fixed 36-byte records: tag(u32), start(u32), end(u32), payload[6](u32).
 //! Then extras as u32 IDs, then 12-byte comments: kind(u32), start(u32), end(u32), then 16-byte
 //! diagnostics: start(u32), end(u32), message_start(u32), message_len(u32), then 12-byte tokens:
-//! kind | flags << 8 (u32), start(u32), end(u32).
+//! kind and flags(u32), start(u32), end(u32). Token positions are UTF-16 offsets, all others are
+//! byte offsets; see `token` for the first word.
 //! The string pool comes last: UTF-8 text, then WTF-8 text (strings with lone surrogates), then the
 //! UTF-8 diagnostic messages. `pool_bytes` counts all three.
 //! The original source is supplied separately to the decoder; source references use byte offsets.

@@ -538,7 +538,12 @@ token_count 个 token，每个 12 字节：
 
 诊断按位置排序。`message_start` 从池的起点算起，文案是 `message_length` 字节的 UTF-8 文本。
 
-token 按源码顺序排列，以空的 `EOF` 结尾，解析时没有保留就没有这一段。`kind_and_flags` 的低 8 位是种类，编号见 `js/tokens.mjs` 的 `TokenKind`，比 Rust 的 `TokenKind` 细：上下文关键字与各种进制的数字各有编号。第 8 位起是标记：`1 = 之前有换行`、`2 = 原文需要解码`、`4 = 模板中有无效的转义`、`8 = 值中有孤立代理项`。
+token 按源码顺序排列，以空的 `EOF` 结尾，解析时没有保留就没有这一段。**token 的 `span_start` 与 `span_end` 是 UTF-16 偏移**，其他各段都是 UTF-8 字节偏移。`kind_and_flags` 由低到高分为四部分：
+
+- 第 0–7 位是种类，编号见 `js/tokens.mjs` 的 `TokenKind`。它比 Rust 的 `TokenKind` 细：上下文关键字与各种进制的数字各有编号。
+- 第 8–11 位是标记，依次为：之前有换行、原文需要解码、模板中有无效的转义、值中有孤立代理项。
+- 第 12–20 位是种类的分类，次序见 `js/tokens.mjs` 中的常量。
+- 第 21 位起是作为运算符的优先级，没有时为 0。
 
 | Tag | 节点 | Payload |
 |---|---|---|

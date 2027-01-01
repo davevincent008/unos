@@ -359,7 +359,7 @@ export const RECORD_WORDS = 9;
 const COMMENT_WORDS = 3;
 // 一条诊断是 start、end，以及文案在池段中的起点与字节数四个字。
 const DIAGNOSTIC_WORDS = 4;
-// 一个 token 是种类与标记（`kind | flags << 8`）、start、end 三个字，种类与标记见 `tokens.mjs`。
+// 一个 token 是种类与标记、start、end 三个字，见 `tokens.mjs`。与其他各段不同，位置已是 UTF-16 偏移。
 export const TOKEN_WORDS = 3;
 // 记录中 payload 之前是 tag、start、end 三个字。
 export const PAYLOAD = 3;
@@ -489,29 +489,6 @@ class Offsets {
         return (this.unit + (byte - this.low) / this.width) | 0;
     }
 
-    /**
-     * 原地换算 `words` 中从 `from` 开始、每隔 `step` 个字的字节偏移，它们须是递增的。按段推进，不必逐个查找所在的段。
-     */
-    convertAscending(words, from, step) {
-        const starts = this.#starts,
-            { length } = words;
-        for (let segment = 0, at = from; at < length; ) {
-            const high = segment + 1 < starts.length ? starts[segment + 1] : NO_END,
-                limit = Math.min(at + CONVERT_BLOCK * step, length);
-            at = convertRun(
-                words,
-                at,
-                limit,
-                step,
-                starts[segment],
-                high,
-                this.#units[segment],
-                this.#widths[segment],
-            );
-            if (at < limit) segment++;
-        }
-    }
-
     #seek(byte) {
         const starts = this.#starts;
         let segment = 0,
@@ -526,22 +503,6 @@ class Offsets {
         this.unit = this.#units[segment];
         this.width = this.#widths[segment];
     }
-}
-
-// 每次调用 `convertRun` 最多换算的个数。整个列表在一次调用中换算时，V8 迟迟换不到编译后的代码，首次运行要慢几倍。
-const CONVERT_BLOCK = 256;
-
-// 换算 `words[at]` 到 `words[limit]` 之前、不超过 `high` 的字节偏移，返回停下的位置。它们同在一段中，这段从字节
-// `low`、单元 `unit` 开始，每个单元 `width` 字节。
-function convertRun(words, at, limit, step, low, high, unit, width) {
-    if (width === 1) {
-        const shift = low - unit;
-        for (; at < limit && words[at] <= high; at += step) words[at] -= shift;
-    } else {
-        for (; at < limit && words[at] <= high; at += step)
-            words[at] = unit + (words[at] - low) / width;
-    }
-    return at;
 }
 
 // 读 `f64` 用的缓冲区，不为每个数字另建 `ArrayBuffer`。
@@ -737,21 +698,9 @@ export class WireReader {
         };
     }
 
-    /**
-     * 全部 token：从 `words` 的第 `base` 个字开始，每个 `TOKEN_WORDS` 个字，以 `EOF` 结尾；位置是 UTF-16 偏移。没有
-     * 保留时 `tokenCount` 为 0。纯 ASCII 源码直接用 wire 中的字，否则复制后换算。
-     */
-    tokens() {
-        const { offsets } = this;
-        const words = this.signedWords();
-        if (offsets.byteLength === this.#source.length) return { words, base: this.#tokenStart };
-        const copy = words.slice(
-            this.#tokenStart,
-            this.#tokenStart + this.tokenCount * TOKEN_WORDS,
-        );
-        offsets.convertAscending(copy, 1, TOKEN_WORDS);
-        offsets.convertAscending(copy, 2, TOKEN_WORDS);
-        return { words: copy, base: 0 };
+    /** token 段从第几个字开始：`tokenCount` 个 token，每个 `TOKEN_WORDS` 个字，以 `EOF` 结尾。 */
+    get tokensStart() {
+        return this.#tokenStart;
     }
 
     /** extras 段的第 `at` 个字。 */

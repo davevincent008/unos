@@ -1,5 +1,6 @@
-use crate::ast::NodeData;
+use crate::ast::{NodeData, Token};
 use crate::parser::{parse, parse_with_options};
+use crate::position::LineIndex;
 use crate::syntax::parse_recovering;
 use crate::wire::WireTag;
 use crate::wire::schema::LAYOUT;
@@ -775,7 +776,8 @@ fn encodes_diagnostics_after_comments() {
   assert_eq!(tree[records_at..], pool[..4]);
 }
 
-/// 编码 `source`，返回 token 段中每个 token 的 `[名称, 标记, 原文]`，名称同 JavaScript 的 `TokenKind`。
+/// 编码 `source`，返回 token 段中每个 token 的 `[名称, 标记, 原文]`，名称同 JavaScript 的 `TokenKind`。位置须与
+/// [`LineIndex`] 换算的相同。
 fn encoded_tokens(source: &str, options: ParseOptions) -> Vec<(&'static str, u32, &str)> {
   let arena = Bump::new();
   let recovered = parse_recovering(source, &arena, options.with_tokens(true));
@@ -784,13 +786,23 @@ fn encoded_tokens(source: &str, options: ParseOptions) -> Vec<(&'static str, u32
   let pool = read_u32(&bytes, 16) as usize;
   let tokens = &bytes[bytes.len() - pool - count * 12..bytes.len() - pool];
   let (records, _) = tokens.as_chunks::<12>();
-  let read = |record: &[u8; 12]| {
-    let [kind, start, end] = [0, 4, 8].map(|at| read_u32(record, at) as usize);
-    let (code, name, ..) = TOKEN_CODES[(kind & 0xff) - 1];
-    assert_eq!(code as usize, kind & 0xff, "codes are consecutive");
-    (name, u32::try_from(kind >> 8).unwrap(), &source[start..end])
+  let index = LineIndex::new(source);
+  let read = |(record, token): (&[u8; 12], &Token)| {
+    let [word, start, end] = [0, 4, 8].map(|at| read_u32(record, at));
+    let (code, name) = TOKEN_CODES[(word as usize & 0xff) - 1];
+    // 除标记外的各位由种类决定。
+    assert_eq!(code as u32, word & !0xf00, "{name}");
+    let (from, to) = index.span(token.span);
+    assert_eq!([start, end], [from.utf16_offset, to.utf16_offset]);
+    (
+      name,
+      word >> 8 & 0xf,
+      recovered.parsed.ast().source_text(token.span),
+    )
   };
-  records.iter().map(read).collect()
+  let kept = recovered.parsed.ast().tokens();
+  assert_eq!(records.len(), kept.len());
+  records.iter().zip(kept).map(read).collect()
 }
 
 const NEWLINE: u32 = 1;
@@ -804,7 +816,7 @@ fn language(language: Language) -> ParseOptions {
 
 #[test]
 fn encodes_tokens_between_diagnostics_and_the_pool() {
-  // 每个 token 是 [种类 | 标记 << 8, 起点, 终点]，位置是 UTF-8 字节偏移，最后一个是 `EOF`。
+  // 每个 token 是 [种类 | 标记 << 8 | 分类 << 12 | 优先级 << 21, 起点, 终点]，位置是 UTF-16 偏移，最后一个是 `EOF`。
   let source = "'é\\x41'\n; /* b */ let c = ;";
   let options = language(Language::JavaScript).with_comments(CommentMode::Collect);
   let arena = Bump::new();
@@ -824,13 +836,15 @@ fn encodes_tokens_between_diagnostics_and_the_pool() {
     .map(|word| read_u32(&bytes, tokens_at + word * 4))
     .collect();
   let expected = [
-    [6 | ESCAPED << 8, 0, 8],
-    [65 | NEWLINE << 8, 9, 10],
-    [89, 19, 22],
-    [125, 23, 24],
-    [21, 25, 26],
-    [65, 27, 28],
-    [160, 28, 28],
+    [6 | ESCAPED << 8, 0, 7],
+    [65 | NEWLINE << 8, 8, 9],
+    // `let`：关键字、只在严格模式中保留、标识符或关键字
+    [89 | 1 << 20 | 1 << 19 | 1 << 17, 18, 21],
+    [125 | 1 << 17, 22, 23],
+    // `=`：赋值运算符，优先级 2
+    [21 | 1 << 16 | 2 << 21, 24, 25],
+    [65, 26, 27],
+    [160, 27, 27],
   ];
   assert_eq!(words, expected.as_flattened());
 
@@ -1043,7 +1057,7 @@ fn encodes_every_token_kind() {
     check(name, text, "<if> b </if>", language(Language::Jsx));
   }
 
-  let all: Vec<&str> = TOKEN_CODES.iter().map(|&(_, name, ..)| name).collect();
+  let all: Vec<&str> = TOKEN_CODES.iter().map(|&(_, name)| name).collect();
   let missing: Vec<&&str> = all.iter().filter(|name| !seen.contains(name)).collect();
   assert!(missing.is_empty(), "{missing:?}");
 }

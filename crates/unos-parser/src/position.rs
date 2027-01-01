@@ -150,6 +150,68 @@ impl<'s> Utf16Offsets<'s> {
   }
 }
 
+/// 依次换算递增的偏移，结果同 [`Utf16Offsets::at`]。不建表：总共只扫描一遍源码，两个非 ASCII 字符之间的偏移
+/// 只做一次减法。
+pub(crate) struct AscendingUtf16Offsets<'s> {
+  bytes: &'s [u8],
+  /// 下一个还没有计入 `surplus` 的非 ASCII 字符，没有时是源码长度。
+  next: usize,
+  /// `next` 之前的字节数比码元数多多少。
+  surplus: u32,
+}
+
+impl<'s> AscendingUtf16Offsets<'s> {
+  pub(crate) fn new(source: &'s str) -> Self {
+    let bytes = source.as_bytes();
+    Self {
+      bytes,
+      next: next_non_ascii(bytes, 0),
+      surplus: 0,
+    }
+  }
+
+  /// `offset` 不小于上一次的，不超过源码长度，且在字符边界上。
+  #[inline]
+  pub(crate) fn at(&mut self, offset: u32) -> u32 {
+    while self.next < offset as usize {
+      self.skip_char();
+    }
+    offset - self.surplus
+  }
+
+  /// 计入 `next` 处的字符：4 字节的占两个码元，其余占一个。
+  fn skip_char(&mut self) {
+    let (len, surplus) = match self.bytes[self.next] {
+      0xF0.. => (4, 2),
+      0xE0.. => (3, 2),
+      _ => (2, 1),
+    };
+    self.next = next_non_ascii(self.bytes, self.next + len);
+    self.surplus += surplus;
+  }
+}
+
+/// `from` 或之后的第一个非 ASCII 字节，没有时是 `bytes` 的长度。
+fn next_non_ascii(bytes: &[u8], from: usize) -> usize {
+  const BLOCK: usize = 64;
+  // 非 ASCII 字符常常相邻，先看一个字节再按块查找。
+  if bytes.get(from).is_none_or(|byte| !byte.is_ascii()) {
+    return from;
+  }
+  let mut start = from;
+  while let Some(block) = bytes.get(start..start + BLOCK)
+    && block.is_ascii()
+  {
+    start += BLOCK;
+  }
+  let rest = &bytes[start..];
+  start
+    + rest
+      .iter()
+      .position(|byte| !byte.is_ascii())
+      .unwrap_or(rest.len())
+}
+
 /// 只换算一个位置：扫描到 `offset` 为止，不建表。规则与 [`LineIndex::location`] 相同。
 #[cold]
 pub(crate) fn locate(source: &str, offset: u32) -> Location {
