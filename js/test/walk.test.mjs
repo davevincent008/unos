@@ -192,6 +192,14 @@ test("replace visits the new node", () => {
     };
     assert.deepStrictEqual(edit("a; d;", { ExpressionStatement: split }), ["b", "c", "d"]);
     assert.deepStrictEqual(statements, ["a", "b", "c", "d"]);
+    // 换上的节点都跳过时，接着访问下一个兄弟节点
+    statements.length = 0;
+    const splitOnce = (node, ctx) => {
+        split(node, ctx);
+        ctx.skip();
+    };
+    assert.deepStrictEqual(edit("a; d;", { ExpressionStatement: splitOnce }), ["b", "c", "d"]);
+    assert.deepStrictEqual(statements, ["a", "d"]);
     // 在 `leave` 中替换
     const leave = ({ name }, ctx) => name === "a" && ctx.replace(id("b"));
     assert.deepStrictEqual(edit("f(a);", { Identifier: { leave } }), ["f", "b"]);

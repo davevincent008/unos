@@ -165,8 +165,6 @@ function visit(state, node, key, list, index) {
             if (count !== UNCHANGED) return leaveAt(state, frame, count);
         }
         state.depth--;
-        // 访问函数可能直接修改了所在的列表。
-        if (list !== null && list[frame.index] !== frame.node) locate(frame);
         return frame.index + 1;
     }
 }
@@ -178,24 +176,37 @@ function visitField(state, value, key) {
     for (let i = 0; i < value.length; ) {
         const item = value[i];
         // 数组中的空位
-        if (item === null || typeof item !== "object") i++;
-        else if ((i = visit(state, item, key, value, i)) === STOPPED) return false;
+        if (item === null || typeof item !== "object") {
+            i++;
+            continue;
+        }
+        const next = visit(state, item, key, value, i);
+        if (next === STOPPED) return false;
+        // 不在 `visit` 中核对：那里再读数组，V8 遇到另一种布局（空位、元素种类）的数组时会重新编译整个 `visit`。
+        i = value[next - 1] === item ? next : relocate(state, next);
     }
     return true;
+}
+
+// 刚访问的一项不在原处，访问函数通过 `ctx` 或直接修改了列表；返回下一项的下标。
+function relocate(state, next) {
+    const frame = state.frames[state.depth];
+    if (frame.node === null) return next;
+    locate(frame);
+    return frame.index + 1;
 }
 
 // 两个列表轮流各取一项，就是源码顺序。
 function visitTemplate(node, _visit, state) {
     const key = SUBSTITUTIONS[node.type];
     const { quasis, [key]: substitutions } = node;
+    const visitPart = (list, index, key) => {
+        const next = visit(state, list[index], key, list, index);
+        return next === STOPPED ? STOPPED : relocate(state, next);
+    };
     for (let i = 0, j = 0; i < quasis.length || j < substitutions.length; ) {
-        if (i < quasis.length && (i = visit(state, quasis[i], "quasis", quasis, i)) === STOPPED)
-            return false;
-        if (
-            j < substitutions.length &&
-            (j = visit(state, substitutions[j], key, substitutions, j)) === STOPPED
-        )
-            return false;
+        if (i < quasis.length && (i = visitPart(quasis, i, "quasis")) === STOPPED) return false;
+        if (j < substitutions.length && (j = visitPart(substitutions, j, key)) === STOPPED) return false;
     }
     return true;
 }
@@ -288,6 +299,8 @@ function push(state, node, key, list, index) {
 function leaveAt(state, frame, count) {
     if (count === STOPPED) return STOPPED;
     state.depth--;
+    // 下一项已经确定，不再定位。
+    frame.node = null;
     return frame.index + count;
 }
 
@@ -335,17 +348,20 @@ function handlersOf(state, type) {
 }
 
 // 进入时依次是通用、别名、按种类的访问函数，离开时次序相反；多个访问者同理。
+// 每种节点只查一次，但 V8 可能把它内联进 `visit`。写成普通循环，`hooks` 的字段也总是相同，编译才不会变慢。
 function findHandlers(visitors, type) {
-    const hooks = visitors.flatMap((visitor) =>
-        visitor.filter(({ types }) => types === null || types.has(type)),
-    );
-    const list = (name) => {
-        const handlers = hooks.map((hook) => hook[name]).filter((handler) => handler != null);
-        return handlers.length === 0 ? null : handlers;
-    };
+    const enter = [];
+    const leave = [];
+    for (const visitor of visitors) {
+        for (const hooks of visitor) {
+            if (hooks.types !== null && !hooks.types.has(type)) continue;
+            if (hooks.enter !== null) enter.push(hooks.enter);
+            if (hooks.leave !== null) leave.unshift(hooks.leave);
+        }
+    }
     return {
-        enter: list("enter"),
-        leave: list("leave")?.reverse() ?? null,
+        enter: enter.length === 0 ? null : enter,
+        leave: leave.length === 0 ? null : leave,
         children: type in SUBSTITUTIONS ? visitTemplate : (CHILD_VISITORS[type] ?? null),
     };
 }
@@ -371,10 +387,10 @@ function compile(visitor) {
             [hooks.enter, hooks.leave].every((hook) => hook == null || typeof hook === "function");
         if (!isValid)
             throw new TypeError(`walk: the '${name}' visitor must be a function or { enter, leave }`);
-        const entry = { types: types ?? new Set([name]), enter: hooks.enter, leave: hooks.leave };
-        (types === undefined ? byType : byAlias).push(entry);
+        const { enter = null, leave = null } = hooks;
+        (types === undefined ? byType : byAlias).push({ types: types ?? new Set([name]), enter, leave });
     }
-    return [{ types: null, enter, leave }, ...byAlias, ...byType];
+    return [{ types: null, enter: enter ?? null, leave: leave ?? null }, ...byAlias, ...byType];
 }
 
 function assertNode(node, operation) {
