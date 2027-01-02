@@ -18,9 +18,8 @@
 //!
 //! 编码只计编码本身，解析在采集范围外；结果写成文件，由 `yuku_compare/driver.mjs` 在 Node 中生成整棵 ESTree
 //! 树：unos 用 `js/estree.mjs` 的 `toEstree`，Yuku 用它的 npm 包所用的 `decode`。JIT 生成的函数无法按名称采集，
-//! 所以首次与预热期用不同次数的总指令数相减；这两项含 V8 的编译，另外单独测量已经编译好的机器码，见
-//! [`js::MachineRounds`]。采集之前先核对两边的树，节点数或任一字段不同时以非零
-//! 状态退出。
+//! 所以首次与预热期用不同次数的总指令数相减；这两项含 V8 的编译与 GC，另外单独测量已经编译好的机器码，见
+//! [`js::machine_ir`]。采集之前先核对两边的树，节点数或任一字段不同时以非零状态退出。
 
 use bumpalo::Bump;
 use std::env;
@@ -52,7 +51,7 @@ mod report;
 mod tests;
 
 use callgrind::{gated_callgrind, parse_gated_ir, require_valgrind, run_capture};
-use js::{Input, JS_BUILDER, JsSide, MachineRounds, collect_js, collect_js_times};
+use js::{Input, JS_BUILDER, JsSide, collect_js, collect_js_times, machine_warmups};
 use report::{JsRow, JsTime, Pair, Report, Row, Sample};
 
 /// 对比所用的 Yuku 提交。更换时重新核对 `driver.zig` 用到的 API 与 [`report::CAVEATS`]。
@@ -560,7 +559,7 @@ fn compare(
       name: workload.name,
       path: temp.join(workload.name),
       options: workload.options,
-      machine: MachineRounds::of(workload.source.len()),
+      warmups: machine_warmups(workload.source.len()),
     })
     .collect();
   let mut jobs = Vec::new();
@@ -580,7 +579,7 @@ fn compare(
   }
   eprintln!("yuku_compare: 采集原生部分的 Ir 与内存");
   let rows = collect_ir(sides, &jobs, temp)?;
-  eprintln!("yuku_compare: 采集生成 ESTree 的 Ir（约需十几分钟）");
+  eprintln!("yuku_compare: 采集生成 ESTree 的 Ir（约需二十多分钟）");
   let js = collect_js(js_sides, &inputs, temp)?;
   let (mut times, mut js_times) = (None, None);
   if timing {

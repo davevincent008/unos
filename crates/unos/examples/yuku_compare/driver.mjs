@@ -4,7 +4,8 @@
 //   模块：unos 是 `js/estree.mjs`；yuku 是检出中的 `npm/yuku/core/decode.js`。
 //
 // 给出次数时，每次由编码结果和源码字符串生成整棵树，不遍历，输出耗时中位数（纳秒）；次数为 0 时只加载模块与
-// 输入。给出预热次数时，预热之后再生成并计时。`check` 生成一次，输出 <节点数>\t<校验值>，用来确认两边的产物相同。
+// 输入。给出预热次数时，预热之后再逐次生成并计时，供 Callgrind 分开采集每一次。`check` 生成一次，输出
+// <节点数>\t<校验值>，用来确认两边的产物相同。
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { Script } from "node:vm";
@@ -64,20 +65,19 @@ if (rounds === "check") {
     const [samples, warmups] = rounds.split("+").map(Number).reverse();
     const times = [];
     const sample = () => {
-        for (let i = 0; i < samples; i++) {
-            const begin = process.hrtime.bigint();
-            // 存到全局对象，生成的树不会被优化掉。
-            globalThis.tree = build(wire, source);
-            times.push(process.hrtime.bigint() - begin);
-        }
+        const begin = process.hrtime.bigint();
+        // 存到全局对象，生成的树不会被优化掉。
+        globalThis.tree = build(wire, source);
+        times.push(process.hrtime.bigint() - begin);
     };
     if (warmups === undefined) {
-        sample();
+        for (let i = 0; i < samples; i++) sample();
     } else {
         for (let i = 0; i < warmups; i++) globalThis.tree = build(wire, source);
-        // 经由 `vm` 调用：Callgrind 只在它的 C++ 入口之内采集，预热不计入。
+        // 经由 `vm` 调用：Callgrind 只在它的 C++ 入口之内采集，预热不计入；每次离开时输出一段。
         globalThis.sample = sample;
-        new Script("sample()").runInThisContext();
+        const script = new Script("sample()");
+        for (let i = 0; i < samples; i++) script.runInThisContext();
     }
     times.sort((a, b) => Number(a - b));
     console.log(String(times[times.length >> 1] ?? 0n));

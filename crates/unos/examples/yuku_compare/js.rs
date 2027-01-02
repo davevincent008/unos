@@ -1,6 +1,6 @@
-//! `yuku_compare` 的 JS 部分：在 Node 中运行 `driver.mjs` 生成 ESTree 对象，由总 Ir 相减得到每次生成的 Ir。
+//! `yuku_compare` 的 JS 部分：在 Node 中运行 `driver.mjs` 生成 ESTree 对象，得到每次生成的 Ir。
 
-use super::callgrind::{gated_callgrind, parse_callgrind_summary, parse_gated_ir, run_capture};
+use super::callgrind::{gated_callgrind, parse_callgrind_summary, run_capture};
 use super::report::{JsRow, JsSample, JsTime, Pair};
 use super::{LANGUAGES, SOURCE_TYPES, alternate, encoded_path, name_of, parallel};
 use std::fs;
@@ -19,55 +19,55 @@ pub const JS_BUILDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../js/estr
 /// 生成，其中含 JIT 编译。
 pub const JS_ROUNDS: [u64; 4] = [0, 1, 10, 30];
 
-/// 采集机器码时的生成次数。先预热，只采集之后的部分，再扣除 [`NOT_MACHINE_CODE`]。不能只把 [`JS_ROUNDS`] 换成
-/// 更靠后的区间：小输入生成几百次后仍在编译。也不能在预热后关闭编译器：`build` 这类每次生成只调用一次的函数，
-/// V8 可能只在循环中途换上优化后的代码，关闭后就不再进入它。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MachineRounds {
-  pub warmups: u64,
-  pub samples: u64,
+/// 采集机器码时的预热次数：累计约 24 MB 源码，至少 12 次。再加倍，结果变化不到 1%。
+///
+/// 输入越小，每次执行同样代码的次数越少，较少见的节点要很多次才编译完。预热还要把新生代用满一遍，否则首次用到的
+/// 内存页要初始化，会计入采集的部分。
+///
+/// 不能只把 [`JS_ROUNDS`] 换成更靠后的区间：小输入生成几百次后仍在编译。也不能在预热后关闭编译器：`build` 这类
+/// 每次生成只调用一次的函数，V8 可能只在循环中途换上优化后的代码，关闭后就不再进入它。
+pub fn machine_warmups(source_len: usize) -> usize {
+  (24_000_000 / source_len.max(1)).max(12)
 }
 
-impl MachineRounds {
-  /// 大输入每次生成都要执行很多次同样的代码，预热得更快。
-  pub const fn of(source_len: usize) -> Self {
-    if source_len > 500_000 {
-      Self {
-        warmups: 12,
-        samples: 2,
-      }
-    } else {
-      Self {
-        warmups: 30,
-        samples: 3,
-      }
-    }
-  }
-}
+/// 预热之后采集的次数，每次单独输出。`checker.ts` 约有一半会发生 GC，要留下几次不受影响的，见 [`machine_ir`]。
+///
+/// 不能在每次采集之前用 `gc()` 避开 GC：完整的回收会让 V8 作废 `js/estree.mjs` 中已优化的函数，Yuku 的不受影响。
+pub const MACHINE_SAMPLES: usize = 6;
 
 /// 采集机器码时，`driver.mjs` 经由这个函数调用要测量的部分，预热在它之外。两次运行的预热过程不完全相同，不能
 /// 用总数相减。
 const MACHINE_GATE: &str = "node::contextify::ContextifyScript::RunInContext(*";
-/// 机器码一项不计的部分：优化编译，以及 GC。两者何时发生取决于此前运行了多少次、分配了多少内存。
+/// 每次离开 [`MACHINE_GATE`] 就输出一段。两者是同一个函数，写法却不能相同：Callgrind 的两个选项用同一个模式时，
+/// 后一个不起作用。
+const MACHINE_DUMP: &str = "*ContextifyScript::RunInContext*";
+/// 发生 GC 的标志。
+const GC: &str = "v8::internal::Heap::PerformGarbageCollection(";
+/// 机器码一项不计的部分：优化编译，以及上一次 GC 留到分配内存时才做的清扫。两者何时发生取决于此前运行了多少次、
+/// 分配了多少内存。
 ///
-/// 编译只扣除执行阶段，约占 98%，依次是 TurboFan 与 Maglev。它可以在后台线程运行，不会触发 GC；整个编译
-/// （`CompileOptimized`）的收尾要分配代码对象，可能触发 GC，那次 GC 就会扣除两遍。两者都是虚函数，不会因为内联而
-/// 采集不到。
+/// 编译只扣除执行阶段，约占 98%，依次是 TurboFan 与 Maglev；这两个是虚函数，不会因为内联而采集不到。整个编译
+/// （`CompileOptimized`）的收尾要分配代码对象，其中可能有清扫，会扣除两遍。GC 之内也有清扫，但发生 GC 的几次已经
+/// 舍去。
 const NOT_MACHINE_CODE: [&str; 3] = [
   "v8::internal::compiler::PipelineCompilationJob::ExecuteJobImpl(",
   "v8::internal::maglev::MaglevCompilationJob::ExecuteJobImpl(",
-  "v8::internal::Heap::PerformGarbageCollection(",
+  "v8::internal::Sweeper::RawSweep(",
 ];
 
 /// 采集机器码时的 V8 参数。
-const MACHINE_FLAGS: [&str; 5] = [
+const MACHINE_FLAGS: [&str; 6] = [
   // 调用几千次才用 TurboFan 编译；降低次数，较少用到的函数也能在预热期间编译完。
   "--invocation-count-for-maglev=50",
   "--invocation-count-for-turbofan=200",
-  // 新生代不随运行增长，也不在中途开始增量标记。
+  // 节点一律分配在新生代。V8 会根据此前的存活情况改为直接分配到老生代，同样的代码就要多执行写屏障，Yuku 的
+  // `checker.ts` 因此多出近两成；改不改、何时改取决于 GC 的时机，两边常常不同。
+  "--no-allocation-site-pretenuring",
+  // 不在中途开始增量标记。新生代不随运行增长，并能放下 `checker.ts` 的两棵树：只有 64 MB 时几乎每次生成都要
+  // 回收，留不下没有 GC 的几次。
   "--no-incremental-marking",
-  "--min-semi-space-size=64",
-  "--max-semi-space-size=64",
+  "--min-semi-space-size=96",
+  "--max-semi-space-size=96",
 ];
 
 /// 对比的一侧，参数格式见 `driver.mjs`。
@@ -82,7 +82,8 @@ pub struct Input {
   pub name: &'static str,
   pub path: PathBuf,
   pub options: ParseOptions,
-  pub machine: MachineRounds,
+  /// 见 [`machine_warmups`]。
+  pub warmups: usize,
 }
 
 /// 一侧生成的树，由 `driver.mjs` 的 `check` 输出。
@@ -125,7 +126,7 @@ impl JsSide<'_> {
     parse_tree(&run_capture(&mut command)?)
   }
 
-  /// 在 Callgrind 下按 `run` 生成。从头生成时返回整个进程的 Ir，机器码返回全部样本的 Ir。
+  /// 在 Callgrind 下按 `run` 生成。从头生成时返回整个进程的 Ir，机器码见 [`machine_ir`]。
   fn callgrind(&self, input: &Input, run: Run, out: &Path) -> Result<u64, String> {
     let (mut command, flags) = match run {
       Run::Cold(_) => {
@@ -135,7 +136,13 @@ impl JsSide<'_> {
           .arg(format!("--callgrind-out-file={}", out.display()));
         (command, [].as_slice())
       }
-      Run::Machine => (gated_callgrind(MACHINE_GATE, out), MACHINE_FLAGS.as_slice()),
+      Run::Machine => {
+        let mut command = gated_callgrind(MACHINE_GATE, out);
+        command
+          .arg("--combine-dumps=yes")
+          .arg(format!("--dump-after={MACHINE_DUMP}"));
+        (command, MACHINE_FLAGS.as_slice())
+      }
     };
     // JIT 会改写已执行过的代码，须让 Valgrind 检查。随机种子固定，编译与 GC 不放到别的线程，否则每次的
     // Ir 不同。
@@ -144,19 +151,14 @@ impl JsSide<'_> {
       .args(["node", "--predictable", "--single-threaded"])
       .args(["--hash-seed=1", "--random-seed=1"])
       .args(flags);
-    self.driver_args(&mut command, input, &run.rounds(input.machine))?;
+    self.driver_args(&mut command, input, &run.rounds(input.warmups))?;
     run_capture(&mut command)?;
     match run {
       Run::Cold(_) => parse_callgrind_summary(out),
       Run::Machine => {
-        let total = parse_gated_ir(MACHINE_GATE, out)?;
         let content =
           fs::read_to_string(out).map_err(|err| format!("无法读取 {}：{err}", out.display()))?;
-        let excluded = NOT_MACHINE_CODE.map(|callee| inclusive_ir(&content, callee));
-        total
-          .checked_sub(excluded.iter().sum())
-          .filter(|&ir| ir > 0)
-          .ok_or_else(|| format!("编译与 GC 的 Ir {excluded:?} 不小于总数 {total}"))
+        machine_ir(&content).map_err(|err| format!("{} 的 {}：{err}", self.name, input.name))
       }
     }
   }
@@ -172,30 +174,86 @@ impl JsSide<'_> {
   }
 }
 
-/// 各处调用 `callee` 的 Ir 之和，含它调用的函数。`callee` 是名称的开头，只能对应一个函数，它也不能调用自己。
-pub fn inclusive_ir(callgrind: &str, callee: &str) -> u64 {
-  // 名称只在第一次出现时写出，之后只有编号：`cfn=(12) name`、`cfn=(12)`。
-  let mut id = None;
-  let mut matches = false;
-  let mut total = 0;
+/// Callgrind 输出中的一段。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Part<const N: usize> {
+  /// 总 Ir。
+  pub ir: u64,
+  /// 各处调用给定函数的 Ir 之和，含它调用的函数。
+  pub callees: [u64; N],
+}
+
+/// 读取 Callgrind 输出的每一段。`callees` 是函数名的开头，各自只能对应一个函数，它也不能调用自己。
+pub fn parts<const N: usize>(callgrind: &str, callees: [&str; N]) -> Vec<Part<N>> {
+  // 名称只在第一次出现时写出，之后只有编号：`cfn=(12) name`、`cfn=(12)`。编号在各段之间沿用，不能分段解析。
+  let mut ids = [None; N];
+  let mut called = None;
+  let mut parts: Vec<Part<N>> = Vec::new();
   for line in callgrind.lines() {
-    if let Some(function) = line
+    if let Some(ir) = line.strip_prefix("summary:") {
+      // 在每段的开头，先于各函数。
+      parts.push(Part {
+        ir: ir.trim().parse().unwrap_or(0),
+        callees: [0; N],
+      });
+    } else if let Some(function) = line
       .strip_prefix("cfn=")
       .or_else(|| line.strip_prefix("fn="))
     {
       let (number, name) = function.split_once(' ').unwrap_or((function, ""));
-      if name.starts_with(callee) {
-        id = Some(number);
+      if let Some(index) = callees.iter().position(|callee| name.starts_with(callee)) {
+        ids[index] = Some(number);
       }
-      matches = line.starts_with("cfn=") && id == Some(number);
-    } else if matches && !line.starts_with("calls=") {
+      called = ids
+        .iter()
+        .position(|&id| line.starts_with("cfn=") && id == Some(number));
+    } else if let Some(index) = called
+      && !line.starts_with("calls=")
+    {
       // `calls=` 的下一行是 `<位置> <Ir>`。
-      let ir = line.rsplit(' ').next().and_then(|ir| ir.parse().ok());
-      total += ir.unwrap_or(0);
-      matches = false;
+      let ir: Option<u64> = line.rsplit(' ').next().and_then(|ir| ir.parse().ok());
+      if let Some(part) = parts.last_mut() {
+        part.callees[index] += ir.unwrap_or(0);
+      }
+      called = None;
     }
   }
-  total
+  parts
+}
+
+/// 由预热之后的 [`MACHINE_SAMPLES`] 次采集得到每次生成的机器码 Ir：舍去发生 GC 的，其余扣除 [`NOT_MACHINE_CODE`]，
+/// 取最少的一次。
+///
+/// GC 不能只扣除 [`GC`]：内存页与空闲链表的整理有一部分在它之外，数组移到老生代后写入也更慢，合计可多出一成。紧接
+/// GC 的一次也可能受影响。这些干扰与编译的收尾都只会使指令变多，所以取最少，不取平均。
+pub fn machine_ir(callgrind: &str) -> Result<u64, String> {
+  let [turbofan, maglev, sweep] = NOT_MACHINE_CODE;
+  // 最后一段在进程退出时输出，没有采集到内容。
+  let samples: Vec<_> = parts(callgrind, [GC, turbofan, maglev, sweep])
+    .into_iter()
+    .filter(|part| part.ir > 0)
+    .collect();
+  if samples.len() != MACHINE_SAMPLES {
+    return Err(format!(
+      "应采集到 {MACHINE_SAMPLES} 次生成，实际是 {} 次",
+      samples.len()
+    ));
+  }
+  let irs = samples
+    .iter()
+    .filter(|sample| sample.callees[0] == 0)
+    .map(|sample| {
+      let excluded: u64 = sample.callees.iter().sum();
+      sample
+        .ir
+        .checked_sub(excluded)
+        .ok_or_else(|| format!("编译与清扫的 Ir {excluded} 大于总数 {}", sample.ir))
+    })
+    .collect::<Result<Vec<_>, _>>()?;
+  irs
+    .into_iter()
+    .min()
+    .ok_or_else(|| format!("{MACHINE_SAMPLES} 次生成都发生了 GC，得不到机器码的 Ir"))
 }
 
 /// 一次采集。
@@ -203,7 +261,7 @@ pub fn inclusive_ir(callgrind: &str, callee: &str) -> u64 {
 pub enum Run {
   /// 从头生成这么多次，含编译与 GC。
   Cold(u64),
-  /// 预热之后生成，次数见 [`MachineRounds`]。
+  /// 预热之后生成，次数见 [`machine_warmups`] 与 [`MACHINE_SAMPLES`]。
   Machine,
 }
 
@@ -218,17 +276,17 @@ impl Run {
   ];
 
   /// `driver.mjs` 的次数参数。
-  pub fn rounds(self, machine: MachineRounds) -> String {
+  pub fn rounds(self, warmups: usize) -> String {
     match self {
       Self::Cold(rounds) => rounds.to_string(),
-      Self::Machine => format!("{}+{}", machine.warmups, machine.samples),
+      Self::Machine => format!("{warmups}+{MACHINE_SAMPLES}"),
     }
   }
 }
 
 /// 由 [`Run::ALL`] 各项的 Ir 得到首次、预热期与机器码的每次生成；前两项由总数相减。
-pub fn js_sample(irs: [u64; Run::ALL.len()], machine: MachineRounds) -> Result<JsSample, String> {
-  let [idle, once, some, many, warm] = irs;
+pub fn js_sample(irs: [u64; Run::ALL.len()]) -> Result<JsSample, String> {
+  let [idle, once, some, many, machine] = irs;
   let difference = |more: u64, less: u64| {
     more
       .checked_sub(less)
@@ -238,7 +296,7 @@ pub fn js_sample(irs: [u64; Run::ALL.len()], machine: MachineRounds) -> Result<J
   Ok(JsSample {
     first: difference(once, idle)?,
     warming: difference(many, some)? / (JS_ROUNDS[3] - JS_ROUNDS[2]),
-    machine: warm / machine.samples,
+    machine,
   })
 }
 
@@ -278,10 +336,8 @@ pub fn collect_js(
   nodes
     .into_iter()
     .zip(runs.chunks(2 * RUNS))
-    .zip(inputs)
-    .map(|((nodes, runs), input)| {
-      let sample =
-        |offset: usize| js_sample(std::array::from_fn(|i| runs[offset + i]), input.machine);
+    .map(|(nodes, runs)| {
+      let sample = |offset: usize| js_sample(std::array::from_fn(|i| runs[offset + i]));
       Ok(JsRow {
         nodes,
         irs: Pair {
