@@ -1,7 +1,8 @@
 //! 不依赖 Zig、Valgrind 与 Yuku 检出的部分。
 
 use super::js::{
-  JS_ROUNDS, MachineRounds, Run, Tree, inclusive_ir, js_sample, parse_tree, same_tree,
+  JS_ROUNDS, MACHINE_SAMPLES, Part, Run, Tree, js_sample, machine_ir, machine_warmups, parse_tree,
+  parts, same_tree,
 };
 use super::report::JsSample;
 use super::*;
@@ -154,34 +155,32 @@ fn js_driver_output() {
 #[test]
 fn js_samples_are_differences_between_round_counts() {
   let steps = JS_ROUNDS[3] - JS_ROUNDS[2];
-  let machine = MachineRounds {
-    warmups: 5,
-    samples: 10,
-  };
-  let sample = js_sample([100, 350, 1000, 1000 + 20 * steps, 70], machine);
+  let sample = js_sample([100, 350, 1000, 1000 + 20 * steps, 7]);
   let expected = JsSample {
     first: 250,
     warming: 20,
     machine: 7,
   };
   assert_eq!(sample, Ok(expected));
-  assert!(js_sample([100, 100, 1000, 2000, 70], machine).is_err());
-  assert!(js_sample([100, 200, 1000, 900, 70], machine).is_err());
+  assert!(js_sample([100, 100, 1000, 2000, 7]).is_err());
+  assert!(js_sample([100, 200, 1000, 900, 7]).is_err());
 }
 
 #[test]
 fn js_runs_are_passed_to_the_driver() {
-  let machine = MachineRounds {
-    warmups: 5,
-    samples: 10,
-  };
-  let rounds = Run::ALL.map(|run| run.rounds(machine));
-  assert_eq!(rounds, ["0", "1", "10", "30", "5+10"]);
+  let rounds = Run::ALL.map(|run| run.rounds(5));
+  assert_eq!(rounds, ["0", "1", "10", "30", "5+6"]);
+  assert_eq!(
+    [0, 100_000, 3_000_000].map(machine_warmups),
+    [24_000_000, 240, 12]
+  );
 }
 
 #[test]
-fn inclusive_ir_sums_every_call() {
+fn callees_are_summed_in_every_part() {
   let callgrind = "\
+part: 1
+summary: 1060
 fn=(1) a
 3 10
 cfn=(2) gc(int)
@@ -197,19 +196,60 @@ fn=(4) b
 cfn=(2)
 calls=2 0
 +1 30
-summary: 1060
+totals: 1060
+part: 2
+summary: 45
+fn=(5) other()
+1 5
+fn=(1)
+cfn=(3)
+calls=1 0
+2 30
+cfn=(5)
+calls=1 0
+* 5
+totals: 45
 ";
-  assert_eq!(inclusive_ir(callgrind, "gc("), 530);
-  assert_eq!(inclusive_ir(callgrind, "sweep("), 100);
-  assert_eq!(inclusive_ir(callgrind, "other("), 0);
-  // 名称先出现在 `fn=` 中。
+  let part = |ir, callees| Part { ir, callees };
   assert_eq!(
-    inclusive_ir(
-      "fn=(1) gc()\n1 5\nfn=(2) a\ncfn=(1)\ncalls=1 0\n2 5\n",
-      "gc("
-    ),
-    5
+    // 第二段只有编号，名称在第一段；`other` 的名称先出现在 `fn=` 中。
+    parts(callgrind, ["gc(", "sweep(", "other(", "missing("]),
+    [part(1060, [530, 100, 0, 0]), part(45, [0, 30, 5, 0])]
   );
+}
+
+/// 一次采集的输出，依次是总 Ir 与调用 GC、TurboFan、Maglev、清扫的 Ir。
+fn machine_part([ir, gc, turbofan, maglev, sweep]: [u64; 5]) -> String {
+  format!(
+    "summary: {ir}\nfn=(1) build\n\
+     cfn=(2) v8::internal::Heap::PerformGarbageCollection(int)\ncalls=1 0\n1 {gc}\n\
+     cfn=(3) v8::internal::compiler::PipelineCompilationJob::ExecuteJobImpl(int)\ncalls=1 0\n1 {turbofan}\n\
+     cfn=(4) v8::internal::maglev::MaglevCompilationJob::ExecuteJobImpl(int)\ncalls=1 0\n1 {maglev}\n\
+     cfn=(5) v8::internal::Sweeper::RawSweep(int)\ncalls=1 0\n1 {sweep}\n"
+  )
+}
+
+#[test]
+fn machine_ir_is_the_least_sample_without_gc() {
+  let ir = |samples: &[[u64; 5]]| {
+    let parts: String = samples.iter().map(|&sample| machine_part(sample)).collect();
+    // 进程退出时的一段没有采集到内容。
+    machine_ir(&format!("{parts}summary: 0\n"))
+  };
+  // 第二次扣除 GC 后只剩 50，但它发生过 GC，不计。
+  let samples = [
+    [110, 0, 0, 0, 0],
+    [950, 900, 0, 0, 0],
+    [160, 0, 10, 20, 30],
+    [105, 0, 0, 0, 0],
+    [120, 0, 0, 0, 0],
+    [130, 0, 0, 0, 0],
+  ];
+  assert_eq!(ir(&samples), Ok(100));
+  // 次数不符、每次都有 GC，或扣除的比总数还多时不给出数字。
+  assert!(ir(&samples[1..]).is_err());
+  assert!(ir(&[[950, 900, 0, 0, 0]; MACHINE_SAMPLES]).is_err());
+  assert!(ir(&[[100, 0, 60, 60, 0]; MACHINE_SAMPLES]).is_err());
 }
 
 #[test]
