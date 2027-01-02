@@ -14,8 +14,12 @@ unos 做得更多，带“检查”的终点最接近。
 的内存相同；这一比值主要反映预留策略，不是实际写入量。
 - 编码与生成 ESTree 的分工不同：Yuku 编码时把位置换算成 UTF-16，unos 写 UTF-8 偏移，到生成对象时才换算；\
 纯 ASCII 源码不需要换算。两项应看合计。
-- 稳定后的每次生成包含摊到每次的 GC：它随取样区间变化，重复采集也会相差，实测最多 2.7%。首次生成重复采集相差不到 \
-0.04%，以它为准。
+- 预热期的每次生成取自第 10～30 次，含 V8 的编译与摊到每次的 GC：两者都随取样区间变化，小输入主要是编译；\
+重复采集也会相差，实测最多约一成。`typescript-checker-ts` 还取决于 V8 是否及时改为把节点直接分配到老生代：没有改的话，新生代要反复回收，\
+同一份代码只换语句次序，也可能相差三成以上。
+- 首次生成重复采集相差不到 0.04%。
+- 机器码只计预热之后的部分，不含优化编译与 GC，用来比较代码本身的快慢。增加预热次数，结果变化不到 1%，\
+只有 Yuku 的 `typescript-checker-ts` 增加约两成。
 - 编译器与 SIMD 用法不同，Ir 之比不等于耗时之比。
 ";
 
@@ -40,8 +44,10 @@ pub type Row = Pair<Sample>;
 pub struct JsSample {
   /// 首次生成，含 JIT 预热。
   pub first: u64,
-  /// 稳定后的每次生成。
-  pub steady: u64,
+  /// 预热期的每次生成，含编译。
+  pub warming: u64,
+  /// 预热之后的每次生成，不含编译与 GC。
+  pub machine: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -55,7 +61,7 @@ pub struct JsRow {
 #[derive(Clone, Copy, Debug)]
 pub struct JsTime {
   pub first: Pair<u128>,
-  pub steady: Pair<u128>,
+  pub warming: Pair<u128>,
 }
 
 pub struct Report {
@@ -201,7 +207,8 @@ impl Report {
       .collect();
     for (title, rows) in [
       ("生成 ESTree：首次（含 JIT 预热）", first),
-      ("生成 ESTree：稳定后每次", map(|sample| sample.steady)),
+      ("生成 ESTree：预热期每次", map(|sample| sample.warming)),
+      ("生成 ESTree：机器码每次", map(|sample| sample.machine)),
       ("编码 + 首次生成 ESTree", total),
     ] {
       let _ = write!(
@@ -231,7 +238,7 @@ impl Report {
         "首次生成 ESTree",
         (|time| time.first) as fn(&JsTime) -> Pair<u128>,
       ),
-      ("稳定后每次生成 ESTree", |time| time.steady),
+      ("预热期每次生成 ESTree", |time| time.warming),
     ] {
       let times: Vec<_> = times.iter().map(get).collect();
       self.render_time_group(out, title, &times);

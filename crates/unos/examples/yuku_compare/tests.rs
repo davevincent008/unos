@@ -1,6 +1,8 @@
 //! 不依赖 Zig、Valgrind 与 Yuku 检出的部分。
 
-use super::js::{JS_ROUNDS, Tree, js_sample, parse_tree, same_tree};
+use super::js::{
+  JS_ROUNDS, MachineRounds, Run, Tree, inclusive_ir, js_sample, parse_tree, same_tree,
+};
 use super::report::JsSample;
 use super::*;
 
@@ -152,14 +154,62 @@ fn js_driver_output() {
 #[test]
 fn js_samples_are_differences_between_round_counts() {
   let steps = JS_ROUNDS[3] - JS_ROUNDS[2];
-  let sample = js_sample([100, 350, 1000, 1000 + 20 * steps]);
+  let machine = MachineRounds {
+    warmups: 5,
+    samples: 10,
+  };
+  let sample = js_sample([100, 350, 1000, 1000 + 20 * steps, 70], machine);
   let expected = JsSample {
     first: 250,
-    steady: 20,
+    warming: 20,
+    machine: 7,
   };
   assert_eq!(sample, Ok(expected));
-  assert!(js_sample([100, 100, 1000, 2000]).is_err());
-  assert!(js_sample([100, 200, 1000, 900]).is_err());
+  assert!(js_sample([100, 100, 1000, 2000, 70], machine).is_err());
+  assert!(js_sample([100, 200, 1000, 900, 70], machine).is_err());
+}
+
+#[test]
+fn js_runs_are_passed_to_the_driver() {
+  let machine = MachineRounds {
+    warmups: 5,
+    samples: 10,
+  };
+  let rounds = Run::ALL.map(|run| run.rounds(machine));
+  assert_eq!(rounds, ["0", "1", "10", "30", "5+10"]);
+}
+
+#[test]
+fn inclusive_ir_sums_every_call() {
+  let callgrind = "\
+fn=(1) a
+3 10
+cfn=(2) gc(int)
+calls=1 0
+4 500
+5 20
+fn=(2)
+6 400
+cfn=(3) sweep(int)
+calls=1 0
+7 100
+fn=(4) b
+cfn=(2)
+calls=2 0
++1 30
+summary: 1060
+";
+  assert_eq!(inclusive_ir(callgrind, "gc("), 530);
+  assert_eq!(inclusive_ir(callgrind, "sweep("), 100);
+  assert_eq!(inclusive_ir(callgrind, "other("), 0);
+  // 名称先出现在 `fn=` 中。
+  assert_eq!(
+    inclusive_ir(
+      "fn=(1) gc()\n1 5\nfn=(2) a\ncfn=(1)\ncalls=1 0\n2 5\n",
+      "gc("
+    ),
+    5
+  );
 }
 
 #[test]
@@ -199,11 +249,13 @@ fn report_lists_ratios_per_endpoint() {
         irs: Pair {
           unos: JsSample {
             first: 100,
-            steady: 10,
+            warming: 10,
+            machine: 6,
           },
           yuku: JsSample {
             first: 300,
-            steady: 40,
+            warming: 40,
+            machine: 5,
           },
         },
       };
@@ -229,6 +281,7 @@ fn report_lists_ratios_per_endpoint() {
   for row in [
     "| `a` | 3 | 100 | 300 | 0.33 |\n",
     "| `b` | 3 | 10 | 40 | 0.25 |\n",
+    "| `b` | 3 | 6 | 5 | 1.20 |\n",
     // 编码与首次生成之和。
     "| `a` | 3 | 200 | 700 | 0.29 |\n",
     "| `b` | 3 | 500 | 400 | 1.25 |\n",
@@ -249,12 +302,12 @@ fn report_lists_ratios_per_endpoint() {
   report.js_times = Some(vec![
     JsTime {
       first: time(4_000_000, 2_000_000),
-      steady: time(1_000_000, 4_000_000),
+      warming: time(1_000_000, 4_000_000),
     };
     2
   ]);
   let text = report.render();
   assert!(text.contains("| 检查 + 模型 | `b` | 1.500 | 3.000 | 0.50 |\n"));
   assert!(text.contains("| 首次生成 ESTree | `a` | 4.000 | 2.000 | 2.00 |\n"));
-  assert!(text.contains("| 稳定后每次生成 ESTree | `b` | 1.000 | 4.000 | 0.25 |\n"));
+  assert!(text.contains("| 预热期每次生成 ESTree | `b` | 1.000 | 4.000 | 0.25 |\n"));
 }

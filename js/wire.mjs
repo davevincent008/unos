@@ -460,9 +460,11 @@ class Offsets {
             widths = this.#widths;
         // 用正则跳过 ASCII：它由 V8 编译成机器码，不必等 JS 循环预热。
         const nonAscii = /[^\0-\x7f]/g;
+        // 每个非 ASCII 字符都使两种偏移之差变大。差达到总数之后只剩 ASCII，不必再扫描。
+        const excess = end - source.length;
         let byte = 0,
             unit = 0;
-        while (nonAscii.test(source)) {
+        while (byte - unit < excess && nonAscii.test(source)) {
             const from = nonAscii.lastIndex - 1;
             byte += from - unit;
             unit = from;

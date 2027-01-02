@@ -26,6 +26,14 @@ pub(crate) fn builders() -> String {
   for (tag, value) in TYPESCRIPT {
     write_builder(&mut out, "BUILD_TS", *tag, &builder(*tag, value, true));
   }
+  // `Identifier` 的第二份构造函数，内容与表中的相同，用途见手写部分的 `build`。
+  let (tag, value) = SHAPES
+    .iter()
+    .find(|(tag, _)| matches!(tag, WireTag::Identifier))
+    .expect("the table lists every JavaScript node");
+  for (name, ts) in [("LATE_IDENTIFIER", false), ("LATE_IDENTIFIER_TS", true)] {
+    let _ = writeln!(out, "const {name} = {}", builder(*tag, value, ts));
+  }
   write_shapes(&mut out, "BINDING", BINDINGS);
   for (place, array) in Place::ALL {
     write_shapes(&mut out, array, place.shapes());
@@ -38,6 +46,7 @@ pub(crate) fn builders() -> String {
   write_keyword_types(&mut out);
   // 手写部分要判断的 tag。
   for (name, tag) in [
+    ("IDENTIFIER", WireTag::Identifier),
     ("PARENTHESIZED_EXPRESSION", WireTag::ParenthesizedExpression),
     ("PROPERTY", WireTag::Property),
   ] {
@@ -120,6 +129,11 @@ fn is_typescript(tag: WireTag) -> bool {
   TYPESCRIPT
     .iter()
     .any(|&(listed, _)| listed as u32 == tag as u32)
+}
+
+/// 文本就是节点自身的名称：不含转义时与节点的范围相同，解析器总是用同一个 token 的范围创建两者。
+fn is_own_text(tag: WireTag) -> bool {
+  matches!(tag, WireTag::Identifier | WireTag::JsxIdentifier)
 }
 
 /// 函数体比单个表达式多缩进一层。
@@ -367,6 +381,9 @@ impl Scope {
       FieldKind::Node => format!("nodes[{word}]"),
       FieldKind::OptionalNode => format!("optional({index})"),
       FieldKind::List => format!("list({index})"),
+      FieldKind::Text if self.id == "id" && is_own_text(self.layout.tag) => {
+        format!("ownText({index}, start, end)")
+      }
       FieldKind::Text => format!("text({index})"),
       FieldKind::OptionalText => format!("optionalText({index})"),
       FieldKind::F64 => format!("reader.f64At({index})"),
