@@ -153,6 +153,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     match token.kind {
       TokenKind::Ident => {
         token.contextual != Contextual::None
+          || token.contains_escape
           || matches!(token.span.end - token.span.start, 3 | 7 | 8)
       }
       TokenKind::Const | TokenKind::Export | TokenKind::Default | TokenKind::In => true,
@@ -227,7 +228,34 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       modifiers.push(modifier, token.span.start);
       self.advance()?;
     }
+    if self.state.current_token.contains_escape {
+      self.check_escaped_modifier(seen_static, type_member)?;
+    }
     Ok(modifiers)
+  }
+
+  /// 当前 token 含转义。解码后是 `static`、`get` 等，并且按 [`Self::modifiers`] 与 `at_accessor_keyword` 的条件是
+  /// 修饰符时，tsc 由 parser.go `nextToken` 报 TS1260，否则它是成员名。须与下一个 token 同行的修饰符不必检查：
+  /// 作成员名解析时也会报错。
+  #[cold]
+  #[inline(never)]
+  fn check_escaped_modifier(&self, seen_static: bool, type_member: bool) -> Result<(), Failed> {
+    let Some(word) = self.identifier_word(self.state.current_token) else {
+      return Ok(());
+    };
+    let next = self.peek_token()?;
+    let is_modifier = match &*word {
+      "static" => !seen_static && can_follow_modifier(next) && next.kind != TokenKind::LBrace,
+      "get" | "set" => self.at_accessor_keyword()?,
+      "export" => self.export_is_modifier()?,
+      "default" => self.default_is_modifier(self.lexer.clone())?,
+      "const" => type_member && next.kind == TokenKind::Enum,
+      _ => false,
+    };
+    if is_modifier {
+      self.report_here(ParseErrorKind::EscapedKeyword)?;
+    }
+    Ok(())
   }
 
   /// 当前的 `export` 是否为修饰符（parser.go `nextTokenCanFollowModifier` 的 `export` 分支）。`export`

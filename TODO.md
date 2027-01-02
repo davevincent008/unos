@@ -165,11 +165,6 @@
 
 **误收，只记录，改到相应代码时再修：**
 
-- 含转义的关键字类型与类型运算符：`let x: str\u0069ng`、`let x: k\u0065yof`（TS1260）。
-- 成员的 `static`、`get`、`set` 含转义且之后换行：`class C { st\u0061tic⏎x }`、`interface I { g\u0065t⏎x(): T }`（TS1260，`⏎` 表示换行）。
-- 名称就叫 `await` 的 5 种写法，见 `typescript_known_await_differences`。
-- async 箭头函数的参数中，嵌套箭头函数的第一个参数是带一个修饰符的 `await`：`async (a = (public await) => 1) => 1`（TS1005；修饰符本身另由 tsc 报 TS2369）。
-- `declare` 字段上的装饰器：`class A { @d declare b: any }`（TS1206）。
-- ambient class 的 `extends` 与 `declare` 字段初始值的表达式中，带函数体的函数（class 的方法除外）与 async 箭头函数：`declare class A extends f(async () => 1) {}`、`class A { declare readonly b = f(() => {}).c }`（TS1183、TS1040）。
-- 以 `SourceType::Module` 解析时，不带 `export` 的 class 或对象字面量的计算属性名中的 `await(1)`：`class A { [await(1)]() {} }`（TS1262）；由语法判定为模块的文件照常拒绝。
-- `export` 之后有装饰器的 `declare class` 中的 `[await]`：`export @d declare class A { [await]: any }`（TS1109）。
+- `SourceType::Module` 下，`await {…}` 出现在模板的 `${}` 或实参列表之后的括号中，且后面的语句把 `await` 用作声明名：`` `${await { a: 1 }}`; enum await {} ``（TS1003），见 `typescript_known_await_differences`。
+
+**有意接受：** class 声明中 `declare`、`abstract` 字段上的装饰器，如 `class A { @d declare b: any }`。TS1206 只在没有开启 `experimentalDecorators` 时报告，TypeORM 等库的用户常这样写；class 表达式中两种选项都报告，因此拒绝。

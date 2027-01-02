@@ -455,23 +455,28 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
           }
         }
       }
-      // TypeScript 的索引签名 `[key: T]: U`（parser.go 的 `isIndexSignature`，先于计算属性名判断）。
-      TokenKind::LBracket if self.is_ts() && self.at_index_signature()? => {
-        // 索引签名不能有装饰器（TS1206）。
-        if let Some(decorators) = decorators {
-          return Err(self.decorator_not_allowed(decorators));
-        }
-        if !modifiers.is_empty() {
-          self.check_modifiers(
-            start,
-            modifiers,
-            ModifierTarget::IndexSignature,
-            body.flags.contains(ClassFlags::ABSTRACT),
-          )?;
-        }
-        return self.class_index_signature(start, element_flags);
-      }
       _ => {}
+    }
+    // TypeScript 的索引签名 `[key: T]: U`（parser.go 的 `isIndexSignature`，先于计算属性名判断）。
+    if self.state.current_token.kind == TokenKind::LBracket
+      && shape.is_none()
+      && self.is_ts()
+      && self.at_index_signature()?
+      && !self.at_await_expression_key(self.state.context)?
+    {
+      // 索引签名不能有装饰器（TS1206）。
+      if let Some(decorators) = decorators {
+        return Err(self.decorator_not_allowed(decorators));
+      }
+      if !modifiers.is_empty() {
+        self.check_modifiers(
+          start,
+          modifiers,
+          ModifierTarget::IndexSignature,
+          body.flags.contains(ClassFlags::ABSTRACT),
+        )?;
+      }
+      return self.class_index_signature(start, element_flags);
     }
     // ClassElementName：PropertyName 或 PrivateIdentifier（ES2026 §15.7）。
     let key_start = self.state.current_token.span.start;
@@ -551,6 +556,14 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         target,
         body.flags.contains(ClassFlags::ABSTRACT),
       )?;
+    }
+    // class 表达式的 `declare` 字段不能有装饰器（utilities.go `NodeCanBeDecorated`，TS1206）。class 声明中的
+    // 只在 `experimentalDecorators` 下合法，没有对应的选项，接受。
+    if element_flags.contains(ClassElementFlags::DECLARE)
+      && !body.is_declaration
+      && let Some(decorators) = decorators
+    {
+      self.tolerate(self.decorator_not_allowed(decorators))?;
     }
     if private {
       let kind = match shape {
