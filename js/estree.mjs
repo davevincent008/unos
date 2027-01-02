@@ -2101,13 +2101,36 @@ BUILD_TS[132] = (id, at, start, end) => ({
     end,
     id: nodes[words[at]],
 });
-const LATE_IDENTIFIER = (id, at, start, end) => ({
+const LATE = BUILD.slice();
+// Identifier
+LATE[3] = (id, at, start, end) => ({
     type: "Identifier",
     start,
     end,
     name: ownText(at, start, end),
 });
-const LATE_IDENTIFIER_TS = (id, at, start, end) => ({
+// StaticMemberExpression
+LATE[18] = (id, at, start, end) => ({
+    type: "MemberExpression",
+    start,
+    end,
+    object: nodes[words[at]],
+    property: nodes[words[at + 1]],
+    computed: false,
+    optional: words[at + 2] === 1,
+});
+// CallExpression
+LATE[20] = (id, at, start, end) => ({
+    type: "CallExpression",
+    start,
+    end,
+    callee: nodes[words[at]],
+    arguments: list(at + 1),
+    optional: words[at + 3] === 1,
+});
+const LATE_TS = BUILD_TS.slice();
+// Identifier
+LATE_TS[3] = (id, at, start, end) => ({
     type: "Identifier",
     start,
     end,
@@ -2116,6 +2139,34 @@ const LATE_IDENTIFIER_TS = (id, at, start, end) => ({
     optional: false,
     typeAnnotation: null,
 });
+// StaticMemberExpression
+LATE_TS[18] = (id, at, start, end) => ({
+    type: "MemberExpression",
+    start,
+    end,
+    object: nodes[words[at]],
+    property: nodes[words[at + 1]],
+    computed: false,
+    optional: words[at + 2] === 1,
+});
+// CallExpression
+LATE_TS[20] = (id, at, start, end) => {
+    const calleeId = words[at];
+    return {
+        type: "CallExpression",
+        start,
+        end,
+        callee: ((words[at + 3] === 1 && (tagOf(calleeId) === 127 /* ExpressionWithTypeArguments */ && source.startsWith("<", skip(endOf(words[payload(calleeId)]))))) ? nodes[words[at]] : (tagOf(calleeId) === 127 /* ExpressionWithTypeArguments */ ? nodes[words[payload(calleeId)]] : nodes[words[at]])),
+        arguments: list(at + 1),
+        optional: words[at + 3] === 1,
+        typeArguments: ((words[at + 3] === 1 && (tagOf(calleeId) === 127 /* ExpressionWithTypeArguments */ && source.startsWith("<", skip(endOf(words[payload(calleeId)]))))) ? null : (tagOf(calleeId) === 127 /* ExpressionWithTypeArguments */ ? (words[payload(calleeId) + 2] !== 0 ? {
+            type: "TSTypeParameterInstantiation",
+            start: find(endOf(words[payload(calleeId)]), "<"),
+            end: endOf(calleeId),
+            params: list(payload(calleeId) + 1),
+        } : null) : null)),
+    };
+};
 const BINDING = [];
 // ThisExpression
 BINDING[54] = (id, at, start, end) => ({
@@ -2349,8 +2400,11 @@ var reader = null,
     source = "",
     sourceType = "",
     builders = null,
-    // 还要生成多少个节点才换用第二份 `Identifier` 构造函数，见 `toEstree`；各次生成累计，不清空。
-    early = 100_000,
+    // 含第二份构造函数的表，以及换用它的位置：`words` 中的下标。见 `toEstree`。
+    later = null,
+    lateAt = 0,
+    // 还要生成多少个节点才换用第二份；各次生成累计，不清空。
+    early = 90_000,
     // `as` 正在由内向外重建的长名称中，刚建好的一段。
     renamed = NO_NODE;
 
@@ -2570,6 +2624,8 @@ function moduleBody(id, nameAt, bodyAt, isGlobal) {
 // 语句列表。开头连续的字符串字面量语句是指令（ES2026 §11.2.1），带括号的不是；`directive` 是引号内的
 // 原文。
 function statements(at) {
+    // 在这里换表：函数体够多，很快就会遇到；又比要换的节点少得多，几乎不增加指令。
+    if (builders !== later && at >= lateAt) builders = later;
     const body = list(at);
     for (let i = 0; i < body.length; i++) {
         const statement = body[i];
@@ -2674,20 +2730,24 @@ export function toEstree(bytes, text, { language, sourceType: type }) {
         offsets = reader.offsets;
         source = text;
         sourceType = type === "module" ? "module" : "script";
-        builders = table;
-        // 累计生成 `early` 个节点之后，`Identifier` 换用内容相同的第二份构造函数。
+        // 累计生成 `early` 个节点之后，数量最多的几种节点换用内容相同的第二份构造函数。
         //
         // V8 只在未优化的代码中统计对象是否长期存活，是则改为直接分配到老生代。新生代第一次涨到上限时，它让
-        // 优化过的函数退回去重新统计，但最常用的函数很快又会优化，来不及统计；它的对象从此留在新生代，每次
-        // 回收都要复制。第二份在这一步之后、第一棵大树还在生成时才开始运行，来得及统计。在 `checker.ts` 上，
-        // 7 万到 12 万个节点之间换用都有效。
+        // 优化过的函数退回去重新统计，但最常用的函数很快又会优化，来不及统计；它们的对象从此留在新生代，每次
+        // 回收都要复制。第二份在这一步之后才开始运行，来得及统计。9 万到 12 万个节点之间换用都可以（按
+        // `checker.ts` 测出），早些更好：错过紧接着的那次回收，就要多复制一遍。
+        //
+        // 第二份自己也要先运行一阵才会优化，所以不到 12 万就结束的树不在中途换，留到下一棵。
         const { nodeCount, root } = reader,
-            late = early;
+            late = early > 0 && nodeCount - early < 30_000 ? nodeCount : early;
         early = Math.max(0, early - nodeCount);
-        build(nodeCount, late, table === BUILD_TS ? LATE_IDENTIFIER_TS : LATE_IDENTIFIER);
+        later = table === BUILD_TS ? LATE_TS : LATE;
+        builders = late === 0 ? later : table;
+        lateAt = HEADER_WORDS + late * RECORD_WORDS;
+        build(nodeCount, late, later[IDENTIFIER]);
         return nodes[root];
     } finally {
-        reader = words = nodes = offsets = builders = null;
+        reader = words = nodes = offsets = builders = later = null;
         source = sourceType = "";
         renamed = NO_NODE;
         low = delta = 0;

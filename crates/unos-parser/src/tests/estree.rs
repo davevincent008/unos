@@ -794,7 +794,7 @@ for (let i = 0; i < Number(process.argv[3]); i++) {
     }
     assert.equal(count, 100_000, type);
 }
-// 已经生成几十万个节点，`Identifier` 改由第二份构造函数创建，结果不变。
+// 已经生成几十万个节点，几种常见的节点改由第二份构造函数创建，结果不变。
 for (let i = 0; i < count; i++) check(i);
 const wire = readFileSync("0.bin");
 for (const options of [

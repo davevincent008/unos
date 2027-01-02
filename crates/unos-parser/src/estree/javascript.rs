@@ -1,7 +1,8 @@
 //! 由映射表生成 `js/estree.mjs` 的构造函数：每种节点一个 `(id, at, start, end) => 对象`。`at` 是 payload 在
 //! `words` 中的起点，后两项是换算好的位置；`words`、`nodes` 等状态与用到的函数在该文件的手写部分。各数组都
-//! 按 tag 编号存放：`BUILD` 用于 JavaScript；`BUILD_TS` 用于 TypeScript，只重新生成与前者不同的；其余是节点
-//! 在特定位置上的形状，没有列出的种类由第 0 项处理。
+//! 按 tag 编号存放：`BUILD` 用于 JavaScript；`BUILD_TS` 用于 TypeScript，只重新生成与前者不同的；`LATE`、
+//! `LATE_TS` 与它们相同，但 [`LATE`] 所列的节点另有一份；其余是节点在特定位置上的形状，没有列出的种类由第 0 项
+//! 处理。
 
 use super::shape::{Cond, Field, Place, Pos, Value};
 use super::table::{BINDINGS, KEYWORD_TYPES, SHAPES, TYPESCRIPT};
@@ -9,6 +10,13 @@ use crate::wire::WireTag;
 use crate::wire::schema::{FieldKind, NodeLayout};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+
+/// 有第二份构造函数的节点，是数量最多的几种。两份内容相同，用途见手写部分的 `toEstree`。
+const LATE: [WireTag; 3] = [
+  WireTag::Identifier,
+  WireTag::StaticMemberExpression,
+  WireTag::CallExpression,
+];
 
 /// `js/estree.mjs` 生成段的内容，不含首尾标记行。
 pub(crate) fn builders() -> String {
@@ -26,13 +34,15 @@ pub(crate) fn builders() -> String {
   for (tag, value) in TYPESCRIPT {
     write_builder(&mut out, "BUILD_TS", *tag, &builder(*tag, value, true));
   }
-  // `Identifier` 的第二份构造函数，内容与表中的相同，用途见手写部分的 `build`。
-  let (tag, value) = SHAPES
-    .iter()
-    .find(|(tag, _)| matches!(tag, WireTag::Identifier))
-    .expect("the table lists every JavaScript node");
-  for (name, ts) in [("LATE_IDENTIFIER", false), ("LATE_IDENTIFIER_TS", true)] {
-    let _ = writeln!(out, "const {name} = {}", builder(*tag, value, ts));
+  for (array, first, ts) in [("LATE", "BUILD", false), ("LATE_TS", "BUILD_TS", true)] {
+    let _ = writeln!(out, "const {array} = {first}.slice();");
+    for late in LATE {
+      let (tag, value) = SHAPES
+        .iter()
+        .find(|&&(tag, _)| tag as u32 == late as u32)
+        .expect("the table lists every JavaScript node");
+      write_builder(&mut out, array, *tag, &builder(*tag, value, ts));
+    }
   }
   write_shapes(&mut out, "BINDING", BINDINGS);
   for (place, array) in Place::ALL {
