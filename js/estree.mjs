@@ -3,15 +3,10 @@
 // 生成段来自 crates/unos-parser/src/estree/table.rs 的映射表，每种节点一个构造函数；同一张表在 Rust 端
 // 用于输出 JSON。Rust 测试 `generated_javascript_builders_match_the_table` 检查它是否过期，用
 // UNOS_BLESS=1 运行测试会重写。不要手工修改该段。
-import {
-    ABSENT_TEXT,
-    ENUMS,
-    FLAGS,
-    HEADER_WORDS,
-    PAYLOAD,
-    RECORD_WORDS,
-    WireReader,
-} from "./wire.mjs";
+import * as wire from "./wire.mjs";
+
+// 复制成本模块的常量，V8 才会把它们编译成立即数；直接使用导入的名称，每次都要重新读取并检查类型。
+const { ABSENT_TEXT, ENUMS, FLAGS, HEADER_WORDS, PAYLOAD, RECORD_WORDS, WireReader } = wire;
 
 // 缺省的子节点编号，在有符号视图中是 -1。
 const NO_NODE = -1;
@@ -49,7 +44,7 @@ BUILD[3] = (id, at, start, end) => ({
     type: "Identifier",
     start,
     end,
-    name: text(at),
+    name: ownText(at, start, end),
 });
 // StringLiteral
 BUILD[4] = (id, at, start, end) => ({
@@ -842,7 +837,7 @@ BUILD[142] = (id, at, start, end) => ({
     type: "JSXIdentifier",
     start,
     end,
-    name: text(at),
+    name: ownText(at, start, end),
 });
 // JsxNamespacedName
 BUILD[143] = (id, at, start, end) => ({
@@ -905,7 +900,7 @@ BUILD_TS[3] = (id, at, start, end) => ({
     type: "Identifier",
     start,
     end,
-    name: text(at),
+    name: ownText(at, start, end),
     decorators: [],
     optional: false,
     typeAnnotation: null,
@@ -2154,7 +2149,7 @@ JSX_NAME[3] = (id, at, start, end) => ({
     type: "JSXIdentifier",
     start,
     end,
-    name: text(at),
+    name: ownText(at, start, end),
 });
 // StaticMemberExpression
 JSX_NAME[18] = (id, at, start, end) => ({
@@ -2189,7 +2184,7 @@ QUERY_NAME[3] = (id, at, start, end) => (text(at) === "this" ? {
     type: "Identifier",
     start,
     end,
-    name: text(at),
+    name: ownText(at, start, end),
     decorators: [],
     optional: false,
     typeAnnotation: null,
@@ -2312,6 +2307,7 @@ KEYWORD_TYPE[9] = "TSNeverKeyword";
 KEYWORD_TYPE[10] = "TSObjectKeyword";
 KEYWORD_TYPE[11] = "TSVoidKeyword";
 KEYWORD_TYPE[12] = "TSIntrinsicKeyword";
+const IDENTIFIER = 3;
 const PARENTHESIZED_EXPRESSION = 11;
 const PROPERTY = 47;
 // END GENERATED
@@ -2319,8 +2315,10 @@ const PROPERTY = 47;
 // 生成一棵树时的状态，生成段中的构造函数也直接使用。放在模块变量中而不放在对象上，V8 优化之前的代码读取
 // 更快，首次生成的指令更少。一次只生成一棵树，其间不会执行调用方的代码；`toEstree` 返回前清空。
 //
+// 用 `var` 而不用 `let`：在别的函数中读取模块的 `let` 变量，V8 每次都要检查它是否已经初始化。
+//
 // `words` 都直接按下标读，不检查范围：输入只来自编码器。
-let reader = null,
+var reader = null,
     // 全部字；缺省的子节点编号是 `NO_NODE`。
     words = null,
     // 已创建的对象，按节点编号存放。
@@ -2372,10 +2370,15 @@ function letters(bits, mask) {
 const TRIVIA = /\s+|\/\/.*|\/\*[^]*?\*\/|<!--.*|-->.*/y;
 
 // 按编号从小到大创建对象：子节点的编号总是小于父节点，创建父节点时子节点已经就绪，不需要递归。
+//
+// 循环之后不读任何属性，由调用方取出根节点：V8 在循环中途换上优化后的代码时，还没有执行过循环之后的部分，走到
+// 那里就会去优化，每次生成都重复一遍。
 function build() {
-    const { nodeCount } = reader;
+    const { nodeCount } = reader,
+        identifier = builders[IDENTIFIER];
     for (let id = 0, at = HEADER_WORDS; id < nodeCount; id++, at += RECORD_WORDS) {
-        const builder = builders[words[at]];
+        const tag = words[at],
+            builder = builders[tag];
         if (builder === undefined)
             throw new Error(`ESTree output does not support ${reader.shape(id).name} nodes yet`);
         // 同 `unit`。每个节点都要换算两次，就地判断可以少两次调用。
@@ -2383,9 +2386,12 @@ function build() {
             end = words[at + 2];
         start = start >= low && start <= high ? start - delta : unit(start);
         end = end >= low && end <= high ? end - delta : unit(end);
-        nodes[id] = builder(id, at + PAYLOAD, start, end);
+        // `Identifier` 约占四成，单独调用可以内联。
+        nodes[id] =
+            tag === IDENTIFIER
+                ? identifier(id, at + PAYLOAD, start, end)
+                : builder(id, at + PAYLOAD, start, end);
     }
-    return nodes[reader.root];
 }
 
 // UTF-8 字节偏移换算成 UTF-16 偏移。
@@ -2561,6 +2567,11 @@ function text(at) {
     return source.slice(unit(start), unit(start + words[at + 2]));
 }
 
+// 节点自身的名称。不含转义时它就是节点的原文，位置已经换算好。
+function ownText(at, start, end) {
+    return words[at] === 0 ? source.slice(start, end) : reader.textAt(at);
+}
+
 function optionalText(at) {
     return words[at] === ABSENT_TEXT ? null : text(at);
 }
@@ -2606,6 +2617,8 @@ function skipWord(at, word) {
 
 // `at` 之后第一个 `char`，不看注释；中间只有标点与关键字，可以逐字符查找。
 function find(at, char) {
+    // 多数情况紧挨着；`char` 是 `<` 时也不必用正则判断是不是注释。
+    if (source[at] === char) return at;
     while (source[(at = skip(at))] !== char) {
         if (at >= source.length) throw new Error(`missing ${char}`);
         at++;
@@ -2642,7 +2655,8 @@ export function toEstree(bytes, text, { language, sourceType: type }) {
         source = text;
         sourceType = type === "module" ? "module" : "script";
         builders = table;
-        return build();
+        build();
+        return nodes[reader.root];
     } finally {
         reader = words = nodes = offsets = builders = null;
         source = sourceType = "";

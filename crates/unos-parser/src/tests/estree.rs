@@ -582,6 +582,11 @@ fn javascript_builds_the_same_tree() {
       "f('é中😀中é', 名é, { 𠮷: '中' }); (a) => { 名.b = 'é'; /* 😀 */ }; '😀'; c;",
       script(),
     ),
+    // 名称含转义时与节点的原文不同，不能直接截取源码
+    (
+      "'é'; \\u0061b = é名.\\u{62}c; 名é: for (;;) break 名\\u00e9;",
+      script(),
+    ),
     ("/**/ --> 😀\na <!-- \"\\\n// b", script()),
     ("a = { b, c: 0xFFn, d: /e/giu, f: 1e999 };", script()),
     (
@@ -638,6 +643,11 @@ fn javascript_builds_the_same_tree() {
     ),
     (
       "a<b>(); a<b>?.(); a?.<b>(); new a<b>; a<b>`c${d}e`; a?.b<c>; f<g>; <a>b!; c as d satisfies e;",
+      ts(),
+    ),
+    // `<` 紧邻名称，或隔着空白、换行与含 `<` 的注释
+    (
+      "a<b>(); é <b>(); a /* < */ <b>(); 名\n<b>(); a // <\n<b>(); let \\u0061: A<B>, c: A /* < */ <B>;",
       ts(),
     ),
     (
