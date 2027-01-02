@@ -20,9 +20,11 @@ use crate::ast::{
 use crate::parser::function::FunctionHead;
 use crate::parser::identifier::Contextual;
 use crate::parser::script_await::AwaitPass;
+use crate::parser::type_members::is_modifier_kind;
 use crate::parser::type_parameters::TypeParameterOwner;
 use crate::parser::{
-  Context, Failed, NameRole, ParseErrorKind, Parser, Token, TokenKind, is_name_token, validate_name,
+  Context, Failed, NameRole, ParseError, ParseErrorKind, Parser, Token, TokenKind, is_name_token,
+  validate_name,
 };
 
 /// [`Parser::cover_operand`] 的结果。
@@ -266,7 +268,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     cover.definite |= self.scratch.list.len() == top;
     // 之前各项留下的 cover 记录与这个参数的默认值无关。
     let outer = self.take_cover_error();
-    let parameter = self.modified_parameter()?;
+    let context = self.state.context.with(Context::INNER_CONTAINER);
+    let parameter = self.with_context(context, Self::modified_parameter)?;
     self.merge_cover_error(outer);
     Ok(parameter)
   }
@@ -359,7 +362,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
           return self.ambiguous_arrow(head, flags);
         }
       }
-      let return_type = self.return_type()?;
+      let return_type = self.arrow_return_type()?;
       return self
         .arrow_function(
           ArrowHead {
@@ -374,6 +377,12 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       return Ok(None);
     }
     self.arrow_function(head, flags).map(Some)
+  }
+
+  /// 箭头函数的返回类型，其中的 `await` 不在模块顶层（`GetThisContainer` 停在箭头函数）。
+  fn arrow_return_type(&mut self) -> Result<Option<NodeId>, Failed> {
+    let context = self.state.context.with(Context::INNER_CONTAINER);
+    self.with_context(context, Self::return_type)
   }
 
   /// 用 `scratch.list[top..]` 的各项建括号表达式：一项时直接包住，多项时先建逗号表达式。
@@ -574,7 +583,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     };
     self.expect(TokenKind::LParen)?;
     let top = self.scratch.list.len();
-    self.with_context(context.with(Context::INNER_CONTAINER), |parser| {
+    let inner = Context::INNER_CONTAINER.with(Context::ARROW_PARAMETERS);
+    self.with_context(context.with(inner), |parser| {
       while parser.state.current_token.kind != TokenKind::RParen {
         let parameter = parser.parameter()?;
         parser.scratch.list.push(parameter);
@@ -586,7 +596,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       Ok(())
     })?;
     self.expect(TokenKind::RParen)?;
-    let return_type = self.return_type()?;
+    let return_type = self.arrow_return_type()?;
     let found = self.state.current_token.kind;
     if found != TokenKind::Arrow {
       return Err(self.error(ParseErrorKind::UnexpectedToken {
@@ -609,11 +619,21 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   ///
   /// parser.go `parseParametersWorker` 在 `[~Await]` 中解析非 async 箭头函数的参数，`(a, await) => 1`
   /// 因此合法，而 cover 在外层的上下文中解析各项。这里与 [`Self::generic_arrow`] 一样直接按参数试探。
-  /// `(` 之后就是 `await` 时，`nextIsParenthesizedArrowFunctionExpression` 判定不是箭头函数。
+  /// `(` 之后就是 `await`，或只隔一个修饰符（`(public await)`）时，
+  /// `nextIsParenthesizedArrowFunctionExpression` 判定不是箭头函数。
   #[cold]
   #[inline(never)]
   fn arrow_in_await_context(&mut self, flags: ExpressionFlags) -> Result<Option<NodeId>, Failed> {
-    if !self.state.context.contains(Context::AWAIT) || self.is_await_word(self.peek_token()?) {
+    if !self.state.context.contains(Context::AWAIT) {
+      return Ok(None);
+    }
+    let mut lexer = self.lexer.clone();
+    let mut next = || lexer.next().map_err(|error| self.fail(error));
+    let mut first = next()?;
+    if is_modifier_kind(first) {
+      first = next()?;
+    }
+    if self.is_await_word(first) {
       return Ok(None);
     }
     let start = self.state.current_token.span.start;
@@ -653,7 +673,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   ) -> Result<NodeId, Failed> {
     let (parameters, signature) =
       self.flush_parameters(head.top, head.type_parameters, head.return_type);
-    let body = self.arrow_body(head.function_flags, parameters, flags)?;
+    let body = self.arrow_body(head.start, head.function_flags, parameters, flags)?;
     Ok(self.finish(
       head.start,
       NodeData::ArrowFunctionExpression {
@@ -829,7 +849,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       return Ok(None);
     }
     let checkpoint = self.checkpoint();
-    let uncertain = match self.speculate(Self::return_type) {
+    let uncertain = match self.speculate(Self::arrow_return_type) {
       Ok(return_type) if self.state.current_token.kind == TokenKind::Arrow => {
         let head = ArrowHead {
           return_type,
@@ -889,7 +909,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       .ast
       .add_function_parameters(signature, &self.scratch.list[head.top..]);
     self.resolve_cover_errors(head.start);
-    let body = self.arrow_body(head.flags, parameters, flags)?;
+    let body = self.arrow_body(head.start, head.flags, parameters, flags)?;
     if self.state.current_token.kind != TokenKind::Colon {
       return Err(self.unexpected_after_expression(TokenKind::Colon));
     }
@@ -935,7 +955,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     } else {
       (self.flush_list(head.top), FunctionFlags::NONE)
     };
-    let body = self.arrow_body(head.flags, parameters, flags)?;
+    let body = self.arrow_body(head.start, head.flags, parameters, flags)?;
     Ok(self.finish(
       head.start,
       NodeData::ArrowFunctionExpression {
@@ -946,7 +966,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     ))
   }
 
-  /// `=>` 与箭头函数体。`=>` 之前不能换行（ES2026 §15.3、§15.9；tsc 的 TS1200）。
+  /// 从 `start` 开始的箭头函数的 `=>` 与函数体。`=>` 之前不能换行（ES2026 §15.3、§15.9；tsc 的 TS1200）。
   ///
   /// `{` 开始 `{ FunctionBody }`，在函数边界内解析；否则是 ExpressionBody[?In]：保留外层的
   /// `[In]`，`[~Yield]`，async 时 `[+Await]`、否则 `[~Await]`（ES2026 §15.3 ConciseBody、
@@ -957,6 +977,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   #[cfg_attr(not(debug_assertions), inline(always))]
   fn arrow_body(
     &mut self,
+    start: u32,
     function_flags: FunctionFlags,
     parameters: NodeRange,
     flags: ExpressionFlags,
@@ -966,6 +987,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     }
     self.expect(TokenKind::Arrow)?;
     if self.state.current_token.kind == TokenKind::LBrace {
+      if self.state.context.checks_ambient_body() {
+        self.report_ambient_body()?;
+      }
       return self.in_arrow_function(function_flags, |parser| {
         let start = parser.expect(TokenKind::LBrace)?.start;
         let body = parser.function_body(FunctionHead {
@@ -988,6 +1012,13 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       )
       .with(Context::INNER_CONTAINER);
     if function_flags.is_async() {
+      // grammarchecks.go `checkGrammarModifiers` 的 TS1040；有 `{ … }` 体时已报告函数体
+      if context.checks_ambient_body() {
+        self.report(ParseError {
+          offset: start,
+          kind: ParseErrorKind::AsyncInAmbientContext,
+        })?;
+      }
       context = context.with(Context::AWAIT);
     }
     // 箭头函数体不是参数的一部分（ES2026 §8.5.1 Contains 不进入 ConciseBody 查找

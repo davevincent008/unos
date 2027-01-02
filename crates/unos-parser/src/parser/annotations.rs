@@ -236,6 +236,16 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         self.report_at(binding, ParseErrorKind::OptionalParameterInitializer)?;
       }
     }
+    if self.state.current_token.kind == TokenKind::Equal
+      && self
+        .state
+        .context
+        .only(Context::AMBIENT.with(Context::ARROW_PARAMETERS))
+        == Context::AMBIENT
+    {
+      let context = self.state.context.with(Context::UNCHECKED_INITIALIZER);
+      return self.with_context(context, |parser| parser.binding_initializer(start, binding));
+    }
     self.binding_initializer(start, binding)
   }
 
@@ -256,7 +266,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       self.rewrite_binding_target(item, self.state.context)?;
       self.resolve_cover_errors(start);
     }
-    let binding = self.annotated_binding(start, item, flags)?;
+    let context = self.state.context.with(Context::INNER_CONTAINER);
+    let binding = self.with_context(context, |parser| {
+      parser.annotated_binding(start, item, flags)
+    })?;
     if this {
       return Ok(binding);
     }

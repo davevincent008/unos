@@ -305,7 +305,7 @@ fn report_lists_ratios_per_endpoint() {
   };
   let text = report.render();
   assert!(
-    text.contains("- unos `abc1234`，rustc 1\n- Yuku `22cd8216`，Zig 0.17.0\n- Node.js v26.0.0\n")
+    text.contains("- unos `abc1234`，rustc 1\n- Yuku `ab03ef2a`，Zig 0.17.0\n- Node.js v26.0.0\n")
   );
   assert_eq!(
     text

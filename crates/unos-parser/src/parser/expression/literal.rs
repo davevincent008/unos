@@ -297,7 +297,15 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       TokenKind::LBracket => {
         let await_names = self.state.await_names;
         self.advance()?;
-        let key = self.with_in_allowed(Self::assignment_expression)?;
+        let key = match self.with_in_allowed(Self::assignment_expression) {
+          Ok(key) => key,
+          Err(failed) => {
+            // 属性名中的名称 `await` 不使 tsc 重新解析语句，其中的语法错误因此是确定的
+            self.state.await_names = await_names;
+            return Err(failed);
+          }
+        };
+        self.check_computed_key_await(key)?;
         self.expect_after_expression(TokenKind::RBracket)?;
         if self.state.await_names != await_names {
           self.restore_computed_key_await(await_names, key);

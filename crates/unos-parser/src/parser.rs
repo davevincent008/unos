@@ -692,6 +692,12 @@ impl Context {
   /// `[Return]`（ES2026 §5.1.5 文法参数）：可以有 `return` 语句。在函数体与 CommonJS 的顶层
   /// （[`SourceType::CommonJs`]）中设置。
   const RETURN: Self = Self(1 << 21);
+  /// TypeScript：位于 ambient 函数声明、方法或签名的参数默认值中，跨越函数边界保留。没有函数体的函数，
+  /// checker.go `checkParameter` 对默认值只报普通诊断 TS2371，不检查其中的表达式，所以其中的函数可以有函数体。
+  const UNCHECKED_INITIALIZER: Self = Self(1 << 22);
+  /// TypeScript：位于泛型箭头函数的参数中，中间没有函数或类型成员的边界。箭头函数总有函数体，它的参数默认值
+  /// 照常检查，见 [`Self::UNCHECKED_INITIALIZER`]。
+  const ARROW_PARAMETERS: Self = Self(1 << 23);
   /// 箭头函数从外层沿用的位：箭头函数没有自己的 `new.target`、`arguments` 与 `super`（ES2026
   /// §15.3；Contains 进入箭头函数查找 NewTarget、SuperProperty 与 SuperCall）。
   const ARROW_INHERITED: Self =
@@ -730,15 +736,23 @@ impl Context {
 
   /// `await` 是否不能用作类型引用的名称。parser.go 的 `parseType` 清除 `[Await]`
   /// （`NodeFlagsTypeExcludesFlags`），async 函数内的 `var v: await` 合法；binder.go 的
-  /// `checkContextualIdentifier` 只在模块顶层（函数、类成员与 interface 成员之外）拒绝它。
+  /// `checkContextualIdentifier` 只在模块顶层（函数、箭头函数、类成员与 interface 成员之外）拒绝它。
   #[inline]
   const fn await_reserved_in_type(self) -> bool {
     self.contains(Self::AWAIT)
       && !self.contains(
         Self::FUNCTION
           .with(Self::CLASS_FIELD)
-          .with(Self::STATIC_BLOCK),
+          .with(Self::STATIC_BLOCK)
+          .with(Self::INNER_CONTAINER),
       )
+  }
+
+  /// TypeScript：函数体与 async 箭头函数在这里是否不合法：在 ambient 上下文中，又不在 tsc 不检查的参数默认值
+  /// （[`Self::UNCHECKED_INITIALIZER`]）中。
+  #[inline]
+  fn checks_ambient_body(self) -> bool {
+    self.only(Self::AMBIENT.with(Self::UNCHECKED_INITIALIZER)) == Self::AMBIENT
   }
 
   /// 是否含 `flag` 中的任意一位。

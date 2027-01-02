@@ -904,3 +904,192 @@ fn export_and_default_as_field_names() {
     }
   }
 }
+
+/// 含转义的修饰符。scanner.go `GetIdentifierToken` 按解码后的拼写识别关键字，`static`、`get`、`set` 等之后可以
+/// 换行，parser.go `parseAnyContextualModifier`、`parseContextualModifier` 认定它是修饰符时由 `nextToken` 报
+/// TS1260；之后不能开始成员名时是成员名。JavaScript 中总是成员名。预期与 TypeScript 7.1.2 的 `tsc` 输出逐条核对。
+#[test]
+fn escaped_modifiers() {
+  let kind = ParseErrorKind::EscapedKeyword;
+  for source in [
+    "class C { st\\u0061tic\nx }",
+    "class C { st\\u0061tic\n#x }",
+    "class C { g\\u0065t\nx() { return 1 } }",
+    "class C { s\\u0065t\n'x'(a) {} }",
+    "class C { static g\\u0065t\nx() { return 1 } }",
+    "class C { exp\\u006frt\nx }",
+    "class C { def\\u0061ult\nclass }",
+    "interface I { g\\u0065t\nx(): T }",
+    "interface I { s\\u0065t\nx(a) }",
+    "interface I { st\\u0061tic\nx }",
+    "interface I { c\\u006fnst\nenum }",
+    "type X = { g\\u0065t\nx(): T }",
+  ] {
+    let offset = source.find('\\').unwrap();
+    let start = source[..offset].rfind(' ').unwrap() + 1;
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, options(Language::TypeScript)).unwrap_err();
+    assert_eq!(
+      (error.offset as usize, error.kind),
+      (start, kind),
+      "{source:?}"
+    );
+    if source.starts_with("class") && !source.contains("'x'(") {
+      let arena = Bump::new();
+      let result = parse_with_options(source, &arena, options(Language::JavaScript));
+      assert!(result.is_ok(), "{source:?}: {:?}", result.err());
+    }
+  }
+  for source in [
+    "class C { st\\u0061tic }",
+    "class C { st\\u0061tic() {} }",
+    "class C { st\\u0061tic = 1 }",
+    "class C { static st\\u0061tic\nx }",
+    "class C { g\\u0065t;x }",
+    "class C { g\\u0065t() {} }",
+    "class C { def\\u0061ult\nx }",
+    "class C { publ\\u0069c\nx }",
+    "class C { as\\u0079nc\nx() {} }",
+    "interface I { g\\u0065t }",
+    "interface I { g\\u0065t(): any }",
+    "interface I { publ\\u0069c\nx }",
+  ] {
+    let arena = Bump::new();
+    let result = parse_with_options(source, &arena, options(Language::TypeScript));
+    assert!(result.is_ok(), "{source:?}: {:?}", result.err());
+  }
+}
+
+/// `declare` 字段上的装饰器（utilities.go `NodeCanBeDecorated`，TS1206）：class 表达式的字段不论编译选项都不合法。
+/// class 声明的字段在 `experimentalDecorators` 下合法，没有对应的选项，接受；`abstract` 字段相同。
+#[test]
+fn decorators_on_ambient_fields() {
+  for source in [
+    "(class { @d declare b: any });",
+    "(class { @d declare [b]: any });",
+    "let x = class { @d static declare b: any };",
+  ] {
+    assert_error(source, "@d", ParseErrorKind::DecoratorNotAllowed);
+  }
+  for source in [
+    "class A { @d declare b: any }",
+    "abstract class A { @d abstract b: any }",
+    "(class { @d b: any });",
+    "(class { declare b: any });",
+  ] {
+    let arena = Bump::new();
+    let result = parse_with_options(source, &arena, options(Language::TypeScript));
+    assert!(result.is_ok(), "{source:?}: {:?}", result.err());
+  }
+}
+
+/// ambient 上下文中的表达式里，函数不能有函数体（grammarchecks.go `checkGrammarStatementInAmbientContext`，
+/// TS1183），箭头函数不能是 async（`checkGrammarModifiers`，TS1040）。没有函数体的函数，参数默认值不检查
+/// （checker.go `checkParameter` 只报普通诊断 TS2371），但绑定模式中的默认值照常检查。预期与 TypeScript 7.1.2 的
+/// `tsc` 输出逐条核对。
+#[test]
+fn function_bodies_in_ambient_expressions() {
+  let body = ParseErrorKind::ImplementationInAmbientContext;
+  let is_async = ParseErrorKind::AsyncInAmbientContext;
+  for (source, needle, kind) in [
+    ("declare class A extends f(() => {}) {}", "{}", &body),
+    ("declare class A extends f(a => { b }) {}", "{ b", &body),
+    (
+      "declare class A extends f(<T>(a) => { b }) {}",
+      "{ b",
+      &body,
+    ),
+    ("declare class A extends f(function () {}) {}", "{}", &body),
+    ("declare class A extends f({ m() {} }) {}", "{}", &body),
+    (
+      "declare class A extends f({ get m() { return 1 } }) {}",
+      "{ return",
+      &body,
+    ),
+    (
+      "declare class A extends f(class { m() {} }) {}",
+      "{}",
+      &body,
+    ),
+    (
+      "declare class A extends f((a = () => {}) => 1) {}",
+      "{}",
+      &body,
+    ),
+    (
+      "declare class A extends f(<T>(a = () => {}) => 1) {}",
+      "{}",
+      &body,
+    ),
+    (
+      "declare class A extends f(async () => 1) {}",
+      "async",
+      &is_async,
+    ),
+    (
+      "declare class A extends f(async x => 1) {}",
+      "async",
+      &is_async,
+    ),
+    (
+      "declare class A extends f(async <T>(a) => 1) {}",
+      "async",
+      &is_async,
+    ),
+    ("declare class A { @f(() => {}) b: any }", "{}", &body),
+    (
+      "declare class A { @f(async () => 1) b: any }",
+      "async",
+      &is_async,
+    ),
+    (
+      "class A { declare readonly b = f(() => {}).c }",
+      "{}",
+      &body,
+    ),
+    (
+      "class A { declare readonly b = f(async () => 1).c }",
+      "async",
+      &is_async,
+    ),
+    ("declare const x = f(() => {}).c;", "{}", &body),
+    ("declare enum E { a = f(() => {}) }", "{}", &body),
+    ("declare function f({ a = () => {} });", "{}", &body),
+    (
+      "declare class A { m([a = async () => 1]) }",
+      "async",
+      &is_async,
+    ),
+  ] {
+    assert_error(source, needle, *kind);
+  }
+  for source in [
+    "declare class A extends f(() => 1) {}",
+    "declare class A extends f(async(1)) {}",
+    "class A extends f(() => {}) { declare b: any }",
+    "@f(() => {}) @g(async () => 1) declare class A {}",
+    "declare function f(a = () => {});",
+    "declare function f(a = async () => 1, b = class { m() {} }): any;",
+    "declare function f(a = function () { () => {} });",
+    "declare class A { m(a = { m() {} }) }",
+    "declare let a: { m(a = () => {}): any };",
+  ] {
+    let arena = Bump::new();
+    let result = parse_with_options(source, &arena, options(Language::TypeScript));
+    assert!(result.is_ok(), "{source:?}: {:?}", result.err());
+  }
+  // 声明文件全部在 ambient 上下文中。
+  let declarations = options(Language::TypeScriptDeclaration);
+  for source in [
+    "export class A extends f(() => {}) {}",
+    "@f(() => {}) export class A {}",
+  ] {
+    let arena = Bump::new();
+    let error = parse_with_options(source, &arena, declarations).unwrap_err();
+    assert_eq!(
+      (error.offset as usize, error.kind),
+      (source.find("{}").unwrap(), body),
+      "{source:?}"
+    );
+  }
+}

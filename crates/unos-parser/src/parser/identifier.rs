@@ -79,9 +79,7 @@ macro_rules! reserved_words {
 
     /// 不含转义的名称的 token 种类与上下文关键字分类，一次 `match` 同时查两张词表。
     ///
-    /// 强制内联：两个调用方（`Lexer::next_identifier` 与慢路径）都只有一处，单独成函数时要多一次
-    /// 调用并经内存返回。
-    #[inline(always)]
+    /// lexer 的快路径用结果相同的 [`classify_short_word`]。
     pub(super) fn classify_word(name: &[u8]) -> (TokenKind, Contextual) {
       match name {
         $($word => (TokenKind::$kind, Contextual::None),)*
@@ -90,8 +88,10 @@ macro_rules! reserved_words {
       }
     }
 
-    /// 全部上下文关键字的拼写与分类，供测试核对。
-    #[cfg(test)]
+    /// 全部保留字的拼写与种类。
+    const RESERVED_WORDS: &[(&[u8], TokenKind)] = &[$(($word, TokenKind::$kind)),*];
+
+    /// 全部上下文关键字的拼写与分类。
     pub(super) const CONTEXTUAL_WORDS: &[(&[u8], Contextual)] =
       &[$(($context_word, Contextual::$context_kind)),*];
   };
@@ -165,6 +165,114 @@ reserved_words! {
     b"static" => Static,
     b"unique" => Unique,
     b"using" => Using,
+  }
+}
+
+/// 最长的保留字或上下文关键字的字节数，更长的名称不必查表。
+pub(super) const MAX_KEYWORD_LEN: usize = {
+  let mut max = 0;
+  let mut i = 0;
+  while i < RESERVED_WORDS.len() {
+    if RESERVED_WORDS[i].0.len() > max {
+      max = RESERVED_WORDS[i].0.len();
+    }
+    i += 1;
+  }
+  let mut i = 0;
+  while i < CONTEXTUAL_WORDS.len() {
+    if CONTEXTUAL_WORDS[i].0.len() > max {
+      max = CONTEXTUAL_WORDS[i].0.len();
+    }
+    i += 1;
+  }
+  max
+};
+
+/// [`SHORT_WORDS`] 收录的最长名称：能放进一个 `u64`。
+pub(super) const SHORT_WORD_LEN: usize = 8;
+
+/// [`SHORT_WORDS`] 的一项，空位的 `packed` 为 0。
+#[derive(Clone, Copy)]
+struct ShortWord {
+  /// [`pack_short_word`] 的结果。
+  packed: u64,
+  kind: TokenKind,
+  contextual: Contextual,
+}
+
+/// 把 `head` 的前 `len` 个字节（1 到 [`SHORT_WORD_LEN`]）左对齐放进 `u64`，低位补 0。名称中没有 NUL，
+/// 所以不同的名称得到不同的值。
+#[inline(always)]
+const fn pack_short_word(head: [u8; SHORT_WORD_LEN], len: usize) -> u64 {
+  // 移位量只取低 6 位：`-8 * len` 与 `64 - 8 * len` 相同，少一次减法
+  u64::from_le_bytes(head) << (len.wrapping_mul(8).wrapping_neg() & 63)
+}
+
+/// [`SHORT_WORDS`] 的下标：乘积的高 7 位。
+///
+/// 乘数由随机搜索得到，词表中的词两两不冲突；增删词后如有冲突，[`SHORT_WORDS`] 在编译期报错，须另找
+/// 一个奇数。
+#[inline(always)]
+const fn short_word_slot(packed: u64) -> usize {
+  (packed.wrapping_mul(0x2dbc_1c91_7d87_0267) >> 57) as usize
+}
+
+/// 不超过 [`SHORT_WORD_LEN`] 个字节的保留字与上下文关键字的完美哈希表。
+static SHORT_WORDS: [ShortWord; 128] = {
+  const fn insert(table: &mut [ShortWord; 128], word: &[u8], kind: TokenKind, context: Contextual) {
+    if word.len() > SHORT_WORD_LEN {
+      return;
+    }
+    let mut head = [0; SHORT_WORD_LEN];
+    let mut i = 0;
+    while i < word.len() {
+      head[i] = word[i];
+      i += 1;
+    }
+    let packed = pack_short_word(head, word.len());
+    let entry = &mut table[short_word_slot(packed)];
+    assert!(entry.packed == 0, "hash collision: pick another multiplier");
+    *entry = ShortWord {
+      packed,
+      kind,
+      contextual: context,
+    };
+  }
+  let mut table = [ShortWord {
+    packed: 0,
+    kind: TokenKind::Ident,
+    contextual: Contextual::None,
+  }; 128];
+  let mut i = 0;
+  while i < RESERVED_WORDS.len() {
+    let (word, kind) = RESERVED_WORDS[i];
+    insert(&mut table, word, kind, Contextual::None);
+    i += 1;
+  }
+  let mut i = 0;
+  while i < CONTEXTUAL_WORDS.len() {
+    let (word, contextual) = CONTEXTUAL_WORDS[i];
+    insert(&mut table, word, TokenKind::Ident, contextual);
+    i += 1;
+  }
+  table
+};
+
+/// 与 [`classify_word`] 相同，名称是 `head` 的前 `len` 个字节（1 到 [`SHORT_WORD_LEN`]）。
+///
+/// `classify_word` 展开成按长度、按首字节的两级跳转再逐段比较；这里只做一次乘法、一次查表和一次
+/// 比较，其中多数名称不是关键字，比较失败就结束。
+#[inline(always)]
+pub(super) fn classify_short_word(
+  head: [u8; SHORT_WORD_LEN],
+  len: usize,
+) -> (TokenKind, Contextual) {
+  let packed = pack_short_word(head, len);
+  let entry = &SHORT_WORDS[short_word_slot(packed)];
+  if entry.packed == packed {
+    (entry.kind, entry.contextual)
+  } else {
+    (TokenKind::Ident, Contextual::None)
   }
 }
 

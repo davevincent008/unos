@@ -225,11 +225,11 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       TokenKind::Const if self.is_ts() && self.peek_token()?.kind == TokenKind::Enum => {
         let start = self.state.current_token.span.start;
         self.advance()?;
-        self.enum_declaration(start, true, false, body_kind != BodyKind::Program)
+        self.enum_declaration(start, true, false)
       }
       TokenKind::Enum if self.is_ts() => {
         let start = self.state.current_token.span.start;
-        self.enum_declaration(start, false, false, body_kind != BodyKind::Program)
+        self.enum_declaration(start, false, false)
       }
       TokenKind::Const => self.variable_declaration(VariableKind::Const),
       // class 声明可以出现在任何语句列表中（ES2026 §14 Declaration）。
@@ -277,7 +277,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         }
         self.export_declaration(Some(decorators))
       }
-      _ => match self.decorated_modified_class(decorators, body_kind)? {
+      _ => match self.decorated_modified_class(decorators, body_kind, false)? {
         Some(class) => Ok(class),
         None => {
           let failed = self.decorator_not_allowed(decorators);
@@ -477,7 +477,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     if self.is_ts() && self.peek_token()?.kind == TokenKind::Enum {
       let start = self.state.current_token.span.start;
       self.advance()?;
-      return self.enum_declaration(start, true, false, true);
+      return self.enum_declaration(start, true, false);
     }
     self.misplaced_declaration(position)
   }
@@ -486,7 +486,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   #[cold]
   fn enum_in_statement_position(&mut self) -> Result<NodeId, Failed> {
     let start = self.state.current_token.span.start;
-    self.enum_declaration(start, false, false, true)
+    self.enum_declaration(start, false, false)
   }
 
   /// 以标识符开头的语句：TypeScript 的声明（见 [`Self::ts_declaration`]）、`let` 声明，或表达式语句。

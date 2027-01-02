@@ -7,6 +7,7 @@
 //! 一遍解析，不回溯。`(` 是括号还是函数类型的参数，用克隆的 lexer 前瞻判断。lexer 总是把 `>`
 //! 单独切出，嵌套类型实参末尾的 `>>` 不需要拆分；类型实参开头的 `<<` 由 [`Rescan::LessThan`] 拆开。
 
+use super::error::decode_name;
 use super::type_members::TypeMemberOwner;
 use super::{Context, Failed, NameRole, ParseErrorKind, Parser, TokenKind, is_name_token};
 use crate::ast::{
@@ -384,7 +385,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     )
   }
 
-  /// 以标识符开头的类型：类型运算符、关键字类型或类型引用。含转义的拼写一律按类型引用处理。
+  /// 以标识符开头的类型：类型运算符、关键字类型或类型引用。含转义的关键字见
+  /// [`Self::escaped_type_keyword`]。
   fn named_type(&mut self, token: Token) -> Result<NodeId, Failed> {
     match token.contextual {
       // `.` 之前是限定名的开头（parser.go `parseTypeOperatorOrHigher`）。
@@ -410,8 +412,31 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     // 含转义的原文带有 `\`，不会与关键字相同。
     match keyword_type(self.ast.source_text(token.span)) {
       Some(kind) => self.keyword(token, kind),
-      None => self.type_reference(),
+      None => {
+        if token.contains_escape {
+          self.escaped_type_keyword(token)?;
+        }
+        self.type_reference()
+      }
     }
+  }
+
+  /// 类型开头含转义的标识符 `token`。scanner.go `GetIdentifierToken` 按解码后的拼写分类，所以 tsc 仍按关键字
+  /// 解析，由 parser.go `nextToken` 报 TS1260。之后是 `.` 时是限定名的开头，合法；`abstract` 只有后接 `new` 时
+  /// 才是关键字（`isStartOfFunctionTypeOrConstructorType`）。其余的词作类型名称解析。
+  #[cold]
+  fn escaped_type_keyword(&self, token: Token) -> Result<(), Failed> {
+    let name = decode_name(self.ast.source_text(token.span), true);
+    let next = self.peek_token()?.kind;
+    let keyword = match &*name {
+      "abstract" => next == TokenKind::New,
+      "keyof" | "unique" | "readonly" | "infer" => next != TokenKind::Dot,
+      name => keyword_type(name).is_some() && next != TokenKind::Dot,
+    };
+    if keyword {
+      self.report_here(ParseErrorKind::EscapedKeyword)?;
+    }
+    Ok(())
   }
 
   /// 以关键字类型的拼写 `token` 开头的类型。

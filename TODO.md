@@ -28,11 +28,11 @@
 - **解析核心**：`Checkpoint` 与 `Parser::try_parse` 的 O(1) 回滚；16 字节且为 `Copy` 的 `ParseError`，行列号按需换算（`position` 模块）；函数签名放在 extras 中参数列表之前；子节点遍历由 `nodes!` 清单生成；每个函数边界计一层嵌套深度；`ParseOptions` 用 `Default` 加 `with_*` 设置。
 - **语义模型**：`Symbol`、`Name::access`、`SymbolIndex`、`implicit_writes`，含 `var arguments` 与 Annex B 块级函数的 var 绑定。声明种类（`let`、`const`、import 等）尚未记录。
 - **class 字段初始值中的 `await`、`yield`**：JavaScript 按 `[~Yield, ~Await]` 解析并报语法错误，TypeScript 按 tsc 处理。规范缺陷 tc39/ecma262 #2437、#3333 尚未修正，规范若作出不同的修正再同步。
-- **性能**：`yuku_compare` 在 7 份真实代码上的 Ir 几何平均（unos `72fc9ef` ÷ Yuku `22cd8216`，小于 1 表示 unos 更少）如下，2027-01-02 重测。语义阶段的剩余思路都已实测为更慢，不再单列待办。生成 ESTree 是在 JavaScript 中由 wire 数据建出整棵树，两边的树完全相同。三项口径：首次；预热期（第 10～30 次，含 V8 的编译与 GC）；机器码（预热之后，不含编译与 GC 的影响）。
+- **性能**：`yuku_compare` 在 7 份真实代码上的 Ir 几何平均（unos `7f829a5` ÷ Yuku `ab03ef2a`，Node.js v26.15.1，小于 1 表示 unos 更少）如下，2027-01-03 重测。JS 各列随 Node 版本变化很大，只与同版本的结果比较。语义阶段的剩余思路都已实测为更慢，不再单列待办。生成 ESTree 是在 JavaScript 中由 wire 数据建出整棵树，两边的树完全相同。三项口径：首次；预热期（第 10～30 次，含 V8 的编译与 GC）；机器码（预热之后，不含编译与 GC 的影响）。
 
   | 语法树 | 检查 | 模型 | 检查加模型 | wire 编码 | 首次生成 ESTree | 预热期每次生成 | 机器码每次生成 | 编码加首次生成 |
   |---:|---:|---:|---:|---:|---:|---:|---:|---:|
-  | 1.07 | 0.70 | 1.01 | 0.95 | 0.31 | 0.82 | 0.97 | 0.99 | 0.81 |
+  | 0.94 | 0.61 | 0.94 | 0.88 | 0.31 | 0.81 | 0.88 | 0.98 | 0.80 |
 
 ### 阶段三：ES2026 之后的提案（2026-12-17 完成）
 
@@ -79,12 +79,12 @@
 再次尝试前先确认前提已经改变。百分比是当时的 Ir 变化，正数表示变慢。stable 上只能靠自动向量化或 SWAR：`core::arch` 须 `unsafe`，`std::simd` 只在 nightly。
 
 - **Lexer**
-  - 字符串主体按 16 字节 `as_chunks` 查找：短字符串或多转义字符串回退。
+  - 字符串主体先判断整个 16 字节块有无停止字节，再逐字节定位：短字符串或多转义字符串回退。现在用一次求出位置的掩码，没有这个问题。
   - 数字主体按块跳过：`numbers-js` +12.8%。
   - 空白改用局部游标循环：真实代码 +1.9%～+3.9%。
-  - 停止字节的慢路径判断并入 `BYTE_CLASS`：全部场景 −0.23%，但真实代码 +0.7%。
-  - 单行注释按块跳过：该函数的 Ir 翻倍。
   - 换行后的缩进只跳过空格：用 tab 缩进的真实代码 +0.6%。
+  - 标识符扫描直接写进 `next_into`：真实代码约 +5%。
+  - 为 `this` 单独开快路径：两种写法都没有收益。
   - `next_into` 内联进 `advance`：真实代码 +3.2%～+3.6%。
   - 64 字节标识符位图供多个名称共用：真实代码 −1.5%，但全部场景 +0.57%。
   - 一次取首 4 字节分派：更慢。
@@ -127,10 +127,10 @@
   - [x] 节点构造函数 `b`：默认值由映射表得出，同 Yuku 的用法；与 Yuku 不同之处见 README。
 - [x] **JS 端的 token 列表。** `parse` 的 `tokens` 选项，同 Yuku 的用法；与 Yuku 不同之处见 README。wire 为此在头部加了一个字，不保留 token 时只多这 4 字节。
 - [x] **重新对比 JS 读取。** 两边都生成 ESTree 对象后再比较，当时 unos 的 Ir 首次是 Yuku 的 1.50 倍，第 10～30 次是 2.27 倍；现在的数字见阶段二的性能表。
-- [x] **加快生成 ESTree。** 目标是首次与稳定后都不慢于 Yuku。“稳定后”原先取第 10～30 次，其中混有大量 V8 编译，现在改看机器码。首次（Ir 1.50 → 0.82 倍）与机器码（1.29 → 0.99 倍）都已达到，预热期也从 1.12 降到 0.97 倍。仍慢于 Yuku 的输入：
-  - 机器码：`excalidraw` 1.15、`checker.ts` 1.14、`zod` 1.02。`excalidraw` 多在查找非 ASCII 字符，Yuku 把它放在编码中；加上编码，unos 更少（21.8M 与 24.0M）。`checker.ts` 加上编码仍多 3%，原因还没有查。此前报告的 0.93 倍把 GC 的一部分开销算进了 Yuku，已经更正。
+- [x] **加快生成 ESTree。** 目标是首次与稳定后都不慢于 Yuku。“稳定后”原先取第 10～30 次，其中混有大量 V8 编译，改为看机器码。首次（Ir 0.81 倍，最初 1.50 倍）、机器码（0.98 倍，同一口径下原为 1.29 倍）与预热期（0.88 倍）都已达到。仍慢于 Yuku 的输入：
+  - 机器码：`excalidraw` 1.15、`checker.ts` 1.14、`zod` 1.02。`excalidraw` 多在查找非 ASCII 字符，Yuku 把它放在编码中；加上编码，unos 更少（21.8M 与 24.0M）。`checker.ts` 加上编码仍多 3%，原因还没有查。此前报告的 0.93 与 0.94 倍用的是旧的取样，把一部分 GC 开销算进了 Yuku，已经更正。
   - 首次：`checker.ts` 1.35，两边分配的内存相近，但 unos 多触发一次完整的垃圾回收；`zod` 1.01。
-  - 预热期：`zod` 1.50、`excalidraw` 1.15、`checker.ts` 1.10。`zod` 主要是 V8 的编译。
+  - 预热期：`zod` 1.45、`checker.ts` 1.06。`zod` 主要是 V8 的编译。
   - V8 有时没有把节点直接分配到老生代，新生代要反复回收。数量最多的 `Identifier`、`MemberExpression`、`CallExpression` 中途换用第二份构造函数（见 `js/estree.mjs` 的 `toEstree`），`checker.ts` 在默认设置下运行 48 次，没有再出现；回收 5 次以上的运行从 8 次降到 2 次，剩下的由许多数量较少的节点叠加而成。
   - 试过、没有采用：把各种节点合并成一个大 `switch`，或把 `Identifier` 的对象直接写在主循环中，前者首次明显变慢，后者没有减少反复回收；`wire.mjs` 的布局表按需构建，只对 `checker.ts` 有利，其他输入首次略增；每次生成时把模块变量复制到局部变量，机器码只再少 0.8%；在主循环中按编号选择构造函数表，或分两段调用主循环，机器码多 1.5%～2.8%（取样更正之前测的）；换用其他正则或逐字符循环查找非 ASCII 字符，都不更快。
 
@@ -155,7 +155,7 @@
 - [x] **真实项目回归。** `cargo run --release --locked -p unos --example real_projects -- [--fetch] [--require-all]` 解析 9 个固定提交的开源项目，CI 以 `--require-all` 作门禁。没有发现误拒，接受的源文件：TypeScript 7202、JSX/TSX 402、声明文件 974、JavaScript 1669；另有 6 个 fixture 确有语法错误，列在 `real_projects/projects.rs`。
 - [x] **统计接入 CI。** `ts_cases`、`rule_coverage` 与 `ts_rule_coverage` 都以 `--require-all` 作门禁。TypeScript 固定在 `ts_cases/codes.rs` 的 `TYPESCRIPT_COMMIT`，每月更新一次，做法见 `AGENTS.md`“基准”。
 - [x] **核对产生位置不明的文件。** 195 个源文件都已判定：192 个计入，全部通过；3 个列入 `ts_cases/differences.rs`。以后更新 TypeScript 时新出现的，判定后列入 `ts_cases/verdicts.rs`。
-- [ ] **语法树阶段的性能追平 Yuku。** 先把固定的 `22cd8216` 更新到 0.31.0 之后（`f70d8cc1` 改了解析与传输），核对 `driver.zig` 并重测，再由 1.08 降到 1.00 以下。上次提速前，TS 与 TSX 语料的首要热点是 `Lexer::next_into`，占解析 Ir 的 44%～49%；动手前重新剖析。
+- [x] **语法树阶段的性能追平 Yuku。** 固定的 Yuku 已更新到 `ab03ef2a`（0.31.0 之后），Ir 由它的 1.08 倍降到 0.94 倍。做法是词法扫描按 16 字节成块求掩码，短关键字查完美哈希表，单独的名称不经过一般的表达式解析。最接近的是 `pdfjs` 1.00 与 `d3` 0.98。
 
 ## 已知的边角差异
 
@@ -165,11 +165,6 @@
 
 **误收，只记录，改到相应代码时再修：**
 
-- 含转义的关键字类型与类型运算符：`let x: str\u0069ng`、`let x: k\u0065yof`（TS1260）。
-- 成员的 `static`、`get`、`set` 含转义且之后换行：`class C { st\u0061tic⏎x }`、`interface I { g\u0065t⏎x(): T }`（TS1260，`⏎` 表示换行）。
-- 名称就叫 `await` 的 5 种写法，见 `typescript_known_await_differences`。
-- async 箭头函数的参数中，嵌套箭头函数的第一个参数是带一个修饰符的 `await`：`async (a = (public await) => 1) => 1`（TS1005；修饰符本身另由 tsc 报 TS2369）。
-- `declare` 字段上的装饰器：`class A { @d declare b: any }`（TS1206）。
-- ambient class 的 `extends` 与 `declare` 字段初始值的表达式中，带函数体的函数（class 的方法除外）与 async 箭头函数：`declare class A extends f(async () => 1) {}`、`class A { declare readonly b = f(() => {}).c }`（TS1183、TS1040）。
-- 以 `SourceType::Module` 解析时，不带 `export` 的 class 或对象字面量的计算属性名中的 `await(1)`：`class A { [await(1)]() {} }`（TS1262）；由语法判定为模块的文件照常拒绝。
-- `export` 之后有装饰器的 `declare class` 中的 `[await]`：`export @d declare class A { [await]: any }`（TS1109）。
+- `SourceType::Module` 下，`await {…}` 出现在模板的 `${}` 或实参列表之后的括号中，且后面的语句把 `await` 用作声明名：`` `${await { a: 1 }}`; enum await {} ``（TS1003），见 `typescript_known_await_differences`。
+
+**有意接受：** class 声明中 `declare`、`abstract` 字段上的装饰器，如 `class A { @d declare b: any }`。TS1206 只在没有开启 `experimentalDecorators` 时报告，TypeORM 等库的用户常这样写；class 表达式中两种选项都报告，因此拒绝。

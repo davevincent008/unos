@@ -333,7 +333,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     inherited: Context,
     parse: impl FnOnce(&mut Self) -> Result<T, Failed>,
   ) -> Result<T, Failed> {
-    // 函数边界只保留严格模式、JavaScript Module 与 TypeScript 的 ambient 三位，再设置 FUNCTION 与
+    // 函数边界只保留严格模式、JavaScript Module 与 TypeScript 的 ambient 相关位，再设置 FUNCTION 与
     // RETURN：
     // - `break`、`continue` 不能跨越函数边界（ES2026 §14.8.1、§14.9.1 的
     //   ContainsUndefinedContinueTarget / ContainsUndefinedBreakTarget 不进入函数体）。
@@ -344,7 +344,12 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     let mut inner = self
       .state
       .context
-      .only(Context::STRICT.with(Context::MODULE).with(Context::AMBIENT))
+      .only(
+        Context::STRICT
+          .with(Context::MODULE)
+          .with(Context::AMBIENT)
+          .with(Context::UNCHECKED_INITIALIZER),
+      )
       .with(Context::FUNCTION.with(Context::RETURN))
       .with(inherited);
     if flags.is_async() {
@@ -434,10 +439,13 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       let list = self.flush_parameters(top, type_parameters, return_type);
       if declaration
         && (self.state.current_token.kind != TokenKind::LBrace
-          || self.state.context.contains(Context::AMBIENT))
+          || self.state.context.checks_ambient_body())
         && let Some(body) = self.missing_function_body()?
       {
         return Ok((list.0, body, list.1.with(FunctionFlags::NO_BODY)));
+      }
+      if !declaration && self.state.context.checks_ambient_body() {
+        self.report_ambient_body()?;
       }
       list
     } else {
@@ -492,6 +500,16 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     Ok(self.flush_parameters(top, type_parameters, return_type))
   }
 
+  /// ambient 上下文中的函数表达式、对象方法或箭头函数有函数体，当前 token 是 `{`（grammarchecks.go
+  /// `checkGrammarStatementInAmbientContext`，TS1183）。
+  #[cold]
+  pub(super) fn report_ambient_body(&self) -> Result<(), Failed> {
+    if self.state.current_token.kind != TokenKind::LBrace {
+      return Ok(());
+    }
+    self.report_here(ParseErrorKind::ImplementationInAmbientContext)
+  }
+
   /// TypeScript 函数声明的参数之后不是 `{`，或位于 ambient 上下文中：
   /// - ambient 上下文中的函数没有函数体，以分号结束（parser.go `parseFunctionBlockOrSemicolon`），
   ///   返回空的函数体；函数体由 grammarchecks.go `checkGrammarStatementInAmbientContext` 在 `{`
@@ -503,7 +521,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   #[cold]
   fn missing_function_body(&mut self) -> Result<Option<NodeRange>, Failed> {
     let token = self.state.current_token;
-    if self.state.context.contains(Context::AMBIENT) {
+    if self.state.context.checks_ambient_body() {
       if token.kind == TokenKind::LBrace {
         self.report_here(ParseErrorKind::ImplementationInAmbientContext)?;
         return Ok(None);

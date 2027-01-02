@@ -193,6 +193,34 @@ static CONTINUES_BELOW: [u8; 256] = {
   table
 };
 
+/// 单独的名称之后能否延续表达式：[`CONTINUES_BELOW`] 加上 LeftHandSideExpression 的各种后缀与后缀
+/// `++`、`--`，这些在任何下限都能延续。同样只是快速否定，JavaScript 中的 `!`、`<` 由
+/// [`Parser::name_expression_rest`] 判断。
+static CONTINUES_NAME_BELOW: [u8; 256] = {
+  use TokenKind::*;
+  // 与 [`Parser::left_hand_side_rest`]、[`Parser::postfix_update`] 匹配的 token 一致
+  let suffixes = [
+    Dot,
+    LBracket,
+    LParen,
+    NoSubstitutionTemplate,
+    TemplateHead,
+    QuestionDot,
+    Less,
+    LessLess,
+    Bang,
+    PlusPlus,
+    MinusMinus,
+  ];
+  let mut table = CONTINUES_BELOW;
+  let mut i = 0;
+  while i < suffixes.len() {
+    table[suffixes[i] as usize] = u8::MAX;
+    i += 1;
+  }
+  table
+};
+
 /// [`continues_below`] 的规则。
 const fn continuation_limit(kind: TokenKind) -> u8 {
   match kind {
@@ -299,9 +327,57 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     self.expression_bp(ASSIGNMENT_BINDING_POWER, ExpressionFlags::NONE)
   }
 
+  /// 按下限 `min_bp` 解析一个表达式，计一层嵌套深度。
+  ///
+  /// 单独一个名称（`f(a, b)`、`a = b;`）是最常见的表达式，在这里直接解析完，不经过
+  /// [`Self::compound_expression`]：后者连同 [`Self::left_hand_side`] 有两层较大的栈帧。结果相同，因为不含
+  /// 转义、也不是上下文关键字的名称只能是 IdentifierReference，不开始 `async` 函数或箭头函数。
   fn expression_bp(&mut self, min_bp: u8, flags: ExpressionFlags) -> Result<NodeId, Failed> {
+    let token = &self.state.current_token;
+    if token.kind != TokenKind::Ident
+      || token.contextual != Contextual::None
+      || self.state.depth == self.options.max_nesting_depth
+    {
+      return self.compound_expression(min_bp, flags);
+    }
+    let name = self.identifier(NameRole::Reference)?;
+    if min_bp < CONTINUES_NAME_BELOW[usize::from(self.state.current_token.kind as u8)]
+      || self.state.cover_error.is_some()
+    {
+      return self.name_expression_rest(name, min_bp, flags);
+    }
+    Ok(name)
+  }
+
+  /// [`Self::expression_bp`] 中以名称 `name` 开头、之后还有后缀或运算符的表达式。
+  #[inline(never)]
+  fn name_expression_rest(
+    &mut self,
+    name: NodeId,
+    min_bp: u8,
+    flags: ExpressionFlags,
+  ) -> Result<NodeId, Failed> {
+    self.nested_expression(flags, |parser| {
+      let left = parser.postfix(name)?;
+      parser.operators_after(left, min_bp, flags)
+    })
+  }
+
+  /// [`Self::expression_bp`] 的一般情形。
+  #[inline(never)]
+  fn compound_expression(&mut self, min_bp: u8, flags: ExpressionFlags) -> Result<NodeId, Failed> {
+    self.nested_expression(flags, |parser| parser.binary_expression(min_bp, flags))
+  }
+
+  /// 在多一层嵌套的深度下用 `parse` 解析表达式，再处理 cover 早期错误的记录。
+  #[cfg_attr(not(debug_assertions), inline(always))]
+  fn nested_expression(
+    &mut self,
+    flags: ExpressionFlags,
+    parse: impl FnOnce(&mut Self) -> Result<NodeId, Failed>,
+  ) -> Result<NodeId, Failed> {
     self.with_nesting_depth(|parser| {
-      let result = parser.binary_expression(min_bp, flags);
+      let result = parse(parser);
       // 字面量中只在它不成为模式时成立的早期错误（`parser::pattern` 的 CoverError）：表达式在
       // 不能成为模式的位置结束，记录就确定成立。没有字面量时只多一次比较，结果原样返回。
       if parser.state.cover_error.is_some() && !flags.contains(ExpressionFlags::MAY_BE_PATTERN) {
@@ -353,6 +429,17 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       }
       self.prefix(min_bp)?
     };
+    self.operators_after(left, min_bp, flags)
+  }
+
+  /// 操作数 `left` 之后的运算符，多数时候没有。
+  #[cfg_attr(not(debug_assertions), inline(always))]
+  fn operators_after(
+    &mut self,
+    left: NodeId,
+    min_bp: u8,
+    flags: ExpressionFlags,
+  ) -> Result<NodeId, Failed> {
     if min_bp >= continues_below(self.state.current_token.kind) {
       return Ok(left);
     }

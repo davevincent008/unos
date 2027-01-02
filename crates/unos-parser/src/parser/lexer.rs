@@ -1,6 +1,6 @@
 use super::identifier::{
-  Contextual, MIN_KEYWORD_LEN, classify_word, is_identifier_part, is_identifier_start,
-  keyword_kind, read_unicode_escape,
+  Contextual, MAX_KEYWORD_LEN, MIN_KEYWORD_LEN, SHORT_WORD_LEN, classify_short_word, classify_word,
+  is_identifier_part, is_identifier_start, keyword_kind, read_unicode_escape,
 };
 use super::string_literal::read_string_escape;
 use super::token_kind::TokenKind;
@@ -185,40 +185,16 @@ fn is_unicode_whitespace(ch: char) -> bool {
   )
 }
 
-/// 字节分类位：可继续 ASCII 标识符（`A-Za-z0-9$_`）。
-const ID_PART: u8 = 1;
-/// 字节分类位：可能开始行终止符。`\n`、`\r` 本身就是；`0xE2` 只是 LS、PS 的首字节，
-/// 须再用 [`is_ls_or_ps`] 确认。
-const LINE_END_CANDIDATE: u8 = 2;
-/// 字节分类位：`*`，块注释据此检查 `*/`。
-const STAR: u8 = 4;
-/// 字节分类位：单引号字符串主体的停止字节（`'`、`\\`、`\n`、`\r`）。
-const SINGLE_QUOTE_STOP: u8 = 8;
-/// 字节分类位：双引号字符串主体的停止字节（`"`、`\\`、`\n`、`\r`）。
-const DOUBLE_QUOTE_STOP: u8 = 16;
-
-/// ASCII 标识符尾部、注释与字符串主体扫描共用的 256 项字节分类表，热循环里一次查表代替多次比较。
+/// 可继续 ASCII 标识符的字节（`A-Za-z0-9$_`），逐字节扫描时用；成块扫描用 [`ends_ascii_name`]。
 ///
-/// 不变式：`>= 0x80` 的字节中只有 `0xE2` 非零，且只带 [`LINE_END_CANDIDATE`]。
-/// 非 ASCII 字节都不带 [`ID_PART`]，`scan_ascii_identifier` 依靠这一点落入 UTF-8 慢路径。
-static BYTE_CLASS: [u8; 256] = {
-  let mut table = [0; 256];
+/// 非 ASCII 字节都为假，[`Lexer::scan_ascii_identifier`] 依靠这一点落入 UTF-8 慢路径。
+static IS_ID_PART: [bool; 256] = {
+  let mut table = [false; 256];
   let mut byte = 0u8;
   while byte < 0x80 {
-    if byte.is_ascii_alphanumeric() || byte == b'$' || byte == b'_' {
-      table[byte as usize] = ID_PART;
-    }
+    table[byte as usize] = byte.is_ascii_alphanumeric() || byte == b'$' || byte == b'_';
     byte += 1;
   }
-  table[b'\n' as usize] = LINE_END_CANDIDATE;
-  table[b'\r' as usize] = LINE_END_CANDIDATE;
-  table[0xE2] = LINE_END_CANDIDATE;
-  table[b'*' as usize] = STAR;
-  table[b'\'' as usize] = SINGLE_QUOTE_STOP;
-  table[b'"' as usize] = DOUBLE_QUOTE_STOP;
-  table[b'\\' as usize] = SINGLE_QUOTE_STOP | DOUBLE_QUOTE_STOP;
-  table[b'\n' as usize] |= SINGLE_QUOTE_STOP | DOUBLE_QUOTE_STOP;
-  table[b'\r' as usize] |= SINGLE_QUOTE_STOP | DOUBLE_QUOTE_STOP;
   table
 };
 
@@ -244,6 +220,10 @@ enum LongerToken {
   Identifier,
   /// `\n`、`\r` 不是 token，跳过后再扫描。
   LineBreak,
+  /// 字符串的引号，见 [`Lexer::next_short_string`]。
+  String,
+  /// `#`，见 [`Lexer::next_private_name`]。
+  PrivateName,
 }
 
 /// 所有字节都属于这一组，用在不能单独成为 token 的字节的 `continued_by` 中。
@@ -300,6 +280,9 @@ static BYTE_INFO: [ByteInfo; 256] = {
   }
   t[b'\n' as usize].longer = LongerToken::LineBreak;
   t[b'\r' as usize].longer = LongerToken::LineBreak;
+  t[b'\'' as usize].longer = LongerToken::String;
+  t[b'"' as usize].longer = LongerToken::String;
+  t[b'#' as usize].longer = LongerToken::PrivateName;
 
   t[b'=' as usize].group |= GROUP_EQUAL;
   t[b'>' as usize].group |= GROUP_GREATER;
@@ -355,38 +338,51 @@ fn is_ls_or_ps(bytes: &[u8], at: usize) -> bool {
   matches!(bytes.get(at..at + 3), Some([0xE2, 0x80, 0xA8 | 0xA9]))
 }
 
-/// 从 `at` 起整块跳过不含停止字节的 16 字节块，返回第一个可能含停止字节的块的起点；剩余不足一块时
-/// 返回剩余部分的起点。调用方从那里逐字节定位。
+/// 一次扫描的字节数，见 [`block_mask`]。
+const BLOCK: usize = 16;
+
+/// `block` 中哪些字节满足 `matches`：第 i 位对应第 i 个字节，高 16 位为 0。
 ///
-/// `stops` 对整块求或而不提前退出，LLVM 据此用 SSE2、NEON 向量化，不需要 `unsafe`。只适合停止字节
-/// 稀疏、判断只有一次比较的扫描：用于 [`Lexer::skip_line_comment`] 的三个停止字节时，
-/// three-webgl-renderer-mjs 中该函数的 Ir 由 45k 增至 100k。
+/// LLVM 把这个循环整体编译成向量比较，x86-64 上用 `pmovmskb` 取出掩码，不需要 `unsafe`。`matches` 须不含
+/// 分支（用 `|` 而不是 `||`）、不查表，否则不能向量化。
 #[inline(always)]
-fn skip_blocks(bytes: &[u8], mut at: usize, stops: impl Fn(u8) -> bool) -> usize {
-  while let Some(block) = bytes[at..].first_chunk::<16>() {
-    if block.iter().fold(false, |found, &byte| found | stops(byte)) {
-      break;
-    }
-    at += block.len();
+fn block_mask(block: &[u8; BLOCK], matches: impl Fn(u8) -> bool) -> u32 {
+  let mut mask = 0u16;
+  for (i, &byte) in block.iter().enumerate() {
+    mask |= u16::from(matches(byte)) << i;
   }
-  at
+  u32::from(mask)
 }
 
-/// 扫描标识符时每次取的字节数，见 [`ascii_name_len`]。
-const NAME_BLOCK: usize = 16;
-
-/// `block` 中第一个不能继续 ASCII 标识符的字节的下标，没有时为块长。
-///
-/// 块长固定，循环因此会展开，也不必逐字节检查边界。跳过已知的首字节反而更慢（真实代码的语法树
-/// Ir +0.2%）。
+/// `bytes[from..]` 中第一个满足 `matches` 的字节的下标，没有时返回 `None`。`matches` 的要求见
+/// [`block_mask`]。
 #[inline(always)]
-fn ascii_name_len(block: &[u8; NAME_BLOCK]) -> usize {
-  for (i, &byte) in block.iter().enumerate() {
-    if BYTE_CLASS[usize::from(byte)] & ID_PART == 0 {
-      return i;
+fn find_byte(bytes: &[u8], from: usize, matches: impl Fn(u8) -> bool) -> Option<usize> {
+  let mut at = from;
+  while let Some(block) = bytes.get(at..).and_then(|tail| tail.first_chunk()) {
+    let mask = block_mask(block, &matches);
+    if mask != 0 {
+      return Some(at + mask.trailing_zeros() as usize);
     }
+    at += BLOCK;
   }
-  block.len()
+  let offset = bytes.get(at..)?.iter().position(|&byte| matches(byte))?;
+  Some(at + offset)
+}
+
+/// 不能继续 ASCII 标识符的字节，即 [`IS_ID_PART`] 为假的字节，写成 [`block_mask`] 能向量化的形式：范围比较用有符号数，
+/// SSE2 没有无符号比较。由测试 `block_and_table_name_classes_agree` 校验。
+#[inline(always)]
+fn ends_ascii_name(byte: u8) -> bool {
+  let letter = (byte | 0x20).wrapping_sub(b'a' ^ 0x80).cast_signed() < i8::MIN + 26;
+  let digit = byte.wrapping_sub(b'0' ^ 0x80).cast_signed() < i8::MIN + 10;
+  !(letter | digit | (byte == b'$') | (byte == b'_'))
+}
+
+/// 引号为 `quote` 的字符串主体中须停下细看的字节：结束的引号、转义与行终止符。
+#[inline(always)]
+fn ends_string_run(byte: u8, quote: u8) -> bool {
+  (byte == quote) | (byte == b'\\') | (byte == b'\n') | (byte == b'\r')
 }
 
 impl<'src, 'arena> Lexer<'src, 'arena> {
@@ -507,24 +503,21 @@ impl<'src, 'arena> Lexer<'src, 'arena> {
     }
   }
 
-  /// 换行之后跳过缩进：首字节是空格或 tab 时，按 8 字节跳过与它相同的字节；混用的缩进剩余部分由
-  /// [`Self::next_slow`] 的分派循环逐字节处理。
+  /// 换行之后跳过连续的换行与缩进（空格、tab、`\n`、`\r`），按 [`BLOCK`] 成块；离源码末尾不足一块时
+  /// 原样返回，由 [`Self::next_slow`] 的分派循环逐字节处理。
   ///
   /// 只在换行之后调用：token 之间多是单个空格，在那里加块判断只会变慢。缩进占 react-dom 开发版
   /// 源码的 28%、pdf.js 的 16%。
   #[inline(always)]
-  fn skip_indentation(bytes: &[u8], mut at: usize) -> usize {
-    let Some(&fill @ (b' ' | b'\t')) = bytes.get(at) else {
-      return at;
-    };
-    let pattern = u64::from(fill) * 0x0101_0101_0101_0101;
-    while let Some(block) = bytes[at..].first_chunk::<8>() {
-      let other = u64::from_le_bytes(*block) ^ pattern;
-      if other != 0 {
-        at += (other.trailing_zeros() / 8) as usize;
-        break;
+  fn skip_line_breaks(bytes: &[u8], mut at: usize) -> usize {
+    while let Some(block) = bytes.get(at..).and_then(|tail| tail.first_chunk()) {
+      let stops = block_mask(block, |byte| {
+        (byte != b' ') & (byte != b'\t') & (byte != b'\n') & (byte != b'\r')
+      });
+      if stops != 0 {
+        return at + stops.trailing_zeros() as usize;
       }
-      at += 8;
+      at += BLOCK;
     }
     at
   }
@@ -538,17 +531,15 @@ impl<'src, 'arena> Lexer<'src, 'arena> {
   #[inline(never)]
   fn skip_line_comment(&mut self) {
     let bytes = self.source.as_bytes();
-    let mut at = self.cursor;
-    while let Some(offset) = bytes[at..]
-      .iter()
-      .position(|&byte| BYTE_CLASS[usize::from(byte)] & LINE_END_CANDIDATE != 0)
-    {
-      at += offset;
+    let mut from = self.cursor;
+    while let Some(at) = find_byte(bytes, from, |byte| {
+      (byte == b'\n') | (byte == b'\r') | (byte == 0xE2)
+    }) {
       if bytes[at] != 0xE2 || is_ls_or_ps(bytes, at) {
         self.cursor = at;
         return;
       }
-      at += 1;
+      from = at + 1;
     }
     self.cursor = bytes.len();
   }
@@ -565,21 +556,17 @@ impl<'src, 'arena> Lexer<'src, 'arena> {
     let mut line_break = false;
 
     loop {
-      if line_break {
-        at = skip_blocks(bytes, at, |byte| byte == b'*');
-      }
-      let tail = &bytes[at..];
       let next = if line_break {
-        tail.iter().position(|&byte| byte == b'*')
+        find_byte(bytes, at, |byte| byte == b'*')
       } else {
-        tail
-          .iter()
-          .position(|&byte| BYTE_CLASS[usize::from(byte)] & (LINE_END_CANDIDATE | STAR) != 0)
+        find_byte(bytes, at, |byte| {
+          (byte == b'*') | (byte == b'\n') | (byte == b'\r') | (byte == 0xE2)
+        })
       };
-      let Some(offset) = next else {
+      let Some(found) = next else {
         break;
       };
-      at += offset;
+      at = found;
       match bytes[at] {
         b'*' if bytes.get(at + 1) == Some(&b'/') => {
           self.cursor = at + 2;
@@ -608,7 +595,7 @@ impl<'src, 'arena> Lexer<'src, 'arena> {
     let bytes = self.source.as_bytes();
     let mut end = start + 1;
     while let Some(&byte) = bytes.get(end) {
-      if BYTE_CLASS[usize::from(byte)] & ID_PART == 0 {
+      if !IS_ID_PART[usize::from(byte)] {
         if byte >= 0x80 || byte == b'\\' {
           self.cursor = end;
           // 含转义或非 ASCII 字符的名称不是上下文关键字
@@ -637,12 +624,7 @@ impl<'src, 'arena> Lexer<'src, 'arena> {
     let name_start = start + 1;
     let bytes = self.source.as_bytes();
     if let Some(ascii_id_start!()) = bytes.get(name_start) {
-      let mut end = name_start + 1;
-      while let Some(&byte) = bytes.get(end)
-        && BYTE_CLASS[usize::from(byte)] & ID_PART != 0
-      {
-        end += 1;
-      }
+      let end = find_byte(bytes, name_start + 1, ends_ascii_name).unwrap_or(bytes.len());
       // 停在非 ASCII 字节或转义上时，从头走慢路径
       if !matches!(bytes.get(end), Some(b'\\' | 0x80..)) {
         self.cursor = end;
@@ -726,7 +708,7 @@ impl<'src, 'arena> Lexer<'src, 'arena> {
   /// 调用时游标已越过首字节 `first`：一位十进制数字，或后接十进制数字的 `.`。只在 ASCII
   /// 字节上循环；字面量之后的字符才可能落入 UTF-8 解码（检查是否紧跟 IdentifierStart）。
   fn scan_number(&mut self, first: u8) -> Result<(TokenKind, bool), ParseError> {
-    // 绝大多数数字是普通整数：后面不是小数点、`\`、非 ASCII 字节或 [`ID_PART`]（含 `_`、`e`、`x`、
+    // 绝大多数数字是普通整数：后面不是小数点、`\`、非 ASCII 字节或 [`IS_ID_PART`]（含 `_`、`e`、`x`、
     // `n` 与 `0` 之后的数字）时到此结束。否则游标停在首段数字之后，由下面的完整流程继续。
     if first != b'.' {
       let bytes = self.source.as_bytes();
@@ -736,7 +718,7 @@ impl<'src, 'arena> Lexer<'src, 'arena> {
         }
       }
       let continues = bytes.get(self.cursor).is_some_and(|&byte| {
-        byte >= 0x80 || matches!(byte, b'.' | b'\\') || BYTE_CLASS[usize::from(byte)] & ID_PART != 0
+        byte >= 0x80 || matches!(byte, b'.' | b'\\') || IS_ID_PART[usize::from(byte)]
       });
       if !continues {
         return Ok((TokenKind::Number, false));
@@ -907,14 +889,7 @@ impl<'src, 'arena> Lexer<'src, 'arena> {
   /// 在返回 token 前校验全部转义，使错误按源码顺序报告；返回是否含有转义。
   ///
   /// 按字节扫描：非 ASCII 字节不可能等于引号、反斜杠或 CR/LF，不必解码（LS、PS 在字符串中
-  /// 合法，ES2026 §12.9.4）。用 `position` 加 [`BYTE_CLASS`] 查表整段跳过，只在停止字节上细看。
-  ///
-  /// 逐场景 Callgrind（相对逐字节 `match`）：本实现 long-literals-js −23.1%、strings-js −4.7%、
-  /// surrogates-js +0.5%。试过的另外三种都更差：先按 16 字节 `as_chunks` 比较整块跳过再逐字节
-  /// 处理，long-literals-js −36.4%，但 strings-js +0.7%、surrogates-js +3.1%（每个转义后都重新
-  /// 进入块循环）；逐字节扫满 16 字节才改走块循环，strings-js +3.9%；只在开头整块跳过一次、
-  /// 其后用本实现，long-literals-js −34.7%、strings-js −3.4%，surrogates-js +2.0%。真实代码中
-  /// 的字符串多数很短，所以选了短字符串最快的这一种。
+  /// 合法，ES2026 §12.9.4）。用 [`find_byte`] 成块跳过，只在停止字节上细看。
   ///
   /// 不内联：内联进 [`Self::next_into`] 会占用寄存器，使每个 token 多几次栈上的存取。本地
   /// Callgrind 中解析全部场景 Ir −1.53%、数据访问 −3.27%，three-webgl-renderer-mjs 为 −1.4%、−3.1%。
@@ -923,17 +898,8 @@ impl<'src, 'arena> Lexer<'src, 'arena> {
     let bytes = self.source.as_bytes();
     let mut contains_escape = false;
     let mut at = self.cursor;
-    let stop = if quote == b'\'' {
-      SINGLE_QUOTE_STOP
-    } else {
-      DOUBLE_QUOTE_STOP
-    };
-
-    while let Some(offset) = bytes[at..]
-      .iter()
-      .position(|&byte| BYTE_CLASS[usize::from(byte)] & stop != 0)
-    {
-      at += offset;
+    while let Some(found) = find_byte(bytes, at, |byte| ends_string_run(byte, quote)) {
+      at = found;
       match bytes[at] {
         b'\\' => {
           self.cursor = at;
@@ -968,11 +934,10 @@ impl<'src, 'arena> Lexer<'src, 'arena> {
     let bytes = self.source.as_bytes();
     let mut at = self.cursor;
     let mut needs_cooking = false;
-    while let Some(offset) = bytes[at..]
-      .iter()
-      .position(|&byte| matches!(byte, b'`' | b'$' | b'\\' | b'\r'))
-    {
-      at += offset;
+    while let Some(found) = find_byte(bytes, at, |byte| {
+      (byte == b'`') | (byte == b'$') | (byte == b'\\') | (byte == b'\r')
+    }) {
+      at = found;
       match bytes[at] {
         b'`' => {
           self.cursor = at + 1;
@@ -1040,7 +1005,7 @@ impl<'src, 'arena> Lexer<'src, 'arena> {
     }
     self.cursor = at + 1;
     while let Some(byte) = self.peek_byte() {
-      if BYTE_CLASS[usize::from(byte)] & ID_PART != 0 {
+      if IS_ID_PART[usize::from(byte)] {
         self.cursor += 1;
       } else if byte >= 0x80 && self.peek().is_some_and(is_identifier_part) {
         self.bump();
@@ -1095,36 +1060,37 @@ impl<'src, 'arena> Lexer<'src, 'arena> {
   /// 出错时不改动 `*token`。本地 `bench_ci` 中，`Parser::advance` 改用按值返回的
   /// `next` 后解析 Ir 增加约 1.5%，所以热路径保留出参形式。
   ///
-  /// 这里只处理单字节就能确定的 token（标点、单字符名称、一位数字）和它之前的一个空格，其余输入
-  /// 尾调用不内联的各条路径。快路径因此不必保存寄存器，也保持短小；但不要内联进 `Parser::advance`，
-  /// 7 份真实代码的解析 Ir 会增加约 3%。
+  /// 这里只处理单字节就能确定的 token（标点、单字符名称、一位数字）、不含转义与非 ASCII 字符的标识符，
+  /// 以及它们之前的一个空格，其余输入尾调用不内联的各条路径。快路径因此不必保存寄存器，也保持短小；
+  /// 但不要内联进 `Parser::advance`，7 份真实代码的解析 Ir 会增加约 3%。
+  ///
+  /// 一次取出可能用到的全部字节，只检查一次边界；离源码末尾不足这么多时走慢路径。
   pub(super) fn next_into(&mut self, token: &mut Token) -> Result<(), LexError> {
-    let bytes = self.source.as_bytes();
-    let mut start = self.cursor;
-    if bytes.get(start) == Some(&b' ') {
-      start += 1;
-    }
-    self.next_at(token, start, false)
+    let cursor = self.cursor;
+    let tail = &self.source.as_bytes()[cursor..];
+    let Some(window) = tail.first_chunk::<{ BLOCK + 1 }>() else {
+      return self.next_slow(token, cursor, false);
+    };
+    let space = usize::from(window[0] == b' ');
+    let Some(head) = window[space..].first_chunk() else {
+      unreachable!("the window holds one byte more than a block");
+    };
+    self.next_at(token, cursor + space, head, false)
   }
 
-  /// 扫描 `start` 处的 token；`line_break_before` 是此前已跳过的内容中是否有行终止符。
+  /// 扫描 `start` 处的 token，`head` 是从那里开始的一块；`line_break_before` 是此前已跳过的内容中是否有
+  /// 行终止符。
   #[inline(always)]
   fn next_at(
     &mut self,
     token: &mut Token,
     start: usize,
+    head: &[u8; BLOCK],
     line_break_before: bool,
   ) -> Result<(), LexError> {
-    let bytes = self.source.as_bytes();
-    let Some(&byte) = bytes.get(start) else {
-      return self.next_slow(token, start, line_break_before);
-    };
-    let end = start + 1;
-    let Some(&next) = bytes.get(end) else {
-      return self.next_slow(token, start, line_break_before);
-    };
-    let info = &BYTE_INFO[usize::from(byte)];
-    if BYTE_INFO[usize::from(next)].group & info.continued_by == 0 {
+    let info = &BYTE_INFO[usize::from(head[0])];
+    if BYTE_INFO[usize::from(head[1])].group & info.continued_by == 0 {
+      let end = start + 1;
       self.cursor = end;
       *token = Token {
         kind: info.kind,
@@ -1136,36 +1102,40 @@ impl<'src, 'arena> Lexer<'src, 'arena> {
       return Ok(());
     }
     match info.longer {
-      LongerToken::Identifier => self.next_identifier(token, start, line_break_before),
+      LongerToken::Identifier => self.next_identifier(token, start, head, line_break_before),
       LongerToken::LineBreak if !line_break_before => self.next_after_line_break(token, start),
+      LongerToken::String => self.next_short_string(token, start, line_break_before),
+      LongerToken::PrivateName => self.next_private_name(token, start, line_break_before),
       _ => self.next_slow(token, start, line_break_before),
     }
   }
 
-  /// 以 ASCII 字符开头、至少两个字节的标识符。名称中有转义或非 ASCII 字符，或离源码末尾不足一个
-  /// 定长块时交给 [`Self::next_slow`]。
+  /// 以 ASCII 字符开头、至少两个字节的标识符，`head` 是从它的首字节开始的一块。名称中有转义或非 ASCII
+  /// 字符时交给 [`Self::next_slow`]。
+  ///
+  /// 不内联：内联后 LLVM 把 `head` 拆成几次读取再拼成向量，7 份真实代码的解析 Ir 增加约 5%。
   #[inline(never)]
   fn next_identifier(
     &mut self,
     token: &mut Token,
     start: usize,
+    head: &[u8; BLOCK],
     line_break_before: bool,
   ) -> Result<(), LexError> {
-    let bytes = self.source.as_bytes();
-    let Some(head) = bytes
-      .get(start..)
-      .and_then(|tail| tail.first_chunk::<NAME_BLOCK>())
-    else {
-      return self.next_slow(token, start, line_break_before);
-    };
-    let len = ascii_name_len(head);
-    let Some(&stop) = head.get(len) else {
+    let stops = block_mask(head, ends_ascii_name);
+    if stops == 0 {
       return self.next_long_identifier(token, start, line_break_before);
-    };
-    if BYTE_INFO[usize::from(stop)].group & GROUP_NAME != 0 {
+    }
+    // 掩码不为 0 时下标小于块长；取余只为省去边界检查
+    let len = stops.trailing_zeros() as usize % BLOCK;
+    if BYTE_INFO[usize::from(head[len])].group & GROUP_NAME != 0 {
       return self.next_slow(token, start, line_break_before);
     }
-    let (kind, contextual) = classify_word(&head[..len]);
+    let (kind, contextual) = match head.first_chunk() {
+      Some(&short) if len <= SHORT_WORD_LEN => classify_short_word(short, len),
+      _ if len > MAX_KEYWORD_LEN => (TokenKind::Ident, Contextual::None),
+      _ => return self.next_medium_identifier(token, start, &head[..len], line_break_before),
+    };
     let end = start + len;
     self.cursor = end;
     *token = Token {
@@ -1178,7 +1148,32 @@ impl<'src, 'arena> Lexer<'src, 'arena> {
     Ok(())
   }
 
-  /// 前 [`NAME_BLOCK`] 个字节都属于名称的标识符：比所有关键字都长，不必查词表。
+  /// 放不进 [`classify_short_word`]、但仍可能是关键字的标识符 `name`。不内联，[`Self::next_identifier`]
+  /// 因此不必保存寄存器。
+  #[inline(never)]
+  fn next_medium_identifier(
+    &mut self,
+    token: &mut Token,
+    start: usize,
+    name: &[u8],
+    line_break_before: bool,
+  ) -> Result<(), LexError> {
+    let (kind, contextual) = classify_word(name);
+    let end = start + name.len();
+    self.cursor = end;
+    *token = Token {
+      kind,
+      span: Span::from_source_offsets(start, end),
+      line_break_before,
+      contains_escape: false,
+      contextual,
+    };
+    Ok(())
+  }
+
+  /// 前 [`BLOCK`] 个字节都属于名称的标识符：比所有关键字都长，不必查词表。
+  ///
+  /// 多数在第二块中结束，所以先单独看这一块，更长的交给 [`Self::next_very_long_identifier`] 的循环。
   #[inline(never)]
   fn next_long_identifier(
     &mut self,
@@ -1186,17 +1181,42 @@ impl<'src, 'arena> Lexer<'src, 'arena> {
     start: usize,
     line_break_before: bool,
   ) -> Result<(), LexError> {
+    let second = start + BLOCK;
+    let Some(block) = self.source.as_bytes()[second..].first_chunk() else {
+      return self.next_slow(token, start, line_break_before);
+    };
+    let stops = block_mask(block, ends_ascii_name);
+    if stops == 0 {
+      return self.next_very_long_identifier(token, start, line_break_before);
+    }
+    let len = stops.trailing_zeros() as usize % BLOCK;
+    if BYTE_INFO[usize::from(block[len])].group & GROUP_NAME != 0 {
+      return self.next_slow(token, start, line_break_before);
+    }
+    let end = second + len;
+    self.cursor = end;
+    *token = Token {
+      kind: TokenKind::Ident,
+      span: Span::from_source_offsets(start, end),
+      line_break_before,
+      contains_escape: false,
+      contextual: Contextual::None,
+    };
+    Ok(())
+  }
+
+  /// 前两块都属于名称的标识符。
+  #[inline(never)]
+  fn next_very_long_identifier(
+    &mut self,
+    token: &mut Token,
+    start: usize,
+    line_break_before: bool,
+  ) -> Result<(), LexError> {
     let bytes = self.source.as_bytes();
-    let mut end = start + NAME_BLOCK;
-    while let Some(block) = bytes.get(end..).and_then(|tail| tail.first_chunk()) {
-      let len = ascii_name_len(block);
-      end += len;
-      let Some(&stop) = block.get(len) else {
-        continue;
-      };
-      if BYTE_INFO[usize::from(stop)].group & GROUP_NAME != 0 {
-        break;
-      }
+    if let Some(end) = find_byte(bytes, start + 2 * BLOCK, ends_ascii_name)
+      && BYTE_INFO[usize::from(bytes[end])].group & GROUP_NAME == 0
+    {
       self.cursor = end;
       *token = Token {
         kind: TokenKind::Ident,
@@ -1210,15 +1230,78 @@ impl<'src, 'arena> Lexer<'src, 'arena> {
     self.next_slow(token, start, line_break_before)
   }
 
+  /// 引号在 `start` 处的字符串，主体没有转义而且在一块之内结束；其余（含错误）交给 [`Self::next_slow`]。
+  #[inline(never)]
+  fn next_short_string(
+    &mut self,
+    token: &mut Token,
+    start: usize,
+    line_break_before: bool,
+  ) -> Result<(), LexError> {
+    let bytes = self.source.as_bytes();
+    let quote = bytes[start];
+    let body = start + 1;
+    if let Some(block) = bytes[body..].first_chunk() {
+      let stops = block_mask(block, |byte| ends_string_run(byte, quote));
+      let len = stops.trailing_zeros() as usize;
+      if block.get(len) == Some(&quote) {
+        let end = body + len + 1;
+        self.cursor = end;
+        *token = Token {
+          kind: TokenKind::String,
+          span: Span::from_source_offsets(start, end),
+          line_break_before,
+          contains_escape: false,
+          contextual: Contextual::None,
+        };
+        return Ok(());
+      }
+    }
+    self.next_slow(token, start, line_break_before)
+  }
+
+  /// `#` 在 `start` 处的私有名称，只含 ASCII 字符而且在一块之内结束；其余（含错误）交给
+  /// [`Self::next_slow`]。
+  #[inline(never)]
+  fn next_private_name(
+    &mut self,
+    token: &mut Token,
+    start: usize,
+    line_break_before: bool,
+  ) -> Result<(), LexError> {
+    let name = start + 1;
+    if let Some(block) = self.source.as_bytes()[name..].first_chunk::<BLOCK>()
+      && matches!(block[0], ascii_id_start!())
+    {
+      let stops = block_mask(block, ends_ascii_name);
+      let len = stops.trailing_zeros() as usize;
+      if let Some(&stop) = block.get(len)
+        && BYTE_INFO[usize::from(stop)].group & GROUP_NAME == 0
+      {
+        let end = name + len;
+        self.cursor = end;
+        *token = Token {
+          kind: TokenKind::PrivateName,
+          span: Span::from_source_offsets(start, end),
+          line_break_before,
+          contains_escape: false,
+          contextual: Contextual::None,
+        };
+        return Ok(());
+      }
+    }
+    self.next_slow(token, start, line_break_before)
+  }
+
   /// 跳过 `start` 处连续的换行与缩进，再扫描之后的 token。
   #[inline(never)]
   fn next_after_line_break(&mut self, token: &mut Token, start: usize) -> Result<(), LexError> {
     let bytes = self.source.as_bytes();
-    let mut start = start;
-    while let Some(b'\n' | b'\r') = bytes.get(start) {
-      start = Self::skip_indentation(bytes, start + 1);
+    let start = Self::skip_line_breaks(bytes, start + 1);
+    match bytes[start..].first_chunk() {
+      Some(head) => self.next_at(token, start, head, true),
+      None => self.next_slow(token, start, true),
     }
-    self.next_at(token, start, true)
   }
 
   /// 能扫描任何 token 的完整版本，从 `start` 处继续；快路径只处理其中常见的几种，结果必须与它一致。
@@ -1250,7 +1333,7 @@ impl<'src, 'arena> Lexer<'src, 'arena> {
         b' ' | b'\t' | 0x0B | 0x0C => continue,
         b'\n' | b'\r' => {
           line_break_before = true;
-          self.cursor = Self::skip_indentation(self.source.as_bytes(), self.cursor);
+          self.cursor = Self::skip_line_breaks(self.source.as_bytes(), self.cursor);
           continue;
         }
         b'#' if start == 0 && self.take_ascii(b'!') => {
@@ -1634,7 +1717,7 @@ impl<'src, 'arena> Lexer<'src, 'arena> {
     let bytes = self.source.as_bytes();
     let mut at = self.cursor;
     while let Some(&byte) = bytes.get(at) {
-      if byte == b'-' || BYTE_CLASS[usize::from(byte)] & ID_PART != 0 {
+      if byte == b'-' || IS_ID_PART[usize::from(byte)] {
         at += 1;
       } else if byte >= 0x80
         && let Some(ch) = self.source[at..].chars().next()

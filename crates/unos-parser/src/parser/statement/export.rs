@@ -376,11 +376,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       TokenKind::Var => self.variable_declaration(VariableKind::Var),
       TokenKind::Const if self.is_ts() && self.peek_token()?.kind == TokenKind::Enum => {
         self.advance()?;
-        self.enum_declaration(token.span.start, true, false, false)
+        self.enum_declaration(token.span.start, true, false)
       }
-      TokenKind::Enum if self.is_ts() => {
-        self.enum_declaration(token.span.start, false, false, false)
-      }
+      TokenKind::Enum if self.is_ts() => self.enum_declaration(token.span.start, false, false),
       TokenKind::Const => self.variable_declaration(VariableKind::Const),
       TokenKind::Function => self.function_declaration(
         token.span.start,
@@ -475,7 +473,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         .map(Some);
     }
     if self.at_unescaped_word("declare") {
-      return self.declare_declaration(start, export_start, BodyKind::Program, None);
+      return self.declare_declaration(start, export_start, BodyKind::Program, None, true);
     }
     Ok(None)
   }
@@ -490,7 +488,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       let start = self.ast.span(decorators).start;
       return self.abstract_class_declaration(start, Some(decorators), ClassForm::Exported);
     }
-    match self.decorated_modified_class(decorators, BodyKind::Program)? {
+    match self.decorated_modified_class(decorators, BodyKind::Program, true)? {
       Some(class) => Ok(class),
       None => Err(self.decorator_not_allowed(decorators)),
     }

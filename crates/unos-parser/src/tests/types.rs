@@ -322,10 +322,63 @@ fn keyword_and_this_types() {
   ] {
     assert_type(name, name);
   }
-  // 关键字后跟 `.`（不论换行）是限定名；含转义的拼写是类型引用。
+  // 关键字后跟 `.`（不论换行）是限定名。
   assert_type("string.x", "(ref string.x)");
   assert_type("string\n.x", "(ref string.x)");
-  assert_type(r"str\u0069ng", "(ref string)");
+}
+
+/// scanner.go `GetIdentifierToken` 按解码后的拼写识别关键字，parser.go `parseKeywordAndNoDot`、
+/// `parseTypeOperator` 等经 `nextToken` 越过它时报 TS1260。作限定名的开头（`nextTokenIsDot`）、
+/// 限定名的其余部分、`typeof` 的操作数与元组成员的名称时不是关键字。预期与 TypeScript 7.1.2 的 `tsc` 输出
+/// 逐条核对。
+#[test]
+fn escaped_type_keywords() {
+  let kind = ParseErrorKind::EscapedKeyword;
+  for (source, needle) in [
+    (r"str\u0069ng", "str"),
+    (r"undef\u0069ned", "undef"),
+    (r"bo\u{6f}lean[]", "bo"),
+    (r"A | \u0061ny", r"\u"),
+    (r"A extends str\u0069ng ? B : C", "str"),
+    (r"[n\u0065ver]", r"n\"),
+    (r"k\u0065yof T", r"k\"),
+    ("un\\u0069que\nT", "un"),
+    (r"read\u006fnly T[]", "read"),
+    (r"A extends inf\u0065r U ? B : C", "inf"),
+    (r"abstr\u0061ct new () => T", "abstr"),
+  ] {
+    let offset = source.find(needle).unwrap();
+    assert_type_error(source, offset, kind);
+  }
+  for (source, expected) in [
+    (r"str\u0069ng.x", "(ref string.x)"),
+    (r"k\u0065yof.x", "(ref keyof.x)"),
+    (r"x.str\u0069ng", "(ref x.string)"),
+    (r"abstr\u0061ct", "(ref abstract)"),
+  ] {
+    assert_type(source, expected);
+  }
+  for (source, accepted) in [
+    // `parseTypeAliasDeclaration` 的 `nextIsNotDot`
+    (r"type X = intrins\u0069c;", false),
+    (r"type X = intrins\u0069c.y;", true),
+    (r"let x: intrins\u0069c;", true),
+    (r"let x: typeof str\u0069ng;", true),
+    (r"type X = [str\u0069ng: A];", true),
+    // 带转义的字符串不是标识符
+    (r#"type X = "intrins\u0069c";"#, true),
+    (r#"type X = "\uD800";"#, true),
+  ] {
+    let arena = Bump::new();
+    let result = parse_type(source, &arena);
+    if accepted {
+      assert!(result.is_ok(), "{source}: {:?}", result.err());
+    } else {
+      let error = result.unwrap_err();
+      let offset = source.find("intrins").unwrap();
+      assert_eq!((error.offset as usize, error.kind), (offset, kind));
+    }
+  }
 }
 
 #[test]
