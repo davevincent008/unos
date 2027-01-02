@@ -185,3 +185,34 @@ fn only_classified_names_have_restrictions() {
     );
   }
 }
+
+/// 完美哈希表与 [`classify_word`] 的 `match` 由同一份词表生成，对任何名称都须给出相同的结果。
+#[test]
+fn short_words_classify_like_the_full_match() {
+  let check = |name: &[u8]| {
+    // 名称之后的字节不能影响结果
+    for after in [0, b' ', b'a', 0xFF] {
+      let mut head = [after; SHORT_WORD_LEN];
+      head[..name.len()].copy_from_slice(name);
+      assert_eq!(
+        classify_short_word(head, name.len()),
+        classify_word(name),
+        "{:?}",
+        str::from_utf8(name)
+      );
+    }
+  };
+  let words = RESERVED_WORDS.iter().map(|(word, _)| *word);
+  for word in words.chain(CONTEXTUAL_WORDS.iter().map(|(word, _)| *word)) {
+    assert!(word.len() <= MAX_KEYWORD_LEN);
+    for len in 1..=word.len().min(SHORT_WORD_LEN) {
+      // 关键字本身、它的各个前缀，以及改动一个字节的拼写
+      check(&word[..len]);
+      for i in 0..len {
+        let mut name = word[..len].to_vec();
+        name[i] ^= 0x20;
+        check(&name);
+      }
+    }
+  }
+}

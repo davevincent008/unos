@@ -150,7 +150,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       "namespace" | "module" | "global" if self.at_module_declaration()? => {
         self.module_declaration(start, false, body_kind).map(Some)
       }
-      "declare" => self.declare_declaration(start, start, body_kind, None),
+      "declare" => self.declare_declaration(start, start, body_kind, None, false),
       "abstract" if clause && self.at_abstract_class()? => self
         .misplaced_declaration(StatementPosition::Body)
         .map(Some),
@@ -264,6 +264,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     &mut self,
     decorators: NodeId,
     body_kind: BodyKind,
+    exported: bool,
   ) -> Result<Option<NodeId>, Failed> {
     let start = self.ast.span(decorators).start;
     if self.at_abstract_class()? {
@@ -275,7 +276,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       && self.at_unescaped_word("declare")
       && matches!(self.declare_target()?, Some(DeclareTarget::Class { .. }))
     {
-      return self.declare_declaration(start, start, body_kind, Some(decorators));
+      return self.declare_declaration(start, start, body_kind, Some(decorators), exported);
     }
     Ok(None)
   }
@@ -304,7 +305,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// `parseTypeAliasDeclaration`）。
   ///
   /// - 名称按 `parseIdentifier` 解析，与接口名相同（[`NameRole::TypeBinding`]）。
-  /// - `intrinsic` 之后不是 `.` 时是关键字类型，否则按类型解析（`nextIsNotDot`）。
+  /// - `intrinsic` 之后不是 `.` 时是关键字类型，否则按类型解析（`nextIsNotDot`）。含转义时仍是关键字，报
+  ///   TS1260。
   /// - 以分号结束，可以自动插入分号（`parseSemicolon`）。
   pub(super) fn type_alias_declaration(
     &mut self,
@@ -330,6 +332,14 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         token.span,
       )
     } else {
+      // 字符串等字面量也会带转义标记，它们不是标识符。
+      if token.kind == TokenKind::Ident
+        && token.contains_escape
+        && decoded_name_is(self.ast.source_text(token.span), "intrinsic")
+        && self.peek_token()?.kind != TokenKind::Dot
+      {
+        self.report_here(ParseErrorKind::EscapedKeyword)?;
+      }
       self.ts_type()?
     };
     self.statement_semicolon()?;
@@ -348,8 +358,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 开始（parser.go `parseEnumDeclaration`）。
   ///
   /// - 名称按 `parseIdentifier` 解析（[`NameRole::TypeBinding`]：严格模式的保留词由 binder 的
-  ///   `checkContextualIdentifier` 拒绝，`eval`、`arguments` 可以）。`await` 与 `nested`（不直接是顶层
-  ///   语句）见 [`Self::container_name`]。
+  ///   `checkContextualIdentifier` 拒绝，`eval`、`arguments` 可以）。`await` 见
+  ///   [`Self::container_name`]。
   /// - 成员是逗号分隔的列表，允许尾逗号（`parseDelimitedList(PCEnumMembers, …)`）；成员之后不是
   ///   `,` 或 `}` 时报 TS1357。
   /// - 成员在 `[~Yield, ~Await]` 中解析，初始值是 `[+In]` 的 AssignmentExpression（`parseEnumMember`
@@ -361,10 +371,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     start: u32,
     is_const: bool,
     declare: bool,
-    nested: bool,
   ) -> Result<NodeId, Failed> {
     self.advance()?;
-    let name = self.container_name(nested)?;
+    let name = self.container_name()?;
     self.expect(TokenKind::LBrace)?;
     let context = self
       .state
@@ -555,7 +564,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       return self.ambient_module_rest(start, name, attributes, keyword, declare);
     }
     let top = self.scratch.list.len();
-    let name = self.container_name(false)?;
+    let name = self.container_name()?;
     self.scratch.list.push(name);
     while self.state.current_token.kind == TokenKind::Dot {
       self.advance()?;
@@ -797,6 +806,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     statement_start: u32,
     body_kind: BodyKind,
     decorators: Option<NodeId>,
+    exported: bool,
   ) -> Result<Option<NodeId>, Failed> {
     let Some(target) = self.declare_target()? else {
       return Ok(None);
@@ -828,7 +838,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       self.report_here(ParseErrorKind::AsyncInAmbientContext)?;
     }
     let await_names = (self.state.await_names, self.state.module_await_name);
-    let context = self.declare_context(target, statement_start != start);
+    let context = self.declare_context(target, exported);
     let declaration = self.with_context(context, |parser| match target {
       DeclareTarget::Variable(kind) => {
         let declarations = parser.declaration_list(kind, false)?;
@@ -856,7 +866,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
         if is_const {
           parser.advance()?;
         }
-        parser.enum_declaration(start, is_const, true, false)
+        parser.enum_declaration(start, is_const, true)
       }
       DeclareTarget::TypeAlias => parser.type_alias_declaration(start, true),
       DeclareTarget::Interface => parser.interface_declaration(start, true),

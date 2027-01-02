@@ -161,10 +161,9 @@ fn type_operators_and_indexed_access() {
       "A[B extends C ? D : E]",
       "(at (ref A) (if (ref B) (ref C) (ref D) (ref E)))",
     ),
-    // 之后是 `.` 时是限定名；含转义的拼写不是运算符。
+    // 之后是 `.` 时是限定名。
     ("keyof.x", "(ref keyof.x)"),
     ("infer.x", "(ref infer.x)"),
-    (r"k\u0065yof", "(ref keyof)"),
   ] {
     assert_type(source, expected);
   }

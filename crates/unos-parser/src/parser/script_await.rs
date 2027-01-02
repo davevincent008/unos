@@ -29,7 +29,7 @@
 //!   上下文中报 TS1359。枚举名、命名空间名与函数表达式名的容器是声明自身，不在顶层。
 
 use super::checkpoint::Checkpoint;
-use super::identifier::{NameRole, decoded_name_is, is_name_token};
+use super::identifier::{Contextual, NameRole, decoded_name_is, is_name_token};
 use super::recovery::ItemList;
 use super::{
   BodyKind, Context, Failed, FailedArrows, ParseError, ParseErrorKind, Parser, SourceType, Token,
@@ -62,6 +62,9 @@ pub(super) struct AwaitReparse {
   pub(super) requested: bool,
   /// 要重新解析的顶层语句，相邻的合为一段，按源码顺序。没有这样的语句时不分配。
   spans: Vec<Span>,
+  /// 最近一处顶层的引用 `await`（不在箭头函数、class 字段等之内），见
+  /// [`Parser::restore_computed_key_await`]。
+  top_level_reference: Option<u32>,
   /// 只有在 `[+Await]` 中才合法的第一条语句的错误，文件不是模块时报告。
   script_error: Option<ParseError>,
 }
@@ -159,7 +162,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   ///
   /// - 顶层的绑定名、类型名与类型引用在模块中总是错误：binder.go `checkContextualIdentifier` 报
   ///   TS1262，或者重新解析时 `parseIdentifier` 不接受。记入 `module_await_name`。
-  /// - 引用（`await(x)` 重新解析后是 AwaitExpression）与 [`Context::INNER_CONTAINER`]、class 字段中的
+  /// - 引用（`await(x)` 重新解析后是 AwaitExpression）、类型引用与 [`Context::INNER_CONTAINER`]、class 字段中的
   ///   类型名使 tsc 重新解析所在的语句，计入 `await_names`。那里的绑定名合法，也不触发重新解析
   ///   （`parseBindingIdentifier` 恢复 `statementHasAwaitIdentifier`）。
   ///
@@ -172,11 +175,18 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     if !self.records_await_names() {
       return;
     }
+    if role == NameRole::TypeReference {
+      // 箭头函数的参数也一样，它们撤销顶层名称的记录时保留这一处，见 `release_arrow_parameter_names`
+      self.state.await_names += 1;
+    }
     if role == NameRole::Reference {
       self.state.await_names += 1;
+      if !self.state.context.contains(INSIDE_TOP_LEVEL) {
+        self.reparse.top_level_reference = Some(offset);
+      }
     } else if !self.state.context.contains(INSIDE_TOP_LEVEL) {
       self.state.module_await_name = offset.min(self.state.module_await_name);
-    } else if role != NameRole::Binding {
+    } else if role == NameRole::TypeBinding {
       self.state.await_names += 1;
     }
   }
@@ -206,15 +216,18 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   }
 
   /// 计算属性名 `key` 中有名称 `await`，解析它之前的个数是 `recorded`：parser.go `parsePropertyName`
-  /// 恢复 `statementHasAwaitIdentifier`，顶层的由 binder 报 TS1262。binder 不检查 ambient 上下文中的，
-  /// 它们总是合法。
+  /// 恢复 `statementHasAwaitIdentifier`，顶层的由 binder 报 TS1262；`[f(() => await(1))]` 中的在箭头函数内，
+  /// 合法。binder 不检查 ambient 上下文中的，它们总是合法。
   #[cold]
   #[inline(never)]
   pub(super) fn restore_computed_key_await(&mut self, recorded: u32, key: NodeId) {
     self.state.await_names = recorded;
     let excluded = INSIDE_TOP_LEVEL.with(Context::AMBIENT);
-    if !self.state.context.contains(excluded) {
-      let offset = self.ast.span(key).start;
+    let offset = self.ast.span(key).start;
+    let top_level = self.reparse.top_level_reference;
+    if !self.state.context.contains(excluded)
+      && top_level.is_some_and(|reference| reference >= offset)
+    {
       self.state.module_await_name = offset.min(self.state.module_await_name);
     }
   }
@@ -226,14 +239,28 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// parser.go `parseParametersWorker` 按箭头函数自身是否为 async 设置 await 上下文，不沿用外层的；
   /// ES2026 §15.3 的 ArrowParameters 沿用外层的 `[Await]`，JavaScript 不撤销。
   ///
-  /// `first` 是 cover 括号中的第一项。`(` 之后就是 `await` 时，
+  /// `first` 是 cover 括号中的第一项。`(` 之后就是 `await`，或只隔一个修饰符（`(public await)`）时，
   /// `nextIsParenthesizedArrowFunctionExpression` 在 await 上下文中判定不是箭头函数，仍是错误，保留记录；
   /// 泛型箭头函数没有这个限制。
   #[cold]
   #[inline(never)]
   pub(super) fn release_arrow_await_names(&mut self, first: Option<NodeId>) {
-    let starts_with_await =
-      first.is_some_and(|first| self.ast.span(first).start == self.state.await_offset);
+    let starts_with_await = first.is_some_and(|first| {
+      let mut offset = self.ast.span(first).start;
+      if let NodeData::ModifiedParameter {
+        decorators: None, ..
+      } = self.ast.data(first)
+      {
+        let mut lexer = self.lexer.at_offset(offset as usize);
+        // 参数已解析过一次，不会出错
+        if lexer.next().is_ok()
+          && let Ok(name) = lexer.next()
+        {
+          offset = name.span.start;
+        }
+      }
+      offset == self.state.await_offset
+    });
     if self.is_ts() && !starts_with_await {
       self.state.await_offset = u32::MAX;
     }
@@ -246,6 +273,9 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   pub(super) fn release_arrow_parameter_names(&mut self, start: u32, top: usize) {
     if self.state.module_await_name >= start {
       self.state.module_await_name = u32::MAX;
+    }
+    if self.reparse.top_level_reference >= Some(start) {
+      self.reparse.top_level_reference = None;
     }
     let end = self.scratch.list.len();
     for index in top..end {
@@ -267,13 +297,41 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     self.state.await_names = self.state.await_names.saturating_sub(names);
   }
 
-  /// 当前是否在 [`SourceType::Module`] 的模块顶层，即 `[+Await]` 来自模块而不是 async 函数、async
+  /// `context` 是否在 [`SourceType::Module`] 的模块顶层，即 `[+Await]` 来自模块而不是 async 函数、async
   /// 箭头或 static 块。
-  fn at_module_top_level(&self) -> bool {
+  fn is_module_top_level(&self, context: Context) -> bool {
     let inner = Context::FUNCTION.with(INSIDE_TOP_LEVEL);
     self.options.source_type == SourceType::Module
-      && self.state.context.contains(Context::AWAIT)
-      && !self.state.context.contains(inner)
+      && context.contains(Context::AWAIT)
+      && !context.contains(inner)
+  }
+
+  /// 刚解析的计算属性名 `key`，在 [`SourceType::Module`] 的顶层含有 `await` 时要求重新解析：tsc 不因属性名
+  /// 重新解析，`{ [await(1)]: 1 }` 中的仍是名称，由 binder 报 TS1262；同一条语句另有名称 `await`
+  /// 时才是 AwaitExpression。这里只看源码中有没有 `await`，不必给每个 AwaitExpression 加记录。
+  #[inline]
+  pub(super) fn check_computed_key_await(&mut self, key: NodeId) -> Result<(), Failed> {
+    if self.options.source_type == SourceType::Module
+      && self.is_ts()
+      && self.reparse.pass == AwaitPass::Normal
+      && self.is_module_top_level(self.state.context)
+      && self.ast.source_text(self.ast.span(key)).contains("await")
+    {
+      return Err(self.request_await_reparse());
+    }
+    Ok(())
+  }
+
+  /// 当前的 `[` 按前瞻开始索引签名，但参数名是 await 上下文 `context` 中的 `await`：parser.go `isIdentifier`
+  /// 不接受它，`isIndexSignature` 因此不成立，按计算属性名解析（`[await: string]` 随后报 TS1109）。
+  pub(super) fn at_await_expression_key(&mut self, context: Context) -> Result<bool, Failed> {
+    if !context.contains(Context::AWAIT) || !self.is_await_word(self.peek_token()?) {
+      return Ok(false);
+    }
+    if self.reparse.pass == AwaitPass::Normal && self.is_module_top_level(context) {
+      return Err(self.request_await_reparse());
+    }
+    Ok(true)
   }
 
   /// 在 `[~Await]` 中解析名称 `await`，并恢复作名称的记录：tsc 不会因它重新解析所在的语句。
@@ -295,18 +353,16 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   /// 枚举或命名空间的名称。parser.go `parseEnumDeclaration` 与 `parseModuleOrNamespaceDeclaration` 按
   /// `parseIdentifier` 解析它，结束时恢复 `statementHasAwaitIdentifier`；`GetThisContainer` 又停在
   /// 声明自身，所以模块顶层的 `enum await {}` 合法，await 上下文（async 函数、static 块）中的不合法。
-  /// `nested` 表示声明不直接是顶层语句，同一条语句的其他部分可能触发重新解析。
-  pub(super) fn container_name(&mut self, nested: bool) -> Result<NodeId, Failed> {
+  /// 重新解析可能包含这条声明，[`SourceType::Module`] 的第一遍因此不能判定。
+  pub(super) fn container_name(&mut self) -> Result<NodeId, Failed> {
     if !self.is_await_word(self.state.current_token) {
       return self.identifier(NameRole::TypeBinding);
     }
     if self.state.context.contains(Context::AWAIT) {
-      if self.reparse.pass != AwaitPass::Normal || !self.at_module_top_level() {
+      if self.reparse.pass != AwaitPass::Normal || !self.is_module_top_level(self.state.context) {
         return self.identifier(NameRole::TypeBinding);
       }
-      if nested {
-        return Err(self.request_await_reparse());
-      }
+      return Err(self.request_await_reparse());
     }
     self.restored_await_name(NameRole::TypeBinding)
   }
@@ -327,7 +383,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     if is_async {
       context = context.with(Context::AWAIT);
     } else if self.reparse.pass == AwaitPass::Normal
-      && self.at_module_top_level()
+      && self.is_module_top_level(self.state.context)
       && self.is_await_word(self.state.current_token)
     {
       return Err(self.request_await_reparse());
@@ -634,6 +690,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       let module_name = self.state.module_await_name;
       let checkpoint = self.checkpoint();
       let mut recorded = false;
+      let mut boundary = None;
       let attempt = self.speculate(|parser| parser.statement_list_item(BodyKind::Program));
       let statement = match attempt {
         Ok(statement) => Some(statement),
@@ -650,6 +707,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
           recorded = true;
           match retried {
             Ok(statement) => {
+              boundary = self.split_statement_end(start, &error);
               self.reparse.script_error.get_or_insert(error);
               Some(statement)
             }
@@ -668,15 +726,80 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       if recorded {
         // 重新解析时在 `[+Await]` 中校验，`{ [await(1)]: 1 }` 中的不再是名称
         self.state.module_await_name = module_name;
-        let end = self.state.prev_token_end;
+        let end = boundary.unwrap_or(self.state.prev_token_end);
         match self.reparse.spans.last_mut() {
           Some(span) if previous_recorded => span.end = end,
           _ => self.reparse.spans.push(Span { start, end }),
         }
       }
-      previous_recorded = recorded;
+      previous_recorded = recorded && boundary.is_none();
     }
     Ok(())
+  }
+
+  /// 从 `start` 开始的语句在 `[~Await]` 中有错误 `error`、在 `[+Await]` 中合法，刚按后者解析完。tsc 的错误
+  /// 恢复在语句中途结束它时，返回那一段的终点：`await { a: 1 };` 中 `await` 之后缺少分号，其余部分是
+  /// 另外的语句。重新解析因此越过这一段，延伸到下一段的终点或文件末尾。
+  ///
+  /// 只识别缺少分号与缺少括号表达式、语句头部的 `)`。在 `{ … }`、`[ … ]` 与实参列表中出错时，
+  /// `parseList`、`parseDelimitedList` 接着解析其余各项，整条语句仍是一条。
+  #[cold]
+  fn split_statement_end(&self, start: u32, error: &ParseError) -> Option<u32> {
+    let ParseErrorKind::UnexpectedToken { expected, .. } = error.kind else {
+      return None;
+    };
+    // 外层到内层尚未闭合的括号，`true` 表示其中只有一个表达式的圆括号
+    let mut open = Vec::new();
+    let mut lexer = self.lexer.at_offset(start as usize);
+    let mut previous = None;
+    let mut end = start;
+    loop {
+      let token = lexer.next().ok()?;
+      if token.span.start >= error.offset {
+        break;
+      }
+      match token.kind {
+        TokenKind::LParen => open.push(!matches!(
+          previous,
+          Some(
+            TokenKind::Ident
+              | TokenKind::RParen
+              | TokenKind::RBracket
+              | TokenKind::Super
+              | TokenKind::Import
+              | TokenKind::QuestionDot
+              | TokenKind::Greater
+          )
+        )),
+        TokenKind::LBrace | TokenKind::LBracket => open.push(false),
+        TokenKind::RParen | TokenKind::RBrace | TokenKind::RBracket => {
+          open.pop()?;
+        }
+        // `await { … }` 也能开始下一个声明符，tsc 接着按 `var x = await, { … }` 解析
+        TokenKind::Var | TokenKind::Const if open.is_empty() => return None,
+        TokenKind::Ident
+          if open.is_empty() && matches!(token.contextual, Contextual::Let | Contextual::Using) =>
+        {
+          return None;
+        }
+        // 正则表达式与模板须由 parser 重新扫描，这里不能判断
+        TokenKind::Slash | TokenKind::SlashEqual | TokenKind::TemplateHead => return None,
+        _ => {}
+      }
+      previous = Some(token.kind);
+      end = token.span.end;
+    }
+    let split = match open.last() {
+      None => expected == TokenKind::Semi,
+      Some(single) => *single && expected == TokenKind::RParen,
+    };
+    // 其余部分自己含有 `await` 时 tsc 把它并入这一段。语句由换行结束时两者的终点相同，不会延伸
+    let statement_end = self.state.prev_token_end;
+    let rest = self.ast.source_text(Span {
+      start: error.offset,
+      end: statement_end,
+    });
+    (split && (rest.ends_with(';') || !rest.contains("await"))).then_some(end)
   }
 
   /// 试探失败的顶层语句，回到它开头的 `checkpoint` 带恢复地重新解析。

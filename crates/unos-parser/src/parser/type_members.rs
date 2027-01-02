@@ -42,7 +42,7 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   ///
   /// 成员不在表达式上下文中（parser.go：“Method signatures don't exist in expression contexts”），
   /// 签名与类型在 `[~Yield, ~Await]` 中解析；binder.go 的 `checkContextualIdentifier` 也不把成员中的
-  /// `await` 视为模块顶层（ast/utilities.go `GetThisContainer` 在各种签名处停止）。接口成员的计算
+  /// `await` 视为模块顶层（ast/utilities.go `GetThisContainer` 在各种签名处停止）。成员的计算
   /// 属性名仍在外层上下文中求值（`GetThisContainer` 越过 ComputedPropertyName 与成员）。
   ///
   /// 强制内联，也不用 `with_context`：加上 [`Self::type_member_failed`] 之后它的闭包不再内联到两个调用方，
@@ -52,11 +52,16 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     self.expect(TokenKind::LBrace)?;
     let outer = self.state.context;
     let context = outer
-      .without(Context::AWAIT.with(Context::YIELD))
+      .without(
+        Context::AWAIT
+          .with(Context::YIELD)
+          .with(Context::ARROW_PARAMETERS),
+      )
       .with(Context::INNER_CONTAINER);
     let key_context = match owner {
       TypeMemberOwner::Interface => outer,
-      TypeMemberOwner::TypeLiteral => context,
+      // `parseType` 清除 await 与 yield 上下文，所在的位置仍可以是模块顶层
+      TypeMemberOwner::TypeLiteral => outer.without(Context::AWAIT.with(Context::YIELD)),
     };
     self.state.context = context;
     let members = self.type_member_list(owner, key_context);
@@ -150,7 +155,10 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
       self.advance()?;
       return self.accessor_signature(start, shape, key_context, modifiers);
     }
-    if token.kind == TokenKind::LBracket && self.at_index_signature()? {
+    if token.kind == TokenKind::LBracket
+      && self.at_index_signature()?
+      && !self.at_await_expression_key(key_context)?
+    {
       if let Some(offset) = self.invalid_type_member_modifier(modifiers) {
         self.report_type_member_modifier(offset)?;
       }
@@ -163,8 +171,8 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
     self.property_or_method_signature(start, key_context, first, modifiers)
   }
 
-  /// 成员的签名。类型参数的名称在 `key_context` 中检查：接口成员的在接口外层的 await 上下文中，见
-  /// [`Self::check_type_parameter_names`]。
+  /// 成员的签名。类型参数的名称按 `key_context` 的 await 上下文检查：接口成员的在接口外层的 await
+  /// 上下文中，见 [`Self::check_type_parameter_names`]；它们都不在模块顶层（`GetThisContainer` 停在签名）。
   #[inline]
   fn member_signature(
     &mut self,
@@ -172,23 +180,24 @@ impl<const CHECK: bool, const TOKENS: bool> Parser<'_, '_, CHECK, TOKENS> {
   ) -> Result<(NodeRange, FunctionFlags), Failed> {
     let (parameters, flags) = self.signature(TokenKind::Colon)?;
     if self.state.await_type_name {
-      self.with_context(key_context, |parser| {
+      let context = key_context.with(Context::INNER_CONTAINER);
+      self.with_context(context, |parser| {
         parser.check_type_parameter_names(parameters, flags)
       })?;
     }
     Ok((parameters, flags))
   }
 
-  /// 当前 token 是否为词表外的修饰符 `declare`、`accessor`、`out`。多数成员名不是上下文关键字，
-  /// 先比较长度，避免逐个成员取源码比较。
+  /// 当前 token 是否为词表外的修饰符 `declare`、`accessor`、`out`，或含转义、可能是修饰符。多数成员名不是
+  /// 上下文关键字，先比较长度，避免逐个成员取源码比较。
   fn at_member_only_modifier(&self) -> bool {
     let token = self.state.current_token;
-    matches!(token.span.end - token.span.start, 3 | 7 | 8)
-      && !token.contains_escape
-      && matches!(
-        self.ast.source_text(token.span),
-        "declare" | "accessor" | "out"
-      )
+    token.contains_escape
+      || matches!(token.span.end - token.span.start, 3 | 7 | 8)
+        && matches!(
+          self.ast.source_text(token.span),
+          "declare" | "accessor" | "out"
+        )
   }
 
   /// 当前的 `get`、`set` 是否开始访问器签名：之后是 `[` 或字面量属性名，可以换行（parser.go

@@ -5,7 +5,7 @@ use super::Lexer;
 use crate::ast::Span;
 use crate::parser::ParseError;
 use crate::parser::identifier::Contextual;
-use crate::parser::lexer::Token;
+use crate::parser::lexer::{IS_ID_PART, Token, ends_ascii_name};
 use crate::parser::token_kind::TokenKind;
 
 type Fields = (TokenKind, Span, bool, bool, Contextual);
@@ -154,6 +154,59 @@ fn rescanning_after_moving_the_cursor_gives_the_same_tokens() {
       let (start, token) = expected[(i * step) % expected.len()];
       lexer.reset_to(start);
       assert_eq!(fields(lexer.next().unwrap()), token);
+    }
+  }
+}
+
+#[test]
+fn block_and_table_name_classes_agree() {
+  for byte in 0..=u8::MAX {
+    assert_eq!(
+      ends_ascii_name(byte),
+      !IS_ID_PART[usize::from(byte)],
+      "{byte:#04x}"
+    );
+  }
+}
+
+#[test]
+fn bodies_of_every_length_end_at_the_right_byte() {
+  // 字符串、注释、模板与私有名称的主体成块扫描，结束的字节会落在块中每个位置和源码末尾。
+  // `\u{2026}` 与 LS、PS 的首字节相同，但不是行终止符。
+  for len in 0..=40 {
+    for filler in ["x", "\u{2026}", "\u{AC}"] {
+      let body = filler.repeat(len);
+      for source in [
+        format!("'{body}'"),
+        format!("\"{body}\""),
+        format!("`{body}`"),
+        format!("/*{body}*/"),
+        format!("/*{body}\n{body}*/"),
+        format!("/*{body}\u{2029}{body}*/"),
+        format!("//{body}\n"),
+        format!("//{body}\u{2028}"),
+      ] {
+        for after in ["", "b"] {
+          let text = format!("{source}{after}");
+          assert_paths_agree(&text, |lexer| lexer);
+          let token = Lexer::new(&text).next().unwrap();
+          let trivia = source.starts_with('/');
+          let (start, end) = match (trivia, after) {
+            (true, _) => (source.len(), text.len()),
+            (false, _) => (0, source.len()),
+          };
+          assert_eq!(token.span, Span::new(start, end), "{text:?}");
+          let breaks = source.contains(['\n', '\u{2028}', '\u{2029}']);
+          assert_eq!(token.line_break_before, breaks, "{text:?}");
+        }
+      }
+      for unterminated in ["'", "\"", "`", "/*"] {
+        let text = format!("{unterminated}{body}");
+        assert!(Lexer::new(&text).next().is_err(), "{text:?}");
+      }
+    }
+    for escaped in ["'x\\n", "'x\\'", "#p", "#\\u0061", "#a\u{E9}"] {
+      assert_paths_agree(&format!("{escaped}{}';", "a".repeat(len)), |lexer| lexer);
     }
   }
 }
