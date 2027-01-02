@@ -2101,6 +2101,21 @@ BUILD_TS[132] = (id, at, start, end) => ({
     end,
     id: nodes[words[at]],
 });
+const LATE_IDENTIFIER = (id, at, start, end) => ({
+    type: "Identifier",
+    start,
+    end,
+    name: ownText(at, start, end),
+});
+const LATE_IDENTIFIER_TS = (id, at, start, end) => ({
+    type: "Identifier",
+    start,
+    end,
+    name: ownText(at, start, end),
+    decorators: [],
+    optional: false,
+    typeAnnotation: null,
+});
 const BINDING = [];
 // ThisExpression
 BINDING[54] = (id, at, start, end) => ({
@@ -2334,6 +2349,8 @@ var reader = null,
     source = "",
     sourceType = "",
     builders = null,
+    // 还要生成多少个节点才换用第二份 `Identifier` 构造函数，见 `toEstree`；各次生成累计，不清空。
+    early = 100_000,
     // `as` 正在由内向外重建的长名称中，刚建好的一段。
     renamed = NO_NODE;
 
@@ -2371,27 +2388,30 @@ const TRIVIA = /\s+|\/\/.*|\/\*[^]*?\*\/|<!--.*|-->.*/y;
 
 // 按编号从小到大创建对象：子节点的编号总是小于父节点，创建父节点时子节点已经就绪，不需要递归。
 //
-// 循环之后不读任何属性，由调用方取出根节点：V8 在循环中途换上优化后的代码时，还没有执行过循环之后的部分，走到
-// 那里就会去优化，每次生成都重复一遍。
-function build() {
-    const { nodeCount } = reader,
-        identifier = builders[IDENTIFIER];
+// `Identifier` 约占四成，编号从 `late` 起的直接调用 `identifier`，可以内联；为什么不从头开始，见 `toEstree`。
+//
+// - 循环之后不读任何属性，由调用方取出根节点：V8 在循环中途换上优化后的代码时，还没有执行过循环之后的部分，
+//   走到那里就会去优化，每次生成都重复一遍。
+// - 循环之外的工作都留给调用方：V8 按函数的长度决定何时优化，函数越长，首次生成时越晚换上优化后的代码。
+function build(nodeCount, late, identifier) {
     for (let id = 0, at = HEADER_WORDS; id < nodeCount; id++, at += RECORD_WORDS) {
         const tag = words[at],
             builder = builders[tag];
-        if (builder === undefined)
-            throw new Error(`ESTree output does not support ${reader.shape(id).name} nodes yet`);
+        if (builder === undefined) throw unsupported(id);
         // 同 `unit`。每个节点都要换算两次，就地判断可以少两次调用。
         let start = words[at + 1],
             end = words[at + 2];
         start = start >= low && start <= high ? start - delta : unit(start);
         end = end >= low && end <= high ? end - delta : unit(end);
-        // `Identifier` 约占四成，单独调用可以内联。
         nodes[id] =
-            tag === IDENTIFIER
+            tag === IDENTIFIER && id >= late
                 ? identifier(id, at + PAYLOAD, start, end)
                 : builder(id, at + PAYLOAD, start, end);
     }
+}
+
+function unsupported(id) {
+    return new Error(`ESTree output does not support ${reader.shape(id).name} nodes yet`);
 }
 
 // UTF-8 字节偏移换算成 UTF-16 偏移。
@@ -2655,8 +2675,17 @@ export function toEstree(bytes, text, { language, sourceType: type }) {
         source = text;
         sourceType = type === "module" ? "module" : "script";
         builders = table;
-        build();
-        return nodes[reader.root];
+        // 累计生成 `early` 个节点之后，`Identifier` 换用内容相同的第二份构造函数。
+        //
+        // V8 只在未优化的代码中统计对象是否长期存活，是则改为直接分配到老生代。新生代第一次涨到上限时，它让
+        // 优化过的函数退回去重新统计，但最常用的函数很快又会优化，来不及统计；它的对象从此留在新生代，每次
+        // 回收都要复制。第二份在这一步之后、第一棵大树还在生成时才开始运行，来得及统计。在 `checker.ts` 上，
+        // 7 万到 12 万个节点之间换用都有效。
+        const { nodeCount, root } = reader,
+            late = early;
+        early = Math.max(0, early - nodeCount);
+        build(nodeCount, late, table === BUILD_TS ? LATE_IDENTIFIER_TS : LATE_IDENTIFIER);
+        return nodes[root];
     } finally {
         reader = words = nodes = offsets = builders = null;
         source = sourceType = "";

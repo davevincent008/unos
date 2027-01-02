@@ -26,6 +26,14 @@ pub(crate) fn builders() -> String {
   for (tag, value) in TYPESCRIPT {
     write_builder(&mut out, "BUILD_TS", *tag, &builder(*tag, value, true));
   }
+  // `Identifier` 的第二份构造函数，内容与表中的相同，用途见手写部分的 `build`。
+  let (tag, value) = SHAPES
+    .iter()
+    .find(|(tag, _)| matches!(tag, WireTag::Identifier))
+    .expect("the table lists every JavaScript node");
+  for (name, ts) in [("LATE_IDENTIFIER", false), ("LATE_IDENTIFIER_TS", true)] {
+    let _ = writeln!(out, "const {name} = {}", builder(*tag, value, ts));
+  }
   write_shapes(&mut out, "BINDING", BINDINGS);
   for (place, array) in Place::ALL {
     write_shapes(&mut out, array, place.shapes());
