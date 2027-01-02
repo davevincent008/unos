@@ -56,7 +56,7 @@ use js::{Input, JS_BUILDER, JsSide, MachineRounds, collect_js, collect_js_times}
 use report::{JsRow, JsTime, Pair, Report, Row, Sample};
 
 /// 对比所用的 Yuku 提交。更换时重新核对 `driver.zig` 用到的 API 与 [`report::CAVEATS`]。
-const YUKU_COMMIT: &str = "22cd8216e957f779e2f7b66506c6696ef4679e86";
+const YUKU_COMMIT: &str = "ab03ef2a51a428b7bda863b3fe8ddf39e0d8fcfb";
 /// Yuku 要求的 Zig 版本。
 const ZIG_VERSION: &str = "0.17.0";
 const DRIVER: &str = include_str!("yuku_compare/driver.zig");

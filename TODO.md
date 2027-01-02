@@ -28,11 +28,11 @@
 - **解析核心**：`Checkpoint` 与 `Parser::try_parse` 的 O(1) 回滚；16 字节且为 `Copy` 的 `ParseError`，行列号按需换算（`position` 模块）；函数签名放在 extras 中参数列表之前；子节点遍历由 `nodes!` 清单生成；每个函数边界计一层嵌套深度；`ParseOptions` 用 `Default` 加 `with_*` 设置。
 - **语义模型**：`Symbol`、`Name::access`、`SymbolIndex`、`implicit_writes`，含 `var arguments` 与 Annex B 块级函数的 var 绑定。声明种类（`let`、`const`、import 等）尚未记录。
 - **class 字段初始值中的 `await`、`yield`**：JavaScript 按 `[~Yield, ~Await]` 解析并报语法错误，TypeScript 按 tsc 处理。规范缺陷 tc39/ecma262 #2437、#3333 尚未修正，规范若作出不同的修正再同步。
-- **性能**：`yuku_compare` 在 7 份真实代码上的 Ir 几何平均（unos `5d040a5` 加上“更多节点直接分配到老生代”的改动 ÷ Yuku `22cd8216`，小于 1 表示 unos 更少）如下，2027-01-02 重测。语义阶段的剩余思路都已实测为更慢，不再单列待办。生成 ESTree 是在 JavaScript 中由 wire 数据建出整棵树，两边的树完全相同。三项口径：首次；预热期（第 10～30 次，含 V8 的编译与 GC）；机器码（预热之后，不含编译与 GC）。
+- **性能**：`yuku_compare` 在 7 份真实代码上的 Ir 几何平均（unos 含“词法按块扫描”的改动 ÷ Yuku `ab03ef2a`，Node.js v26.15.1，小于 1 表示 unos 更少）如下，2027-01-02 重测。JS 各列随 Node 版本变化很大，只与同版本的结果比较。语义阶段的剩余思路都已实测为更慢，不再单列待办。生成 ESTree 是在 JavaScript 中由 wire 数据建出整棵树，两边的树完全相同。三项口径：首次；预热期（第 10～30 次，含 V8 的编译与 GC）；机器码（预热之后，不含编译与 GC）。
 
   | 语法树 | 检查 | 模型 | 检查加模型 | wire 编码 | 首次生成 ESTree | 预热期每次生成 | 机器码每次生成 | 编码加首次生成 |
   |---:|---:|---:|---:|---:|---:|---:|---:|---:|
-  | 1.07 | 0.70 | 1.01 | 0.95 | 0.31 | 0.82 | 0.97 | 0.93 | 0.81 |
+  | 0.94 | 0.62 | 0.94 | 0.88 | 0.31 | 0.81 | 0.85 | 0.94 | 0.80 |
 
 ### 阶段三：ES2026 之后的提案（2026-12-17 完成）
 
@@ -79,12 +79,12 @@
 再次尝试前先确认前提已经改变。百分比是当时的 Ir 变化，正数表示变慢。stable 上只能靠自动向量化或 SWAR：`core::arch` 须 `unsafe`，`std::simd` 只在 nightly。
 
 - **Lexer**
-  - 字符串主体按 16 字节 `as_chunks` 查找：短字符串或多转义字符串回退。
+  - 字符串主体先判断整个 16 字节块有无停止字节，再逐字节定位：短字符串或多转义字符串回退。现在用一次求出位置的掩码，没有这个问题。
   - 数字主体按块跳过：`numbers-js` +12.8%。
   - 空白改用局部游标循环：真实代码 +1.9%～+3.9%。
-  - 停止字节的慢路径判断并入 `BYTE_CLASS`：全部场景 −0.23%，但真实代码 +0.7%。
-  - 单行注释按块跳过：该函数的 Ir 翻倍。
   - 换行后的缩进只跳过空格：用 tab 缩进的真实代码 +0.6%。
+  - 标识符扫描直接写进 `next_into`：真实代码约 +5%。
+  - 为 `this` 单独开快路径：两种写法都没有收益。
   - `next_into` 内联进 `advance`：真实代码 +3.2%～+3.6%。
   - 64 字节标识符位图供多个名称共用：真实代码 −1.5%，但全部场景 +0.57%。
   - 一次取首 4 字节分派：更慢。
@@ -155,7 +155,7 @@
 - [x] **真实项目回归。** `cargo run --release --locked -p unos --example real_projects -- [--fetch] [--require-all]` 解析 9 个固定提交的开源项目，CI 以 `--require-all` 作门禁。没有发现误拒，接受的源文件：TypeScript 7202、JSX/TSX 402、声明文件 974、JavaScript 1669；另有 6 个 fixture 确有语法错误，列在 `real_projects/projects.rs`。
 - [x] **统计接入 CI。** `ts_cases`、`rule_coverage` 与 `ts_rule_coverage` 都以 `--require-all` 作门禁。TypeScript 固定在 `ts_cases/codes.rs` 的 `TYPESCRIPT_COMMIT`，每月更新一次，做法见 `AGENTS.md`“基准”。
 - [x] **核对产生位置不明的文件。** 195 个源文件都已判定：192 个计入，全部通过；3 个列入 `ts_cases/differences.rs`。以后更新 TypeScript 时新出现的，判定后列入 `ts_cases/verdicts.rs`。
-- [ ] **语法树阶段的性能追平 Yuku。** 先把固定的 `22cd8216` 更新到 0.31.0 之后（`f70d8cc1` 改了解析与传输），核对 `driver.zig` 并重测，再由 1.08 降到 1.00 以下。上次提速前，TS 与 TSX 语料的首要热点是 `Lexer::next_into`，占解析 Ir 的 44%～49%；动手前重新剖析。
+- [x] **语法树阶段的性能追平 Yuku。** 固定的 Yuku 已更新到 `ab03ef2a`（0.31.0 之后），Ir 由它的 1.08 倍降到 0.94 倍。做法是词法扫描按 16 字节成块求掩码，短关键字查完美哈希表，单独的名称不经过一般的表达式解析。最接近的是 `pdfjs` 1.00 与 `d3` 0.98。
 
 ## 已知的边角差异
 
